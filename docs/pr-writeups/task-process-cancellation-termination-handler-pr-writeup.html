@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Process cancellation and termination handler</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Process cancellation and termination handler</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-process-cancellation-termination-handler.html"><code>task-process-cancellation-termination-handler.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+520</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements two-phase process cancellation mechanism (<code>src/supervisor/cancellation.ts</code>) sending graceful <code>SIGINT</code> to process groups and child process trees, with automated fallback escalation to <code>SIGKILL</code> after a configurable grace period, eliminating orphan/zombie processes.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>External AI harness CLI tools (such as Claude Code, Codex, and OpenCode) frequently spawn multi-process subprocess trees (e.g. shells, node runners, git commands). If a task run is aborted by the user, times out, or fails, terminating only the immediate parent PID can leave orphaned child processes consuming CPU/RAM or holding file locks. A robust two-phase cancellation mechanism ensures graceful termination with guaranteed forced cleanup.</p>
+  <ul>
+    <li>Graceful <code>SIGINT</code> signal allows harnesses to flush stdout/stderr and clean up working trees where possible.</li>
+    <li>Automated escalation to <code>SIGKILL</code> forces termination of hung or non-responsive processes if they fail to exit within <code>gracePeriodMs</code>.</li>
+    <li>Recursive descendant discovery (via <code>getDescendantPids</code> and process group signaling) guarantees the entire process hierarchy is cleanly pruned without leaving zombie processes.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-process-cancellation-termination-handler.html"><code>task-process-cancellation-termination-handler.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Supervisor only offered basic synchronous <code>killProcess(id, signal)</code> targeting immediate child PID.</li>
+        <li>No grace period or automated escalation from SIGINT to SIGKILL for hung or unresponsive harnesses.</li>
+        <li>Descendant child processes spawned by CLI tools could remain orphaned in the OS process table.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>src/supervisor/cancellation.ts</code> provides <code>cancelProcess</code>, <code>isProcessAlive</code>, <code>getDescendantPids</code>, and <code>killProcessTree</code>.</li>
+        <li>Two-phase cancellation: graceful SIGINT followed by fallback SIGKILL escalation if process is still alive after grace period.</li>
+        <li><code>ProcessSupervisor</code> exposes <code>cancelProcess(id, options)</code> and <code>cancelAll(options)</code> with <code>cancel</code> method wired onto <code>ActiveProcess</code>.</li>
+        <li>14 unit tests in <code>test/cancellation.test.ts</code> verifying responsive termination, hung SIGKILL escalation, process trees, and supervisor integration.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/types.ts</code> <span class="badge">types</span></div>
+      <p>Defines <code>CancellationOptions</code> (with <code>gracePeriodMs</code>, <code>signal</code>, <code>escalationSignal</code>, <code>killProcessTree</code>) and <code>CancellationResult</code> (with <code>success</code>, <code>signalUsed</code>, <code>escalated</code>, <code>durationMs</code>). Adds optional <code>detached</code> property to <code>SupervisorSpawnOptions</code> and <code>cancel</code> method to <code>ActiveProcess</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/cancellation.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Implements process liveness detection (<code>isProcessAlive</code>), recursive descendant discovery (<code>getDescendantPids</code>), process tree cleanup (<code>killProcessTree</code>), and two-phase graceful cancellation with configurable escalation (<code>cancelProcess</code>).</p>
+    </div>
+    <div class="review-note review-note--resolved">
+      <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/cancellation.ts:131</span></div>
+      <p><strong>Orphaned descendants:</strong> <code>cancelProcess</code> assumes successful cancellation as soon as the parent <code>pid</code> dies, without checking if the discovered descendants have also terminated. Furthermore, if the parent exits but a descendant hangs, phase 2 escalation will fail completely because <code>killProcessTree</code> aborts immediately if <code>!isProcessAlive(pid)</code> (line 54). To properly guarantee no zombie processes, <code>cancelProcess</code> must capture the descendants before sending the initial signal, and check liveness for both the parent and all captured descendants before assuming success or proceeding to phase 2 escalation.</p>
+      <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Fixed in <code>src/supervisor/cancellation.ts</code>: <code>cancelProcess</code> now pre-captures all descendants into a tracked set before signaling. The poll loop verifies that all tracked PIDs (parent + all descendants) have terminated before declaring success. Furthermore, <code>killProcessTree</code> now accepts a <code>knownDescendants</code> list and signals all surviving descendants bottom-up even if the parent PID has already terminated.</p>
+      </div>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/supervisor.ts</code> <span class="badge">methods</span></div>
+      <p>Adds <code>cancelProcess(id, options)</code> and <code>cancelAll(options)</code> methods to <code>ProcessSupervisor</code>, passes <code>detached</code> option to <code>spawn</code>, and attaches <code>cancel</code> helper onto <code>ActiveProcess</code> objects.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/index.ts</code> <span class="badge">exports</span></div>
+      <p>Re-exports all utilities and types from <code>./cancellation.js</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/cancellation.test.ts</code> <span class="badge badge--good">tests</span></div>
+      <p>15 unit tests verifying liveness checks, descendant discovery, tree pruning, graceful SIGINT exit, hung SIGINT escalation to SIGKILL, numeric PID targets, partial tree termination, and supervisor integration.</p>
+    </div>
+    <div class="review-note review-note--resolved">
+      <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/cancellation.test.ts:103</span></div>
+      <p><strong>Missing test coverage for partial tree termination:</strong> The tests cover a responsive single process and a hung single process. The tree termination test only verifies immediate <code>SIGKILL</code> via <code>killProcessTree</code>. There is no test exercising <code>cancelProcess</code> on a process tree where the parent exits gracefully on <code>SIGINT</code> but a child traps/ignores it and hangs. Such a test is necessary to verify the escalation logic works on descendants.</p>
+      <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Added dedicated unit test in <code>test/cancellation.test.ts</code>: <code>escalates and prunes hung child process when parent exits on SIGINT but child hangs</code>. Verifies parent exits immediately on SIGINT while hung child ignores it, triggering grace period expiration and escalation to SIGKILL, confirming both processes are terminated and no zombies remain.</p>
+      </div>
+    </div>
+  </div>
+
+  <h2>Verification</h2>
+  <div class="callout callout--good">
+    <p><b>Verification results:</b></p>
+    <ul>
+      <li><code>npm run typecheck</code> — 0 type errors across all files.</li>
+      <li><code>npm run lint</code> — 0 lint warnings or errors.</li>
+      <li><code>npm run format</code> — all files match Prettier code style.</li>
+      <li><code>npm test</code> — 102 unit tests across 12 test files pass cleanly (15/15 tests in <code>test/cancellation.test.ts</code>).</li>
+      <li><code>npm run build</code> — TypeScript cleanly builds to <code>dist/</code>.</li>
+      <li>Mutation testing confirmed: mutating <code>escalated: true</code> to <code>false</code> caused targeted test failure as expected.</li>
+    </ul>
+  </div>
+
+  <h2>Review comments</h2>
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-22</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><strong>FINDING: [ADJACENT] Silent failure on missing pgrep</strong>. In <code>getDescendantPids</code>, any error from <code>execFileSync('pgrep', ...)</code> is silently swallowed. While <code>pgrep</code> returns a non-zero exit code when no children are found, it will throw an <code>ENOENT</code> error if the <code>pgrep</code> utility is missing entirely from the host system. Swallowing this silently leads to orphaned processes with no logs indicating why process tree pruning failed. Consider distinguishing between <code>ENOENT</code> and normal non-zero exit codes to warn the user or fallback to another method.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Addressed in <code>src/supervisor/cancellation.ts</code>: <code>getDescendantPids</code> now detects <code>ENOENT</code> when invoking <code>pgrep</code> and automatically falls back to <code>ps -A -o pid=,ppid=</code> to discover descendant process hierarchies.</p>
+    </div>
+  </div>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

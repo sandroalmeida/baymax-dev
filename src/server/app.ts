@@ -1,0 +1,76 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import type { ServerOptions } from './types.js';
+
+export const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+
+export function buildApp(options?: ServerOptions): FastifyInstance {
+  const app = Fastify({
+    logger: options?.logger ?? false,
+  });
+
+  if (options?.db) {
+    app.decorate('db', options.db);
+  }
+
+  // Localhost CORS headers and OPTIONS preflight handling
+  app.addHook('onRequest', async (request, reply) => {
+    const origin = request.headers.origin;
+    if (origin && LOCALHOST_ORIGIN_REGEX.test(origin)) {
+      reply.header('Access-Control-Allow-Origin', origin);
+      reply.header('Access-Control-Allow-Credentials', 'true');
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    }
+
+    if (request.method === 'OPTIONS') {
+      if (origin && LOCALHOST_ORIGIN_REGEX.test(origin)) {
+        reply.header('Access-Control-Max-Age', '86400');
+      }
+      return reply.code(204).send();
+    }
+  });
+
+  // Standardized error handler
+  app.setErrorHandler((error: unknown, _request, reply) => {
+    const err = (error ?? {}) as { statusCode?: number; code?: string; message?: string };
+    const statusCode =
+      typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : 500;
+
+    const code =
+      err.code ??
+      (statusCode === 400
+        ? 'BAD_REQUEST'
+        : statusCode === 404
+          ? 'NOT_FOUND'
+          : 'INTERNAL_SERVER_ERROR');
+
+    const message = err.message || 'An unexpected error occurred';
+
+    if (statusCode >= 500 && app.log) {
+      reply.log.error(error);
+    }
+
+    reply.status(statusCode).send({
+      error: {
+        code,
+        message,
+        statusCode,
+      },
+    });
+  });
+
+  // Standardized not found handler
+  app.setNotFoundHandler((request, reply) => {
+    reply.status(404).send({
+      error: {
+        code: 'NOT_FOUND',
+        message: `Route ${request.method} ${request.url} not found`,
+        statusCode: 404,
+      },
+    });
+  });
+
+  return app;
+}

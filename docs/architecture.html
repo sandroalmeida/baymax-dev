@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Architecture — Baymax</title>
+<link rel="stylesheet" href="theme.css" />
+<style>
+  .pillars { counter-reset: pillar; display: grid; gap: 12px; }
+  .pillar {
+    counter-increment: pillar;
+    position: relative;
+    background: var(--white);
+    border: 1px solid var(--rule);
+    border-radius: var(--r);
+    padding: 14px 16px 14px 60px;
+    box-shadow: var(--shadow-sm);
+  }
+  .pillar::before {
+    content: counter(pillar, decimal-leading-zero);
+    position: absolute;
+    left: 14px; top: 14px;
+    width: 36px; height: 36px;
+    border-radius: 8px;
+    background: var(--dark);
+    color: white;
+    font-family: var(--mono);
+    font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 0.85rem;
+  }
+  .pillar h3 { margin: 2px 0 4px; }
+  .pillar p  { margin: 0; color: var(--ink); font-size: .95rem; }
+
+  .arch-section {
+    margin-top: 2.6em;
+    padding-top: 1.2em;
+    border-top: 2px solid var(--mist);
+  }
+  .arch-num {
+    display: inline-block;
+    background: var(--midnight);
+    color: white;
+    font-family: var(--mono);
+    font-size: .78rem;
+    padding: 2px 8px;
+    border-radius: 4px;
+    margin-right: 10px;
+    vertical-align: 3px;
+  }
+
+  .layer {
+    border-left: 3px solid var(--slate);
+    padding: 10px 16px;
+    margin: 12px 0;
+    background: var(--mist-soft);
+    border-radius: 0 var(--r) var(--r) 0;
+  }
+  .layer h4 { margin-top: 0; color: var(--dark); font-size: .95rem; }
+  .layer .tag {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: .72rem;
+    background: var(--mist);
+    color: var(--dark);
+    padding: 1px 6px;
+    border-radius: 4px;
+    margin-left: 6px;
+  }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">System architecture</div>
+    <h1>Baymax — Architecture</h1>
+    <p style="color:var(--muted); margin: 8px 0 0; font-style: italic;">
+      Working draft. Living document.<br>
+      Last updated: 2026-09-21
+    </p>
+    <div class="meta-row">
+      <span><b>Owner</b> — Sandro Almeida</span>
+      <span><b>Companions</b> — <code><a href="vision.html">vision.html</a></code>, <code><a href="specs-mockup.html">specs-mockup.html</a></code>, <code><a href="index.html">docs index</a></code></span>
+    </div>
+  </header>
+
+  <p>This document describes the technical architecture of <b>Baymax</b>: a local-first multi-harness development cockpit, state engine, and task queue orchestrator. It specifies the subsystem boundaries, process lifecycle managers, SQLite schema, real-time WebSocket protocol, and the integration contracts connecting Claude Code, Codex, Antigravity, OpenCode, and local home-lab inference nodes.</p>
+
+  <nav class="toc">
+    <div class="toc-title">Sections</div>
+    <ol>
+      <li><a href="#goals">Goals &amp; non-goals</a></li>
+      <li><a href="#pillars">Architectural pillars</a></li>
+      <li><a href="#s1">System overview</a></li>
+      <li><a href="#s2">Components</a></li>
+      <li><a href="#s3">Data model</a></li>
+      <li><a href="#s4">Key flows</a></li>
+      <li><a href="#s5">Interface surface</a></li>
+      <li><a href="#s6">State &amp; persistence</a></li>
+      <li><a href="#s7">Authentication &amp; authorization</a></li>
+      <li><a href="#s8">Configuration &amp; environments</a></li>
+      <li><a href="#s9">Error handling &amp; halt protocol</a></li>
+      <li><a href="#s10">Observability</a></li>
+      <li><a href="#s11">Security</a></li>
+      <li><a href="#s12">Performance &amp; scaling</a></li>
+      <li><a href="#s13">Reliability</a></li>
+      <li><a href="#s14">Build, deploy &amp; release</a></li>
+      <li><a href="#s15">Testing strategy</a></li>
+      <li><a href="#s16">External dependencies</a></li>
+      <li><a href="#decisions">Decision log</a></li>
+      <li><a href="#open">Open questions</a></li>
+    </ol>
+  </nav>
+
+  <!-- ========================= GOALS ========================= -->
+  <h2 id="goals">Goals &amp; non-goals</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>Goals</h3>
+      <ul>
+        <li><b>Headless Multi-Harness Execution:</b> Programmatically dispatch, monitor, and stream external CLI agents (Claude Code, Codex, Antigravity, OpenCode) and private home-lab inference endpoints (Gemma 4, Qwen 3.8).</li>
+        <li><b>Strict Serial Trunk Delivery:</b> Faithfully implement the <code>drain-task-catalog</code> invariant—strictly serial task execution on <code>main</code>, uncommitted working tree until promoted to QA.</li>
+        <li><b>Forward-Planning Queue:</b> Allow developers to stage tasks across multiple milestone catalogs, manage priority sequence, and assign custom multi-agent pipeline presets per task.</li>
+        <li><b>Verbatim HTML Task Presentation:</b> Render Window Tide HTML reports as-is while augmenting them with real-time stage progression, audit history, and live logs.</li>
+        <li><b>Transparent Cost Attribution:</b> Track spend by task, milestone, and project across both direct pay-per-token APIs and subsidized monthly subscriptions.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Non-goals</h3>
+      <ul>
+        <li><b>Multi-Tenant Cloud SaaS:</b> Baymax will not run as a shared remote web application with user logins, organizations, or cloud-hosted runner infrastructure.</li>
+        <li><b>Automated Task Generation:</b> Agent review findings are strictly recorded as notes; Baymax will never autonomously spawn new task reports.</li>
+        <li><b>Git Branch &amp; PR Automation:</b> Does not create remote feature branches or GitHub PRs; execution operates directly on <code>main</code> uncommitted until passing review.</li>
+        <li><b>Custom Agent Model Runtime:</b> Baymax does not implement a proprietary LLM inference engine or internal agent reasoning loop; it delegates to external harnesses.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Constraints</h3>
+  <table>
+    <thead><tr><th style="width: 22%">Kind</th><th>Constraint</th></tr></thead>
+    <tbody>
+      <tr><td>Platform</td><td>macOS / Darwin (arm64) workstation running Node.js v20+ with native git CLI.</td></tr>
+      <tr><td>Network &amp; Security</td><td>Localhost-only network binding (<code>127.0.0.1:4000</code>). Access to home-lab inference nodes strictly over private Tailscale mesh.</td></tr>
+      <tr><td>Harness Ecosystem</td><td>Installed CLI binaries (`claude`, `codex`, `agy`, `opencode`) must support headless/scripted execution mode.</td></tr>
+      <tr><td>Storage</td><td>Zero external database servers; all app state, pipelines, and cost ledgers persist in local SQLite (<code>~/.baymax/baymax.db</code>).</td></tr>
+      <tr><td>State Truth</td><td>Task lifecycle progression is strictly read from HTML status badges on disk; memory state is purely ephemeral.</td></tr>
+    </tbody>
+  </table>
+
+  <!-- ========================= PILLARS ========================= -->
+  <h2 id="pillars">Architectural pillars</h2>
+  <p>Every design choice in Baymax directly traces back to the foundational principles established in <code>vision.html</code>:</p>
+  <div class="pillars">
+    <div class="pillar">
+      <h3>Pillar 1 — Disk Badges as the Sole State Machine</h3>
+      <p><i>Traces to Vision Principle 1.</i> The daemon holds zero critical task state in volatile memory. If the server crashes, reboots, or is killed mid-run, it restarts and re-greps the HTML status badges on disk (<code>Open</code> → <code>Ready</code> → <code>In progress</code> → <code>In Review</code> → <code>QA</code> → <code>Done</code>), resuming execution with 100% fidelity.</p>
+    </div>
+    <div class="pillar">
+      <h3>Pillar 2 — Heterogeneous Specialization via Pluggable Adapters</h3>
+      <p><i>Traces to Vision Principle 2.</i> No single agent harness performs every job. Baymax treats agent harnesses as swappable pipeline stages, routing Refinement, Implementation, and Review to distinct (Harness, Model, Effort) combinations.</p>
+    </div>
+    <div class="pillar">
+      <h3>Pillar 3 — Strictly Serial Trunk Execution</h3>
+      <p><i>Traces to Vision Principle 3.</i> Exactly one task is in flight at any given moment on <code>main</code>. Code changes remain uncommitted in the working tree until passing review. Parallel agent execution on code files is strictly prohibited to eliminate merge conflicts and context contamination.</p>
+    </div>
+    <div class="pillar">
+      <h3>Pillar 4 — Fresh Context Review Isolation</h3>
+      <p><i>Traces to Vision Principle 4.</i> Reviewer harnesses must execute in an isolated, freshly spawned subprocess with maximum reasoning effort. The reviewer session inherits zero memory or conversational bias from the implementer, judging strictly the git diff against the task specification.</p>
+    </div>
+    <div class="pillar">
+      <h3>Pillar 5 — Defensive Halts Over Runaway Thrashing</h3>
+      <p><i>Traces to Vision Principle 6.</i> When an agent encounters ambiguity (<code>&lt;!-- CLARIFY --&gt;</code>) or fails 3 consecutive review rounds, Baymax triggers an immediate hard halt. It pops a focused human intervention modal in the web cockpit and waits for human direction.</p>
+    </div>
+    <div class="pillar">
+      <h3>Pillar 6 — Complete Economic Transparency Across Compute Models</h3>
+      <p><i>Traces to Vision Principle 7.</i> Every token and execution second is recorded in a multi-tier SQLite ledger, attributing costs down to the task, milestone, and project across direct API tokens, amortized subscriptions, and zero-cost home-lab compute.</p>
+    </div>
+  </div>
+
+  <!-- ========================= 1 — OVERVIEW ========================= -->
+  <section class="arch-section" id="s1">
+    <h2><span class="arch-num">01</span>System overview</h2>
+    <p>Baymax is composed of a lightweight Node.js/TypeScript backend daemon and a modern React/Tailwind web cockpit. The backend exposes a REST API for project/pipeline configuration and an async WebSocket server that streams subprocess stdout/stderr in real-time. External agent CLIs are spawned as non-interactive child processes, reading from and writing to local repository task files and source trees.</p>
+
+    <h3>Context diagram</h3>
+    <div class="card" style="padding: 22px;">
+      <svg viewBox="0 0 720 260" width="100%" role="img" aria-label="Baymax System Context Diagram" style="display:block;">
+        <defs>
+          <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0,0 L10,5 L0,10 z" fill="#274472"/>
+          </marker>
+        </defs>
+        <g font-family="ui-sans-serif, system-ui" font-size="12" fill="#274472">
+          <!-- User / Browser -->
+          <rect x="20" y="90" width="130" height="70" rx="10" fill="#c3e0e5" stroke="#5885af" stroke-width="1.5"/>
+          <text x="85" y="122" text-anchor="middle" font-weight="700">Developer</text>
+          <text x="85" y="140" text-anchor="middle" font-size="11" fill="#16223a">Web Cockpit (UI)</text>
+
+          <!-- Baymax Core Daemon -->
+          <rect x="200" y="40" width="310" height="180" rx="12" fill="#eaf3f5" stroke="#274472" stroke-width="2"/>
+          <text x="355" y="64" text-anchor="middle" font-weight="700" font-size="13">Baymax Daemon (Node.js :4000)</text>
+
+          <rect x="215" y="80" width="135" height="42" rx="6" fill="#ffffff" stroke="#5885af"/>
+          <text x="282" y="105" text-anchor="middle" font-size="11">Fastify REST &amp; WS</text>
+
+          <rect x="360" y="80" width="135" height="42" rx="6" fill="#ffffff" stroke="#5885af"/>
+          <text x="427" y="105" text-anchor="middle" font-size="11">Drain State Engine</text>
+
+          <rect x="215" y="132" width="135" height="42" rx="6" fill="#ffffff" stroke="#5885af"/>
+          <text x="282" y="157" text-anchor="middle" font-size="11">Queue &amp; Cost Ledger</text>
+
+          <rect x="360" y="132" width="135" height="42" rx="6" fill="#ffffff" stroke="#5885af"/>
+          <text x="427" y="157" text-anchor="middle" font-size="11">Process Supervisor</text>
+
+          <rect x="288" y="182" width="140" height="26" rx="4" fill="#mist-edge" stroke="#5885af"/>
+          <text x="358" y="199" text-anchor="middle" font-size="10">SQLite (~/.baymax.db)</text>
+
+          <!-- External CLI Agents -->
+          <rect x="560" y="30" width="140" height="60" rx="8" fill="#c3e0e5" stroke="#5885af"/>
+          <text x="630" y="55" text-anchor="middle" font-weight="600">CLI Harnesses</text>
+          <text x="630" y="72" text-anchor="middle" font-size="10">Claude, Codex, OpenCode</text>
+
+          <!-- Home Lab Inference Nodes -->
+          <rect x="560" y="105" width="140" height="60" rx="8" fill="#c3e0e5" stroke="#5885af"/>
+          <text x="630" y="130" text-anchor="middle" font-weight="600">Home-Lab Nodes</text>
+          <text x="630" y="147" text-anchor="middle" font-size="10">llm-server &amp; tesla-server</text>
+
+          <!-- Target Git Repository -->
+          <rect x="560" y="180" width="140" height="60" rx="8" fill="#c3e0e5" stroke="#5885af"/>
+          <text x="630" y="205" text-anchor="middle" font-weight="600">Target Git Repo</text>
+          <text x="630" y="222" text-anchor="middle" font-size="10">docs/tasks/*.html &amp; src</text>
+        </g>
+        <!-- Connection Lines -->
+        <g stroke="#274472" fill="none" stroke-width="1.5" marker-end="url(#arr2)">
+          <line x1="150" y1="125" x2="198" y2="125" />
+          <line x1="510" y1="100" x2="558" y2="60" />
+          <line x1="510" y1="135" x2="558" y2="135" />
+          <line x1="510" y1="160" x2="558" y2="200" />
+        </g>
+      </svg>
+    </div>
+  </section>
+
+  <!-- ========================= 2 — COMPONENTS ========================= -->
+  <section class="arch-section" id="s2">
+    <h2><span class="arch-num">02</span>Components</h2>
+
+    <div class="layer">
+      <h4>Web Dashboard SPA <span class="tag">frontend</span></h4>
+      <p>React + Tailwind application hosted on Vite. Provides the operational cockpit: hierarchical catalog explorer, drag-and-drop planning queue, real-time WebSocket terminal console, native HTML task view with slide-over inspection drawer, pipeline builder, and cost analytics charts.</p>
+    </div>
+
+    <div class="layer">
+      <h4>Core Daemon Server <span class="tag">backend</span></h4>
+      <p>Node.js service built with Fastify. Exposes REST routes for CRUD operations on projects, catalogs, and pipelines, and manages persistent WebSocket connections for live process telemetry and bidirectional control signals.</p>
+    </div>
+
+    <div class="layer">
+      <h4>Drain State Engine <span class="tag">state machine</span></h4>
+      <p>The orchestrator that executes the <code>drain-task-catalog</code> loop. Reads HTML badges from disk to determine phase dispatches (<code>Open</code> → Refine → <code>Ready</code> → Implement → <code>In Review</code> → Review → <code>QA</code> → Finalize → <code>Done</code>). Manages the 3-round rework counter and enforces uncommitted tree sanity checks.</p>
+    </div>
+
+    <div class="layer">
+      <h4>Process Supervisor &amp; Adapter Layer <span class="tag">execution</span></h4>
+      <p>Spawns external agent CLI binaries (<code>claude</code>, <code>codex</code>, <code>agy</code>, <code>opencode</code>) as non-interactive child processes using <code>child_process.spawn</code>. Buffers and sanitizes stdout/stderr, translates harness-specific flags, handles process termination, and maps home-lab OpenAI-compatible endpoints.</p>
+    </div>
+
+    <div class="layer">
+      <h4>Cost &amp; Ledger Engine <span class="tag">accounting</span></h4>
+      <p>Parses harness token usage events (input, output, reasoning, cache), applies model rate cards, computes split amortization for flat-rate monthly subscriptions, and persists itemized ledger entries in SQLite per task, milestone, and project.</p>
+    </div>
+
+    <div class="layer">
+      <h4>SQLite Storage Manager <span class="tag">database</span></h4>
+      <p>Embedded database using <code>better-sqlite3</code> located at <code>~/.baymax/baymax.db</code>. Owns relational schemas for registered projects, catalogs, pipeline presets, queued tasks, and historical cost records with automatic migrations on daemon startup.</p>
+    </div>
+  </section>
+
+  <!-- ========================= 3 — DATA MODEL ========================= -->
+  <section class="arch-section" id="s3">
+    <h2><span class="arch-num">03</span>Data model</h2>
+    <p>All persistent system configuration, queue order, and economic records reside in local SQLite. Task lifecycle state remains strictly on disk within the task HTML documents.</p>
+
+    <h3>Key SQLite tables</h3>
+    <pre><code><span class="key">projects</span> (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  path            TEXT NOT NULL UNIQUE,
+  is_active       INTEGER DEFAULT 0,
+  created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+<span class="key">catalogs</span> (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  relative_path   TEXT NOT NULL, -- e.g. 'docs/tasks/m4/index.html'
+  is_hub          INTEGER DEFAULT 0,
+  created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+<span class="key">pipelines</span> (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL,
+  refine_harness  TEXT NOT NULL, refine_model TEXT NOT NULL, refine_effort TEXT,
+  implement_harness TEXT NOT NULL, implement_model TEXT NOT NULL, implement_effort TEXT,
+  review_harness  TEXT NOT NULL, review_model TEXT NOT NULL, review_effort TEXT,
+  rework_harness   TEXT NOT NULL, rework_model TEXT NOT NULL, rework_effort TEXT,
+  is_default      INTEGER DEFAULT 0
+);
+
+<span class="key">queue_items</span> (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT REFERENCES projects(id),
+  catalog_id      TEXT REFERENCES catalogs(id),
+  task_file       TEXT NOT NULL, -- repo-relative path to task HTML
+  priority_order  INTEGER NOT NULL,
+  pipeline_id     TEXT REFERENCES pipelines(id),
+  status          TEXT DEFAULT 'staged', -- staged, running, completed, halted
+  created_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+<span class="key">cost_records</span> (
+  id              TEXT PRIMARY KEY,
+  task_file       TEXT NOT NULL,
+  milestone       TEXT,
+  project_id      TEXT REFERENCES projects(id),
+  phase           TEXT NOT NULL, -- refine, implement, review, rework
+  harness         TEXT NOT NULL,
+  model           TEXT NOT NULL,
+  input_tokens    INTEGER DEFAULT 0,
+  output_tokens   INTEGER DEFAULT 0,
+  cache_tokens    INTEGER DEFAULT 0,
+  api_cost_usd    REAL DEFAULT 0.0,
+  sub_split_usd   REAL DEFAULT 0.0,
+  total_cost_usd  REAL DEFAULT 0.0,
+  recorded_at     DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+<span class="key">subscriptions</span> (
+  id              TEXT PRIMARY KEY,
+  provider        TEXT NOT NULL, -- anthropic, openai, github
+  plan_name       TEXT NOT NULL, -- Claude Pro, ChatGPT Plus
+  monthly_usd     REAL NOT NULL,
+  is_active       INTEGER DEFAULT 1
+);</code></pre>
+  </section>
+
+  <!-- ========================= 4 — FLOWS ========================= -->
+  <section class="arch-section" id="s4">
+    <h2><span class="arch-num">04</span>Key flows</h2>
+
+    <ol class="steps">
+      <li>
+        <h3>Flow 1 — Queue Execution Cycle</h3>
+        <p><b>Trigger:</b> User clicks "Start Queue Run" in the web dashboard.<br>
+           <b>Path:</b> Dashboard → <code>POST /api/queue/start</code> → Drain State Engine selects next queued task → Evaluates disk badge → Fetches assigned pipeline profile → Process Supervisor spawns designated harness CLI.<br>
+           <b>Success:</b> Subprocess streams stdout/stderr over WebSocket; on exit code 0, Drain Engine re-reads disk badge and advances to next phase.<br>
+           <b>Failure:</b> Non-zero exit code or blocked self-check pauses queue and triggers HALT protocol.</p>
+      </li>
+      <li>
+        <h3>Flow 2 — Review &amp; Rework Loop</h3>
+        <p><b>Trigger:</b> Implementation completes and disk badge transitions to <code>In Review</code>.<br>
+           <b>Path:</b> Drain State Engine terminates implementer process → Spawns Reviewer Harness in isolated fresh context at max reasoning effort → Reviewer evaluates diff against spec.<br>
+           <b>Success:</b> Reviewer promotes badge to <code>QA</code> (confidence ≥ 90) → Finalize phase triggers atomic commit &amp; push.<br>
+           <b>Failure:</b> Confidence &lt; 90 demotes to <code>In progress</code> with bad callout → Engine counts failed rounds: if &lt; 3, advances to Rework; if ≥ 3, triggers hard HALT.</p>
+      </li>
+      <li>
+        <h3>Flow 3 — Interactive Halt Resolution</h3>
+        <p><b>Trigger:</b> Agent writes <code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code> into task doc.<br>
+           <b>Path:</b> Drain Engine detects halt marker on disk → Halts queue → Pushes WebSocket <code>task:halt</code> event → Web Cockpit opens intervention modal.<br>
+           <b>Success:</b> Developer enters clarification answer → Dashboard sends <code>POST /api/tasks/clarify</code> → Server updates task HTML document on disk → Resumes queue.</p>
+      </li>
+    </ol>
+  </section>
+
+  <!-- ========================= 5 — INTERFACE SURFACE ========================= -->
+  <section class="arch-section" id="s5">
+    <h2><span class="arch-num">05</span>Interface surface</h2>
+
+    <h3>HTTP / REST API (port 4000)</h3>
+    <table>
+      <thead><tr><th style="width: 14%">Method</th><th style="width: 32%">Path</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>GET</code></td><td><code>/api/projects</code></td><td>List registered local repositories.</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/projects</code></td><td>Register a new local repository path.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/projects/:id/catalogs</code></td><td>Discover and list task hubs and child milestone catalogs.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/pipelines</code></td><td>List saved multi-agent pipeline presets.</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/pipelines</code></td><td>Create or update a pipeline preset.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/queue</code></td><td>Get active planning execution queue items.</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/queue/stage</code></td><td>Stage tasks from a catalog into the queue.</td></tr>
+        <tr><td><code>PUT</code></td><td><code>/api/queue/reorder</code></td><td>Update queue priority ordering (drag-and-drop).</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/queue/start</code></td><td>Initiate serial queue execution.</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/queue/stop</code></td><td>Cancel or pause current queue execution.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/harnesses</code></td><td>List detected CLI binaries and home-lab endpoints.</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/harnesses/test</code></td><td>Execute smoke test for harness connectivity.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/analytics/costs</code></td><td>Retrieve spend rollups by task, milestone, and project.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>WebSocket Protocol (<code>ws://localhost:4000/ws/terminal</code>)</h3>
+    <ul>
+      <li><code>task:stage_start</code> — Emitted when a harness begins a phase (payload: taskFile, phase, harness, model).</li>
+      <li><code>task:stdout</code> — Real-time chunk of stdout from the active CLI process.</li>
+      <li><code>task:stderr</code> — Real-time chunk of stderr from the active CLI process.</li>
+      <li><code>task:stage_complete</code> — Emitted when a phase exits (payload: exitCode, newDiskBadge, durationMs).</li>
+      <li><code>task:halt</code> — Emitted when a hard halt condition or clarification blocker is triggered.</li>
+    </ul>
+  </section>
+
+  <!-- ========================= 6 — STATE ========================= -->
+  <section class="arch-section" id="s6">
+    <h2><span class="arch-num">06</span>State &amp; persistence</h2>
+    <div class="layer">
+      <h4>Primary Task State <span class="tag">disk badges</span></h4>
+      <p>Task lifecycle status is owned exclusively by the HTML files on disk within each target repo's <code>docs/tasks/</code> directory. Status badges (<code>Open</code>, <code>Ready</code>, <code>In progress</code>, <code>In Review</code>, <code>QA</code>, <code>Done</code>) are parsed with zero in-memory caching.</p>
+    </div>
+    <div class="layer">
+      <h4>Application &amp; Queue State <span class="tag">SQLite</span></h4>
+      <p>Registered repositories, discovered milestone catalogs, saved pipeline profiles, user queue ordering, and the cost ledger are persisted in <code>~/.baymax/baymax.db</code> via ACID SQLite transactions.</p>
+    </div>
+  </section>
+
+  <!-- ========================= 7 — AUTH ========================= -->
+  <section class="arch-section" id="s7">
+    <h2><span class="arch-num">07</span>Authentication &amp; authorization</h2>
+    <p>Baymax binds strictly to <code>127.0.0.1</code> for local workstation use. No external network traffic is accepted. Subprocesses execute under the local user's terminal privileges, inheriting authorized local credential stores for Anthropic, OpenAI, GitHub, and Tailscale.</p>
+  </section>
+
+  <!-- ========================= 8 — CONFIG ========================= -->
+  <section class="arch-section" id="s8">
+    <h2><span class="arch-num">08</span>Configuration &amp; environments</h2>
+    <table>
+      <thead><tr><th style="width: 20%">Config Key</th><th>Location</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td>Database</td><td><code>~/.baymax/baymax.db</code></td><td>SQLite database file holding projects, pipelines, and ledger.</td></tr>
+        <tr><td>CLI Binaries</td><td>SQLite <code>harnesses</code> table</td><td>Executable paths (<code>/Users/.../.local/bin/claude</code>, etc.).</td></tr>
+        <tr><td>Home-Lab URLs</td><td>SQLite <code>harnesses</code> table</td><td>Endpoints: <code>http://llm-server:8080/v1</code>, <code>http://tesla-server:8080/v1</code>.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ========================= 9 — ERRORS ========================= -->
+  <section class="arch-section" id="s9">
+    <h2><span class="arch-num">09</span>Error handling &amp; halt protocol</h2>
+    <ul>
+      <li><b>3-Round Review Cap:</b> If a task fails 3 review cycles (count of <code>callout--bad</code> review callouts ≥ 3), Baymax halts immediately and locks the working tree for human inspection.</li>
+      <li><b>Dirty Tree Guard:</b> Before starting any task, git status is checked. If foreign dirty files exist that cannot be attributed to the current active report, Baymax halts before executing.</li>
+      <li><b>Subprocess Runner Failure:</b> If an agent CLI crashes with a non-zero exit code or fails to generate an updated document badge, Baymax attempts one retry before halting and surfacing logs.</li>
+    </ul>
+  </section>
+
+  <!-- ========================= 10 — OBSERVABILITY ========================= -->
+  <section class="arch-section" id="s10">
+    <h2><span class="arch-num">10</span>Observability</h2>
+    <div class="grid grid-3">
+      <div class="card">
+        <h3>Live Streaming Logs</h3>
+        <p>Unbuffered stdout and stderr streams piped through WebSocket rooms dedicated to each active execution run.</p>
+      </div>
+      <div class="card">
+        <h3>Execution Audit Records</h3>
+        <p>Start time, duration, exit code, harness name, model, and git commit SHAs recorded per stage in SQLite.</p>
+      </div>
+      <div class="card">
+        <h3>Cost Ledger Metrics</h3>
+        <p>Real-time token counters (input, output, cache read/write) and amortized dollar costs tracked per task and milestone.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================= 11 — SECURITY ========================= -->
+  <section class="arch-section" id="s11">
+    <h2><span class="arch-num">11</span>Security</h2>
+    <ul>
+      <li><b>Localhost-Only Interface:</b> The daemon will refuse non-loopback connections, preventing remote unauthorized execution.</li>
+      <li><b>Subprocess Sandboxing:</b> Harnesses are launched with the current repository set as their explicit working directory (CWD).</li>
+      <li><b>Credential Isolation:</b> API keys and OAuth tokens are managed natively by each respective CLI tool; Baymax never stores plain-text provider API secrets.</li>
+    </ul>
+  </section>
+
+  <!-- ========================= 12 — PERF ========================= -->
+  <section class="arch-section" id="s12">
+    <h2><span class="arch-num">12</span>Performance &amp; scaling</h2>
+    <table>
+      <thead><tr><th>Dimension</th><th>Target</th><th>Strategy</th></tr></thead>
+      <tbody>
+        <tr><td>Terminal Streaming Latency</td><td>&lt; 50 ms</td><td>Direct unbuffered async pipe from <code>child_process.stdout</code> to WebSocket.</td></tr>
+        <tr><td>Badge State Check</td><td>&lt; 10 ms</td><td>Targeted regex search on the specific task HTML file on disk.</td></tr>
+        <tr><td>Database Queries</td><td>&lt; 5 ms</td><td>SQLite indexed lookups for queue ordering and project catalogs.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ========================= 13 — RELIABILITY ========================= -->
+  <section class="arch-section" id="s13">
+    <h2><span class="arch-num">13</span>Reliability</h2>
+    <p><b>Crash Recovery:</b> Because all task states are committed to HTML badges on disk, a daemon crash or forced exit loses zero execution progress. On reboot, the daemon re-inspects the task file, discovers the exact in-flight phase, and enables one-click resumption.</p>
+  </section>
+
+  <!-- ========================= 14 — BUILD/DEPLOY ========================= -->
+  <section class="arch-section" id="s14">
+    <h2><span class="arch-num">14</span>Build, deploy &amp; release</h2>
+    <ul>
+      <li><b>Toolchain:</b> Node.js v20+, TypeScript 5+, <code>pnpm</code> workspace.</li>
+      <li><b>Packaging:</b> Single executable CLI package (<code>baymax start</code>) or local dev daemon (<code>pnpm dev</code>).</li>
+    </ul>
+  </section>
+
+  <!-- ========================= 15 — TESTING ========================= -->
+  <section class="arch-section" id="s15">
+    <h2><span class="arch-num">15</span>Testing strategy</h2>
+    <div class="grid grid-3">
+      <div class="card">
+        <h3>Unit Tests</h3>
+        <p>HTML badge parsers, cost calculator rate cards, queue reordering algorithms, and pipeline profile validators.</p>
+      </div>
+      <div class="card">
+        <h3>Harness Adapter Doubles</h3>
+        <p>Mock CLI runners that simulate stdout streaming, successful exit codes, and simulated halt conditions.</p>
+      </div>
+      <div class="card">
+        <h3>End-to-End Drain Proof</h3>
+        <p>Automated integration tests running a sample task through the complete Refine → Implement → Review loop on a temporary git repository.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================= 16 — DEPENDENCIES ========================= -->
+  <section class="arch-section" id="s16">
+    <h2><span class="arch-num">16</span>External dependencies</h2>
+    <table>
+      <thead><tr><th>Dependency</th><th>Used for</th><th>Criticality</th><th>Fallback</th></tr></thead>
+      <tbody>
+        <tr><td>Git CLI</td><td>Repository branch verification, diff checks, atomic commits.</td><td><span class="badge badge--bad">Critical</span></td><td>None; git must be installed.</td></tr>
+        <tr><td>Claude Code CLI</td><td>High-throughput implementation and refinement.</td><td><span class="badge badge--warn">Important</span></td><td>Fall back to OpenCode or Antigravity.</td></tr>
+        <tr><td>Codex CLI</td><td>Max-effort adversarial code review and reasoning.</td><td><span class="badge badge--warn">Important</span></td><td>Fall back to Antigravity or OpenCode.</td></tr>
+        <tr><td>OpenCode CLI</td><td>Universal gateway for DeepSeek, Qwen, Kimi, and home-lab models.</td><td><span class="badge badge--warn">Important</span></td><td>Fall back to vendor CLIs.</td></tr>
+        <tr><td>Tailscale</td><td>Private mesh network connecting to home-lab inference servers.</td><td><span class="badge">Optional</span></td><td>Fall back to local cloud API keys.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ========================= DECISIONS ========================= -->
+  <section class="arch-section" id="decisions">
+    <h2>Decision log</h2>
+    <table>
+      <thead><tr><th style="width: 14%">Date</th><th>Decision</th><th>Alternatives Considered</th><th>Owner</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>2026-09-21</td>
+          <td><b>Headless CLI Execution Protocol:</b> Spawn external CLI binaries (<code>claude -p</code>, <code>opencode run</code>, <code>codex</code>) as non-interactive subprocesses per phase.</td>
+          <td>PTY terminal emulation (fragile prompts, terminal scraping); Direct API SDKs (loses subscriptions, requires rebuilding agent tools).</td>
+          <td>Sandro Almeida</td>
+        </tr>
+        <tr>
+          <td>2026-09-21</td>
+          <td><b>Node.js + TypeScript Runtime:</b> Build the backend daemon using Node.js and Fastify.</td>
+          <td>Python FastAPI (dual-language toolchain, separate virtualenv management).</td>
+          <td>Sandro Almeida</td>
+        </tr>
+        <tr>
+          <td>2026-09-21</td>
+          <td><b>SQLite for Persistence:</b> Use local embedded SQLite (<code>~/.baymax/baymax.db</code>) for projects, pipelines, queue order, and cost ledgers.</td>
+          <td>Flat JSON files (lacks ACID transactions and relational rollups); External Postgres (unnecessary setup overhead).</td>
+          <td>Sandro Almeida</td>
+        </tr>
+        <tr>
+          <td>2026-09-21</td>
+          <td><b>OpenCode as Universal Adapter:</b> Adopt OpenCode for routing tasks to DeepSeek, Qwen, Kimi, and open-weights models.</td>
+          <td>Building custom individual adapters for each open-source API provider.</td>
+          <td>Sandro Almeida</td>
+        </tr>
+        <tr>
+          <td>2026-09-21</td>
+          <td><b>Home-Lab Integration over Tailscale:</b> Support custom OpenAI-compatible endpoints on private servers (Gemma 4 26B, Qwen 3.8 27B).</td>
+          <td>Cloud-only inference.</td>
+          <td>Sandro Almeida</td>
+        </tr>
+        <tr>
+          <td>2026-09-21</td>
+          <td><b>Amortized Subscription Cost Attribution:</b> Model subsidized flat-rate subscriptions with split amortization alongside direct API tokens.</td>
+          <td>Ignoring subscription costs or tracking only direct API charges.</td>
+          <td>Sandro Almeida</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ========================= OPEN ========================= -->
+  <section class="arch-section" id="open">
+    <h2>Open questions &amp; pending decisions</h2>
+    <p>All core architecture decisions for v1 have been settled and committed above. Future enhancements for v2 include:</p>
+    <table>
+      <thead><tr><th style="width: 30%">Question</th><th>Options</th><th>Decision by</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Background Daemon vs. Desktop App wrapper?</td>
+          <td>(a) Headless daemon + browser tab, (b) Tauri / Electron desktop shell.</td>
+          <td>Post-v1</td>
+          <td><span class="badge">Backlog</span></td>
+        </tr>
+        <tr>
+          <td>Multi-node Home-Lab Load Balancing?</td>
+          <td>Dynamic round-robin between <code>llm-server</code> and <code>tesla-server</code> for parallel batch evaluations.</td>
+          <td>Post-v1</td>
+          <td><span class="badge">Backlog</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer class="doc-footer">
+    <span>Architecture · Window Tide</span>
+    <span>Companion: <code><a href="vision.html">vision.html</a></code>, <code><a href="specs-mockup.html">specs-mockup.html</a></code></span>
+  </footer>
+</main>
+</body>
+</html>

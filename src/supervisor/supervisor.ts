@@ -17,8 +17,19 @@ export class ProcessSupervisor extends EventEmitter {
     { child: ChildProcess; info: ActiveProcess; forceKillTimer?: NodeJS.Timeout }
   >();
   private adapters = new Map<HarnessKind, HarnessAdapter>();
-  private cleanupRegistered = false;
-  private exitHandler: () => void;
+  private static registeredSupervisors = new Set<ProcessSupervisor>();
+  private static exitHandlerAttached = false;
+
+  private static ensureGlobalExitHandler(): void {
+    if (!ProcessSupervisor.exitHandlerAttached) {
+      process.once('exit', () => {
+        for (const supervisor of ProcessSupervisor.registeredSupervisors) {
+          supervisor.killAll('SIGKILL');
+        }
+      });
+      ProcessSupervisor.exitHandlerAttached = true;
+    }
+  }
 
   constructor(options?: SupervisorOptions) {
     super();
@@ -28,20 +39,15 @@ export class ProcessSupervisor extends EventEmitter {
       autoCleanupOnExit: options?.autoCleanupOnExit ?? true,
     };
 
-    this.exitHandler = () => {
-      this.killAll('SIGKILL');
-    };
-
     if (this.options.autoCleanupOnExit) {
-      this.registerExitCleanup();
+      ProcessSupervisor.registeredSupervisors.add(this);
+      ProcessSupervisor.ensureGlobalExitHandler();
     }
   }
 
-  private registerExitCleanup(): void {
-    if (!this.cleanupRegistered) {
-      process.once('exit', this.exitHandler);
-      this.cleanupRegistered = true;
-    }
+  dispose(): void {
+    ProcessSupervisor.registeredSupervisors.delete(this);
+    this.killAll('SIGKILL');
   }
 
   getAdapter(kind: HarnessKind): HarnessAdapter | undefined {
@@ -156,6 +162,7 @@ export class ProcessSupervisor extends EventEmitter {
         stdoutBuffer += str;
         this.emit('stdout', str, processId);
         this.emit(`stdout:${processId}`, str);
+        options.onStdout?.(str);
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
@@ -163,6 +170,7 @@ export class ProcessSupervisor extends EventEmitter {
         stderrBuffer += str;
         this.emit('stderr', str, processId);
         this.emit(`stderr:${processId}`, str);
+        options.onStderr?.(str);
       });
 
       child.on('error', (err: Error) => {
@@ -224,10 +232,7 @@ export class ProcessSupervisor extends EventEmitter {
   }
 
   destroy(): void {
-    if (this.cleanupRegistered) {
-      process.removeListener('exit', this.exitHandler);
-      this.cleanupRegistered = false;
-    }
+    ProcessSupervisor.registeredSupervisors.delete(this);
     this.killAll('SIGKILL');
     this.removeAllListeners();
   }

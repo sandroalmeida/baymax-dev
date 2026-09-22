@@ -15,35 +15,62 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.2·5</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — S</span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Type</b> <span class="badge">task</span></span>
+      <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>supervisor</code>, <code>cancellation</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Process cancellation mechanism supporting graceful SIGINT and fallback SIGKILL termination.</p>
+  <p>Process cancellation mechanism (<code>src/supervisor/cancellation.ts</code>) supporting two-phase graceful SIGINT termination with fallback SIGKILL escalation and process tree pruning for responsive and hung harness subprocesses.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/supervisor/cancellation.ts.</li>
-    <li>Send SIGINT to child process group, wait up to 5 seconds, then escalate to SIGKILL if unresponsive.</li>
-    <li>Ensure child subprocess tree is fully pruned.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/supervisor/cancellation.ts</code> — cancellation logic, process liveness check, process group / tree termination, and escalation timeout handler.</li>
+        <li><code>src/supervisor/types.ts</code> — <code>CancellationOptions</code> and <code>CancellationResult</code> types.</li>
+        <li><code>src/supervisor/supervisor.ts</code> — integrate <code>cancelProcess(id, options)</code> and <code>cancelAll(options)</code> into <code>ProcessSupervisor</code>.</li>
+        <li><code>src/supervisor/index.ts</code> — re-export cancellation utilities and options.</li>
+        <li><code>test/cancellation.test.ts</code> — comprehensive unit tests for responsive exit, hung/ignored SIGINT escalation to SIGKILL, tree pruning, and supervisor integration.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Implement <code>isProcessAlive(pid: number): boolean</code> using <code>process.kill(pid, 0)</code> with ESRCH detection.</li>
+        <li>Implement <code>killProcessTree(pid: number, signal: NodeJS.Signals): boolean</code> using process group signaling (<code>-pid</code> on POSIX) and fallback PID signaling.</li>
+        <li>Implement <code>cancelProcess(target: ChildProcess | number, options?: CancellationOptions): Promise<CancellationResult></code> supporting configurable <code>gracePeriodMs</code> (default 5000ms), <code>signal</code> (default <code>SIGINT</code>), and <code>escalationSignal</code> (default <code>SIGKILL</code>).</li>
+        <li>Poll or await process termination; if the process does not terminate within <code>gracePeriodMs</code>, issue <code>escalationSignal</code> and verify final termination.</li>
+        <li>Add <code>cancelProcess(id, options)</code> and <code>cancelAll(options)</code> to <code>ProcessSupervisor</code> to allow callers to gracefully terminate running harness jobs.</li>
+        <li>Write unit tests with mock responsive and unresponsive child scripts verifying exit signals, escalation flags, and zero orphaned processes.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Handling already-exited processes must return success without throwing uncaught exceptions or unhandled rejections.</li>
+        <li>Default grace period must be 5000ms, while allowing low timeouts in tests (e.g. 50-200ms) to ensure fast and reliable CI execution.</li>
+        <li>All existing supervisor and adapter tests must remain fully green.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Cancel call triggers SIGINT and verifies termination.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Unresponsive processes are terminated with SIGKILL after timeout.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Process table leaves no zombie processes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>src/supervisor/cancellation.ts</code> exports <code>cancelProcess</code>, <code>isProcessAlive</code>, and <code>killProcessTree</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>CancellationOptions</code> supports configurable <code>gracePeriodMs</code> (default 5000ms), <code>signal</code> (default <code>SIGINT</code>), and <code>escalationSignal</code> (default <code>SIGKILL</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Canceling a responsive process sends <code>SIGINT</code> and terminates within grace period without escalating (<code>escalated: false</code>, <code>signalUsed: 'SIGINT'</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Canceling an unresponsive process that traps or ignores <code>SIGINT</code> escalates to <code>SIGKILL</code> after the grace period expires (<code>escalated: true</code>, <code>signalUsed: 'SIGKILL'</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Process tree termination prunes child process groups without leaving orphaned or zombie processes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>ProcessSupervisor</code> provides <code>cancelProcess(id, options)</code> and <code>cancelAll(options)</code> methods.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests in <code>test/cancellation.test.ts</code> assert responsive exit, SIGKILL escalation, and tree pruning; <code>npm run ci</code> passes with code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.2·1 (supervisor core).</li>
+    <li>M1.2·1 (Process supervisor lifecycle manager).</li>
   </ul>
 
   <h2>Definition of done</h2>

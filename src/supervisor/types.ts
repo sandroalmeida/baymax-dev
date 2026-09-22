@@ -77,3 +77,19 @@ export interface ClaudeExecuteOptions extends HarnessExecuteOptions {
   dangerouslySkipPermissions?: boolean;
   extraArgs?: string[];
 }
+
+export interface CodexAdapterOptions {
+  binaryPath?: string;
+  model?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high' | string;
+  timeoutMs?: number;
+  extraArgs?: string[];
+  supervisor?: unknown;
+}
+
+export interface CodexExecuteOptions extends HarnessExecuteOptions {
+  binaryPath?: string;
+  model?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high' | string;
+  extraArgs?: string[];
+}

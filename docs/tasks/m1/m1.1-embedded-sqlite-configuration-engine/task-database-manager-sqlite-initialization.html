@@ -15,30 +15,48 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.1·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>sqlite</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Database manager initializing ~/.baymax/baymax.db with WAL mode and directory auto-creation.</p>
+  <p>SQLite database manager and connection lifecycle handler initializing <code>~/.baymax/baymax.db</code> with automated directory creation, WAL mode configuration, foreign key constraints enforcement, and clean shutdown handling.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/db/connection.ts, src/db/paths.ts.</li>
-    <li>Ensure ~/.baymax directory exists and initialize SQLite database with PRAGMA journal_mode=WAL.</li>
-    <li>Handle file permission errors and corrupt database recovery gracefully.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/db/paths.ts</code> — Path resolution utilities expanding <code>~</code> to <code>os.homedir()</code>, supporting <code>BAYMAX_HOME</code> environment overrides and custom file targets.</li>
+        <li><code>src/db/connection.ts</code> — <code>DatabaseManager</code> class wrapping <code>better-sqlite3</code>, ensuring directory auto-creation, configuring pragmas (<code>journal_mode = WAL</code>, <code>foreign_keys = ON</code>, <code>busy_timeout = 5000</code>), and managing connection lifecycle.</li>
+        <li><code>src/db/index.ts</code> — Re-export connection manager, path resolvers, and database options.</li>
+        <li><code>test/db-connection.test.ts</code> — Vitest unit tests verifying directory creation, WAL mode, foreign keys, in-memory databases, and idempotent closing.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Implement <code>src/db/paths.ts</code> with <code>resolveDbPath</code>, <code>getDefaultBaymaxDir</code>, and <code>getDefaultDbPath</code>.</li>
+        <li>Implement <code>DatabaseManager</code> in <code>src/db/connection.ts</code> with recursive parent directory auto-creation for file-backed databases.</li>
+        <li>Apply required SQLite pragmas on connection initialization (<code>journal_mode = WAL</code>, <code>foreign_keys = ON</code>, <code>busy_timeout = 5000</code>).</li>
+        <li>Export the connection manager from <code>src/db/index.ts</code> and update root module exports if needed.</li>
+        <li>Add comprehensive unit tests in <code>test/db-connection.test.ts</code> asserting filesystem behavior and SQLite pragma states.</li>
+      </ol>
+    </li>
+    <li><b>Constraint:</b> No unhandled filesystem exceptions when target directory does not exist; memory mode (<code>:memory:</code>) must not create disk directories; all database handles must close cleanly.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Database file created at ~/.baymax/baymax.db upon initialization.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">WAL mode verified via PRAGMA journal_mode query.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Safe handling when directory does not previously exist.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>src/db/paths.ts</code> resolves default path to <code>~/.baymax/baymax.db</code> using <code>os.homedir()</code> and supports custom overrides.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>DatabaseManager</code> automatically creates missing parent directories before opening SQLite file.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">WAL mode verified via <code>PRAGMA journal_mode</code> returning <code>wal</code> for file-backed databases.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Foreign key enforcement verified via <code>PRAGMA foreign_keys</code> returning <code>1</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">In-memory database configuration (<code>:memory:</code>) operates without touching disk.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit test suite in <code>test/db-connection.test.ts</code> passes and <code>npm run ci</code> exits code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

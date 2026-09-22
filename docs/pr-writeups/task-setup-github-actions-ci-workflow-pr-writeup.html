@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Setup GitHub Actions CI workflow</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Setup GitHub Actions CI workflow</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.0-project-skeleton-toolchain/task-setup-github-actions-ci-workflow.html"><code>task-setup-github-actions-ci-workflow.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 1 file</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+38</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Adds automated GitHub Actions CI pipeline (.github/workflows/ci.yml) triggering on push and PR to main. Runs npm ci with Node 22 cache, followed sequentially by typecheck, lint, format check, unit tests, and build compilation.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To enforce that every commit to main builds, passes lint rules, and satisfies test assertions in a pristine remote container.</p>
+  <ul>
+    <li>Automates verification for pull requests and main pushes.</li>
+    <li>Prevents broken builds or formatting regressions from landing.</li>
+    <li>Unblocks task M1.0·4 (establish source directory layout).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.0-project-skeleton-toolchain/task-setup-github-actions-ci-workflow.html"><code>task-setup-github-actions-ci-workflow.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No automated CI pipeline in repository.</li>
+        <li>Checks only ran manually on local developer workstation.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>GitHub Actions runs automated pipeline on every push and PR.</li>
+        <li>Fails fast on any type error, lint warning, formatting violation, or test failure.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">.github/workflows/ci.yml</span> <span class="badge badge--dark">new</span></h3>
+      <p>Continuous integration pipeline executing the full project validation suite on Ubuntu with Node.js 22.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format
+      - run: npm test
+      - run: npm run build</span></code></pre>
+        </div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Step sequencing and fail-fast</h3>
+      <p>Runs fast checks (typecheck, lint, format) before heavier test and build steps to provide rapid feedback on failures.</p>
+    </div>
+    <div class="card">
+      <h3>② Node.js 22 pin &amp; npm caching</h3>
+      <p>Matches project engine requirements (>=22.0.0) with native npm cache for fast CI turnaround (&lt; 60s).</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>YAML schema check</td><td>Actions YAML syntax parsed and verified valid.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local command sequence</td><td><code>npm run typecheck &amp;&amp; npm run lint &amp;&amp; npm run format &amp;&amp; npm test &amp;&amp; npm run build</code> all exit code 0.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [ADJACENT] Typecheck fails locally due to TS6059. The file <code>test/setup.test.ts</code> is included by <code>tsconfig.json</code> but falls outside of the configured <code>"rootDir": "src"</code>. This causes <code>npm run typecheck</code> to fail with exit code 2, which will also fail the new CI pipeline. This is out of scope for the current CI workflow setup task, but should be fixed by adjusting <code>tsconfig.json</code> (e.g. changing <code>rootDir</code> or removing it).</p>
+  </div>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

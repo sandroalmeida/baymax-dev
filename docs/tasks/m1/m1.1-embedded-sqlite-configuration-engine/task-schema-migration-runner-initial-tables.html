@@ -15,30 +15,49 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.1·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>sqlite</code>, <code>migrations</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Schema migration runner with initial tables: app_config, projects, and harness_registry.</p>
+  <p>Schema migration runner with transactional execution, tracking in <code>_migrations</code> table, and initial schema creating <code>app_config</code>, <code>projects</code>, and <code>harness_registry</code> tables.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/db/migrations/, src/db/migrator.ts.</li>
-    <li>Execute versioned SQL migrations tracking applied steps in _migrations table.</li>
-    <li>Migrations must be idempotent and transactional.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/db/migrator.ts</code> — Transactional <code>MigrationRunner</code> class that auto-creates <code>_migrations</code>, queries applied steps, executes pending steps in a SQLite transaction, and records timestamps.</li>
+        <li><code>src/db/migrations/001_initial_schema.ts</code> — Migration 001 creating <code>app_config</code>, <code>projects</code>, and <code>harness_registry</code> tables and indexes.</li>
+        <li><code>src/db/migrations/index.ts</code> — Migration list registry.</li>
+        <li><code>src/db/index.ts</code> — Re-export migrator and migration types.</li>
+        <li><code>test/migrator.test.ts</code> — Vitest unit tests verifying schema creation, tracking table integrity, rollback on error, and idempotency.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>Migration</code> interface and implement <code>MigrationRunner</code> in <code>src/db/migrator.ts</code> with transaction safety.</li>
+        <li>Implement <code>001_initial_schema.ts</code> creating <code>app_config</code> (key/value), <code>projects</code> (id, name, path, is_active, created_at), and <code>harness_registry</code> (id, kind, binary_path, is_available, probed_at, created_at).</li>
+        <li>Wire default migrations into <code>src/db/migrations/index.ts</code>.</li>
+        <li>Export <code>MigrationRunner</code> and migration interfaces through <code>src/db/index.ts</code>.</li>
+        <li>Write tests in <code>test/migrator.test.ts</code> verifying tables, constraints, transaction rollback, and idempotency.</li>
+      </ol>
+    </li>
+    <li><b>Constraint:</b> Every migration must execute inside a SQLite transaction; re-running on an updated database must be a zero-op; schema must strictly match architecture contracts.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Initial migration creates app_config, projects, and harness_registry tables.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">_migrations table tracks schema version.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Re-running migrator is a safe no-op on an up-to-date database.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>_migrations</code> table tracks applied migration names, steps, and timestamps.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Initial migration 001 creates <code>app_config</code>, <code>projects</code>, and <code>harness_registry</code> tables with proper columns and constraints.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Running migrations on an uninitialized database returns count of applied migrations.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Re-running migrations on an up-to-date database is a safe no-op returning 0.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Failed migrations roll back transaction without leaving partial tables.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests in <code>test/migrator.test.ts</code> pass and <code>npm run ci</code> exits code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

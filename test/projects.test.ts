@@ -182,5 +182,44 @@ describe('ProjectStore & Git Repository Validation', () => {
       const removeAgain = store.removeProject(p.id);
       expect(removeAgain).toBe(false);
     });
+
+    it('handles paths with surrounding whitespace and case-preserved names', () => {
+      const p = store.addProject({
+        path: `  ${validGitRepo}  `,
+        name: 'My Special Project Name',
+      });
+
+      expect(p.name).toBe('My Special Project Name');
+      expect(p.path).toBe(path.resolve(validGitRepo));
+
+      const found = store.getProjectByPath(`  ${validGitRepo} \n`);
+      expect(found?.id).toBe(p.id);
+    });
+
+    it('manages sequential active project switching across multiple projects', () => {
+      const repo3 = path.join(tempDir, 'repo-c');
+      fs.mkdirSync(path.join(repo3, '.git'), { recursive: true });
+
+      const p1 = store.addProject({ path: validGitRepo, isActive: true });
+      const p2 = store.addProject({ path: gitWorktreeRepo, isActive: false });
+      const p3 = store.addProject({ path: repo3, isActive: false });
+
+      expect(store.getActiveProject()?.id).toBe(p1.id);
+
+      // Switch to p2
+      store.setActiveProject(p2.id);
+      expect(store.getActiveProject()?.id).toBe(p2.id);
+      expect(store.getProject(p1.id)?.isActive).toBe(false);
+      expect(store.getProject(p3.id)?.isActive).toBe(false);
+
+      // Switch to p3
+      store.setActiveProject(p3.id);
+      expect(store.getActiveProject()?.id).toBe(p3.id);
+      expect(store.getProject(p2.id)?.isActive).toBe(false);
+
+      // Deleting active project p3 leaves getActiveProject as null
+      store.removeProject(p3.id);
+      expect(store.getActiveProject()).toBeNull();
+    });
   });
 });

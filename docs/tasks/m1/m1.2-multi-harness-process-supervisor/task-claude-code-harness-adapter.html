@@ -15,35 +15,55 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.2·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Type</b> <span class="badge">task</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>supervisor</code>, <code>adapter</code>, <code>claude</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Claude Code harness adapter launching claude -p "<prompt>" in target working directory.</p>
+  <p>Claude Code harness adapter (<code>ClaudeCodeAdapter</code>) implementing the <code>HarnessAdapter</code> interface to launch headless <code>claude -p "&lt;prompt&gt;"</code> CLI subprocesses via <code>ProcessSupervisor</code> within a target repository directory with real-time telemetry streaming forwarding.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/supervisor/adapters/claude.ts.</li>
-    <li>Construct invocation arguments, environment inheritance, and working directory binding.</li>
-    <li>Strip interactive TTY requirements by using headless print mode.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/supervisor/types.ts</code> — Define <code>ClaudeAdapterOptions</code> and <code>ClaudeExecuteOptions</code> (custom binary path, default model, permissions, timeout).</li>
+        <li><code>src/supervisor/adapters/claude.ts</code> — Implement <code>ClaudeCodeAdapter</code> class wrapping <code>ProcessSupervisor.spawnProcess</code> with headless print mode flags (<code>-p</code>), optional <code>--model</code> routing, working directory binding, and event streaming.</li>
+        <li><code>src/supervisor/index.ts</code> — Re-export <code>ClaudeCodeAdapter</code> and adapter factory function.</li>
+        <li><code>test/claude-adapter.test.ts</code> — Unit tests verifying command formatting, working directory binding, real-time chunk streaming, and non-zero exit handling.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>ClaudeAdapterOptions</code> and <code>ClaudeExecuteOptions</code> in <code>src/supervisor/types.ts</code>.</li>
+        <li>Implement <code>ClaudeCodeAdapter</code> implementing <code>HarnessAdapter</code> with <code>kind: 'claude'</code> and <code>name: 'Claude Code'</code>.</li>
+        <li>In <code>execute(prompt, cwd, options)</code>: format command arguments with <code>-p &lt;prompt&gt;</code>, optional model parameters (<code>--model &lt;model&gt;</code>), and permission flags; invoke <code>ProcessSupervisor.spawnProcess</code>.</li>
+        <li>Forward real-time <code>data:stdout</code> and <code>data:stderr</code> chunk events to allow downstream WebSocket terminal multiplexers to stream output.</li>
+        <li>Return <code>HarnessExecutionResult</code> with <code>exitCode</code>, <code>stdout</code>, <code>stderr</code>, and <code>durationMs</code>.</li>
+        <li>Export <code>ClaudeCodeAdapter</code> and <code>createClaudeAdapter</code> factory from <code>src/supervisor/index.ts</code>.</li>
+        <li>Write comprehensive unit tests in <code>test/claude-adapter.test.ts</code> verifying argument parsing, environment inheritance, working directory targeting, and error handling.</li>
+      </ol>
+    </li>
+    <li><b>Constraint:</b> Claude Code must execute in headless print mode (<code>-p</code>) without requiring an interactive TTY; adapter must strictly satisfy the <code>HarnessAdapter</code> interface contract; execution working directory must resolve to the target repository root.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Adapter correctly formats claude -p invocation.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Working directory is set to target repository root.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Standard output is captured and emitted as text chunks.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>ClaudeCodeAdapter</code> implements <code>HarnessAdapter</code> with <code>kind: 'claude'</code> and <code>name: 'Claude Code'</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>execute(prompt, cwd)</code> constructs and executes <code>claude -p "&lt;prompt&gt;"</code> in the target working directory using <code>ProcessSupervisor</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Optional model flags (<code>--model</code>) and permission flags (<code>--dangerously-skip-permissions</code>) are correctly formatted when provided in adapter options.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Standard output and standard error chunks are emitted in real time as events and aggregated in the returned <code>HarnessExecutionResult</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Non-zero exit codes from failed or terminated Claude runs are cleanly captured and returned without throwing uncaught exceptions.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests in <code>test/claude-adapter.test.ts</code> assert command generation, cwd binding, streaming events, and exit code capture; <code>npm run ci</code> exits code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.2·1 (supervisor core).</li>
+    <li>M1.2·1 (subprocess supervisor lifecycle manager).</li>
   </ul>
 
   <h2>Definition of done</h2>

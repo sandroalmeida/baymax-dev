@@ -2,8 +2,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { HarnessKind } from '../types/index.js';
+import { cancelProcess } from './cancellation.js';
 import type {
   ActiveProcess,
+  CancellationOptions,
+  CancellationResult,
   HarnessAdapter,
   ProcessExecutionResult,
   SupervisorOptions,
@@ -80,6 +83,45 @@ export class ProcessSupervisor extends EventEmitter {
     }
   }
 
+  async cancelProcess(id: string, options?: CancellationOptions): Promise<CancellationResult> {
+    const entry = this.activeProcesses.get(id);
+    if (!entry || !entry.child.pid) {
+      return {
+        processId: id,
+        pid: undefined,
+        success: false,
+        signalUsed: options?.signal ?? 'SIGINT',
+        escalated: false,
+        durationMs: 0,
+      };
+    }
+
+    if (entry.forceKillTimer) {
+      clearTimeout(entry.forceKillTimer);
+      entry.forceKillTimer = undefined;
+    }
+
+    const res = await cancelProcess(entry.child, options);
+    res.processId = id;
+    return res;
+  }
+
+  async cancelAll(options?: CancellationOptions): Promise<Map<string, CancellationResult>> {
+    const results = new Map<string, CancellationResult>();
+    const promises: Promise<void>[] = [];
+
+    for (const [id] of this.activeProcesses) {
+      promises.push(
+        this.cancelProcess(id, options).then((res) => {
+          results.set(id, res);
+        }),
+      );
+    }
+
+    await Promise.all(promises);
+    return results;
+  }
+
   async spawnProcess(options: SupervisorSpawnOptions): Promise<ProcessExecutionResult> {
     const processId = crypto.randomUUID();
     const startTime = Date.now();
@@ -101,6 +143,7 @@ export class ProcessSupervisor extends EventEmitter {
           cwd,
           env: options.env ? { ...process.env, ...options.env } : process.env,
           stdio: ['pipe', 'pipe', 'pipe'],
+          detached: options.detached,
         });
       } catch (err: unknown) {
         const errorMsg = err instanceof Error ? err.message : String(err);
@@ -127,6 +170,7 @@ export class ProcessSupervisor extends EventEmitter {
           if (!child.pid) return false;
           return child.kill(sig);
         },
+        cancel: (opts) => this.cancelProcess(processId, opts),
       };
 
       const entry = {

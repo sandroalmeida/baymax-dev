@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Database manager SQLite initialization</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Database manager SQLite initialization</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-database-manager-sqlite-initialization.html"><code>task-database-manager-sqlite-initialization.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+229</span> / <span style="color:var(--bad)">−21</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements SQLite connection manager and path resolution utilities wrapping <code>better-sqlite3</code>. Automatically creates parent directories for file-backed databases, sets WAL journal mode, enables foreign key constraints, sets busy timeouts, supports in-memory databases, and handles safe idempotent closure.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To provide a robust, embedded persistence layer at <code>~/.baymax/baymax.db</code> for registered projects, catalogs, pipelines, queue state, and cost accounting per the Baymax data architecture (<code>docs/architecture.html</code>).</p>
+  <ul>
+    <li>Automates creation of default <code>~/.baymax/</code> directory without manual user intervention.</li>
+    <li>Configures WAL mode (Write-Ahead Logging) and normal synchronous mode for concurrent read/write throughput.</li>
+    <li>Guarantees relational integrity through strict foreign key constraint enforcement.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-database-manager-sqlite-initialization.html"><code>task-database-manager-sqlite-initialization.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>src/db/index.ts</code> contained dummy in-memory interface without real SQLite driver.</li>
+        <li>No directory creation or tilde/environment path resolution.</li>
+        <li>No automated PRAGMA configuration (WAL mode, foreign keys, busy timeout).</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Real <code>better-sqlite3</code> wrapper with robust lifecycle management in <code>DatabaseManager</code>.</li>
+        <li>Automated path resolution supporting <code>BAYMAX_HOME</code> and parent directory auto-creation.</li>
+        <li>Pragmas configured: <code>journal_mode = WAL</code>, <code>foreign_keys = ON</code>, <code>synchronous = NORMAL</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/paths.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Path utilities for resolving default Baymax directory (<code>~/.baymax</code> or <code>BAYMAX_HOME</code>), default database path (<code>baymax.db</code>), tilde expansion, and in-memory paths.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/connection.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Core <code>DatabaseManager</code> class wrapping <code>better-sqlite3</code> with directory auto-creation, pragma initialization, and connection pooling/closing.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/index.ts</span></h3>
+      <p>Re-exports connection manager, factory function, and path resolution helpers from modular sub-files.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">4</span>
+<span class="ln">5</span><span class="del">import type { DaemonConfig } from '../types/index.js';</span>
+<span class="ln">6</span><span class="del"></span>
+<span class="ln">7</span><span class="del">export interface DatabaseManager {</span>
+<span class="ln">8</span><span class="del">  dbPath: string;</span>
+<span class="ln">9</span><span class="del">  isInitialized: boolean;</span>
+<span class="ln">10</span><span class="del">  initialize(): void;</span>
+<span class="ln">11</span><span class="del">  close(): void;</span>
+<span class="ln">12</span><span class="del">}</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">4</span>
+<span class="ln">5</span><span class="add">export * from './paths.js';</span>
+<span class="ln">6</span><span class="add">export * from './connection.js';</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/db-connection.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Unit tests covering default path resolution, environment variable overrides, in-memory databases, parent directory auto-creation, WAL mode pragma, and foreign keys.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① WAL Mode Safety on In-Memory DBs</h3>
+      <p>In-memory databases (<code>:memory:</code>) skip <code>PRAGMA journal_mode = WAL</code> since WAL mode is not valid for memory-only SQLite handles, avoiding unnecessary driver warnings.</p>
+    </div>
+    <div class="card">
+      <h3>② Recursive Directory Creation</h3>
+      <p>Parent directories are created recursively only for file-backed databases when they do not already exist, preventing filesystem clutter during in-memory tests.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Path resolution</td><td>Resolves <code>~/.baymax/baymax.db</code> and respects <code>BAYMAX_HOME</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>In-memory connection</td><td>Initializes <code>:memory:</code> with foreign keys on and 0 disk activity.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Directory auto-creation &amp; WAL mode</td><td>Nested directories created and <code>PRAGMA journal_mode</code> returns <code>wal</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: WAL pragma lock</td><td>Mutated <code>expect(journalMode).toBe('delete')</code> went red; restored to <code>'wal'</code> went green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Full local CI</td><td><code>npm run ci</code> passes all 18 unit tests, typechecks, and builds cleanly.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

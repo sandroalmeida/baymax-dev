@@ -93,3 +93,21 @@ export interface CodexExecuteOptions extends HarnessExecuteOptions {
   reasoningEffort?: 'low' | 'medium' | 'high' | string;
   extraArgs?: string[];
 }
+
+export interface OpenCodeAdapterOptions {
+  binaryPath?: string;
+  model?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  timeoutMs?: number;
+  extraArgs?: string[];
+  supervisor?: unknown;
+}
+
+export interface OpenCodeExecuteOptions extends HarnessExecuteOptions {
+  binaryPath?: string;
+  model?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  extraArgs?: string[];
+}

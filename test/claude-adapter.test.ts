@@ -1,0 +1,174 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  ClaudeCodeAdapter,
+  createClaudeAdapter,
+  ProcessSupervisor,
+} from '../src/supervisor/index.js';
+
+describe('ClaudeCodeAdapter', () => {
+  let tmpDir: string;
+  let mockClaudeScript: string;
+
+  beforeAll(() => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'baymax-claude-test-')));
+    mockClaudeScript = path.join(tmpDir, 'mock-claude.js');
+    fs.writeFileSync(
+      mockClaudeScript,
+      `
+const args = process.argv.slice(2);
+const pIndex = args.indexOf('-p');
+const prompt = pIndex !== -1 ? args[pIndex + 1] : '';
+
+if (prompt === 'failing task') {
+  process.stderr.write('Fatal error occurred\\n');
+  process.exit(42);
+} else if (prompt === 'infinite loop') {
+  setInterval(() => {}, 1000);
+} else if (prompt === 'streaming') {
+  process.stdout.write('chunk-one\\n');
+  process.stderr.write('warn-one\\n');
+  process.stdout.write('chunk-two\\n');
+  process.exit(0);
+} else {
+  process.stdout.write('CWD:' + process.cwd() + '\\nPROMPT:' + prompt + '\\n');
+  process.stderr.write('LOG:ready\\n');
+  process.exit(0);
+}
+`,
+    );
+  });
+
+  afterAll(() => {
+    if (fs.existsSync(tmpDir)) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('initializes with default metadata', () => {
+    const adapter = new ClaudeCodeAdapter();
+    expect(adapter.kind).toBe('claude');
+    expect(adapter.name).toBe('Claude Code');
+    expect(adapter.getSupervisor()).toBeInstanceOf(ProcessSupervisor);
+  });
+
+  it('formats claude -p invocation by default', () => {
+    const adapter = new ClaudeCodeAdapter();
+    const args = adapter.buildArgs('Implement user login');
+    expect(args).toEqual(['-p', 'Implement user login']);
+  });
+
+  it('formats --model parameter when configured in constructor', () => {
+    const adapter = new ClaudeCodeAdapter({ model: 'claude-3-5-sonnet-20241022' });
+    const args = adapter.buildArgs('Refactor database query');
+    expect(args).toEqual([
+      '--model',
+      'claude-3-5-sonnet-20241022',
+      '-p',
+      'Refactor database query',
+    ]);
+  });
+
+  it('allows model parameter override during execute', () => {
+    const adapter = new ClaudeCodeAdapter({ model: 'claude-3-haiku' });
+    const args = adapter.buildArgs('Run quick analysis', { model: 'claude-3-opus' });
+    expect(args).toEqual(['--model', 'claude-3-opus', '-p', 'Run quick analysis']);
+  });
+
+  it('formats --dangerously-skip-permissions flag when enabled', () => {
+    const adapter = new ClaudeCodeAdapter({ dangerouslySkipPermissions: true });
+    const args = adapter.buildArgs('Run unattended refactor');
+    expect(args).toEqual(['--dangerously-skip-permissions', '-p', 'Run unattended refactor']);
+  });
+
+  it('includes extra arguments when configured', () => {
+    const adapter = new ClaudeCodeAdapter({ extraArgs: ['--verbose', '--max-turns', '5'] });
+    const args = adapter.buildArgs('Inspect system');
+    expect(args).toEqual(['--verbose', '--max-turns', '5', '-p', 'Inspect system']);
+  });
+
+  it('throws an error when prompt or cwd is missing', async () => {
+    const adapter = new ClaudeCodeAdapter();
+    await expect(adapter.execute('', process.cwd())).rejects.toThrow(
+      'Prompt must be a non-empty string',
+    );
+    await expect(adapter.execute('Test prompt', '')).rejects.toThrow(
+      'Working directory (cwd) must be provided',
+    );
+  });
+
+  it('executes command in target working directory and captures stdout/stderr', async () => {
+    const supervisor = new ProcessSupervisor();
+    const adapter = new ClaudeCodeAdapter({ supervisor });
+
+    const result = await adapter.execute('test-task', tmpDir, {
+      binaryPath: process.execPath,
+      extraArgs: [mockClaudeScript],
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(`CWD:${tmpDir}`);
+    expect(result.stdout).toContain('PROMPT:test-task');
+    expect(result.stderr).toContain('LOG:ready');
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('streams real-time stdout and stderr chunk events', async () => {
+    const adapter = new ClaudeCodeAdapter();
+    const stdoutEvents: string[] = [];
+    const stderrEvents: string[] = [];
+    const stdoutCallbacks: string[] = [];
+    const stderrCallbacks: string[] = [];
+
+    adapter.on('data:stdout', (chunk) => stdoutEvents.push(chunk));
+    adapter.on('data:stderr', (chunk) => stderrEvents.push(chunk));
+
+    const result = await adapter.execute('streaming', tmpDir, {
+      binaryPath: process.execPath,
+      extraArgs: [mockClaudeScript],
+      onStdoutChunk: (chunk) => stdoutCallbacks.push(chunk),
+      onStderrChunk: (chunk) => stderrCallbacks.push(chunk),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(stdoutEvents.join('')).toContain('chunk-one\nchunk-two\n');
+    expect(stderrEvents.join('')).toContain('warn-one\n');
+    expect(stdoutCallbacks.join('')).toContain('chunk-one\nchunk-two\n');
+    expect(stderrCallbacks.join('')).toContain('warn-one\n');
+  });
+
+  it('captures non-zero exit code without throwing unhandled rejection', async () => {
+    const adapter = new ClaudeCodeAdapter();
+
+    const result = await adapter.execute('failing task', tmpDir, {
+      binaryPath: process.execPath,
+      extraArgs: [mockClaudeScript],
+    });
+
+    expect(result.exitCode).toBe(42);
+    expect(result.stderr).toContain('Fatal error occurred');
+  });
+
+  it('handles execution timeouts', async () => {
+    const adapter = new ClaudeCodeAdapter();
+
+    const result = await adapter.execute('infinite loop', tmpDir, {
+      binaryPath: process.execPath,
+      extraArgs: [mockClaudeScript],
+      timeoutMs: 150,
+    });
+
+    expect(result.exitCode).not.toBe(0);
+  });
+
+  it('supports factory function and supervisor registration', () => {
+    const adapter = createClaudeAdapter({ model: 'claude-3-5-sonnet-20241022' });
+    expect(adapter).toBeInstanceOf(ClaudeCodeAdapter);
+
+    const supervisor = new ProcessSupervisor();
+    supervisor.registerAdapter(adapter);
+    expect(supervisor.getAdapter('claude')).toBe(adapter);
+  });
+});

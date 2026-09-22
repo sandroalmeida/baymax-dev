@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Schema migration runner with initial tables</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Schema migration runner with initial tables</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-schema-migration-runner-initial-tables.html"><code>task-schema-migration-runner-initial-tables.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+265</span> / <span style="color:var(--bad)">−4</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements transactional schema migration engine (<code>MigrationRunner</code>) tracking executed migrations in <code>_migrations</code> and applies migration <code>001_initial_schema</code> creating the foundational <code>app_config</code>, <code>projects</code>, and <code>harness_registry</code> SQLite tables with relational indexes and constraints.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To establish version-controlled, automated schema evolution for Baymax's embedded SQLite database, ensuring tables required by registered repositories and harness probes exist reliably on startup.</p>
+  <ul>
+    <li>Tracks schema versions cleanly in a dedicated <code>_migrations</code> table.</li>
+    <li>Executes all pending migration steps inside an atomic SQLite transaction to prevent partial schema corruption.</li>
+    <li>Sets up core relational tables (<code>app_config</code>, <code>projects</code>, <code>harness_registry</code>) per architecture specification.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-schema-migration-runner-initial-tables.html"><code>task-schema-migration-runner-initial-tables.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Empty SQLite database with zero tables or version tracking.</li>
+        <li>No migration framework or transactional execution mechanism.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>MigrationRunner</code> executes pending versioned migrations inside transactions.</li>
+        <li><code>_migrations</code> table tracks applied migration history.</li>
+        <li><code>app_config</code>, <code>projects</code>, and <code>harness_registry</code> tables and indexes provisioned.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/migrator.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Core <code>MigrationRunner</code> class with <code>ensureMigrationTable</code>, pending migration calculation, and atomic transaction execution.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/001_initial_schema.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Initial DDL statements creating <code>app_config</code>, <code>projects</code>, and <code>harness_registry</code> tables with UNIQUE and active indexes.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Registry exporting ordered <code>DEFAULT_MIGRATIONS</code> array.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/index.ts</span></h3>
+      <p>Re-exports migration runner and registered migrations.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">4</span>export * from './paths.js';
+<span class="ln">5</span>export * from './connection.js';
+<span class="ln">6</span><span class="del"></span>
+<span class="ln">7</span><span class="del">export interface MigrationRunner {</span>
+<span class="ln">8</span><span class="del">  runPendingMigrations(): number;</span>
+<span class="ln">9</span><span class="del">}</span>
+<span class="ln">10</span>
+<span class="ln">11</span>export const DB_SUBSYSTEM = 'db';</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">4</span>export * from './paths.js';
+<span class="ln">5</span>export * from './connection.js';
+<span class="ln">6</span><span class="add">export * from './migrator.js';</span>
+<span class="ln">7</span><span class="add">export * from './migrations/index.js';</span>
+<span class="ln">8</span>
+<span class="ln">9</span>export const DB_SUBSYSTEM = 'db';</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/migrator.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Unit tests asserting initial migration application, table schema queries, UNIQUE constraints, rollback on error, and idempotency.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Transactional Atomicity</h3>
+      <p>All pending migrations execute inside a single <code>db.transaction()</code>. If any migration step throws, all schema modifications and migration records roll back completely.</p>
+    </div>
+    <div class="card">
+      <h3>② Idempotent Execution</h3>
+      <p>Re-running migrations checks the <code>_migrations</code> table and skips previously applied migrations with zero overhead.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Initial migration run</td><td>Applies 001, creates tracking record, returns count 1.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Schema &amp; constraint verification</td><td><code>app_config</code>, <code>projects</code>, and <code>harness_registry</code> accept valid rows; reject duplicate paths.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Idempotency</td><td>Second execution on updated database returns applied count 0.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rollback on failure</td><td>Failed migration step rolls back schema changes and tracking records.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: appliedNames lock</td><td>Mutated <code>expect(result.appliedNames).toEqual(['wrong_migration'])</code> went red; restored went green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

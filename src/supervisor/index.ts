@@ -4,5 +4,6 @@
 
 export * from './types.js';
 export * from './supervisor.js';
+export * from './adapters/claude.js';
 
 export const SUPERVISOR_SUBSYSTEM = 'supervisor';

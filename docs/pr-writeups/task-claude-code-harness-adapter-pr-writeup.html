@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Claude Code harness adapter</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Claude Code harness adapter</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-claude-code-harness-adapter.html"><code>task-claude-code-harness-adapter.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+323</span> / <span style="color:var(--bad)">−17</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements <code>ClaudeCodeAdapter</code> implementing the <code>HarnessAdapter</code> contract to launch headless <code>claude -p "&lt;prompt&gt;"</code> CLI subprocesses via <code>ProcessSupervisor</code> within a target repository directory with real-time stdout/stderr chunk telemetry streaming.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To enable the Baymax supervisor to orchestrate Anthropic's Claude Code CLI in headless, scripted print mode without interactive TTY barriers, providing real-time output streaming and robust lifecycle control across the pipeline.</p>
+  <ul>
+    <li>Formats non-interactive <code>claude -p &lt;prompt&gt;</code> invocations with configurable model and permission flags.</li>
+    <li>Sets execution working directory explicitly to the target project repository root.</li>
+    <li>Emits real-time chunk streaming events for live WebSocket dashboard terminals while aggregating complete output in the execution result.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-claude-code-harness-adapter.html"><code>task-claude-code-harness-adapter.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>HarnessAdapter</code> interface was a stub without concrete implementations.</li>
+        <li>No argument builder or adapter for Claude Code CLI.</li>
+        <li>No streaming callbacks on <code>SupervisorSpawnOptions</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>ClaudeCodeAdapter</code> and <code>createClaudeAdapter</code> factory implementing <code>HarnessAdapter</code>.</li>
+        <li>Headless <code>-p</code> argument formatting with optional <code>--model</code> and <code>--dangerously-skip-permissions</code> flags.</li>
+        <li>Per-execution streaming callbacks and <code>data:stdout</code> / <code>data:stderr</code> events.</li>
+        <li>12 unit tests in <code>test/claude-adapter.test.ts</code> verifying arguments, CWD binding, streaming, and error traps.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span></h3>
+      <p>Added <code>ClaudeAdapterOptions</code>, <code>ClaudeExecuteOptions</code>, <code>HarnessExecuteOptions</code>, and stream callbacks (<code>onStdout</code>, <code>onStderr</code>) to <code>SupervisorSpawnOptions</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">9</span>export interface SupervisorSpawnOptions {
+<span class="ln">10</span>  command: string;
+<span class="ln">11</span>  args?: string[];
+<span class="ln">12</span>  cwd?: string;
+<span class="ln">13</span>  env?: NodeJS.ProcessEnv;
+<span class="ln">14</span>  timeoutMs?: number;
+<span class="ln">15</span>  stdin?: string;
+<span class="ln">16</span>}</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">9</span>export interface SupervisorSpawnOptions {
+<span class="ln">10</span>  command: string;
+<span class="ln">11</span>  args?: string[];
+<span class="ln">12</span>  cwd?: string;
+<span class="ln">13</span>  env?: NodeJS.ProcessEnv;
+<span class="ln">14</span>  timeoutMs?: number;
+<span class="ln">15</span>  stdin?: string;
+<span class="ln">16</span><span class="add">  onStdout?: (chunk: string) => void;</span>
+<span class="ln">17</span><span class="add">  onStderr?: (chunk: string) => void;</span>
+<span class="ln">18</span>}</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/supervisor.ts</span></h3>
+      <p>Invokes spawn-scoped <code>onStdout</code> and <code>onStderr</code> callbacks during child process stream events; consolidated exit cleanup into a single static registry to prevent listener leaks in test suites.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>ClaudeCodeAdapter</code> class and <code>createClaudeAdapter</code> factory. Builds arguments (<code>-p</code>, <code>--model</code>, permissions), forwards stream chunks as events, and manages subprocess execution via <code>ProcessSupervisor</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/index.ts</span></h3>
+      <p>Re-exports <code>ClaudeCodeAdapter</code> and <code>createClaudeAdapter</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">5</span>export * from './types.js';
+<span class="ln">6</span>export * from './supervisor.js';
+<span class="ln">7</span>
+<span class="ln">8</span>export const SUPERVISOR_SUBSYSTEM = 'supervisor';</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">5</span>export * from './types.js';
+<span class="ln">6</span>export * from './supervisor.js';
+<span class="ln">7</span><span class="add">export * from './adapters/claude.js';</span>
+<span class="ln">8</span>
+<span class="ln">9</span>export const SUPERVISOR_SUBSYSTEM = 'supervisor';</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/claude-adapter.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>12 unit tests verifying argument construction, CWD binding, chunk streaming, error propagation, timeouts, and supervisor integration.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Headless Print Mode</h3>
+      <p>Claude Code is invoked with <code>-p &lt;prompt&gt;</code> to eliminate interactive TTY requirements. Options allow configuring <code>--model</code> and <code>--dangerously-skip-permissions</code>.</p>
+    </div>
+    <div class="card">
+      <h3>② Streaming Telemetry Isolation</h3>
+      <p>Child process stdout/stderr chunks are forwarded per-execution via <code>SupervisorSpawnOptions.onStdout/onStderr</code> to prevent cross-process event contamination on the supervisor.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Metadata verification</td><td>Adapter has kind 'claude' and name 'Claude Code'.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Default argument format</td><td>Formats <code>['-p', prompt]</code> cleanly.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Model flag configuration</td><td>Formats <code>--model &lt;model&gt;</code> from constructor or execute override.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Permission bypass flag</td><td>Formats <code>--dangerously-skip-permissions</code> when enabled.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Parameter validation</td><td>Rejects with error if prompt or cwd is empty.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Working directory binding</td><td>Executes child process within target repository CWD.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real-time chunk streaming</td><td>Emits <code>data:stdout</code> and <code>data:stderr</code> events during execution.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Non-zero exit codes</td><td>Captures exit code 42 and error output cleanly.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Timeout enforcement</td><td>Terminates hung processes when timeout expires.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Factory &amp; supervisor registry</td><td><code>createClaudeAdapter</code> instantiates and registers with supervisor.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: adapter name</td><td>Mutating expected adapter name failed assertion; restoring passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [ADJACENT] <code>ProcessSupervisor.registeredSupervisors</code> uses a strong <code>Set</code> to track instances for exit cleanup. Since <code>ClaudeCodeAdapter</code> creates a fallback supervisor if none is provided and doesn't expose a <code>dispose()</code> method, discarding adapters will leak supervisor instances (and memory) because the static set prevents garbage collection. Consider using a <code>Set&lt;WeakRef&lt;ProcessSupervisor&gt;&gt;</code> for the global exit cleanup to prevent memory leaks if adapters are instantiated dynamically.</p>
+  </div>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

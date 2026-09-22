@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Fastify daemon server setup</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Fastify daemon server setup</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-fastify-daemon-server-setup.html"><code>task-fastify-daemon-server-setup.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+451</span> / <span style="color:var(--bad)">−15</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements core Fastify daemon server subsystem (<code>src/server/app.ts</code>, <code>src/server/index.ts</code>, <code>src/server/types.ts</code>) binding by default to <code>127.0.0.1:4000</code> with environment variable overrides (<code>BAYMAX_PORT</code>, <code>BAYMAX_HOST</code>), standardized JSON error formatting <code>{ error: { code, message, statusCode } }</code>, localhost CORS headers and preflight handling, and clean graceful teardown of HTTP sockets and SQLite database connections.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax acts as a local daemon coordinating AI harness subprocesses and serving REST endpoints and WebSocket multiplexing to web dashboards. A secure, predictable HTTP server foundation is required before adding health and harness probing endpoints:</p>
+  <ul>
+    <li>Default network binding strictly restricted to <code>127.0.0.1</code> prevents unauthorized network exposure.</li>
+    <li>Standardized JSON error envelope guarantees consistent client-side error parsing across malformed JSON, 404s, and internal errors.</li>
+    <li>Localhost CORS policies allow frontend development servers (e.g. Vite on <code>localhost:5173</code>) and local browsers to communicate securely with the daemon without third-party dependencies.</li>
+    <li>Integrated lifecycle hooks ensure graceful shutdown of both HTTP listeners and SQLite database handles.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-fastify-daemon-server-setup.html"><code>task-fastify-daemon-server-setup.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>src/server/index.ts</code> contained only static stub interface and mock factory returning unstarted mock object.</li>
+        <li>No Fastify application factory, no JSON body parser error handling, and no CORS headers.</li>
+        <li>No actual socket listener, no environment variable overrides, and no graceful shutdown hooks for SQLite and HTTP sockets.</li>
+        <li>Zero server unit or integration tests.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>src/server/types.ts</code> provides <code>ServerOptions</code>, <code>StandardErrorPayload</code>, and augmented Fastify types.</li>
+        <li><code>src/server/app.ts</code> exports <code>buildApp</code> with standardized error envelope, 404 handler, and localhost CORS preflight hooks.</li>
+        <li><code>src/server/index.ts</code> exports <code>resolveServerConfig</code>, <code>createDaemonServer</code>, <code>startServer</code>, and <code>stopServer</code>.</li>
+        <li>14 unit/integration tests in <code>test/server-daemon.test.ts</code> covering config resolution, JSON errors, CORS, and lifecycle.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/types.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Defines server configuration interfaces (<code>ServerOptions</code>), standard error payload schema (<code>StandardErrorPayload</code>), daemon instance contract (<code>DaemonServerInstance</code>), and module augmentation for FastifyInstance decorating SQLite database manager.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/app.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Implements Fastify application factory <code>buildApp</code> configuring JSON body parsing, localhost CORS header injection (supporting <code>localhost:*</code> and <code>127.0.0.1:*</code> with OPTIONS 204 preflights), standardized <code>setErrorHandler</code> mapping malformed JSON and syntax errors to 400, and standardized 404 handler.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/index.ts</code> <span class="badge">methods</span></div>
+      <p>Implements <code>resolveServerConfig</code> with <code>BAYMAX_PORT</code> and <code>BAYMAX_HOST</code> resolution, <code>createDaemonServer</code> with start/stop lifecycle methods, and clean <code>stopServer</code> helper closing both Fastify HTTP listeners and SQLite database connections.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/server-daemon.test.ts</code> <span class="badge badge--good">tests</span></div>
+      <p>14 unit and integration tests asserting port/host resolution, malformed JSON body handling (HTTP 400), unknown route handling (HTTP 404), internal error handling (HTTP 500), localhost CORS headers and OPTIONS preflights, origin restriction, and clean daemon socket/DB teardown.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/server/index.ts (before)</div>
+      <pre><code><span class="ln">1</span><span class="com">/**</span>
+<span class="ln">2</span><span class="com"> * Baymax Core Daemon Server &amp; WebSocket Gateway Subsystem</span>
+<span class="ln">3</span><span class="com"> */</span>
+<span class="ln">4</span>
+<span class="ln">5</span><span class="com">import type { DaemonConfig } from '../types/index.js';</span>
+<span class="ln">6</span>
+<span class="ln">7</span><span class="del">export interface ServerOptions {</span>
+<span class="ln">8</span><span class="del">  host?: string;</span>
+<span class="ln">9</span><span class="del">  port?: number;</span>
+<span class="ln">10</span><span class="del">  dbPath?: string;</span>
+<span class="ln">11</span><span class="del">}</span>
+<span class="ln">12</span>
+<span class="ln">13</span><span class="del">export interface DaemonServerInstance {</span>
+<span class="ln">14</span><span class="del">  config: DaemonConfig;</span>
+<span class="ln">15</span><span class="del">  isRunning: boolean;</span>
+<span class="ln">16</span><span class="del">}</span>
+<span class="ln">17</span>
+<span class="ln">18</span><span class="del">export function createDaemonServer(options?: ServerOptions): DaemonServerInstance {</span>
+<span class="ln">19</span><span class="del">  const config: DaemonConfig = {</span>
+<span class="ln">20</span><span class="del">    host: options?.host ?? '127.0.0.1',</span>
+<span class="ln">21</span><span class="del">    port: options?.port ?? 4000,</span>
+<span class="ln">22</span><span class="del">    dbPath: options?.dbPath ?? '~/.baymax/baymax.db',</span>
+<span class="ln">23</span><span class="del">  };</span>
+<span class="ln">24</span>
+<span class="ln">25</span><span class="del">  return {</span>
+<span class="ln">26</span><span class="del">    config,</span>
+<span class="ln">27</span><span class="del">    isRunning: false,</span>
+<span class="ln">28</span><span class="del">  };</span>
+<span class="ln">29</span><span class="del">}</span>
+<span class="ln">30</span>
+<span class="ln">31</span>export const SERVER_SUBSYSTEM = 'server';</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/server/index.ts (after)</div>
+      <pre><code><span class="ln">1</span><span class="com">/**</span>
+<span class="ln">2</span><span class="com"> * Baymax Core Daemon Server &amp; WebSocket Gateway Subsystem</span>
+<span class="ln">3</span><span class="com"> */</span>
+<span class="ln">4</span>
+<span class="ln">5</span><span class="add">import type { FastifyInstance } from 'fastify';</span>
+<span class="ln">6</span><span class="add">import { createDatabaseManager, type DatabaseManager } from '../db/connection.js';</span>
+<span class="ln">7</span><span class="add">import { resolveDbPath } from '../db/paths.js';</span>
+<span class="ln">8</span><span class="add">import type { DaemonConfig } from '../types/index.js';</span>
+<span class="ln">9</span><span class="add">import { buildApp } from './app.js';</span>
+<span class="ln">10</span><span class="add">import type { DaemonServerInstance, ServerOptions } from './types.js';</span>
+<span class="ln">11</span>
+<span class="ln">12</span><span class="add">export * from './types.js';</span>
+<span class="ln">13</span><span class="add">export * from './app.js';</span>
+<span class="ln">14</span>
+<span class="ln">15</span>export const SERVER_SUBSYSTEM = 'server';
+<span class="ln">16</span>
+<span class="ln">17</span><span class="add">export function resolveServerConfig(options?: ServerOptions): DaemonConfig { ... }</span>
+<span class="ln">18</span><span class="add">export function createDaemonServer(options?: ServerOptions): DaemonServerInstance { ... }</span>
+<span class="ln">19</span><span class="add">export async function startServer(options?: ServerOptions): Promise&lt;DaemonServerInstance&gt; { ... }</span>
+<span class="ln">20</span><span class="add">export async function stopServer(serverOrDaemon, db?): Promise&lt;void&gt; { ... }</span></code></pre>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Localhost CORS Hook:</b> Regex <code>/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/</code> permits development ports on localhost and loopback IP while denying untrusted remote origins without requiring extra dependencies.</li>
+    <li><b>Standardized Error Payload:</b> All errors adhere to <code>{ error: { code, message, statusCode } }</code> with syntax errors mapped to status 400 and code <code>BAD_REQUEST</code> / Fastify error code.</li>
+    <li><b>Clean Resource Teardown:</b> <code>stopServer</code> guarantees Fastify stops accepting connections and releases the SQLite WAL lock cleanly.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Default Config &amp; Env Override</td>
+        <td>Binds to <code>127.0.0.1:4000</code> by default; respects <code>BAYMAX_PORT</code> and <code>BAYMAX_HOST</code>. Verified mutation from 4000 to 5000 failed tests as expected.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Malformed JSON Formatting</td>
+        <td>Returns HTTP 400 with <code>{ error: { code, message, statusCode: 400 } }</code> when sending malformed JSON payload.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Not Found Handler</td>
+        <td>Returns HTTP 404 with standardized error payload on nonexistent routes.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Internal Server Error</td>
+        <td>Returns HTTP 500 with standardized error payload when unhandled exception occurs.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Localhost CORS &amp; Preflights</td>
+        <td>Sets CORS headers for <code>localhost:5173</code>; answers OPTIONS preflight with 204; rejects non-localhost origin.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Lifecycle &amp; Graceful Shutdown</td>
+        <td><code>startServer</code> binds socket and opens DB; <code>stopServer</code> cleanly closes both HTTP listeners and SQLite connection.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, lint, format, 126 vitest tests, build) passes with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <p>Committed to <code>main</code> 2026-09-22 after QA.</p>
+
+  <h3>General comments</h3>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

@@ -24,6 +24,12 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     return this.supervisor;
   }
 
+  dispose(): void {
+    if (!this.options.supervisor) {
+      this.supervisor.destroy();
+    }
+  }
+
   buildArgs(prompt: string, options?: ClaudeExecuteOptions): string[] {
     const args: string[] = [];
 

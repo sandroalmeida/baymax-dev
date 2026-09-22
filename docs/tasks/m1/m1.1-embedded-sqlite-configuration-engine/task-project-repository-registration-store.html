@@ -15,35 +15,55 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.1·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Type</b> <span class="badge">task</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>sqlite</code>, <code>projects</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Project repository registration store (CRUD operations, path validation, and active project flag).</p>
+  <p>Project repository registration store (<code>ProjectStore</code>) providing typed CRUD operations, Git repository root path validation, active project flag switching, and automatic path normalization for Baymax projects.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/db/projects.ts, src/db/schema.ts.</li>
-    <li>Provide methods to add, retrieve, list, and remove registered git repository roots.</li>
-    <li>Validate that registered path points to a valid local directory containing .git.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/db/projects.ts</code> — Implementation of <code>ProjectStore</code> class with <code>addProject</code>, <code>getProject</code>, <code>getProjectByPath</code>, <code>listProjects</code>, <code>setActiveProject</code>, <code>getActiveProject</code>, and <code>removeProject</code>. Includes git repository validation (verifying target directory exists and contains <code>.git</code>).</li>
+        <li><code>src/db/types.ts</code> — TypeScript types for <code>ProjectRecord</code>, <code>CreateProjectInput</code>, and database row mappings.</li>
+        <li><code>src/db/index.ts</code> — Re-exports <code>ProjectStore</code> and project types.</li>
+        <li><code>test/projects.test.ts</code> — Vitest unit tests verifying project registration, duplicate rejection, git directory validation, active project toggling, and removal.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>ProjectRecord</code>, <code>CreateProjectInput</code>, and database row types in <code>src/db/types.ts</code>.</li>
+        <li>Implement <code>ProjectStore</code> in <code>src/db/projects.ts</code> using <code>better-sqlite3</code> prepared statements.</li>
+        <li>Implement path normalization and Git root validation using <code>fs.existsSync</code> and <code>fs.statSync</code> checking for <code>.git</code> directory or file (to support git worktrees).</li>
+        <li>Implement single-active-project semantics inside an atomic SQLite transaction when setting an active project.</li>
+        <li>Export <code>ProjectStore</code> and types via <code>src/db/index.ts</code>.</li>
+        <li>Write comprehensive unit tests in <code>test/projects.test.ts</code> covering all CRUD methods, invalid path rejections, active project switching, and mutation tests.</li>
+      </ol>
+    </li>
+    <li><b>Constraint:</b> Registered path must be an existing directory containing <code>.git</code>; duplicate paths must throw descriptive error; switching active project must guarantee at most one active project at any time.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">addProject stores path, name, and registered timestamp.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">listProjects returns all registered workspaces with active flag.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Invalid non-git directories are rejected with descriptive error.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>addProject</code> validates that path exists and contains <code>.git</code>, defaulting name to folder basename if omitted, and stores in SQLite <code>projects</code> table.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Non-existent paths or directories without <code>.git</code> are rejected with a descriptive error.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Duplicate repository paths throw a descriptive collision error.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>listProjects</code> returns all registered projects with boolean <code>isActive</code> mapped from SQLite integer <code>is_active</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>setActiveProject</code> updates the targeted project to active and deactivates all other projects atomically.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>removeProject</code> deletes project record by ID and returns true if deleted, false if not found.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests in <code>test/projects.test.ts</code> pass and <code>npm run ci</code> exits code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.1·2 (database tables).</li>
+    <li>M1.1·1 (database connection manager), M1.1·2 (initial schema migration with <code>projects</code> table).</li>
   </ul>
 
   <h2>Definition of done</h2>

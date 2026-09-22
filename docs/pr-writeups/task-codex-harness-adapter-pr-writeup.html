@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Codex harness adapter</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Codex harness adapter</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-codex-harness-adapter.html"><code>task-codex-harness-adapter.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+300</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements <code>CodexAdapter</code> implementing the <code>HarnessAdapter</code> contract to launch headless <code>codex exec "&lt;prompt&gt;"</code> CLI subprocesses via <code>ProcessSupervisor</code> with model flags, reasoning effort configuration, clean context isolation, and real-time chunk streaming.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To enable the Baymax supervisor to orchestrate OpenAI's Codex CLI in non-interactive headless exec mode for max-effort adversarial code review and reasoning, ensuring context isolation with zero memory bias from previous implementation sessions.</p>
+  <ul>
+    <li>Formats non-interactive <code>codex exec &lt;prompt&gt;</code> invocations with configurable <code>--model</code> and <code>--reasoning-effort</code> parameters.</li>
+    <li>Sets execution working directory explicitly to the target project repository root.</li>
+    <li>Emits real-time chunk streaming events for live WebSocket dashboard terminals while aggregating complete output in the execution result.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-codex-harness-adapter.html"><code>task-codex-harness-adapter.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No adapter existed for Codex CLI.</li>
+        <li>Supervisor only supported Claude Code adapter.</li>
+        <li>Reasoning effort and exec argument formatting were not supported.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>CodexAdapter</code> and <code>createCodexAdapter</code> factory implementing <code>HarnessAdapter</code>.</li>
+        <li>Headless <code>exec</code> argument formatting with optional <code>--model</code> and <code>--reasoning-effort</code> parameters.</li>
+        <li>Per-execution streaming callbacks and <code>data:stdout</code> / <code>data:stderr</code> events.</li>
+        <li>12 unit tests in <code>test/codex-adapter.test.ts</code> verifying arguments, CWD binding, streaming, and error traps.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span></h3>
+      <p>Added <code>CodexAdapterOptions</code> and <code>CodexExecuteOptions</code> definitions extending <code>HarnessExecuteOptions</code> with model and reasoning effort parameters.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">74</span>export interface ClaudeExecuteOptions extends HarnessExecuteOptions {
+<span class="ln">75</span>  binaryPath?: string;
+<span class="ln">76</span>  model?: string;
+<span class="ln">77</span>  dangerouslySkipPermissions?: boolean;
+<span class="ln">78</span>  extraArgs?: string[];
+<span class="ln">79</span>}</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">74</span>export interface ClaudeExecuteOptions extends HarnessExecuteOptions { ... }
+<span class="ln">75</span>
+<span class="ln">76</span><span class="add">export interface CodexAdapterOptions {</span>
+<span class="ln">77</span><span class="add">  binaryPath?: string;</span>
+<span class="ln">78</span><span class="add">  model?: string;</span>
+<span class="ln">79</span><span class="add">  reasoningEffort?: 'low' | 'medium' | 'high' | string;</span>
+<span class="ln">80</span><span class="add">  timeoutMs?: number;</span>
+<span class="ln">81</span><span class="add">  extraArgs?: string[];</span>
+<span class="ln">82</span><span class="add">  supervisor?: unknown;</span>
+<span class="ln">83</span><span class="add">}</span>
+<span class="ln">84</span>
+<span class="ln">85</span><span class="add">export interface CodexExecuteOptions extends HarnessExecuteOptions {</span>
+<span class="ln">86</span><span class="add">  binaryPath?: string;</span>
+<span class="ln">87</span><span class="add">  model?: string;</span>
+<span class="ln">88</span><span class="add">  reasoningEffort?: 'low' | 'medium' | 'high' | string;</span>
+<span class="ln">89</span><span class="add">  extraArgs?: string[];</span>
+<span class="ln">90</span><span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/codex.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>CodexAdapter</code> class and <code>createCodexAdapter</code> factory. Builds arguments (<code>exec</code>, <code>--model</code>, <code>--reasoning-effort</code>), forwards stream chunks as events, and manages subprocess execution via <code>ProcessSupervisor</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span></h3>
+      <p>Added <code>dispose()</code> method to clean up internal supervisor instance when adapter was constructed with defaults.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/index.ts</span></h3>
+      <p>Re-exports <code>CodexAdapter</code> and <code>createCodexAdapter</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">6</span>export * from './supervisor.js';
+<span class="ln">7</span>export * from './adapters/claude.js';
+<span class="ln">8</span>
+<span class="ln">9</span>export const SUPERVISOR_SUBSYSTEM = 'supervisor';</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">6</span>export * from './supervisor.js';
+<span class="ln">7</span>export * from './adapters/claude.js';
+<span class="ln">8</span><span class="add">export * from './adapters/codex.js';</span>
+<span class="ln">9</span>
+<span class="ln">10</span>export const SUPERVISOR_SUBSYSTEM = 'supervisor';</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/codex-adapter.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>12 unit tests verifying argument construction, CWD binding, chunk streaming, error propagation, timeouts, and supervisor integration.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Headless Exec Mode &amp; Reasoning Effort</h3>
+      <p>Codex is invoked with <code>exec &lt;prompt&gt;</code> to eliminate interactive session prompts. Options allow configuring <code>--model</code> and <code>--reasoning-effort</code> (low/medium/high) for adversarial reviews.</p>
+    </div>
+    <div class="card">
+      <h3>② Streaming Telemetry Isolation</h3>
+      <p>Child process stdout/stderr chunks are forwarded per-execution via <code>SupervisorSpawnOptions.onStdout/onStderr</code> to prevent cross-process event contamination on the supervisor.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Metadata verification</td><td>Adapter has kind 'codex' and name 'Codex'.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Default argument format</td><td>Formats <code>['exec', prompt]</code> cleanly.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Model flag configuration</td><td>Formats <code>--model &lt;model&gt;</code> from constructor or execute override.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Reasoning effort parameter</td><td>Formats <code>--reasoning-effort &lt;effort&gt;</code> when configured.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Parameter validation</td><td>Rejects with error if prompt or cwd is empty.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Working directory binding</td><td>Executes child process within target repository CWD.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real-time chunk streaming</td><td>Emits <code>data:stdout</code> and <code>data:stderr</code> events during execution.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Non-zero exit codes</td><td>Captures exit code 42 and error output cleanly.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Timeout enforcement</td><td>Terminates hung processes when timeout expires.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Factory &amp; supervisor registry</td><td><code>createCodexAdapter</code> instantiates and registers with supervisor.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: adapter name</td><td>Mutating expected adapter name failed assertion; restoring passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

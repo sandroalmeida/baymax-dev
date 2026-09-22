@@ -6,6 +6,22 @@ export interface SupervisorOptions {
   autoCleanupOnExit?: boolean;
 }
 
+export interface CancellationOptions {
+  gracePeriodMs?: number;
+  signal?: NodeJS.Signals;
+  escalationSignal?: NodeJS.Signals;
+  killProcessTree?: boolean;
+}
+
+export interface CancellationResult {
+  processId?: string;
+  pid?: number;
+  success: boolean;
+  signalUsed: NodeJS.Signals;
+  escalated: boolean;
+  durationMs: number;
+}
+
 export interface SupervisorSpawnOptions {
   command: string;
   args?: string[];
@@ -13,6 +29,7 @@ export interface SupervisorSpawnOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   stdin?: string;
+  detached?: boolean;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
 }
@@ -35,6 +52,7 @@ export interface ActiveProcess {
   args: string[];
   startedAt: number;
   kill(signal?: NodeJS.Signals): boolean;
+  cancel?(options?: CancellationOptions): Promise<CancellationResult>;
 }
 
 export interface HarnessExecutionResult {

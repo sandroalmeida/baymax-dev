@@ -2,30 +2,104 @@
  * Baymax Core Daemon Server & WebSocket Gateway Subsystem
  */
 
+import type { FastifyInstance } from 'fastify';
+import { createDatabaseManager, type DatabaseManager } from '../db/connection.js';
+import { resolveDbPath } from '../db/paths.js';
 import type { DaemonConfig } from '../types/index.js';
+import { buildApp } from './app.js';
+import type { DaemonServerInstance, ServerOptions } from './types.js';
 
-export interface ServerOptions {
-  host?: string;
-  port?: number;
-  dbPath?: string;
-}
+export * from './types.js';
+export * from './app.js';
 
-export interface DaemonServerInstance {
-  config: DaemonConfig;
-  isRunning: boolean;
+export const SERVER_SUBSYSTEM = 'server';
+
+export function resolveServerConfig(options?: ServerOptions): DaemonConfig {
+  const host = options?.host ?? process.env.BAYMAX_HOST ?? '127.0.0.1';
+  let port = options?.port;
+  if (port === undefined && process.env.BAYMAX_PORT) {
+    const parsed = parseInt(process.env.BAYMAX_PORT, 10);
+    if (!Number.isNaN(parsed) && parsed > 0) {
+      port = parsed;
+    }
+  }
+  if (port === undefined) {
+    port = 4000;
+  }
+
+  const dbPath = options?.dbPath ?? process.env.BAYMAX_DB_PATH ?? resolveDbPath();
+
+  return {
+    host,
+    port,
+    dbPath,
+  };
 }
 
 export function createDaemonServer(options?: ServerOptions): DaemonServerInstance {
-  const config: DaemonConfig = {
-    host: options?.host ?? '127.0.0.1',
-    port: options?.port ?? 4000,
-    dbPath: options?.dbPath ?? '~/.baymax/baymax.db',
-  };
+  const config = resolveServerConfig(options);
+  const db = options?.db ?? createDatabaseManager({ dbPath: config.dbPath });
+  const app = buildApp({
+    ...options,
+    host: config.host,
+    port: config.port,
+    dbPath: config.dbPath,
+    db,
+  });
 
-  return {
+  let boundAddress: string | null = null;
+
+  const instance: DaemonServerInstance = {
+    app,
+    db,
     config,
     isRunning: false,
+    async start(): Promise<string> {
+      if (instance.isRunning && boundAddress) {
+        return boundAddress;
+      }
+      db.initialize();
+      const address = await app.listen({ host: instance.config.host, port: instance.config.port });
+      boundAddress = address;
+      const serverAddress = app.server?.address();
+      if (serverAddress && typeof serverAddress === 'object') {
+        instance.config.port = serverAddress.port;
+      }
+      instance.isRunning = true;
+      return address;
+    },
+    async stop(): Promise<void> {
+      if (!instance.isRunning && !app.server?.listening) {
+        db.close();
+        boundAddress = null;
+        return;
+      }
+      await app.close();
+      db.close();
+      boundAddress = null;
+      instance.isRunning = false;
+    },
   };
+
+  return instance;
 }
 
-export const SERVER_SUBSYSTEM = 'server';
+export async function startServer(options?: ServerOptions): Promise<DaemonServerInstance> {
+  const daemon = createDaemonServer(options);
+  await daemon.start();
+  return daemon;
+}
+
+export async function stopServer(
+  serverOrDaemon: DaemonServerInstance | FastifyInstance,
+  db?: DatabaseManager,
+): Promise<void> {
+  if ('stop' in serverOrDaemon && typeof serverOrDaemon.stop === 'function') {
+    await serverOrDaemon.stop();
+    return;
+  }
+  await (serverOrDaemon as FastifyInstance).close();
+  if (db) {
+    db.close();
+  }
+}

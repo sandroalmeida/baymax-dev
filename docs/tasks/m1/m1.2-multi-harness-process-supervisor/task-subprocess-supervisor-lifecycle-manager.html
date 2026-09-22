@@ -15,35 +15,55 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.2·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Type</b> <span class="badge">task</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>supervisor</code>, <code>process</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Subprocess supervisor managing child process lifecycle, environment isolation, and exit code capture.</p>
+  <p>Subprocess supervisor lifecycle manager (<code>ProcessSupervisor</code>) wrapping <code>child_process.spawn</code> with real-time event streaming (<code>stdout</code>, <code>stderr</code>, <code>exit</code>, <code>error</code>), environment variable isolation, timeout management, duration tracking, and process leak prevention on parent exit.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/supervisor/supervisor.ts, src/supervisor/types.ts.</li>
-    <li>Wrap child_process.spawn with event emitters for stdout, stderr, exit code, and timeout management.</li>
-    <li>Ensure processes do not leak on parent daemon exit.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/supervisor/types.ts</code> — Type interfaces for <code>SupervisorSpawnOptions</code>, <code>ProcessExecutionResult</code>, <code>ProcessEventMap</code>, and process status representations.</li>
+        <li><code>src/supervisor/supervisor.ts</code> — Core <code>ProcessSupervisor</code> class implementing process spawning, stream buffering, real-time chunk event emission, timeout enforcement, and active child process tracking.</li>
+        <li><code>src/supervisor/index.ts</code> — Re-exports <code>ProcessSupervisor</code> and supervisor types.</li>
+        <li><code>test/supervisor.test.ts</code> — Unit tests verifying stdout/stderr streaming, non-zero exit codes, duration measurement, timeout enforcement, and process termination.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>SupervisorSpawnOptions</code>, <code>ProcessExecutionResult</code>, and process event types in <code>src/supervisor/types.ts</code>.</li>
+        <li>Implement <code>ProcessSupervisor</code> in <code>src/supervisor/supervisor.ts</code> wrapping <code>child_process.spawn</code> with event emission.</li>
+        <li>Handle real-time data streaming on <code>child.stdout</code> and <code>child.stderr</code>, emitting <code>data:stdout</code> and <code>data:stderr</code> events as chunks arrive.</li>
+        <li>Implement configurable execution timeouts (<code>timeoutMs</code>) sending <code>SIGTERM</code> followed by <code>SIGKILL</code> if the child does not exit.</li>
+        <li>Track active child processes in a <code>Set</code> to ensure clean termination on daemon shutdown or explicit cancellation.</li>
+        <li>Export public API from <code>src/supervisor/index.ts</code>.</li>
+        <li>Write comprehensive unit tests in <code>test/supervisor.test.ts</code> covering stdout/stderr capture, exit codes, timeout handling, and environment isolation.</li>
+      </ol>
+    </li>
+    <li><b>Constraint:</b> Real-time output must be emitted immediately without waiting for process exit; timeouts must clear cleanly; child processes must be terminated when the supervisor or parent process shuts down.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Supervisor emits stdout and stderr chunk events in real-time.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Process exit code and duration are captured reliably.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Child processes are cleanly cleaned up on parent exit.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>ProcessSupervisor.spawnProcess</code> executes command with arguments and emits real-time <code>stdout</code> and <code>stderr</code> chunk events.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Process exit code, signal (if terminated), and duration in milliseconds are reliably captured and returned.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Non-zero exit codes are resolved cleanly in the execution result without unhandled rejections.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Configured timeouts abort long-running processes cleanly and record timed-out status.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Active processes are tracked in supervisor registry and can be individually killed or batch terminated.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests in <code>test/supervisor.test.ts</code> pass and <code>npm run ci</code> exits code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.0·4 (source layout).</li>
+    <li>M1.0·4 (source directory layout).</li>
   </ul>
 
   <h2>Definition of done</h2>

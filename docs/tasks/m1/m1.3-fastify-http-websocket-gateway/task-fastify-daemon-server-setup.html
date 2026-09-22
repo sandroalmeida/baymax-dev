@@ -15,35 +15,61 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.3·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Type</b> <span class="badge">task</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>gateway</code>, <code>server</code>, <code>fastify</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Fastify daemon server binding to 127.0.0.1:4000 with standard JSON error formatting.</p>
+  <p>Core Fastify daemon server (<code>src/server/app.ts</code>, <code>src/server/index.ts</code>) binding by default to <code>127.0.0.1:4000</code> (configurable via <code>BAYMAX_PORT</code> and <code>BAYMAX_HOST</code>), with structured JSON error responses, localhost CORS handling, request logging, and graceful shutdown hooks closing HTTP listeners and SQLite database connections.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/server/app.ts, src/server/index.ts.</li>
-    <li>Configure Fastify with JSON body parser, CORS policies for localhost, and structured request logging.</li>
-    <li>Port 4000 should be configurable via BAYMAX_PORT env var.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/server/types.ts</code> — server options, configuration interfaces, and standard JSON error response schemas.</li>
+        <li><code>src/server/app.ts</code> — <code>buildApp(options)</code> Fastify application factory configuring JSON body parsing, localhost CORS handling, and standardized error formatting.</li>
+        <li><code>src/server/index.ts</code> — daemon lifecycle management: <code>createDaemonServer</code>, <code>startServer</code>, <code>stopServer</code>, and port/host resolution from environment variables.</li>
+        <li><code>test/server-daemon.test.ts</code> — unit and integration tests for port binding, env configuration, malformed JSON 400 responses, CORS headers, and clean teardown.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Implement <code>buildApp(options?: ServerOptions)</code> using Fastify with configurable logging (disabled in test runs to prevent log noise).</li>
+        <li>Register standardized error handler via <code>app.setErrorHandler</code> formatting malformed JSON syntax errors, validation failures, and internal server errors into <code>{ error: { code, message, statusCode } }</code>.</li>
+        <li>Configure localhost CORS support allowing web dashboard connections from <code>http://localhost:*</code> and <code>http://127.0.0.1:*</code> with appropriate preflight OPTIONS handling.</li>
+        <li>Implement <code>startServer(options)</code> reading <code>process.env.BAYMAX_PORT</code> (defaulting to <code>4000</code>) and <code>process.env.BAYMAX_HOST</code> (defaulting to <code>127.0.0.1</code>).</li>
+        <li>Implement graceful shutdown function <code>stopServer(server, db)</code> ensuring HTTP listeners and SQLite database connections are closed cleanly.</li>
+        <li>Write comprehensive tests in <code>test/server-daemon.test.ts</code> using <code>app.inject()</code> and live server socket binding.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Default network binding must strictly be localhost (<code>127.0.0.1</code>) for security.</li>
+        <li>All JSON error responses must adhere strictly to standard envelope format without leaking stack traces in production mode.</li>
+        <li><code>npm run ci</code> must pass with code 0.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Server starts and listens on 127.0.0.1:4000.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Invalid JSON requests return 400 with standardized error payload.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Graceful shutdown hooks close HTTP server and DB connections cleanly.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>src/server/app.ts</code> exports <code>buildApp</code> configuring Fastify with JSON parsing, localhost CORS headers, and structured error handling.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Server binds by default to <code>127.0.0.1:4000</code>, and respects <code>BAYMAX_PORT</code> and <code>BAYMAX_HOST</code> environment variables when specified.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Sending invalid / malformed JSON body in a request returns HTTP 400 with standardized JSON payload <code>{ error: { code, message, statusCode } }</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Localhost requests (<code>http://localhost:*</code>, <code>http://127.0.0.1:*</code>) receive appropriate CORS headers (<code>Access-Control-Allow-Origin</code>, <code>Access-Control-Allow-Methods</code>, <code>Access-Control-Allow-Headers</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Graceful shutdown (<code>stopServer</code> / <code>close</code>) closes HTTP listener and disconnects SQLite database cleanly without hanging sockets or leaking resources.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests in <code>test/server-daemon.test.ts</code> verify startup, invalid JSON handling, CORS headers, and shutdown; <code>npm run ci</code> passes with code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.0·1, M1.1·1.</li>
+    <li>M1.0·1 (Dependencies &amp; toolchain).</li>
+    <li>M1.1·1 (Database manager SQLite initialization).</li>
   </ul>
 
   <h2>Definition of done</h2>

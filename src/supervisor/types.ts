@@ -13,6 +13,8 @@ export interface SupervisorSpawnOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   stdin?: string;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
 }
 
 export interface ProcessExecutionResult {
@@ -42,8 +44,36 @@ export interface HarnessExecutionResult {
   durationMs: number;
 }
 
+export interface HarnessExecuteOptions {
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
+  [key: string]: unknown;
+}
+
 export interface HarnessAdapter {
   kind: HarnessKind;
   name: string;
-  execute(prompt: string, cwd: string): Promise<HarnessExecutionResult>;
+  execute(
+    prompt: string,
+    cwd: string,
+    options?: HarnessExecuteOptions,
+  ): Promise<HarnessExecutionResult>;
+}
+
+export interface ClaudeAdapterOptions {
+  binaryPath?: string;
+  model?: string;
+  dangerouslySkipPermissions?: boolean;
+  timeoutMs?: number;
+  extraArgs?: string[];
+  supervisor?: unknown;
+}
+
+export interface ClaudeExecuteOptions extends HarnessExecuteOptions {
+  binaryPath?: string;
+  model?: string;
+  dangerouslySkipPermissions?: boolean;
+  extraArgs?: string[];
 }

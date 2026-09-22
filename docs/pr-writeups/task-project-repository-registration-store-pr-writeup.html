@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Project repository registration store</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Project repository registration store</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-project-repository-registration-store.html"><code>task-project-repository-registration-store.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+342</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements <code>ProjectStore</code> providing typed CRUD operations for registered repositories, Git directory and worktree validation (<code>validateGitRepository</code>), and transactional active project switching.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To enable Baymax to safely register, validate, query, and activate local Git repositories in the embedded SQLite database, ensuring only valid Git workspaces are cataloged and at most one active project is set at any given time.</p>
+  <ul>
+    <li>Validates directory existence and ensures a <code>.git</code> repository directory or worktree link file exists.</li>
+    <li>Prevents registering duplicate repository paths with descriptive error messages.</li>
+    <li>Maintains single-active-project state inside an atomic SQLite transaction.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-project-repository-registration-store.html"><code>task-project-repository-registration-store.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>projects</code> table existed in schema, but no typed store or query interface existed.</li>
+        <li>No filesystem validation to verify whether a registered path was actually a Git repository.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>ProjectStore</code> provides typed CRUD (<code>addProject</code>, <code>getProject</code>, <code>getProjectByPath</code>, <code>listProjects</code>, <code>setActiveProject</code>, <code>getActiveProject</code>, <code>removeProject</code>).</li>
+        <li><code>validateGitRepository</code> validates directories, home expansion, and <code>.git</code> directories or gitlink files.</li>
+        <li>Full test coverage in <code>test/projects.test.ts</code> passing 14 assertions.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/types.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Data models and inputs for projects: <code>ProjectRecord</code>, <code>CreateProjectInput</code>, and <code>ProjectRow</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/projects.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Core <code>ProjectStore</code> class and <code>validateGitRepository</code> helper function with path expansion and existence checks.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/index.ts</span></h3>
+      <p>Re-exports <code>ProjectStore</code>, <code>validateGitRepository</code>, and project record types.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">6</span>export * from './migrator.js';
+<span class="ln">7</span>export * from './migrations/index.js';
+<span class="ln">8</span>
+<span class="ln">9</span>export const DB_SUBSYSTEM = 'db';</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">6</span>export * from './migrator.js';
+<span class="ln">7</span>export * from './migrations/index.js';
+<span class="ln">8</span><span class="add">export * from './types.js';</span>
+<span class="ln">9</span><span class="add">export * from './projects.js';</span>
+<span class="ln">10</span>
+<span class="ln">11</span>export const DB_SUBSYSTEM = 'db';</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/projects.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Unit tests asserting repository validation, worktree support, CRUD queries, duplicate rejection, and atomic active project switching.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Git Repository Validation</h3>
+      <p>Verifies path existence, checks whether target is a directory, and verifies presence of <code>.git</code> (supporting both standard directories and worktree/submodule gitlink files).</p>
+    </div>
+    <div class="card">
+      <h3>② Atomic Active Project Toggling</h3>
+      <p>When setting an active project, wraps deactivation of all other projects and activation of the selected project within a single SQLite transaction.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Git repo path validation</td><td>Resolves absolute path for directory containing <code>.git</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Git worktree validation</td><td>Resolves absolute path when <code>.git</code> is a gitlink file.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Invalid path rejections</td><td>Throws descriptive errors for non-existent paths, files, or non-git folders.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Project CRUD operations</td><td>Adds, gets, lists, and deletes records cleanly.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Duplicate path rejection</td><td>Rejects duplicate registration with collision error.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Atomic active project switching</td><td>Ensures exactly one project has <code>isActive = true</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: name assertion</td><td>Mutating expected name to <code>'wrong-name'</code> failed test; restoring passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line.</p>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Solid implementation overall. Transactional updates for active project toggling are correctly implemented using better-sqlite3's transaction APIs, and the git directory/file support easily handles worktrees and submodules nicely.</p>
+  </div>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

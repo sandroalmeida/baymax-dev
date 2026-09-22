@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Subprocess supervisor lifecycle manager</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Subprocess supervisor lifecycle manager</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-subprocess-supervisor-lifecycle-manager.html"><code>task-subprocess-supervisor-lifecycle-manager.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+490</span> / <span style="color:var(--bad)">−33</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements <code>ProcessSupervisor</code> class wrapping <code>child_process.spawn</code> with real-time stdout/stderr event streaming, timeout guards, signal termination, exit code capture, and active process tracking to prevent orphan process leaks.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To establish the foundational subprocess execution engine for Baymax's multi-harness pipeline, enabling the daemon to run external agent CLIs (Claude Code, Codex, Antigravity, OpenCode) with real-time telemetry streaming and strict lifecycle containment.</p>
+  <ul>
+    <li>Streams stdout and stderr chunks in real time as they arrive from child processes.</li>
+    <li>Safely captures non-zero exit codes, signals, execution duration, and timeout status.</li>
+    <li>Tracks active subprocesses in an internal registry, ensuring clean SIGTERM/SIGKILL termination on daemon exit or explicit abort.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.2-multi-harness-process-supervisor/task-subprocess-supervisor-lifecycle-manager.html"><code>task-subprocess-supervisor-lifecycle-manager.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>src/supervisor/index.ts</code> was a static stub returning undefined adapters.</li>
+        <li>No process spawning mechanism, streaming buffers, or timeout handlers.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>ProcessSupervisor</code> class with <code>spawnProcess</code>, active process tracking, and event emission.</li>
+        <li>Real-time chunk streaming for stdout/stderr, stdin piping, and timeout enforcement.</li>
+        <li>10 unit tests in <code>test/supervisor.test.ts</code> verifying all lifecycle states.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Type definitions for <code>SupervisorSpawnOptions</code>, <code>ProcessExecutionResult</code>, <code>ActiveProcess</code>, and <code>HarnessAdapter</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/supervisor.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implementation of <code>ProcessSupervisor</code> and <code>createProcessSupervisor</code> factory with process registry, timeout timers, and stream events.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/index.ts</span></h3>
+      <p>Re-exports supervisor classes, factory function, and domain types.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">5</span>import type { HarnessKind } from '../types/index.js';
+<span class="ln">6</span><span class="del">export interface SupervisorOptions { ... }</span>
+<span class="ln">7</span><span class="del">export interface HarnessExecutionResult { ... }</span>
+<span class="ln">8</span><span class="del">export function createProcessSupervisor(...) { ... }</span>
+<span class="ln">9</span>export const SUPERVISOR_SUBSYSTEM = 'supervisor';</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">5</span><span class="add">export * from './types.js';</span>
+<span class="ln">6</span><span class="add">export * from './supervisor.js';</span>
+<span class="ln">7</span>
+<span class="ln">8</span>export const SUPERVISOR_SUBSYSTEM = 'supervisor';</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/supervisor.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Unit tests asserting process execution, stdout/stderr chunk events, exit codes, stdin piping, timeout aborts, and process registry management.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Real-Time Chunk Streaming</h3>
+      <p>Data from <code>child.stdout</code> and <code>child.stderr</code> emits immediately on arrival to allow WebSocket telemetry forwarding without waiting for process exit.</p>
+    </div>
+    <div class="card">
+      <h3>② Orphan Prevention &amp; Timeouts</h3>
+      <p>Child processes are tracked in an internal map with <code>process.on('exit')</code> listeners to terminate any active children if the parent daemon shuts down.</p>
+      
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/supervisor.ts:114</span></div>
+        <p><strong>Signal escalation broken by <code>child.killed</code> guard.</strong> In the timeout handler, <code>if (!child.killed) child.kill('SIGKILL')</code> prevents the SIGKILL from ever firing. Node sets <code>child.killed = true</code> immediately when the initial <code>SIGTERM</code> is successfully sent. If a process ignores <code>SIGTERM</code>, it will never be force-killed because <code>child.killed</code> is already true. You should check <code>if (!hasClosed)</code> instead.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Addressed in <code>src/supervisor/supervisor.ts</code>: replaced the <code>!child.killed</code> guard with <code>!hasClosed</code> in the force-kill timer, ensuring timeout escalation to <code>SIGKILL</code> occurs reliably if the process has not closed.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/supervisor.ts:65</span></div>
+        <p><strong>Cannot send multiple signals via <code>killProcess</code>.</strong> Similar to the timeout issue, checking <code>entry.child.killed</code> before calling <code>kill</code> prevents manually escalating from SIGTERM to SIGKILL. If a caller tries to send SIGKILL after sending SIGTERM, it returns false early. Removing the <code>child.killed</code> check is safe because Node's <code>child.kill()</code> safely handles already-closed processes, and we remove the entry from <code>activeProcesses</code> on close anyway. Same for <code>activeInfo.kill</code> at line 100.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Addressed in <code>src/supervisor/supervisor.ts</code>: removed <code>child.killed</code> checks from <code>killProcess</code> and <code>activeInfo.kill</code>. Added unit test <code>allows signal escalation and multiple signals to active process</code> in <code>test/supervisor.test.ts</code> verifying multiple signal deliveries.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Process spawn &amp; stdout streaming</td><td>Emits chunks in real-time, captures complete stdout and duration.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Stderr streaming</td><td>Emits real-time stderr events and captures in execution result.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Non-zero exit codes</td><td>Captures exit code 42 without unhandled rejection.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Stdin piping</td><td>Pipes input stream directly into child process.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Execution timeout</td><td>Aborts long-running child and sets <code>timedOut: true</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Active process registry &amp; kill</td><td>Tracks running processes and cleanly terminates via SIGTERM.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Non-existent binary handling</td><td>Resolves cleanly with exit code 1 and error message in stderr.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: stdout lock</td><td>Mutating expected stdout failed test; restoring passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved &rarr; QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

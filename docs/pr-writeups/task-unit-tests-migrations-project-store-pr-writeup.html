@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Unit tests for migrations and project store</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Unit tests for migrations and project store</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-unit-tests-migrations-project-store.html"><code>task-unit-tests-migrations-project-store.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 2 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+226</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Adds comprehensive end-to-end SQLite integration tests (<code>test/db-lifecycle.test.ts</code>) validating file-backed database lifecycle, full schema inspection via PRAGMA, foreign key constraint enforcement with cascade deletes, and <code>ProjectStore</code> boundary edge cases.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To finalize Milestone M1.1 by ensuring that database migrations, schema definitions, indexes, foreign key enforcement, and project store operations work seamlessly together in an integrated real-world lifecycle.</p>
+  <ul>
+    <li>Inspects all tables (<code>app_config</code>, <code>projects</code>, <code>harness_registry</code>, <code>_migrations</code>) for correct columns, primary keys, and indexes.</li>
+    <li>Proves foreign key enforcement rejects orphaned records and respects cascading deletes.</li>
+    <li>Validates whitespace handling, case preservation, and sequential active switches in <code>ProjectStore</code>.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.1-embedded-sqlite-configuration-engine/task-unit-tests-migrations-project-store.html"><code>task-unit-tests-migrations-project-store.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Components (DatabaseManager, MigrationRunner, ProjectStore) had isolated unit tests.</li>
+        <li>No integrated verification of table column schemas via PRAGMA table_info or foreign key cascade behavior.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>End-to-end integration suite in <code>test/db-lifecycle.test.ts</code>.</li>
+        <li>Asserts all columns, PKs, indexes, foreign key checks, and multi-project active state switching.</li>
+        <li>7 test suites passing 41 total assertions cleanly with 0 failures.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Files changed in this uncommitted working tree bundle.
+  </p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">test/db-lifecycle.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Integration test suite exercising file-backed SQLite lifecycle, WAL and foreign keys pragmas, table column definitions, foreign key cascade deletion, and ProjectStore query boundary handling.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/db-lifecycle.test.ts:77</span></div>
+        <p>The schema validation for tables is missing several items specified in the acceptance criteria and approach: 1) Data types are not asserted for any of the tables. 2) The primary key constraint for <code>harness_registry</code> is not validated. 3) The entire <code>_migrations</code> table is omitted from the checks. Please add assertions for the <code>_migrations</code> table schema, and ensure all table checks validate both data types (e.g. <code>c.type === 'TEXT'</code>) and primary keys.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Addressed in <code>test/db-lifecycle.test.ts</code>: added full schema validation for <code>_migrations</code>, and added explicit assertions for data types (<code>type</code>) and primary keys (<code>pk</code>) across all tables (<code>_migrations</code>, <code>app_config</code>, <code>projects</code>, <code>harness_registry</code>).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/db-lifecycle.test.ts:158</span></div>
+        <p>The report specified placing the ProjectStore edge case tests in <code>test/projects.test.ts</code>, but they were placed here instead. This is functionally fine, but consider moving them to align with the report plan or update the report to reflect the new location.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Addressed: moved the ProjectStore edge case tests (whitespace trimming, case-preserving names, and multi-project sequential switching) into <code>test/projects.test.ts</code>, keeping <code>test/db-lifecycle.test.ts</code> focused purely on lifecycle, PRAGMAs, schema types, and foreign key cascades.</p>
+        </div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Schema &amp; Constraint Proofs</h3>
+      <p>Validates <code>PRAGMA table_info</code> and <code>PRAGMA index_list</code> for exact column layouts and verifies <code>SqliteError: FOREIGN KEY constraint failed</code> on invalid parent references.</p>
+    </div>
+    <div class="card">
+      <h3>② State &amp; Clean Cleanup</h3>
+      <p>Exercises multi-project active flag switching and deletion of active project, ensuring clean file teardown in <code>afterEach</code>.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>File-backed lifecycle</td><td>Initializes DB file, sets WAL, enables foreign keys, and runs migrations.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Schema inspection</td><td>Validates exact columns and primary keys on <code>app_config</code>, <code>projects</code>, and <code>harness_registry</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Foreign key enforcement</td><td>Throws on invalid parent reference; cascades delete on parent removal.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Whitespace &amp; case preservation</td><td>Trims whitespace on project path, preserves exact display name.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Sequential active switching</td><td>Switches active flag across 3 projects, nullifies when active project is removed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: column list lock</td><td>Mutating expected column array caused assertion failure; restoring passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-22</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.4·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,46 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Post-push status mutator promoting task badge to Done on disk.</p>
+  <p>Post-push status mutator in <code>src/orchestrator/doneMutator.ts</code> and <code>src/orchestrator/phases/finalize.ts</code> that atomically updates task document and catalog badges to Done on disk, stages and commits documentation updates to <code>main</code>, pushes upstream, and emits the <code>task:completed</code> lifecycle event.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/doneMutator.ts.</li>
-    <li>Promote task status badge to Done in the task HTML file on disk and push atomic doc commit.</li>
-    <li>Emit task:completed event.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/doneMutator.ts</code>, <code>src/orchestrator/phases/finalize.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, <code>test/done-mutator.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Inspect target task document on disk to extract taskId, title, and resolve any companion PR writeup path.</li>
+        <li>Mutate task status badge to <code>Done</code> (using <code>badge--good</code>) on disk using atomic temporary file swaps via <code>mutateTaskDocumentBadgeOnDisk</code>.</li>
+        <li>If companion PR writeup exists on disk, mutate its status badge to <code>Shipped</code> (or <code>Done</code>) atomically.</li>
+        <li>If catalog index exists and taskId is present, mutate the corresponding task row status badge to <code>Done</code> via <code>mutateCatalogTaskBadgeOnDisk</code>.</li>
+        <li>Stage mutated document files and create an atomic documentation commit directly on <code>main</code> using <code>executeAtomicCommitAndPush</code> with message <code>docs(tasks): mark &lt;title&gt; as done</code>.</li>
+        <li>Push doc commit upstream to <code>origin main</code> with retry capability.</li>
+        <li>Emit <code>task:completed</code> lifecycle event to event listeners and broadcast over the terminal multiplexer.</li>
+        <li>Return structured <code>PostPushDoneResult</code> containing updated file paths, doc commit SHA, and event delivery status.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Atomic Disk Safety: All file writes must use sibling temporary files and atomic renames to prevent partial corruption.</li>
+        <li>Collateral Integrity: Badge mutations must preserve all other document markup, styling classes, and adjacent metadata.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Task HTML status badge updated to Done.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Docs commit pushed to main.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Task marked complete in execution queue.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Mutates task HTML status badge to <code>Done</code> with <code>badge--good</code> on disk using atomic file writes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Mutates companion PR writeup status badge to <code>Shipped</code> on disk if present.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Mutates catalog index row status badge to <code>Done</code> for the matching task ID if catalog exists.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Creates atomic docs git commit on <code>main</code> with message <code>docs(tasks): mark &lt;title&gt; as done</code> and pushes to remote.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Emits <code>task:completed</code> lifecycle event with task metadata and commit SHA.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Supports <code>skipCommit</code> and <code>skipPush</code> options for test and simulation flexibility.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Mutation proof: Inverting the badge mutation check or commit creation check causes test suite to fail red.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.4·2, M2.2·3.</li>
+    <li>M3.4·2 (Atomic commit and push executor), M2.2·3 (Atomic HTML disk badge mutator).</li>
   </ul>
 
   <h2>Definition of done</h2>

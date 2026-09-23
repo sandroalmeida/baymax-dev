@@ -33,6 +33,7 @@ export interface StandardErrorPayload {
 export interface DaemonServerInstance {
   app: FastifyInstance;
   db: DatabaseManager;
+  supervisor?: ProcessSupervisor;
   config: DaemonConfig;
   isRunning: boolean;
   start: () => Promise<string>;

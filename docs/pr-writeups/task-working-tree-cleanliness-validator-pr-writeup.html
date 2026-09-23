@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Working-tree cleanliness validator</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Working-tree cleanliness validator</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.1-git-environment-safety-validator/task-working-tree-cleanliness-validator.html"><code>task-working-tree-cleanliness-validator.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+420</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements the Git working-tree cleanliness validator in <code>src/catalog/cleanliness.ts</code> and <code>src/catalog/types.ts</code>, parsing <code>git status --porcelain=v1 -uall</code>, isolating allowed task-scoped files from unexpected foreign changes, and enforcing safety halts via <code>GitSafetyError</code> before any lifecycle phase begins.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax autonomously manages task progression directly on <code>main</code> without Git feature branches or manual PR merges. To prevent accidental corruption, data loss, or contamination from concurrent developer activity, Baymax enforces the <i>Dirty Tree Guard</i> invariant (Section 09 Error handling &amp; halt protocol):</p>
+  <ul>
+    <li>Inspect the working tree before beginning any task lifecycle operation.</li>
+    <li>Allow uncommitted changes that match the active task's designated scope (e.g. task HTML, PR writeup, catalog indices).</li>
+    <li>Block execution and throw a structured <code>GitSafetyError</code> if foreign or unexpected modified/untracked files exist.</li>
+    <li>Provide detailed diagnostic listings of any offending files to facilitate immediate developer resolution.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.1-git-environment-safety-validator/task-working-tree-cleanliness-validator.html"><code>task-working-tree-cleanliness-validator.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No automated mechanism to parse git porcelain status output or classify dirty files.</li>
+        <li>No validation separating expected task changes from foreign modified files.</li>
+        <li>Subsequent lifecycle runners had no programmatic guarantee of working-tree isolation.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>src/catalog/cleanliness.ts</code> exports <code>parsePorcelainStatus</code>, <code>getWorkingTreeStatus</code>, <code>isPathAllowed</code>, <code>checkWorkingTreeCleanliness</code>, and <code>assertWorkingTreeCleanliness</code>.</li>
+        <li>Structured types declared in <code>src/catalog/types.ts</code>: <code>GitFileStatus</code>, <code>WorkingTreeStatus</code>, <code>WorkingTreeCleanlinessOptions</code>, and <code>WorkingTreeCleanlinessResult</code>.</li>
+        <li>Supports glob wildcards (<code>*</code>, <code>**</code>), regex patterns, and exact relative path matching.</li>
+        <li>10 unit tests in <code>test/working-tree-cleanliness.test.ts</code> verifying pristine repos, unstaged/untracked files, allowed vs foreign segregation, nested directory path normalization, and non-git error handling.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/catalog/types.ts</code></h3>
+      <p>Extended with <code>GitFileStatus</code>, <code>WorkingTreeStatus</code>, <code>WorkingTreeCleanlinessOptions</code>, and <code>WorkingTreeCleanlinessResult</code> interfaces.</p>
+    </div>
+    <div class="file-item">
+      <h3><code>src/catalog/cleanliness.ts</code></h3>
+      <p>Implemented porcelain status parser, path matching engine supporting globstar and regex expressions, and cleanliness assertion functions throwing <code>GitSafetyError</code>.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/cleanliness.ts:61</span></div>
+        <p><strong>Corrupts filenames containing <code> -&gt; </code></strong>: <code>parsePorcelainStatus</code> unconditionally splits on <code> -&gt; </code> for any line containing it. A newly added file named <code>my -&gt; file.txt</code> will be truncated. The split should only happen if the status indicates a rename or copy (<code>indexStatus === 'R' || indexStatus === 'C'</code>).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>src/catalog/cleanliness.ts</code>: guarded arrow splitting behind <code>isRenameOrCopy</code> (checking both index and worktree status for 'R' and 'C'). Added unit test verifying that untracked filenames like <code>?? my -&gt; file.txt</code> are preserved without truncation.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/cleanliness.ts:31</span></div>
+        <p><strong>Glob matching breaks for files with extensions</strong>: The negative lookbehind <code>(?&lt;!\.)\*</code> in <code>matchPathPattern</code> breaks globs like <code>file.*</code> or <code>.*</code>. Because dots are escaped earlier to <code>\.</code>, the pattern <code>file.*</code> becomes <code>file\.*</code> in RegExp (meaning zero or more dots), rather than <code>file\.[^/]*</code>. This causes <code>isPathAllowed('file.txt', ['file.*'])</code> to return false. The escaping logic must be reworked to correctly translate globs without breaking dot-extensions.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>src/catalog/cleanliness.ts</code>: replaced wildcard transformation to use distinct tokens (<code>§§GLOBSTAR§§</code> and <code>§§STAR§§</code>) before escaping regex metacharacters, then substituted them cleanly with <code>.*</code> and <code>[^/]*</code>. Added unit tests for <code>file.*</code> matching <code>file.txt</code> and <code>file.json</code>.</p>
+        </div>
+      </div>
+    </div>
+    <div class="file-item">
+      <h3><code>src/catalog/index.ts</code></h3>
+      <p>Re-exported cleanliness functions and interfaces for public catalog subsystem consumption.</p>
+    </div>
+    <div class="file-item">
+      <h3><code>test/working-tree-cleanliness.test.ts</code></h3>
+      <p>Added 10 comprehensive unit tests covering pristine trees, unstaged/untracked edits, pattern matching, foreign dirty file halts, and nested directory execution.</p>
+    </div>
+  </div>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Pristine Working Tree</td>
+        <td>Verified on clean git repo that <code>clean: true</code> is returned with empty file lists and no error thrown.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unstaged &amp; Untracked Detection</td>
+        <td>Verified that modifications to existing files and creation of new untracked files are captured with correct status flags.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Allowed Scope Segregation</td>
+        <td>Verified that dirty files matching configured task patterns are categorized as allowed, while rogue files become foreign files.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Halt via GitSafetyError</td>
+        <td>Verified that <code>assertWorkingTreeCleanliness</code> halts and throws <code>GitSafetyError</code> listing rogue files.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Nested Directory Normalization</td>
+        <td>Verified path normalization and absolute path resolution when invoked from deep subdirectories.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite</td>
+        <td><code>npm run ci</code> passed 22 test suites and 179 unit/integration tests with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-22. Verified in QA with all 10 cleanliness unit tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><strong>FINDING: [ADJACENT] Git C-style quoting remains escaped</strong><br>When parsing files with special characters or spaces, git wraps the filename in double quotes (e.g. <code>"file\"name.txt"</code>). The current implementation removes the surrounding quotes but does not unescape internal escape sequences (like <code>\"</code> or octal escapes for UTF-8). While this might be a rare edge case, it means the parsed path will not match the filesystem path. Since parsing `-z` (null-terminated) output avoids quoting entirely, it's a more robust approach if we want to support all filenames.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Addressed in <code>src/catalog/cleanliness.ts</code>: added unescaping for standard C-style escape sequences (<code>\"</code>, <code>\n</code>, <code>\t</code>, etc.) when unwrapping quoted paths, with unit test coverage. Noted <code>-z</code> option for future zero-copy parser improvements.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

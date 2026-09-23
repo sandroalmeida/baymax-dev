@@ -11,7 +11,8 @@ export type HaltReason =
   | 'UNEXPECTED_STATUS'
   | 'MISSING_TASK_FILE'
   | 'HARNESS_EXECUTION_FAILED'
-  | 'STATUS_UNCHANGED';
+  | 'STATUS_UNCHANGED'
+  | 'UNAUTHORIZED_COMMITS_DETECTED';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -67,5 +68,33 @@ export interface RefinementPhaseResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  error?: string;
+}
+
+export interface ImplementationPhaseOptions {
+  taskFilePath: string;
+  stageConfig?: PipelineStageConfig;
+  workingDirectory?: string;
+  adapter?: import('../supervisor/types.js').HarnessAdapter;
+  timeoutMs?: number;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
+  stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  initialCommitSha?: string;
+  skipGitCheck?: boolean;
+}
+
+export interface ImplementationPhaseResult {
+  success: boolean;
+  taskStatus: TaskStatus;
+  shouldHalt: boolean;
+  haltReason?: HaltReason;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  initialCommitSha?: string;
+  finalCommitSha?: string;
+  uncommittedFilesCount?: number;
   error?: string;
 }

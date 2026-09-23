@@ -15,13 +15,19 @@
     <p style="color:var(--muted); margin: 8px 0 0;">New feature or enhancement.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.3·3</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Priority</b> <span class="badge badge--bad">High</span></span>
       <span><b>Target</b> — M3</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
       <span><b>Labels</b> — <code>feature</code>, <code>m3</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 &mdash; confidence 100 &mdash; promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+  </div>
 
   <h2>Summary</h2>
   <p>HTTP REST endpoints (<code>POST /api/queue/resolve</code> and <code>GET /api/queue/halt-status</code>) empowering developers to inspect halt states and programmatically instruct the orchestrator to retry a failed phase, skip a blocked task, or cleanly abort queue execution. Traces directly to the core vision principle <em>Hard halt on ambiguity or repeated failure</em>.</p>
@@ -36,22 +42,22 @@
 
   <h2>Requirements</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Implement Fastify route plugin <code>src/server/routes/haltResolution.ts</code> and register it in <code>src/server/app.ts</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Provide <code>GET /api/queue/halt-status</code> returning current halt state, active halt details (reason, taskId, message, clarification questions, foreign files), and history count.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Provide <code>POST /api/queue/resolve</code> accepting JSON payload <code>{ action: 'retry' | 'skip' | 'abort', taskId?: string, note?: string }</code> with strict schema validation.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Enforce state validation: return HTTP 409 Conflict with code <code>NOT_HALTED</code> if resolution is attempted when supervisor is not halted.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Execute resolution actions: <code>retry</code> clears halt state and signals phase re-execution; <code>skip</code> clears halt state and unblocks queue advancement; <code>abort</code> halts the queue run and requests process termination.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Broadcast resolution frames (<code>task:resumed</code>, <code>task:skipped</code>, or <code>queue:aborted</code>) across the WebSocket terminal multiplexer.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text">Implement Fastify route plugin <code>src/server/routes/haltResolution.ts</code> and register it in <code>src/server/app.ts</code>.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text">Provide <code>GET /api/queue/halt-status</code> returning current halt state, active halt details (reason, taskId, message, clarification questions, foreign files), and history count.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text">Provide <code>POST /api/queue/resolve</code> accepting JSON payload <code>{ action: 'retry' | 'skip' | 'abort', taskId?: string, note?: string }</code> with strict schema validation.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text">Enforce state validation: return HTTP 409 Conflict with code <code>NOT_HALTED</code> if resolution is attempted when supervisor is not halted.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text">Execute resolution actions: <code>retry</code> clears halt state and signals phase re-execution; <code>skip</code> clears halt state and unblocks queue advancement; <code>abort</code> halts the queue run and requests process termination.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text">Broadcast resolution frames (<code>task:resumed</code>, <code>task:skipped</code>, or <code>queue:aborted</code>) across the WebSocket terminal multiplexer.</span></label></li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a halted supervisor state, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "retry" }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "retry", resolved: true, timestamp: "..." } }</code> and supervisor <code>isHalted</code> becomes <code>false</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a halted supervisor state with a task in flight, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "skip", "taskId": "..." }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "skip", resolved: true, taskId: "..." } }</code> and clears the halt condition.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a halted or active supervisor, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "abort" }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "abort", resolved: true } }</code>, terminates running child processes, and stops the queue.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> the supervisor is not halted, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "retry" }</code>, <b>Then</b> the server returns HTTP 409 Conflict with <code>{ error: { code: "NOT_HALTED", statusCode: 409, message: "..." } }</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> an invalid payload (missing action, unsupported action string, or invalid JSON), <b>When</b> <code>POST /api/queue/resolve</code> is called, <b>Then</b> the server returns HTTP 400 Bad Request with code <code>BAD_REQUEST</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> any supervisor state, <b>When</b> <code>GET /api/queue/halt-status</code> is queried, <b>Then</b> the server returns HTTP 200 with <code>{ data: { isHalted: boolean, currentHalt: object | null, haltCount: number } }</code>.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text"><b>Given</b> a halted supervisor state, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "retry" }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "retry", resolved: true, timestamp: "..." } }</code> and supervisor <code>isHalted</code> becomes <code>false</code>.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text"><b>Given</b> a halted supervisor state with a task in flight, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "skip", "taskId": "..." }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "skip", resolved: true, taskId: "..." } }</code> and clears the halt condition.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text"><b>Given</b> a halted or active supervisor, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "abort" }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "abort", resolved: true } }</code>, terminates running child processes, and stops the queue.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text"><b>Given</b> the supervisor is not halted, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "retry" }</code>, <b>Then</b> the server returns HTTP 409 Conflict with <code>{ error: { code: "NOT_HALTED", statusCode: 409, message: "..." } }</code>.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text"><b>Given</b> an invalid payload (missing action, unsupported action string, or invalid JSON), <b>When</b> <code>POST /api/queue/resolve</code> is called, <b>Then</b> the server returns HTTP 400 Bad Request with code <code>BAD_REQUEST</code>.</span></label></li>
+    <li><label><input type="checkbox" checked="checked" /> <span class="label-text"><b>Given</b> any supervisor state, <b>When</b> <code>GET /api/queue/halt-status</code> is queried, <b>Then</b> the server returns HTTP 200 with <code>{ data: { isHalted: boolean, currentHalt: object | null, haltCount: number } }</code>.</span></label></li>
   </ul>
 
   <h2>Out of scope</h2>

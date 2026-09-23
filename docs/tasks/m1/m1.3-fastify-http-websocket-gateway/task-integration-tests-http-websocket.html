@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.3·5</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">test</span></span>
       <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,45 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Integration tests verifying HTTP response envelopes and WebSocket streaming connectivity.</p>
+  <p>Deliver end-to-end integration tests verifying unified Fastify daemon lifecycle, standardized HTTP REST response envelopes (<code>/api/health</code>, <code>/api/harnesses</code>, 404, CORS preflight), and concurrent real-time WebSocket terminal streaming connectivity (<code>/ws/terminal</code>) under a single running daemon instance.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>test/server/server.test.ts, test/server/ws.test.ts.</li>
-    <li>Test Fastify inject for REST endpoints and a real WebSocket client for streaming.</li>
-    <li>Ensure clean teardown after test execution.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>test/http-websocket-integration.test.ts</code> — Comprehensive end-to-end integration tests mounting the full daemon stack (SQLite connection, supervisor, Fastify HTTP routes, and WebSocket multiplexer).</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Instantiate a full daemon server via <code>createDaemonServer</code> with an in-memory SQLite database and <code>ProcessSupervisor</code>.</li>
+        <li>Start daemon on an ephemeral port (<code>port: 0</code>) and verify dynamic port assignment and address resolution.</li>
+        <li>Perform live HTTP queries against <code>/api/health</code>, <code>/api/harnesses</code>, 404 routes, and OPTIONS CORS preflights, validating standard response schemas and headers.</li>
+        <li>Simultaneously open WebSocket connections to <code>ws://127.0.0.1:&lt;port&gt;/ws/terminal</code> while child CLI processes execute, asserting streaming chunk delivery across the wire.</li>
+        <li>Verify clean, idempotent daemon teardown (<code>daemon.stop()</code>) closing both HTTP listener and WebSocket multiplexer with zero dangling descriptors.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Zero flaky timeouts or port collision issues; always bind to <code>127.0.0.1:0</code> in automated test environments.</li>
+        <li>Full test suite execution must pass cleanly within <code>npm run ci</code>.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Integration tests verify GET /api/health and GET /api/harnesses.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">WebSocket test sends and receives streaming chunks.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">All tests pass in CI environment.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Integration test boots full daemon server via <code>createDaemonServer</code> and verifies live HTTP responses on <code>GET /api/health</code> and <code>GET /api/harnesses</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Integration test validates standard JSON error envelopes on undefined routes (404) and localhost CORS headers.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">WebSocket client connects to live daemon <code>/ws/terminal</code> and receives streamed stdout/stderr chunks from supervised subprocess execution.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Concurrent HTTP REST queries succeed while active WebSocket streaming is in-flight without interference.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Daemon <code>stop()</code> cleanly terminates all active connections and closes SQLite database without hanging the test runner.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.3·1 through M1.3·4.</li>
+    <li>M1.3·1 (Fastify daemon server setup), M1.3·2 (Health status endpoint), M1.3·3 (Harnesses probing endpoint), M1.3·4 (WebSocket terminal multiplexer).</li>
   </ul>
 
   <h2>Definition of done</h2>

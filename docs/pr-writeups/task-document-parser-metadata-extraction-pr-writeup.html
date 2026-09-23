@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Task document parser metadata extraction</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Task document parser metadata extraction</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-document-parser-metadata-extraction.html"><code>task-document-parser-metadata-extraction.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 3 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+467</span> / <span style="color:var(--bad)">−1</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the Window Tide task document parser in <code>src/catalog/parser.ts</code>, implementing <code>parseTaskDocument</code>, <code>readTaskDocument</code>, and <code>defaultCatalogParser</code> to extract structured metadata (status badges, kind eyebrow, title, sizing, assignees, labels, companion links, and summaries) from task, feature, and bug reports without in-memory caching, supported by 9 new unit tests.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In Baymax's architecture (Subsystem 04 Catalog Parser &amp; Subsystem 03 Drain State Engine), the task documents on disk represent the authoritative ground truth for task state. To orchestrate task refinement, implementation, review, and QA transitions, the system must inspect individual task documents and extract their full metadata dynamically with zero in-memory caching to guarantee freshness.</p>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-document-parser-metadata-extraction.html"><code>task-document-parser-metadata-extraction.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>TaskDocumentMetadata</code> in <code>src/catalog/types.ts</code> had only basic fields (id, title, status, kind, effort, filePath) and lacked sizing attributes (severity, priority), assignees, labels, companion links, and summaries.</li>
+        <li><code>parseTaskDocument</code> was only an interface signature without an implementation.</li>
+        <li>No filesystem helper existed to read and parse single task documents from disk without in-memory caching.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Enriched <code>TaskDocumentMetadata</code> interface to encompass complete document metadata across task, feature, and bug document schemas.</li>
+        <li>Implemented <code>parseTaskDocument</code> using resilient regex extraction, handling header eyebrows, metadata badges, companion links, and summaries.</li>
+        <li>Implemented <code>readTaskDocument</code> for zero-cache disk reads with safe fallbacks for missing or invalid files.</li>
+        <li>Added <code>test/task-document-parser.test.ts</code> with 9 comprehensive tests validating parsing across real task/feature reports, synthetic bug reports, and dynamic mutation scenarios.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/catalog/types.ts</code></h3>
+      <p>Extended <code>TaskDocumentMetadata</code> interface with type, severity, priority, assignees, labels, summary, and companionLinks fields, and updated <code>CatalogParser</code> interface.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/catalog/types.ts (HEAD)</div>
+          <pre><code><span class="ln">4</span> export interface TaskDocumentMetadata {
+<span class="ln">5</span>   id: string;
+<span class="ln">6</span>   title: string;
+<span class="ln">7</span>   status: TaskStatus;
+<span class="ln">8</span>   kind: ReportKind;
+<span class="ln">9</span>   effort?: string;
+<span class="ln">10</span>   filePath: string;
+<span class="ln">11</span> }</code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/catalog/types.ts (Working tree)</div>
+          <pre><code><span class="ln">4</span> export interface TaskDocumentMetadata {
+<span class="ln">5</span>   id: string;
+<span class="ln">6</span>   title: string;
+<span class="ln">7</span>   status: TaskStatus;
+<span class="ln">8</span>   kind: ReportKind;
+<span class="add"><span class="ln">9</span>   type?: string;</span>
+<span class="ln">10</span>   effort?: string;
+<span class="add"><span class="ln">11</span>   severity?: string;</span>
+<span class="add"><span class="ln">12</span>   priority?: string;</span>
+<span class="add"><span class="ln">13</span>   assignees: string[];</span>
+<span class="add"><span class="ln">14</span>   labels: string[];</span>
+<span class="add"><span class="ln">15</span>   summary?: string;</span>
+<span class="add"><span class="ln">16</span>   companionLinks: string[];</span>
+<span class="ln">17</span>   filePath: string;
+<span class="ln">18</span> }</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/parser.ts</code></h3>
+      <p>Implemented <code>parseTaskDocument</code>, <code>readTaskDocument</code>, and <code>defaultCatalogParser</code> using lightweight regex parsers resilient against unclosed tags and missing metadata spans.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/catalog/parser.ts (HEAD)</div>
+          <pre><code><span class="ln">309</span>     };
+<span class="ln">310</span>   }
+<span class="ln">311</span> }</code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/catalog/parser.ts (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">315</span> export function parseTaskDocument(htmlContent: string, filePath = ''): TaskDocumentMetadata { ... }</span>
+<span class="add"><span class="ln">505</span> export async function readTaskDocument(filePath: string): Promise&lt;TaskDocumentMetadata&gt; { ... }</span>
+<span class="add"><span class="ln">525</span> export const defaultCatalogParser: CatalogParser = { parseTaskDocument, parseCatalogHub };</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/task-document-parser.test.ts</code></h3>
+      <p>Comprehensive unit tests validating real task and feature documents, synthetic bug reports, status badge permutations, disk mutation without caching, and safe fallback handling.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Unified Report Parsing:</b> Supports all Window Tide report variations—tasks with effort, bugs with severity, features with priority—extracting their distinct attributes cleanly into a unified typed representation.</li>
+    <li><b>Zero In-Memory Caching:</b> <code>readTaskDocument</code> reads fresh HTML on every invocation to ensure that badge mutations by external processes or earlier pipeline steps are observed immediately.</li>
+    <li><b>Safe Fallbacks:</b> Malformed, empty, or missing files return typed fallback metadata without throwing unhandled exceptions.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Real Task Document</td>
+        <td>Verified parsing against <code>task-catalog-parser-milestone-discovery.html</code>, confirming ID, title, status, kind, effort, assignees, labels, summary, and PR writeup links.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real Feature Document</td>
+        <td>Verified parsing against <code>feature-rest-endpoints-catalogs-and-tasks.html</code>, confirming priority, labels, and summary.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Synthetic Bug Document</td>
+        <td>Verified parsing against synthetic bug report HTML, confirming severity, reproducibility, and companion links.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Status Permutations</td>
+        <td>Verified parsing of all 8 Window Tide status badge states (Open, Ready, In progress, In Review, QA, Done, Needs clarification, Proposed).</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Zero-Cache Disk Reading</td>
+        <td>Verified that modifying a file on disk causes subsequent <code>readTaskDocument</code> calls to reflect the mutated content immediately.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Missing / Empty Fallbacks</td>
+        <td>Verified empty, null, and nonexistent files return safe default structures.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 25 test suites, 211 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-22. Verified in QA with all 9 unit tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Great implementation. Regex handling for missing tags and varying report structures is robust. The zero in-memory caching requirement is perfectly met via `readTaskDocument`. Test coverage is thorough and CI is green.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

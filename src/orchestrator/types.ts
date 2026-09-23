@@ -15,7 +15,9 @@ export type HaltReason =
   | 'UNAUTHORIZED_COMMITS_DETECTED'
   | 'MISSING_CONFIDENCE_SCORE'
   | 'INVALID_CONFIDENCE_SCORE'
-  | 'FOREIGN_GIT_CONFLICT';
+  | 'FOREIGN_GIT_CONFLICT'
+  | 'FORBIDDEN_FILES_DETECTED'
+  | 'VERIFICATION_TEST_FAILED';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -222,4 +224,47 @@ export interface HaltResolutionResult {
   note?: string;
   previousHalt?: HaltEvent;
   message?: string;
+}
+
+export type FinalizeHaltReason =
+  | 'FORBIDDEN_FILES_DETECTED'
+  | 'VERIFICATION_TEST_FAILED'
+  | 'MISSING_TASK_SPEC'
+  | 'MISSING_WRITEUP'
+  | 'GIT_STATUS_FAILED'
+  | 'UNEXPECTED_ERROR';
+
+export interface FinalizeVerificationOptions {
+  taskFilePath: string;
+  writeupFilePath?: string;
+  repoRoot?: string;
+  workingDirectory?: string;
+  forbiddenPatterns?: (string | RegExp)[];
+  verifyCommand?: string;
+  verifyArgs?: string[];
+  verifyTimeoutMs?: number;
+  skipVerifyTest?: boolean;
+  stageConfig?: PipelineStageConfig;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface FinalizeTestExecutionOutput {
+  command: string;
+  args: string[];
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}
+
+export interface FinalizeVerificationResult {
+  success: boolean;
+  shouldHalt: boolean;
+  haltReason?: FinalizeHaltReason;
+  message: string;
+  modifiedFiles: string[];
+  forbiddenFiles: string[];
+  missingFiles: string[];
+  testOutput?: FinalizeTestExecutionOutput;
+  durationMs: number;
 }

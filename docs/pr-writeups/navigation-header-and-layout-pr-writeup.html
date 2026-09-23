@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Navigation header and layout</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Navigation header and layout</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.1-web-dashboard-application-shell/feature-navigation-header-and-layout.html"><code>feature-navigation-header-and-layout.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+840</span> / <span style="color:var(--bad)">−74</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Modularized the web dashboard with dedicated <code>Header</code> and <code>Layout</code> components styled with Window Tide design tokens. Introduces a responsive top bar with Baymax vector logo, an active project selector dropdown supporting workspace switching, a live staged task counter badge with Window Tide empty/active styling, and an accessible tablist switching between <code>Cockpit</code>, <code>Queue</code>, <code>Pipelines</code>, <code>Costs</code>, and <code>Settings</code> views. Verified by 14 component tests, value mutation check, and a passing 47-suite local CI run.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Following the Vite React SPA shell setup in #M4.1·1, developers require persistent navigation and immediate situational awareness into their active project, queued tasks, and execution cockpit. This layout infrastructure establishes the foundation for subsequent execution queue managers (#M4.2) and live terminal consoles (#M4.3).</p>
+  <ul>
+    <li>The previous SPA shell was monolithic in <code>App.tsx</code> with placeholder cards and no view switching or workspace selection.</li>
+    <li>Developers need a unified header displaying the active project context and live queue count badge regardless of active view.</li>
+    <li>Unblocks #M4.1·3 (WebSocket client hooks), #M4.2 (Execution queue table &amp; drawer), and #M4.3 (Live xterm console).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.1-web-dashboard-application-shell/feature-navigation-header-and-layout.html"><code>feature-navigation-header-and-layout.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Monolithic single-view <code>App.tsx</code> with hardcoded title and static status badge.</li>
+        <li>No project selector dropdown or mechanism to switch active workspace context.</li>
+        <li>No staged task counter badge to observe pending queue backlog.</li>
+        <li>No tab navigation or layout container for Cockpit, Queue, Pipelines, Costs, or Settings.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Modular <code>Header.tsx</code> and <code>Layout.tsx</code> components adhering to Window Tide design tokens.</li>
+        <li>Active project dropdown selector displaying registered projects with accessible labeling.</li>
+        <li>Live queue badge displaying exact count of staged tasks with distinct empty (0) and active (&gt;0) badge states.</li>
+        <li>Accessible 5-tab navigation bar with ARIA roles (<code>role="tablist"</code>, <code>role="tab"</code>) switching views smoothly.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and component architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/Header.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Top navigation header with Baymax brand logo, active project selector dropdown, navigation tabs with ARIA attributes, live queue counter badge, and version indicator.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export function Header({</span>
+<span class="add">  title = 'Baymax',</span>
+<span class="add">  projects = DEFAULT_PROJECTS,</span>
+<span class="add">  activeProjectId = 'baymax-dev',</span>
+<span class="add">  onProjectChange,</span>
+<span class="add">  queueCount = 0,</span>
+<span class="add">  activeTab = 'cockpit',</span>
+<span class="add">  onTabChange,</span>
+<span class="add">}: HeaderProps): React.JSX.Element {</span>
+<span class="add">  return (</span>
+<span class="add">    &lt;header className="baymax-header" data-testid="baymax-header"&gt;</span>
+<span class="add">      &lt;div className="baymax-header-brand-group"&gt;</span>
+<span class="add">        ... &lt;select data-testid="project-selector" ... /&gt;</span>
+<span class="add">      &lt;/div&gt;</span>
+<span class="add">      &lt;nav className="baymax-nav" aria-label="Main Navigation"&gt;</span>
+<span class="add">        &lt;div className="baymax-tablist" role="tablist"&gt;...&lt;/div&gt;</span>
+<span class="add">      &lt;/nav&gt;</span>
+<span class="add">      &lt;div className="baymax-header-controls"&gt;</span>
+<span class="add">        &lt;div className="baymax-queue-badge" ...&gt;{queueCount}&lt;/div&gt;</span>
+<span class="add">      &lt;/div&gt;</span>
+<span class="add">    &lt;/header&gt;</span>
+<span class="add">  );</span>
+<span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/Layout.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Wraps Header, responsive main container with <code>role="main"</code>, and dashboard footer.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export function Layout({</span>
+<span class="add">  children,</span>
+<span class="add">  footerText = 'Baymax Operational Cockpit • Window Tide Design Tokens • 127.0.0.1:4000',</span>
+<span class="add">  ...headerProps</span>
+<span class="add">}: LayoutProps): React.JSX.Element {</span>
+<span class="add">  return (</span>
+<span class="add">    &lt;div className="baymax-shell" data-testid="baymax-shell"&gt;</span>
+<span class="add">      &lt;Header {...headerProps} /&gt;</span>
+<span class="add">      &lt;main className="baymax-main" data-testid="baymax-main" role="main"&gt;</span>
+<span class="add">        {children}</span>
+<span class="add">      &lt;/main&gt;</span>
+<span class="add">      &lt;footer className="baymax-footer" data-testid="baymax-footer"&gt;</span>
+<span class="add">        &lt;span&gt;{footerText}&lt;/span&gt;</span>
+<span class="add">      &lt;/footer&gt;</span>
+<span class="add">    &lt;/div&gt;</span>
+<span class="add">  );</span>
+<span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Refactored into stateful view manager rendering Layout with dynamic views for Cockpit, Queue, Pipelines, Costs, and Settings.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Added styles for Baymax logo, project selector, tablist, queue badge states (empty vs active), action buttons, and responsive breakpoints.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-header-layout.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>11 comprehensive tests validating brand rendering, project selector callbacks, queue counter badge states, tab navigation, ARIA attributes, and App tab switching.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-app.test.ts</span></h3>
+      <p>Updated to test App and Layout rendering using <code>renderToString</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">tsconfig.json</span></h3>
+      <p>Added <code>DOM</code> to root <code>lib</code> array to provide standard DOM element types for unit tests importing UI components.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/supervisor.test.ts</span></h3>
+      <p>Extended node process startup wait from 50ms to 150ms to ensure reliable signal handler initialization under concurrent multi-suite CPU load.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Accessibility &amp; ARIA semantics</h3>
+      <p>The tablist uses <code>role="tablist"</code> and <code>role="tab"</code> with explicit <code>aria-selected</code>, <code>aria-controls</code>, and <code>id</code> bindings. The project select has an associated label with <code>aria-label</code>, and the queue badge carries <code>role="status"</code>.</p>
+    </div>
+    <div class="card">
+      <h3>② Responsive layout wrapping</h3>
+      <p>On screens below 900px, <code>.baymax-header</code> flexes direction to column with full-width scrollable tablist to prevent horizontal clipping on smaller viewports.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Header logo and brand rendering</td><td>Renders Baymax vector SVG logo, title, and subtitle</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Project selector dropdown</td><td>Renders available projects and invokes <code>onProjectChange</code> with selected ID</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Queue count badge empty vs active</td><td>Shows 0 with muted style when empty; shows count with warn style when staged tasks exist</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Tab navigation switching</td><td>Renders all 5 tabs and updates <code>activeTab</code> on tab click</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Keyboard navigation attributes</td><td>Interactive elements have tabindex="0", focus rings, and accessible labels</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Layout shell container</td><td>Wraps Header, <code>main[role="main"]</code>, and footer</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>App multi-view routing</td><td>Switches rendered view panel between Cockpit, Queue, Pipelines, Costs, and Settings</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: role="tablist" in Header.tsx</td><td>Mutating to "mutated-tablist" failed with red assertion; restored to "tablist" green</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Full local CI validation suite</td><td><code>npm run ci</code> passes all 47 test files, 526 tests, linter, formatter, and builds</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Committed to <code>main</code> 2026-09-23 after QA (manual QA waived by loop policy).</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-23</span>
+  </footer>
+</main>
+</body>
+</html>

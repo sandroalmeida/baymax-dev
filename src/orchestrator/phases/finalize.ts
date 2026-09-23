@@ -300,3 +300,9 @@ export async function runFinalizeVerification(
     durationMs,
   };
 }
+
+export {
+  executeAtomicCommitAndPush,
+  formatTaskCommitMessage,
+  executeAtomicCommitAndPush as runAtomicCommitAndPush,
+} from '../gitCommit.js';

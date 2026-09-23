@@ -5,6 +5,7 @@ import type { ProcessSupervisor } from '../../supervisor/index.js';
 import type { ActiveProcess } from '../../supervisor/types.js';
 import type {
   TerminalClientMessage,
+  TerminalErrorPayload,
   TerminalFrame,
   TerminalStageCompletePayload,
   TerminalStderrPayload,
@@ -83,14 +84,29 @@ export class TerminalMultiplexer {
       });
     };
 
+    const onError = (err: Error, processId: string) => {
+      this.broadcast<TerminalErrorPayload>({
+        type: 'task:error',
+        timestamp: new Date().toISOString(),
+        processId,
+        chunk: err.message,
+        data: {
+          message: err.message,
+          code: (err as NodeJS.ErrnoException).code ?? 'SPAWN_ERROR',
+        },
+      });
+    };
+
     supervisor.on('stdout', onStdout);
     supervisor.on('stderr', onStderr);
     supervisor.on('exit', onExit);
+    supervisor.on('error', onError);
 
     this.cleanupSupervisorListeners = () => {
       supervisor.off('stdout', onStdout);
       supervisor.off('stderr', onStderr);
       supervisor.off('exit', onExit);
+      supervisor.off('error', onError);
     };
   }
 

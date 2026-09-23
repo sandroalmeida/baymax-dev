@@ -9,7 +9,9 @@ export type HaltReason =
   | 'INTERRUPTED_IMPLEMENTATION'
   | 'NEEDS_CLARIFICATION'
   | 'UNEXPECTED_STATUS'
-  | 'MISSING_TASK_FILE';
+  | 'MISSING_TASK_FILE'
+  | 'HARNESS_EXECUTION_FAILED'
+  | 'STATUS_UNCHANGED';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -42,4 +44,28 @@ export interface StateMachineOptions {
   repoRoot?: string;
   maxReworkRounds?: number;
   pipeline?: PipelineRecord;
+}
+
+export interface RefinementPhaseOptions {
+  taskFilePath: string;
+  stageConfig?: PipelineStageConfig;
+  workingDirectory?: string;
+  adapter?: import('../supervisor/types.js').HarnessAdapter;
+  timeoutMs?: number;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
+  stateMachine?: import('./stateMachine.js').DrainStateMachine;
+}
+
+export interface RefinementPhaseResult {
+  success: boolean;
+  taskStatus: TaskStatus;
+  shouldHalt: boolean;
+  haltReason?: HaltReason;
+  clarificationQuestions?: string[];
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  error?: string;
 }

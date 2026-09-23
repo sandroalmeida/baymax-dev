@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Atomic commit and push executor</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Atomic commit and push executor</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a
+              href="../tasks/m3/m3.4-finalize-phase-atomic-main-commit/task-atomic-commit-and-push-executor.html"
+              ><code>task-atomic-commit-and-push-executor.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 5 files</span>
+          <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Implements the atomic commit and push executor in
+          <code>src/orchestrator/gitCommit.ts</code> and <code>src/orchestrator/phases/finalize.ts</code>.
+          Following successful verification, it stages task artifacts, generates conventional commit messages
+          directly on <code>main</code> (defaulting to Window Tide <code>task: &lt;title&gt;</code>),
+          creates atomic commits, extracts commit SHAs for audit trails, and pushes directly to
+          <code>origin/main</code> with configurable retry logic and backoff.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        Baymax operates directly on <code>main</code> without temporary feature branches or manual pull requests.
+        Once the finalize verification gate confirms that working tree files are clean, tests pass, and task specs exist,
+        the orchestrator requires an automated, robust executor to commit all verified changes atomically and push them
+        upstream. If remote pushes experience transient network timeouts, the executor automatically retries before failing,
+        ensuring resilience in unattended loops.
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a
+          href="../tasks/m3/m3.4-finalize-phase-atomic-main-commit/task-atomic-commit-and-push-executor.html"
+          ><code>task-atomic-commit-and-push-executor.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>
+              No programmatic mechanism existed to create atomic task commits directly on <code>main</code>
+              or push verified changes to remote.
+            </li>
+            <li>
+              Transient network errors during git push would immediately abort operations without retry attempts.
+            </li>
+            <li>
+              Commit messages had no standardized formatting helper aligning with Window Tide task conventions
+              or conventional commit styles.
+            </li>
+            <li>
+              No dry-run simulation mode existed to validate staging and commit formatting without altering git history.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Delivered <code>executeAtomicCommitAndPush</code> and <code>runAtomicCommitAndPush</code> in
+              <code>src/orchestrator/gitCommit.ts</code> and <code>src/orchestrator/phases/finalize.ts</code>.
+            </li>
+            <li>
+              Enforces branch safety: verifies active branch is <code>main</code> and rejects detached HEAD states
+              with <code>BRANCH_MISMATCH</code>.
+            </li>
+            <li>
+              Formats standard Window Tide commit messages (<code>task: &lt;title&gt;</code>) or conventional
+              commits, appending optional bodies and <code>Task-ID</code> trailers.
+            </li>
+            <li>
+              Stages explicitly specified files or whole working tree, halting with <code>NOTHING_TO_COMMIT</code>
+              if index is clean.
+            </li>
+            <li>
+              Pushes commit to remote (default <code>origin main</code>) with configurable retry attempts and exponential backoff.
+            </li>
+            <li>
+              Provides simulated dry-run mode (<code>dryRun: true</code>) that exercises validation and staging
+              without creating commits or pushing.
+            </li>
+            <li>
+              16 unit tests in <code>test/git-commit-executor.test.ts</code> with isolated git repositories.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/orchestrator/types.ts</code></h3>
+          <p>
+            Added <code>BRANCH_MISMATCH</code>, <code>NOTHING_TO_COMMIT</code>, <code>GIT_COMMIT_FAILED</code>,
+            <code>GIT_PUSH_FAILED</code>, and <code>ENVIRONMENT_INTEGRITY_COMPROMISED</code> to
+            <code>HaltReason</code> and <code>FinalizeHaltReason</code>. Defined
+            <code>GitCommitAuthor</code>, <code>AtomicCommitAndPushOptions</code>, and
+            <code>AtomicCommitAndPushResult</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/gitCommit.ts</code></h3>
+          <p>
+            Implemented <code>formatTaskCommitMessage</code> for Window Tide and Conventional Commit formatting,
+            and <code>executeAtomicCommitAndPush</code> with branch safety inspection, file staging,
+            cleanliness checks, commit SHA extraction, and retryable push handling.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/phases/finalize.ts</code></h3>
+          <p>
+            Re-exported <code>executeAtomicCommitAndPush</code>, <code>formatTaskCommitMessage</code>,
+            and <code>runAtomicCommitAndPush</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/index.ts</code></h3>
+          <p>Exported <code>gitCommit.js</code>.</p>
+        </div>
+        <div class="file-item">
+          <h3><code>test/git-commit-executor.test.ts</code></h3>
+          <p>
+            Added 16 unit tests utilizing isolated local and bare remote git repositories to test all validation
+            gates, dry runs, staging, conventional formatting, author identity, and push retry mechanics.
+          </p>
+        </div>
+      </div>
+
+      <h2>Verification evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Evidence</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Unit Tests</td>
+            <td>
+              <code>vitest run test/git-commit-executor.test.ts</code> passed all 16 tests in 3.57s.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Branch Safety Guard</td>
+            <td>
+              Verified that executing on a non-main branch or detached HEAD halts with
+              <code>BRANCH_MISMATCH</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Nothing To Commit Guard</td>
+            <td>
+              Verified that attempting to commit on a clean working tree halts with
+              <code>NOTHING_TO_COMMIT</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Dry Run Simulation</td>
+            <td>
+              Verified that <code>dryRun: true</code> returns simulated commit result without advancing HEAD
+              or pushing to remote.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Push Retry Mechanics</td>
+            <td>
+              Verified that transient push failures retry up to configured attempts and halt with
+              <code>GIT_PUSH_FAILED</code> if exhausted.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Mutation Proof</td>
+            <td>
+              Mutated <code>stagedFiles.length === 0</code> to <code>stagedFiles.length &lt; 0</code> in
+              <code>src/orchestrator/gitCommit.ts</code>; verified test failed red; restored green.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full Local CI</td>
+            <td>
+              <code>npm run ci</code> passed 43 test files (490 tests), typecheck, lint, formatting,
+              and build with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+        <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+        <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+      </div>
+
+      <div class="general-comments">
+        <h3>General comments</h3>
+        <!-- To be filled during review -->
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+    </main>
+  </body>
+</html>

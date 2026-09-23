@@ -56,12 +56,14 @@ describe('Database Lifecycle, Schema Integrity, & Constraints', () => {
     // Run migrations
     const runner = new MigrationRunner(db, DEFAULT_MIGRATIONS);
     const result = runner.runPendingMigrations();
-    expect(result.appliedCount).toBe(1);
-    expect(result.appliedNames).toEqual(['001_initial_schema']);
+    expect(result.appliedCount).toBe(DEFAULT_MIGRATIONS.length);
+    expect(result.appliedNames).toContain('001_initial_schema');
+    expect(result.appliedNames).toContain('002_pipelines');
 
     // Check tracking table
     const applied = runner.getAppliedMigrationNames();
-    expect(applied).toEqual(['001_initial_schema']);
+    expect(applied).toContain('001_initial_schema');
+    expect(applied).toContain('002_pipelines');
   });
 
   it('verifies exact schema column definitions, data types, and primary keys for all tables', () => {
@@ -131,6 +133,21 @@ describe('Database Lifecycle, Schema Integrity, & Constraints', () => {
     const harnessIndexes = db.pragma('index_list(harness_registry)') as IndexInfo[];
     const harnessIndexNames = harnessIndexes.map((i) => i.name);
     expect(harnessIndexNames).toContain('idx_harness_kind');
+
+    // Verify pipelines table schema and indexes
+    const pipelineCols = db.pragma('table_info(pipelines)') as ColumnInfo[];
+    expect(pipelineCols.map((c) => c.name)).toContain('id');
+    expect(pipelineCols.map((c) => c.name)).toContain('name');
+    expect(pipelineCols.map((c) => c.name)).toContain('refine_harness');
+    expect(pipelineCols.map((c) => c.name)).toContain('implement_harness');
+    expect(pipelineCols.map((c) => c.name)).toContain('review_harness');
+    expect(pipelineCols.map((c) => c.name)).toContain('rework_harness');
+    expect(pipelineCols.map((c) => c.name)).toContain('is_default');
+
+    const pipelineIndexes = db.pragma('index_list(pipelines)') as IndexInfo[];
+    const pipelineIndexNames = pipelineIndexes.map((i) => i.name);
+    expect(pipelineIndexNames).toContain('idx_pipelines_name');
+    expect(pipelineIndexNames).toContain('idx_pipelines_default');
   });
 
   it('enforces foreign key constraints when referencing projects(id)', () => {

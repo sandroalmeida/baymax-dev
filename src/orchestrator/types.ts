@@ -204,3 +204,22 @@ export interface HaltSupervisorOptions {
     broadcast: <T = unknown>(frame: import('../server/types.js').TerminalFrame<T>) => number;
   };
 }
+
+export type HaltResolutionAction = 'retry' | 'skip' | 'abort';
+
+export interface HaltResolutionOptions {
+  action: HaltResolutionAction;
+  taskId?: string;
+  note?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface HaltResolutionResult {
+  action: HaltResolutionAction;
+  resolved: boolean;
+  timestamp: string;
+  taskId?: string;
+  note?: string;
+  previousHalt?: HaltEvent;
+  message?: string;
+}

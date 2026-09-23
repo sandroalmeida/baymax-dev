@@ -6,3 +6,4 @@ export * from './phases/review.js';
 export * from './phases/rework.js';
 export * from './evaluator.js';
 export * from './haltSupervisor.js';
+export * from './phases/finalize.js';

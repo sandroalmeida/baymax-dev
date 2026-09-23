@@ -306,3 +306,8 @@ export {
   formatTaskCommitMessage,
   executeAtomicCommitAndPush as runAtomicCommitAndPush,
 } from '../gitCommit.js';
+
+export {
+  mutatePostPushDone,
+  mutatePostPushDone as runPostPushDoneBadgeMutation,
+} from '../doneMutator.js';

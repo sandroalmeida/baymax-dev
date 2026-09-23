@@ -20,6 +20,7 @@ export interface ServerOptions {
   supervisor?: ProcessSupervisor;
   multiplexer?: TerminalMultiplexer;
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
+  docsRoot?: string;
 }
 
 export interface StandardErrorPayload {

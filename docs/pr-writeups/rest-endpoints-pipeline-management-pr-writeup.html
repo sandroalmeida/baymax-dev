@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — REST endpoints for pipeline management</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>REST endpoints for pipeline management</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m3/m3.1-saved-pipeline-preset-engine/feature-rest-endpoints-pipeline-management.html"><code>feature-rest-endpoints-pipeline-management.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+759</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers REST API endpoints for saved pipeline presets (<code>GET /api/pipelines</code>, <code>GET /api/pipelines/:id</code>, <code>POST /api/pipelines</code>, <code>PUT /api/pipelines/:id</code>, <code>DELETE /api/pipelines/:id</code>, <code>POST /api/pipelines/:id/default</code>, and <code>POST /api/pipelines/:id/clone</code>) in Fastify with Zod request validation, standardized JSON envelopes, and built-in preset protection.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The Baymax execution cockpit (Subsystem 09) and visual planning queue require programmatic HTTP access to manage saved execution pipeline presets. Following the core principle "Specialized harnesses per phase", developers configure multi-agent presets mapping distinct harnesses and models to each lifecycle stage (refine, implement, review, rework). These REST endpoints connect the Fastify daemon to the underlying SQLite <code>PipelineStore</code> with strict schema validation and safety rules.</p>
+  <p><b>Implements:</b> <a href="../tasks/m3/m3.1-saved-pipeline-preset-engine/feature-rest-endpoints-pipeline-management.html"><code>feature-rest-endpoints-pipeline-management.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Pipeline presets existed solely as SQLite tables and internal TypeScript classes (<code>PipelineStore</code>, <code>seedDefaultPipelines</code>).</li>
+        <li>No HTTP endpoints existed to list, inspect, create, mutate, or clone execution pipeline presets.</li>
+        <li>Web cockpit and external clients had no mechanism to dynamically configure multi-agent presets or select the active default pipeline.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Implemented <code>pipelinesRoutes</code> plugin at <code>src/server/routes/pipelines.ts</code> exposing full CRUD and utility operations.</li>
+        <li>Defined strict Zod validation schemas enforcing non-empty harness/model per stage and unique pipeline names.</li>
+        <li>Added protection against deleting built-in seed presets (returning HTTP 400 <code>BAD_REQUEST</code>).</li>
+        <li>Added atomic default pipeline switcher (<code>POST /api/pipelines/:id/default</code>) and preset cloning (<code>POST /api/pipelines/:id/clone</code>).</li>
+        <li>Integrated plugin into <code>buildApp</code> in <code>src/server/app.ts</code> and exported from <code>src/server/index.ts</code>.</li>
+        <li>Added 18 comprehensive integration tests in <code>test/pipelines-routes.test.ts</code> validating all success paths, validation errors, and edge cases.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/server/routes/pipelines.ts</code></h3>
+      <p>Created Fastify plugin implementing <code>GET /api/pipelines</code>, <code>GET /api/pipelines/:id</code>, <code>POST /api/pipelines</code>, <code>PUT /api/pipelines/:id</code>, <code>DELETE /api/pipelines/:id</code>, <code>POST /api/pipelines/:id/default</code>, and <code>POST /api/pipelines/:id/clone</code>. Validates payloads with Zod and wraps responses in standard <code>{ data: ... }</code> and <code>{ error: ... }</code> envelopes.</p>
+      <div class="diff-split">
+        <div class="ds-pane ds-old">
+          <div class="ds-head"><code>src/server/routes/pipelines.ts</code> (HEAD)</div>
+          <pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-pane ds-new">
+          <div class="ds-head"><code>src/server/routes/pipelines.ts</code> (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">49</span>export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {</span>
+<span class="add"><span class="ln">50</span>  const getStore = (reply: FastifyReply): PipelineStore | null => {</span>
+<span class="add"><span class="ln">51</span>    if (!app.db) {</span>
+<span class="add"><span class="ln">52</span>      reply.status(500).send({ error: { code: 'INTERNAL_SERVER_ERROR', ... } });</span>
+<span class="add"><span class="ln">53</span>      return null;</span>
+<span class="add"><span class="ln">54</span>    }</span>
+<span class="add"><span class="ln">55</span>    return new PipelineStore(app.db.getDatabase());</span>
+<span class="add"><span class="ln">56</span>  };</span>
+<span class="add"><span class="ln">57</span></span>
+<span class="add"><span class="ln">58</span>  app.get('/api/pipelines', async (_request, reply) => {</span>
+<span class="add"><span class="ln">59</span>    const store = getStore(reply);</span>
+<span class="add"><span class="ln">60</span>    if (!store) return;</span>
+<span class="add"><span class="ln">61</span>    return reply.status(200).send({ data: store.listPipelines() });</span>
+<span class="add"><span class="ln">62</span>  });</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/app.ts</code></h3>
+      <p>Registered <code>pipelinesRoutes</code> into the main Fastify application instance.</p>
+      <div class="diff-split">
+        <div class="ds-pane ds-old">
+          <div class="ds-head"><code>src/server/app.ts</code> (HEAD)</div>
+          <pre><code><span class="ln">98</span>  app.register(catalogsRoutes, { docsRoot: options?.docsRoot });
+<span class="ln">99</span>  app.register(tasksRoutes, { docsRoot: options?.docsRoot });
+<span class="ln">100</span>
+<span class="ln">101</span>  return app;</code></pre>
+        </div>
+        <div class="ds-pane ds-new">
+          <div class="ds-head"><code>src/server/app.ts</code> (Working tree)</div>
+          <pre><code><span class="ln">98</span>  app.register(catalogsRoutes, { docsRoot: options?.docsRoot });
+<span class="ln">99</span>  app.register(tasksRoutes, { docsRoot: options?.docsRoot });
+<span class="add"><span class="ln">100</span>  app.register(pipelinesRoutes);</span>
+<span class="ln">101</span>
+<span class="ln">102</span>  return app;</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/index.ts</code></h3>
+      <p>Exported <code>pipelinesRoutes</code> from the server module boundary.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/pipelines-routes.test.ts</code></h3>
+      <p>Added 18 integration tests using <code>app.inject()</code> covering all endpoints, Zod schema validation errors, duplicate name conflicts, default pipeline toggling, built-in deletion protection, and cloning.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Standardized Envelopes:</b> All responses adhere strictly to <code>{ data: ... }</code> for success and <code>{ error: { code, message, statusCode } }</code> for errors.</li>
+    <li><b>Built-in Safety:</b> Attempting to delete a built-in preset (such as the default seeds) is blocked with HTTP 400 <code>BAD_REQUEST</code>.</li>
+    <li><b>Atomic Default Mutation:</b> <code>POST /api/pipelines/:id/default</code> updates the database in a transaction ensuring only one default preset exists.</li>
+    <li><b>Zod Validation:</b> Input validation enforces required stage properties (<code>harness</code>, <code>model</code>) and allows optional parameters/effort.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>List pipelines</td>
+        <td><code>GET /api/pipelines</code> returns all 3 seeded pipelines ordered by default and name.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Get pipeline by ID</td>
+        <td><code>GET /api/pipelines/:id</code> returns matching preset; unknown ID returns 404.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Create pipeline</td>
+        <td><code>POST /api/pipelines</code> creates preset with valid stages (HTTP 201); rejects missing stages, empty harness, or duplicate name (HTTP 400).</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Update pipeline</td>
+        <td><code>PUT /api/pipelines/:id</code> updates stage configurations and name; unknown ID returns 404; duplicate name returns 400.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Delete pipeline</td>
+        <td><code>DELETE /api/pipelines/:id</code> deletes custom preset (HTTP 200); blocks deleting built-in preset (HTTP 400); unknown ID returns 404.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Set default pipeline</td>
+        <td><code>POST /api/pipelines/:id/default</code> atomically sets preset as active default.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Clone pipeline</td>
+        <td><code>POST /api/pipelines/:id/clone</code> creates a copy with auto-generated name or custom name.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation Proof</td>
+        <td>Mutated <code>GET /api/pipelines</code> status code from 200 to 201; verified test failed with <code>expected 201 to be 200</code>; restored to 200 and verified suite returned green.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full Local CI</td>
+        <td><code>npm run ci</code> passed 33 test files (325 tests), typecheck, lint, format check, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+  </div>
+
+  <div class="general-comments">
+    <h3>General comments</h3>
+    <div class="review-note review-note--praise">
+      <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+      <p>Clean integration with <code>PipelineStore</code>. Zod schemas accurately reflect the data requirements, the envelopes correctly match standard patterns, and built-in protection is cleanly wired. Testing suite is exceptionally comprehensive.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

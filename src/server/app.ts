@@ -6,6 +6,8 @@ import { staticDocsRoutes } from './routes/staticDocs.js';
 import { catalogsRoutes } from './routes/catalogs.js';
 import { tasksRoutes } from './routes/tasks.js';
 import { pipelinesRoutes } from './routes/pipelines.js';
+import { haltResolutionRoutes } from './routes/haltResolution.js';
+import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
 
@@ -24,6 +26,12 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   }
   const multiplexer = options?.multiplexer ?? new TerminalMultiplexer(options?.supervisor);
   app.decorate('multiplexer', multiplexer);
+
+  const haltSupervisor = options?.haltSupervisor ?? new HaltSupervisor({ multiplexer });
+  if (options?.haltSupervisor && !options.haltSupervisor.hasMultiplexer && multiplexer) {
+    options.haltSupervisor.attachMultiplexer(multiplexer);
+  }
+  app.decorate('haltSupervisor', haltSupervisor);
 
   // Register WebSocket plugin
   app.register(fastifyWebsocket);
@@ -99,6 +107,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.register(catalogsRoutes, { docsRoot: options?.docsRoot });
   app.register(tasksRoutes, { docsRoot: options?.docsRoot });
   app.register(pipelinesRoutes);
+  app.register(haltResolutionRoutes);
 
   return app;
 }

@@ -293,7 +293,7 @@ describe('PR Writeup & Task Review History Parser', () => {
     it('gracefully returns empty history for open unreviewed task document', async () => {
       const openTaskPath = path.resolve(
         process.cwd(),
-        'docs/tasks/m3/m3.1-saved-pipeline-preset-engine/task-sqlite-schema-pipeline-presets.html',
+        'docs/tasks/m5/m5.4-cost-management-dashboard-ui/feature-cost-view-toggle-direct-vs-amortized.html',
       );
 
       const history = await parseTaskReviewHistory(openTaskPath);

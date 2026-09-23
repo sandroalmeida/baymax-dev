@@ -8,5 +8,6 @@ export * from './adapters/claude.js';
 export * from './adapters/codex.js';
 export * from './adapters/opencode.js';
 export * from './cancellation.js';
+export * from './detector.js';
 
 export const SUPERVISOR_SUBSYSTEM = 'supervisor';

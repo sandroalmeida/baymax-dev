@@ -27,6 +27,44 @@ export interface GitRepoInfo {
   behindCount: number;
 }
 
+export interface GitFileStatus {
+  /** Relative path from git repository root */
+  path: string;
+  /** Absolute path on filesystem */
+  absolutePath: string;
+  /** Index status character (e.g. 'M', 'A', 'D', '?', ' ') */
+  indexStatus: string;
+  /** Working tree status character (e.g. 'M', 'D', '?', ' ') */
+  workingTreeStatus: string;
+  /** Full 2-character raw status from porcelain (e.g. '??', ' M', 'M ', 'A ') */
+  rawStatus: string;
+}
+
+export interface WorkingTreeStatus {
+  clean: boolean;
+  dirtyFiles: GitFileStatus[];
+}
+
+export interface WorkingTreeCleanlinessOptions {
+  /** Target working directory or repo path to inspect. Defaults to process.cwd() */
+  cwd?: string;
+  /** Optional explicit repository root. If omitted, discovered via findGitRoot */
+  repoRoot?: string;
+  /** Allowed paths, globs, or RegExp patterns for dirty files */
+  allowedPatterns?: (string | RegExp)[];
+}
+
+export interface WorkingTreeCleanlinessResult {
+  /** True if there are zero dirty files or all dirty files match allowedPatterns */
+  clean: boolean;
+  /** All uncommitted/untracked files currently present */
+  dirtyFiles: GitFileStatus[];
+  /** Subset of dirty files that match allowedPatterns */
+  allowedFiles: GitFileStatus[];
+  /** Subset of dirty files that do NOT match allowedPatterns (foreign files) */
+  foreignFiles: GitFileStatus[];
+}
+
 export class GitError extends Error {
   readonly code: string;
 

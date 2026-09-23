@@ -129,3 +129,19 @@ export interface OpenCodeExecuteOptions extends HarnessExecuteOptions {
   apiKey?: string;
   extraArgs?: string[];
 }
+
+export interface HarnessProbeResult {
+  kind: HarnessKind;
+  name: string;
+  command: string;
+  available: boolean;
+  path?: string;
+  version?: string;
+  installHint?: string;
+}
+
+export interface ProbeHarnessOptions {
+  envPath?: string;
+  timeoutMs?: number;
+  customPaths?: Partial<Record<HarnessKind, string>>;
+}

@@ -1,102 +1,274 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Task — Rework phase runner</title>
-<link rel="stylesheet" href="../../../theme.css" />
-</head>
-<body>
-<main class="page">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Task — Rework phase runner</title>
+    <link rel="stylesheet" href="../../../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Issue · Task</div>
+        <h1>Rework phase runner</h1>
+        <p style="color: var(--muted); margin: 8px 0 0">
+          Technical task, refactor, chore, or spike.
+        </p>
+        <div class="meta-row">
+          <span><b>ID</b> — #M3.2·5</span>
+          <span><b>Status</b> <span class="badge badge--good">Done</span></span>
+          <span><b>Type</b> <span class="badge">chore</span></span>
+          <span><b>Effort</b> — M</span>
+          <span><b>Assignees</b> — Sandro Almeida</span>
+          <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>orchestrator</code></span>
+        </div>
+      </header>
 
-  <header class="doc-header">
-    <div class="eyebrow">Issue · Task</div>
-    <h1>Rework phase runner</h1>
-    <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
-    <div class="meta-row">
-      <span><b>ID</b> — #M3.2·5</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
-      <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — M</span>
-      <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>orchestrator</code></span>
-    </div>
-  </header>
+      <div class="callout callout--good">
+        <b>PR writeup:</b>
+        <a href="../../../pr-writeups/rework-phase-runner-pr-writeup.html"
+          ><code>rework-phase-runner-pr-writeup.html</code></a
+        >
+        (working tree).
+      </div>
 
-  <h2>Summary</h2>
-  <p>Implement the rework phase runner in <code>src/orchestrator/phases/rework.ts</code> that dispatches the configured harness adapter with <code>/address-report-review &lt;taskFilePath&gt;</code>, tracks iteration counts against the 3-round cap, streams output in real time, and inspects the on-disk task document post-execution to verify status transitions back to <code>In Review</code> while strictly enforcing that changes remain uncommitted on <code>main</code>.</p>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 — confidence 100 — promoted to QA</b>
+        <p>
+          No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit
+          and push.
+        </p>
+        <p>
+          Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived
+          by loop policy).
+        </p>
+      </div>
 
-  <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
-  <ul>
-    <li><b>Area touched:</b> <code>src/orchestrator/phases/rework.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, and <code>test/rework-phase-runner.test.ts</code>.</li>
-    <li><b>Approach:</b>
-      <ol style="margin:4px 0 0; padding-left:20px;">
-        <li>Define <code>ReworkPhaseOptions</code> and <code>ReworkPhaseResult</code> in <code>src/orchestrator/types.ts</code> capturing task path, stage configuration (harness, model, effort, parameters), working directory, optional custom adapter, timeout, max rework rounds (default 3), git check settings, and streaming callbacks.</li>
-        <li>Implement <code>runReworkPhase(options)</code> and <code>buildReworkPrompt(taskFilePath)</code> in <code>src/orchestrator/phases/rework.ts</code>:
-          <ul>
-            <li>Pre-flight checks: inspect target task document via <code>DrainStateMachine.evaluateFile(taskFilePath)</code>. Verify task is in <code>In progress</code> and has not exceeded <code>maxReworkRounds</code>. If file is missing, halt with <code>MISSING_TASK_FILE</code>; if rework cap reached, halt with <code>REWORK_CAP_EXCEEDED</code>. Capture initial git HEAD commit SHA.</li>
-            <li>Construct prompt: <code>/address-report-review &lt;taskFilePath&gt;</code>.</li>
-            <li>Dispatch harness adapter using <code>resolveHarnessAdapter(stageConfig, workingDirectory)</code> or <code>options.adapter</code>.</li>
-            <li>Forward stdout and stderr chunks in real time to <code>onStdoutChunk</code> and <code>onStderrChunk</code> callbacks.</li>
-            <li>Post-execution evaluation:
+      <h2>Summary</h2>
+      <p>
+        Implement the rework phase runner in <code>src/orchestrator/phases/rework.ts</code> that
+        dispatches the configured harness adapter with
+        <code>/address-report-review &lt;taskFilePath&gt;</code>, tracks iteration counts against
+        the 3-round cap, streams output in real time, and inspects the on-disk task document
+        post-execution to verify status transitions back to <code>In Review</code> while strictly
+        enforcing that changes remain uncommitted on <code>main</code>.
+      </p>
+
+      <h2>Details</h2>
+      <p>
+        The shape of the work for this step as derived from the Baymax architecture and
+        implementation plan:
+      </p>
+      <ul>
+        <li>
+          <b>Area touched:</b> <code>src/orchestrator/phases/rework.ts</code>,
+          <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, and
+          <code>test/rework-phase-runner.test.ts</code>.
+        </li>
+        <li>
+          <b>Approach:</b>
+          <ol style="margin: 4px 0 0; padding-left: 20px">
+            <li>
+              Define <code>ReworkPhaseOptions</code> and <code>ReworkPhaseResult</code> in
+              <code>src/orchestrator/types.ts</code> capturing task path, stage configuration
+              (harness, model, effort, parameters), working directory, optional custom adapter,
+              timeout, max rework rounds (default 3), git check settings, and streaming callbacks.
+            </li>
+            <li>
+              Implement <code>runReworkPhase(options)</code> and
+              <code>buildReworkPrompt(taskFilePath)</code> in
+              <code>src/orchestrator/phases/rework.ts</code>:
               <ul>
-                <li>If the harness process exited with a non-zero exit code, return halt with <code>HARNESS_EXECUTION_FAILED</code>.</li>
-                <li>Verify git HEAD commit hash matches initial commit hash (uncommitted invariant). If HEAD advanced, halt with <code>UNAUTHORIZED_COMMITS_DETECTED</code>.</li>
-                <li>Evaluate post-execution disk state via <code>DrainStateMachine.evaluateFile(taskFilePath)</code>:
+                <li>
+                  Pre-flight checks: inspect target task document via
+                  <code>DrainStateMachine.evaluateFile(taskFilePath)</code>. Verify task is in
+                  <code>In progress</code> and has not exceeded <code>maxReworkRounds</code>. If
+                  file is missing, halt with <code>MISSING_TASK_FILE</code>; if rework cap reached,
+                  halt with <code>REWORK_CAP_EXCEEDED</code>. Capture initial git HEAD commit SHA.
+                </li>
+                <li>Construct prompt: <code>/address-report-review &lt;taskFilePath&gt;</code>.</li>
+                <li>
+                  Dispatch harness adapter using
+                  <code>resolveHarnessAdapter(stageConfig, workingDirectory)</code> or
+                  <code>options.adapter</code>.
+                </li>
+                <li>
+                  Forward stdout and stderr chunks in real time to <code>onStdoutChunk</code> and
+                  <code>onStderrChunk</code> callbacks.
+                </li>
+                <li>
+                  Post-execution evaluation:
                   <ul>
-                    <li>If task document transitioned to <code>In Review</code>, return <code>success: true</code>, <code>taskStatus: 'In Review'</code>, <code>shouldHalt: false</code>, with current round number.</li>
-                    <li>If task document contains <code>Blocked on self-check</code>, halt with <code>BLOCKED_SELF_CHECK</code>.</li>
-                    <li>If task document contains <code>Needs human input</code> or transitioned to <code>Needs clarification</code>, halt with <code>NEEDS_CLARIFICATION</code>.</li>
-                    <li>If process exited 0 but task badge remained <code>In progress</code>, halt with <code>STATUS_UNCHANGED</code>.</li>
-                    <li>Any other unexpected status returns halt with <code>UNEXPECTED_STATUS</code>.</li>
+                    <li>
+                      If the harness process exited with a non-zero exit code, return halt with
+                      <code>HARNESS_EXECUTION_FAILED</code>.
+                    </li>
+                    <li>
+                      Verify git HEAD commit hash matches initial commit hash (uncommitted
+                      invariant). If HEAD advanced, halt with
+                      <code>UNAUTHORIZED_COMMITS_DETECTED</code>.
+                    </li>
+                    <li>
+                      Evaluate post-execution disk state via
+                      <code>DrainStateMachine.evaluateFile(taskFilePath)</code>:
+                      <ul>
+                        <li>
+                          If task document transitioned to <code>In Review</code>, return
+                          <code>success: true</code>, <code>taskStatus: 'In Review'</code>,
+                          <code>shouldHalt: false</code>, with current round number.
+                        </li>
+                        <li>
+                          If task document contains <code>Blocked on self-check</code>, halt with
+                          <code>BLOCKED_SELF_CHECK</code>.
+                        </li>
+                        <li>
+                          If task document contains <code>Needs human input</code> or transitioned
+                          to <code>Needs clarification</code>, halt with
+                          <code>NEEDS_CLARIFICATION</code>.
+                        </li>
+                        <li>
+                          If process exited 0 but task badge remained <code>In progress</code>, halt
+                          with <code>STATUS_UNCHANGED</code>.
+                        </li>
+                        <li>
+                          Any other unexpected status returns halt with
+                          <code>UNEXPECTED_STATUS</code>.
+                        </li>
+                      </ul>
+                    </li>
                   </ul>
                 </li>
               </ul>
             </li>
-          </ul>
+            <li>
+              Export <code>runReworkPhase</code> and <code>buildReworkPrompt</code> from
+              <code>src/orchestrator/index.ts</code>.
+            </li>
+            <li>
+              Add comprehensive unit tests in
+              <code>test/rework-phase-runner.test.ts</code> validating all success transitions,
+              uncommitted invariant enforcement, rework cap limits, self-check failure traps, and
+              streaming chunk forwarding.
+            </li>
+          </ol>
         </li>
-        <li>Export <code>runReworkPhase</code> and <code>buildReworkPrompt</code> from <code>src/orchestrator/index.ts</code>.</li>
-        <li>Add comprehensive unit tests in <code>test/rework-phase-runner.test.ts</code> validating all success transitions, uncommitted invariant enforcement, rework cap limits, self-check failure traps, and streaming chunk forwarding.</li>
-      </ol>
-    </li>
-    <li><b>Constraints:</b> Strict on-main uncommitted invariant: changes must remain in the working tree without git commits until post-review finalization. Never rely on exit code 0 alone without disk badge and git verification.</li>
-  </ul>
+        <li>
+          <b>Constraints:</b> Strict on-main uncommitted invariant: changes must remain in the
+          working tree without git commits until post-review finalization. Never rely on exit code 0
+          alone without disk badge and git verification.
+        </li>
+      </ul>
 
-  <h2>Acceptance criteria</h2>
-  <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Given an <code>In progress</code> task with review feedback, when <code>runReworkPhase</code> executes and the harness transitions disk badge to <code>In Review</code> with uncommitted changes on main, then it returns <code>success: true</code> and status <code>In Review</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Given a rework process where git HEAD commit advances during execution, then <code>runReworkPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>UNAUTHORIZED_COMMITS_DETECTED</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Given a task that has reached the maximum rework attempts (&ge; 3 failed rounds), <code>runReworkPhase</code> halts immediately with <code>REWORK_CAP_EXCEEDED</code> without invoking the harness adapter.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Given a task document where rework fails local self-check and records <code>Blocked on self-check</code>, then <code>runReworkPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>BLOCKED_SELF_CHECK</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that exits with a non-zero exit code or throws an error, then <code>runReworkPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>HARNESS_EXECUTION_FAILED</code> with captured exit code and stderr.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that exits 0 but leaves task badge as <code>In progress</code> without transitioning to <code>In Review</code>, then <code>runReworkPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>STATUS_UNCHANGED</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Given streaming callbacks (<code>onStdoutChunk</code>, <code>onStderrChunk</code>), all chunks emitted by the harness adapter are forwarded in real time.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Given a stage configuration specifying <code>harness</code>, <code>model</code>, or <code>effort</code>, <code>runReworkPhase</code> resolves and invokes the appropriate adapter with configured options.</span></label></li>
-  </ul>
+      <h2>Acceptance criteria</h2>
+      <ul class="checklist">
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given an <code>In progress</code> task with review feedback, when
+              <code>runReworkPhase</code> executes and the harness transitions disk badge to
+              <code>In Review</code> with uncommitted changes on main, then it returns
+              <code>success: true</code> and status <code>In Review</code>.</span
+            ></label
+          >
+        </li>
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given a rework process where git HEAD commit advances during execution, then
+              <code>runReworkPhase</code> returns <code>success: false</code>,
+              <code>shouldHalt: true</code>, and halt reason
+              <code>UNAUTHORIZED_COMMITS_DETECTED</code>.</span
+            ></label
+          >
+        </li>
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given a task that has reached the maximum rework attempts (&ge; 3 failed rounds),
+              <code>runReworkPhase</code> halts immediately with
+              <code>REWORK_CAP_EXCEEDED</code> without invoking the harness adapter.</span
+            ></label
+          >
+        </li>
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given a task document where rework fails local self-check and records
+              <code>Blocked on self-check</code>, then <code>runReworkPhase</code> returns
+              <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason
+              <code>BLOCKED_SELF_CHECK</code>.</span
+            ></label
+          >
+        </li>
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given a harness process that exits with a non-zero exit code or throws an error, then
+              <code>runReworkPhase</code> returns <code>success: false</code>,
+              <code>shouldHalt: true</code>, and halt reason
+              <code>HARNESS_EXECUTION_FAILED</code> with captured exit code and stderr.</span
+            ></label
+          >
+        </li>
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given a harness process that exits 0 but leaves task badge as
+              <code>In progress</code> without transitioning to <code>In Review</code>, then
+              <code>runReworkPhase</code> returns <code>success: false</code>,
+              <code>shouldHalt: true</code>, and halt reason <code>STATUS_UNCHANGED</code>.</span
+            ></label
+          >
+        </li>
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given streaming callbacks (<code>onStdoutChunk</code>, <code>onStderrChunk</code>),
+              all chunks emitted by the harness adapter are forwarded in real time.</span
+            ></label
+          >
+        </li>
+        <li>
+          <label
+            ><input type="checkbox" checked />
+            <span class="label-text"
+              >Given a stage configuration specifying <code>harness</code>, <code>model</code>, or
+              <code>effort</code>, <code>runReworkPhase</code> resolves and invokes the appropriate
+              adapter with configured options.</span
+            ></label
+          >
+        </li>
+      </ul>
 
-  <h2>Dependencies</h2>
-  <ul>
-    <li><code>#M3.2·1</code> (Deterministic drain state machine).</li>
-    <li><code>#M3.2·3</code> (Implementation phase runner).</li>
-    <li><code>#M3.2·4</code> (Review phase runner).</li>
-    <li><code>#M1.2·1</code> (Multi-harness process supervisor).</li>
-  </ul>
+      <h2>Dependencies</h2>
+      <ul>
+        <li><code>#M3.2·1</code> (Deterministic drain state machine).</li>
+        <li><code>#M3.2·3</code> (Implementation phase runner).</li>
+        <li><code>#M3.2·4</code> (Review phase runner).</li>
+        <li><code>#M1.2·1</code> (Multi-harness process supervisor).</li>
+      </ul>
 
-  <h2>Definition of done</h2>
-  <div class="callout callout--good">
-    <ul style="margin:0; padding-left: 20px;">
-      <li>Acceptance criteria checked and verified.</li>
-      <li>Tests added or updated where applicable.</li>
-      <li>Uncommitted working tree verified on main before review.</li>
-      <li>Peer review confidence score &ge; 90 before QA promotion.</li>
-    </ul>
-  </div>
+      <h2>Definition of done</h2>
+      <div class="callout callout--good">
+        <ul style="margin: 0; padding-left: 20px">
+          <li>Acceptance criteria checked and verified.</li>
+          <li>Tests added or updated where applicable.</li>
+          <li>Uncommitted working tree verified on main before review.</li>
+          <li>Peer review confidence score &ge; 90 before QA promotion.</li>
+        </ul>
+      </div>
 
-  <footer class="doc-footer">
-    <span>Task report · Window Tide</span>
-    <span>Filed 2026-09-22</span>
-  </footer>
-</main>
-</body>
+      <footer class="doc-footer">
+        <span>Task report · Window Tide</span>
+        <span>Filed 2026-09-22</span>
+      </footer>
+    </main>
+  </body>
 </html>

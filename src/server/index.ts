@@ -11,6 +11,7 @@ import type { DaemonServerInstance, ServerOptions } from './types.js';
 
 export * from './types.js';
 export * from './app.js';
+export * from './routes/health.js';
 
 export const SERVER_SUBSYSTEM = 'server';
 

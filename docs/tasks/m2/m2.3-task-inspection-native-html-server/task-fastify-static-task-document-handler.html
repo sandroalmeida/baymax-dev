@@ -15,35 +15,65 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M2.3·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m2</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m2</code>, <code>server</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Fastify static handler serving repository HTML task documents verbatim with origin sandbox headers.</p>
+  <p>Deliver the native Fastify static document handler in <code>src/server/routes/staticDocs.ts</code> serving repository Window Tide HTML task documents, PR writeups, catalogs, and assets verbatim with origin sandbox headers and path traversal protections.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (Subsystem 05 Native HTML Server &amp; Fastify Gateway) and implementation plan:</p>
   <ul>
-    <li>src/server/routes/staticDocs.ts.</li>
-    <li>Serve HTML files from target repository docs/tasks/ directory.</li>
-    <li>Apply Content-Security-Policy headers for secure iframe embedding.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/server/types.ts</code> — Extend <code>ServerOptions</code> with optional <code>docsRoot?: string</code> and define static doc serving types.</li>
+        <li><code>src/server/routes/staticDocs.ts</code> — Implement static doc route handler plugin registering <code>/docs/*</code> (and alias <code>/docs/tasks/*</code>).</li>
+        <li><code>src/server/app.ts</code> — Register <code>staticDocsRoutes</code> in <code>buildApp</code> with configured docs root.</li>
+        <li><code>src/server/index.ts</code> — Export static doc routes and utilities.</li>
+        <li><code>test/static-docs-route.test.ts</code> — Unit and integration tests covering document serving, directory index resolution, CSS resolution, security sandbox headers, path traversal prevention, and 404 fallbacks.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Mount <code>/docs/*</code> route handler mapping to the local repository's <code>docs/</code> directory (with fallback to <code>process.cwd()/docs</code> or discovered git root).</li>
+        <li>Automatically resolve directory requests ending in slash or without extension to <code>index.html</code> (e.g. <code>/docs/tasks/</code> &rarr; <code>docs/tasks/index.html</code>).</li>
+        <li>Ensure relative stylesheet and link paths (e.g. <code>../../../theme.css</code>) resolve correctly across all nested task folders.</li>
+        <li>Inject strict security headers for iframe embedding:
+          <ul>
+            <li><code>Content-Security-Policy</code> with <code>frame-ancestors 'self' http://localhost:* http://127.0.0.1:*</code> and <code>sandbox allow-scripts allow-forms allow-same-origin</code> (omitting <code>allow-top-navigation</code> to isolate host UI).</li>
+            <li><code>X-Content-Type-Options: nosniff</code>.</li>
+            <li>Accurate MIME types for HTML, CSS, JS, SVG, PNG, and JSON.</li>
+          </ul>
+        </li>
+        <li>Enforce strict path traversal prevention using <code>path.resolve</code> ensuring requested paths remain strictly within <code>docsRoot</code>.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Files must be served verbatim without modifying HTML or stripping stylesheet tags.</li>
+        <li>404 errors must conform to Baymax standard error payload schema (<code>{ error: { code: 'NOT_FOUND', message, statusCode: 404 } }</code>).</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Task HTML files served verbatim via HTTP on /docs/tasks/* path.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Relative CSS stylesheet links resolve properly to theme.css.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Sandbox headers prevent top-level window navigation from iframe.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Task HTML files are served verbatim via HTTP on <code>/docs/tasks/*</code> and <code>/docs/*</code> paths.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Relative CSS links resolve correctly to <code>theme.css</code> and return <code>text/css; charset=utf-8</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Origin sandbox headers (CSP <code>sandbox</code> without <code>allow-top-navigation</code> and <code>frame-ancestors</code>) prevent top-level navigation while permitting dashboard iframe embedding.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Strict path traversal prevention rejects directory traversal attempts outside the docs directory with 404 / 403.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Non-existent documents return standard 404 error payloads.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.3·1, M2.2·2.</li>
+    <li>#M1.3·1 (Fastify daemon server setup — completed).</li>
+    <li>#M2.2·2 (Task document parser metadata extraction — completed).</li>
   </ul>
 
   <h2>Definition of done</h2>

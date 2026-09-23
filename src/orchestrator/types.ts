@@ -14,7 +14,8 @@ export type HaltReason =
   | 'STATUS_UNCHANGED'
   | 'UNAUTHORIZED_COMMITS_DETECTED'
   | 'MISSING_CONFIDENCE_SCORE'
-  | 'INVALID_CONFIDENCE_SCORE';
+  | 'INVALID_CONFIDENCE_SCORE'
+  | 'FOREIGN_GIT_CONFLICT';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -177,4 +178,29 @@ export interface ConfidenceEvaluationResult {
   shouldHalt: boolean;
   haltReason?: ConfidenceHaltReason;
   message: string;
+}
+
+export interface HaltEventPayload {
+  taskId?: string;
+  processId?: string;
+  reason: HaltReason | string;
+  message: string;
+  error?: string;
+  exitCode?: number;
+  failedRounds?: number;
+  clarificationQuestions?: string[];
+  foreignFiles?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface HaltEvent extends HaltEventPayload {
+  timestamp: string;
+}
+
+export interface HaltSupervisorOptions {
+  workingDirectory?: string;
+  maxReworkRounds?: number;
+  multiplexer?: {
+    broadcast: <T = unknown>(frame: import('../server/types.js').TerminalFrame<T>) => number;
+  };
 }

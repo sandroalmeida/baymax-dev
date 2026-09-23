@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Rework phase runner</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Rework phase runner</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-rework-phase-runner.html"
+              ><code>task-rework-phase-runner.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 4 files</span>
+          <span
+            ><b>Diff</b> — <span style="color: var(--good)">+808</span> /
+            <span style="color: var(--bad)">−1</span></span
+          >
+          <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Delivers the rework phase runner in <code>src/orchestrator/phases/rework.ts</code> that
+          launches the configured harness adapter with
+          <code>/address-report-review &lt;taskFilePath&gt;</code>, streams stdout/stderr chunks in
+          real time, enforces the 3-round rework cap, asserts strict on-main uncommitted invariants,
+          and inspects the on-disk task document post-execution to verify status transition back to
+          <code>In Review</code>.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        In the Window Tide drain loop, reports returned with review feedback (confidence &lt; 90)
+        enter the rework phase to address reviewer comments, add tests, and fix defects. The rework
+        phase runner automates this phase, feeding feedback to the implementation harness, streaming
+        execution output, and validating that the task is returned to <code>In Review</code> without
+        making unauthorized git commits on <code>main</code>.
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-rework-phase-runner.html"
+          ><code>task-rework-phase-runner.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>
+              No rework phase runner existed to dispatch <code>/address-report-review</code> to
+              configured harnesses.
+            </li>
+            <li>
+              No automated enforcement existed to check the 3-round rework cap during rework
+              dispatch.
+            </li>
+            <li>
+              No verification existed to ensure that rework edits remain uncommitted on
+              <code>main</code>.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Implemented <code>runReworkPhase</code> and <code>buildReworkPrompt</code> in
+              <code>src/orchestrator/phases/rework.ts</code>.
+            </li>
+            <li>
+              Enforced strict on-main uncommitted invariant by comparing git
+              <code>HEAD</code> commit SHA before and after execution, halting with
+              <code>UNAUTHORIZED_COMMITS_DETECTED</code> if commits occurred.
+            </li>
+            <li>
+              Enforced 3-round rework cap via pre-flight and post-execution evaluations, halting
+              with <code>REWORK_CAP_EXCEEDED</code> when cap is reached.
+            </li>
+            <li>
+              Integrated post-execution evaluation via
+              <code>DrainStateMachine.evaluateFile</code> to detect <code>In Review</code>,
+              <code>BLOCKED_SELF_CHECK</code>, <code>NEEDS_CLARIFICATION</code>, and
+              <code>STATUS_UNCHANGED</code>.
+            </li>
+            <li>
+              Added 14 unit tests in <code>test/rework-phase-runner.test.ts</code> with 100% path
+              coverage and mutation testing verification.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/orchestrator/types.ts</code></h3>
+          <p>Defined <code>ReworkPhaseOptions</code> and <code>ReworkPhaseResult</code> types.</p>
+        </div>
+
+        <div class="file-item">
+          <h3><code>src/orchestrator/phases/rework.ts</code></h3>
+          <p>Implements <code>runReworkPhase</code> and <code>buildReworkPrompt</code>.</p>
+          <div class="diff-split">
+            <div class="ds-pane ds-old">
+              <div class="ds-head"><code>src/orchestrator/phases/rework.ts</code> (HEAD)</div>
+              <pre><code><span class="com">— new file —</span></code></pre>
+            </div>
+            <div class="ds-pane ds-new">
+              <div class="ds-head">
+                <code>src/orchestrator/phases/rework.ts</code> (Working tree)
+              </div>
+              <pre><code><span class="add"><span class="ln">18</span>export async function runReworkPhase(</span>
+<span class="add"><span class="ln">19</span>  options: ReworkPhaseOptions,</span>
+<span class="add"><span class="ln">20</span>): Promise&lt;ReworkPhaseResult&gt; {</span>
+<span class="add"><span class="ln">21</span>  const workingDirectory = options.workingDirectory ?? process.cwd();</span>
+<span class="add"><span class="ln">22</span>  const stateMachine =</span>
+<span class="add"><span class="ln">23</span>    options.stateMachine ??</span>
+<span class="add"><span class="ln">24</span>    new DrainStateMachine({ repoRoot: workingDirectory, maxReworkRounds: options.maxReworkRounds });</span>
+<span class="add"><span class="ln">25</span></span>
+<span class="add"><span class="ln">26</span>  // Pre-flight check: verify task file exists</span>
+<span class="add"><span class="ln">27</span>  const initialDecision = await stateMachine.evaluateFile(options.taskFilePath);</span>
+<span class="add"><span class="ln">28</span>  if (initialDecision.action === 'halt') {</span>
+<span class="add"><span class="ln">29</span>    return { success: false, taskStatus: initialDecision.taskStatus, shouldHalt: true, ... };</span>
+<span class="add"><span class="ln">30</span>  }</span>
+<span class="add"><span class="ln">31</span>  ...</span>
+<span class="add"><span class="ln">140</span>}</span></code></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="file-item">
+          <h3><code>src/orchestrator/index.ts</code></h3>
+          <p>Exported rework phase runner and utilities from module boundary.</p>
+        </div>
+
+        <div class="file-item">
+          <h3><code>test/rework-phase-runner.test.ts</code></h3>
+          <p>
+            Added 14 unit tests validating all rework phase execution flows, uncommitted invariant
+            checks, rework cap limits, self-check failure traps, and streaming chunk forwarding.
+          </p>
+        </div>
+      </div>
+
+      <h2>Focus areas for review</h2>
+      <ul>
+        <li>
+          <b>Strict On-Main Uncommitted Invariant:</b> Changes must remain in the working tree
+          without git commits until post-review finalization. The runner verifies
+          <code>git rev-parse HEAD</code> before and after execution; if HEAD moves, it halts with
+          <code>UNAUTHORIZED_COMMITS_DETECTED</code>.
+        </li>
+        <li>
+          <b>Rework Cap Enforcement:</b> Automatically halts with
+          <code>REWORK_CAP_EXCEEDED</code> if 3 failed review rounds have accumulated on the task
+          document.
+        </li>
+        <li>
+          <b>Disk Truth Over Exit Codes:</b> Process exit code 0 is insufficient for success; the
+          runner checks <code>DrainStateMachine.evaluateFile(taskFilePath)</code> to verify the disk
+          badge actually transitioned back to <code>In Review</code>. If unchanged, it halts with
+          <code>STATUS_UNCHANGED</code>.
+        </li>
+        <li>
+          <b>Stage Configuration Forwarding:</b> Passes model, reasoning effort, and custom
+          parameters to adapter execute options while allowing custom adapter injection for unit
+          testing.
+        </li>
+      </ul>
+
+      <h2>Test plan &amp; verification</h2>
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Scenario</th>
+            <th>Description</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Prompt Construction</td>
+            <td>
+              <code>buildReworkPrompt('docs/tasks/task-baz.html')</code> returns
+              <code>/address-report-review docs/tasks/task-baz.html</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Successful Rework</td>
+            <td>
+              Transitions task file badge from <code>In progress</code> to
+              <code>In Review</code> with unchanged git HEAD; returns <code>success: true</code> and
+              <code>taskStatus: 'In Review'</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Unauthorized Commits Detected</td>
+            <td>
+              Harness makes a git commit advancing HEAD; halts with
+              <code>UNAUTHORIZED_COMMITS_DETECTED</code> and descriptive error.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Rework Cap Limit</td>
+            <td>
+              Task has reached &ge; 3 failed review rounds; halts immediately with
+              <code>REWORK_CAP_EXCEEDED</code> without executing harness.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Self-Check Blocked Trap</td>
+            <td>
+              Detects <code>Blocked on self-check</code> callout and halts with
+              <code>BLOCKED_SELF_CHECK</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Clarification Blocking</td>
+            <td>
+              Detects <code>Needs human input</code> callout and halts with
+              <code>NEEDS_CLARIFICATION</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Non-Zero Process Exit</td>
+            <td>
+              Harness process exits with code 2; halts with
+              <code>HARNESS_EXECUTION_FAILED</code> and captures exit code and stderr.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Process Exception Handling</td>
+            <td>
+              Harness throws an unexpected runtime exception; halts cleanly with
+              <code>HARNESS_EXECUTION_FAILED</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Unchanged Status Detection</td>
+            <td>
+              Harness process exits 0 but disk status remains <code>In progress</code>; halts with
+              <code>STATUS_UNCHANGED</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Unexpected Status Trap</td>
+            <td>
+              Task document mutated to invalid status (e.g. <code>Open</code>); halts with
+              <code>UNEXPECTED_STATUS</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Real-Time Streaming</td>
+            <td>
+              Forwards <code>onStdoutChunk</code> and <code>onStderrChunk</code> emitted during
+              adapter execution.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Stage Parameter Forwarding</td>
+            <td>
+              Passes model, reasoning effort, and custom parameters to adapter execute options.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Skip Git Check Option</td>
+            <td>When <code>skipGitCheck: true</code>, proceeds without invoking git CLI.</td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Missing Task File Pre-flight</td>
+            <td>Halts with <code>MISSING_TASK_FILE</code> when target file does not exist.</td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Mutation Proof</td>
+            <td>
+              Mutated <code>/address-report-review</code> to <code>/address-review</code> in
+              <code>buildReworkPrompt</code>; verified 3 unit tests failed red; restored to green.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full Local CI</td>
+            <td>
+              <code>npm run ci</code> passed 38 test files (401 tests), typecheck, lint, format
+              check, and build with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+        <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+        <p>
+          Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived
+          by loop policy).
+        </p>
+      </div>
+
+      <div class="general-comments">
+        <h3>General comments</h3>
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+    </main>
+  </body>
+</html>

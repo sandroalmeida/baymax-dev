@@ -18,6 +18,7 @@ export * from './routes/catalogs.js';
 export * from './routes/tasks.js';
 export * from './routes/pipelines.js';
 export * from './routes/haltResolution.js';
+export * from './routes/ui.js';
 export * from './ws/terminal.js';
 
 export const SERVER_SUBSYSTEM = 'server';

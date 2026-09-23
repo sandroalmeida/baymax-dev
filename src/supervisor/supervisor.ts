@@ -218,9 +218,14 @@ export class ProcessSupervisor extends EventEmitter {
       });
 
       child.on('error', (err: Error) => {
-        if (!stderrBuffer.includes(err.message)) {
-          stderrBuffer += (stderrBuffer ? '\n' : '') + err.message;
+        const errorText = err.message;
+        if (!stderrBuffer.includes(errorText)) {
+          stderrBuffer += (stderrBuffer ? '\n' : '') + errorText;
         }
+        this.emit('stderr', errorText, processId);
+        this.emit(`stderr:${processId}`, errorText);
+        options.onStderr?.(errorText);
+
         if (this.listenerCount('error') > 0) {
           this.emit('error', err, processId);
         }

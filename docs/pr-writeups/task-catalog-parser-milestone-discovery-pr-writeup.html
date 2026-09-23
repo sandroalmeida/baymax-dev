@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Catalog parser milestone discovery</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Catalog parser milestone discovery</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-catalog-parser-milestone-discovery.html"><code>task-catalog-parser-milestone-discovery.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+654</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the Window Tide task catalog parser in <code>src/catalog/parser.ts</code>, capable of parsing <code>docs/tasks/index.html</code> (or any arbitrary catalog hub) into structured metadata including milestones, task groups, task rows with resolved paths, companion links, and child catalog references, verified by 12 comprehensive unit tests.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax relies on on-disk Window Tide task catalog documents as the authoritative, resumable state machine for autonomous execution (Architecture Subsystem 04 Catalog Parser &amp; Section 02 State Machine). To enable the serial drain loop to inspect milestones, plan task stages, and discover child catalogs, the system needs an in-memory, deterministic parser that parses catalog HTML without external DOM dependencies or side effects.</p>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-catalog-parser-milestone-discovery.html"><code>task-catalog-parser-milestone-discovery.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The catalog subsystem in <code>src/catalog</code> only provided git environment and working tree cleanliness inspection tools (M2.1).</li>
+        <li>No catalog hub parser existed to discover milestone sections, extract task rows, or detect child milestone catalogs.</li>
+        <li><code>CatalogHubMetadata</code>, <code>MilestoneMetadata</code>, <code>TaskGroupMetadata</code>, and <code>CatalogTaskEntry</code> interfaces were not defined.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Defined complete catalog hub typing in <code>src/catalog/types.ts</code> covering hubs, milestones, task groups, and task items.</li>
+        <li>Implemented resilient HTML extraction in <code>src/catalog/parser.ts</code> (<code>stripHtml</code>, <code>parseCatalogHub</code>, <code>discoverMilestones</code>).</li>
+        <li>Exported all parser functions and types through <code>src/catalog/index.ts</code>.</li>
+        <li>Added 12 unit tests in <code>test/catalog-parser.test.ts</code> validating extraction across real catalog documents, synthetic split-catalog fixtures, and malformed inputs.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/catalog/types.ts</code></h3>
+      <p>Defines core domain interfaces for catalog representation: <code>CatalogTaskEntry</code>, <code>TaskGroupMetadata</code>, <code>MilestoneMetadata</code>, and <code>CatalogHubMetadata</code>.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/catalog/types.ts (HEAD)</div>
+          <pre><code><span class="ln">9</span>   filePath: string;
+<span class="ln">10</span> }
+<span class="ln">11</span> 
+<span class="ln">12</span> export interface CatalogParser {
+<span class="ln">13</span>   parseTaskDocument(content: string, filePath: string): TaskDocumentMetadata;
+<span class="ln">14</span> }</code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/catalog/types.ts (Working tree)</div>
+          <pre><code><span class="ln">9</span>   filePath: string;
+<span class="ln">10</span> }
+<span class="ln">11</span> 
+<span class="add"><span class="ln">12</span> export interface CatalogTaskEntry {</span>
+<span class="add"><span class="ln">13</span>   id: string;</span>
+<span class="add"><span class="ln">14</span>   title: string;</span>
+<span class="add"><span class="ln">15</span>   status: TaskStatus;</span>
+<span class="add"><span class="ln">16</span>   type: ReportKind;</span>
+<span class="add"><span class="ln">17</span>   href: string;</span>
+<span class="add"><span class="ln">18</span>   resolvedPath: string;</span>
+<span class="add"><span class="ln">19</span> }</span>
+<span class="add"><span class="ln">20</span> </span>
+<span class="add"><span class="ln">21</span> export interface TaskGroupMetadata { ... }</span>
+<span class="add"><span class="ln">28</span> export interface MilestoneMetadata { ... }</span>
+<span class="add"><span class="ln">38</span> export interface CatalogHubMetadata { ... }</span>
+<span class="ln">49</span> 
+<span class="ln">50</span> export interface CatalogParser {
+<span class="ln">51</span>   parseTaskDocument(content: string, filePath: string): TaskDocumentMetadata;
+<span class="add"><span class="ln">52</span>   parseCatalogHub(content: string, filePath?: string): CatalogHubMetadata;</span>
+<span class="ln">53</span> }</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/parser.ts</code></h3>
+      <p>Implements <code>parseCatalogHub</code>, <code>stripHtml</code>, and <code>discoverMilestones</code> using lightweight regex-based DOM extraction resilient against malformed or unclosed markup.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/catalog/parser.ts (HEAD)</div>
+          <pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/catalog/parser.ts (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">34</span> export function parseCatalogHub(htmlContent: string, hubPath = 'docs/tasks/index.html'): CatalogHubMetadata {</span>
+<span class="add"><span class="ln">35</span>   if (!htmlContent || typeof htmlContent !== 'string') {</span>
+<span class="add"><span class="ln">36</span>     return { filePath: hubPath, title: '', milestones: [], childCatalogs: [] };</span>
+<span class="add"><span class="ln">37</span>   }</span>
+<span class="add"><span class="ln">...</span>   // Extracts title, lastUpdated, owner, report count, status</span>
+<span class="add"><span class="ln">...</span>   // Extracts milestones with weeks, goals, and status badges</span>
+<span class="add"><span class="ln">...</span>   // Extracts groups with dependencies and task entries</span>
+<span class="add"><span class="ln">...</span>   // Extracts child catalog references</span>
+<span class="add"><span class="ln">244</span> }</span>
+<span class="add"><span class="ln">250</span> export async function discoverMilestones(catalogPath?: string): Promise&lt;CatalogHubMetadata&gt; { ... }</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/index.ts</code></h3>
+      <p>Re-exports <code>parser.js</code> to expose <code>parseCatalogHub</code>, <code>discoverMilestones</code>, and <code>stripHtml</code> across the catalog subsystem.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/catalog-parser.test.ts</code></h3>
+      <p>Comprehensive test suite covering real catalog hub parsing against <code>docs/tasks/index.html</code> (69 tasks across 5 milestones), synthetic child-catalog links, unclosed tags, entity decoding, and missing file fallback.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Zero external DOM dependencies:</b> The parser utilizes targeted regular expressions tailored to Window Tide markup conventions rather than bundling heavy DOM parsers (like jsdom), ensuring minimal runtime footprint and maximum execution speed.</li>
+    <li><b>Resilience on malformed HTML:</b> Tags missing closing delimiters or omitted optional attributes default gracefully without throwing unhandled exceptions.</li>
+    <li><b>Child catalog resolution:</b> Correctly discovers child catalog indices (e.g. <code>m1/index.html</code>) while ignoring companion links (e.g. <code>../index.html</code>).</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Entity &amp; Tag Stripping</td>
+        <td>Verified <code>stripHtml</code> decodes <code>&amp;amp;</code>, <code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;quot;</code>, <code>&amp;#39;</code>, <code>&amp;mdash;</code>, <code>&amp;ndash;</code>, <code>&amp;nbsp;</code> and strips tags.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real Catalog Hub</td>
+        <td>Parsed <code>docs/tasks/index.html</code>, correctly extracting all 5 milestones, weeks, statuses, goals, task groups, and exact tally of 69 tasks.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Synthetic Child Catalogs</td>
+        <td>Verified discovery of child milestone catalog links within milestone sections.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Malformed / Empty Inputs</td>
+        <td>Verified non-string, empty string, and unclosed HTML markup return safe empty/partial structures without crashing.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Filesystem Discovery</td>
+        <td>Verified <code>discoverMilestones</code> works with default path, custom paths, and missing files.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 24 test suites, 202 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-22. Verified in QA with all 12 unit tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-22</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-22 — confidence 85 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>The <code>CatalogHubMetadata</code> type and <code>parseCatalogHub</code> implementation are missing companion links extraction. This is explicitly required in the report's "Approach" section ("Extract catalog header metadata: ... and companions.") and claimed in this PR's TL;DR, but is completely absent from the code. Please add the <code>companions</code> array to the interface and extract them from the header.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Added <code>companions: string[]</code> to <code>CatalogHubMetadata</code> in <code>src/catalog/types.ts</code> and implemented companion link extraction in <code>parseCatalogHub</code> within <code>src/catalog/parser.ts</code>. Added unit test assertions in <code>test/catalog-parser.test.ts</code> verifying extraction of <code>['../implementation-plan.html', '../index.html']</code> from the catalog hub header and safe fallback to empty arrays on missing/fallback inputs.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

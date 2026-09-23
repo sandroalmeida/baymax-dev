@@ -1,6 +1,8 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import fastifyWebsocket from '@fastify/websocket';
 import { healthRoutes } from './routes/health.js';
 import { harnessesRoutes } from './routes/harnesses.js';
+import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
 
 export const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -13,6 +15,14 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   if (options?.db) {
     app.decorate('db', options.db);
   }
+  if (options?.supervisor) {
+    app.decorate('supervisor', options.supervisor);
+  }
+  const multiplexer = options?.multiplexer ?? new TerminalMultiplexer(options?.supervisor);
+  app.decorate('multiplexer', multiplexer);
+
+  // Register WebSocket plugin
+  app.register(fastifyWebsocket);
 
   // Localhost CORS headers and OPTIONS preflight handling
   app.addHook('onRequest', async (request, reply) => {
@@ -80,6 +90,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   // Register route plugins
   app.register(healthRoutes);
   app.register(harnessesRoutes);
+  app.register(terminalWsRoutes);
 
   return app;
 }

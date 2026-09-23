@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — SQLite schema for pipeline presets</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>SQLite schema for pipeline presets</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m3/m3.1-saved-pipeline-preset-engine/task-sqlite-schema-pipeline-presets.html"><code>task-sqlite-schema-pipeline-presets.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+480</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers SQLite migration <code>002_pipelines</code> and the <code>PipelineStore</code> repository layer in <code>src/db/pipelines.ts</code>, providing ACID persistence, stage-level harness/model routing across Refine, Implement, Review, and Rework, default pipeline election, and parameter overrides.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In accordance with Baymax Vision Principle 2 (Multi-Harness Architecture) and Subsystem 02 (Relational Configuration Engine), no single agent harness is optimal for every phase. The serial drain loop routes tasks through distinct harnesses (e.g. Claude Code for implementation, Codex for adversarial review, and OpenCode on home-lab GPUs for economy runs). Persisting these pipeline presets in SQLite enables users to assign presets per task and choose default execution profiles.</p>
+  <p><b>Implements:</b> <a href="../tasks/m3/m3.1-saved-pipeline-preset-engine/task-sqlite-schema-pipeline-presets.html"><code>task-sqlite-schema-pipeline-presets.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The SQLite schema only contained initial tables: <code>app_config</code>, <code>projects</code>, and <code>harness_registry</code>.</li>
+        <li>No table or repository existed to store execution pipeline presets or multi-agent routing configurations.</li>
+        <li>No data model existed for lifecycle stage parameters or default pipeline selection.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Implemented migration <code>002_pipelines</code> creating the <code>pipelines</code> table with name uniqueness and index on <code>is_default</code>.</li>
+        <li>Defined TypeScript interfaces in <code>src/db/types.ts</code> (<code>PipelineRecord</code>, <code>PipelineRow</code>, <code>PipelineStageConfig</code>, <code>CreatePipelineInput</code>, <code>UpdatePipelineInput</code>).</li>
+        <li>Implemented <code>PipelineStore</code> in <code>src/db/pipelines.ts</code> supporting creation, retrieval by ID or name, listing, partial updating, deletion, and atomic default election.</li>
+        <li>Added 16 unit and migration tests in <code>test/pipeline-store.test.ts</code> verifying migrations, validations, default transitions, updates, and built-in protections.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/db/migrations/002_pipelines.ts</code></h3>
+      <p>Created migration 002 defining the <code>pipelines</code> table with fields for all four lifecycle stages (Refine, Implement, Review, Rework), stage overrides JSON, default flag, and indices.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/db/migrations/index.ts</code></h3>
+      <p>Registered <code>migration002</code> in <code>DEFAULT_MIGRATIONS</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/db/types.ts</code></h3>
+      <p>Added pipeline-related interfaces: <code>PipelineStageConfig</code>, <code>PipelineRecord</code>, <code>PipelineRow</code>, <code>CreatePipelineInput</code>, and <code>UpdatePipelineInput</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/db/pipelines.ts</code></h3>
+      <p>Implemented <code>PipelineStore</code> class with robust CRUD operations, validation helpers, JSON serialization, and atomic default switching.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/db/index.ts</code></h3>
+      <p>Re-exported <code>PipelineStore</code> and pipeline interfaces from the database subsystem.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/pipeline-store.test.ts</code></h3>
+      <p>Added 16 unit tests covering migration up/down, CRUD operations, name uniqueness, default switching, and built-in deletion prevention.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Stage Model &amp; Harness Validation:</b> <code>validateStageConfig</code> validates that every stage specifies a valid harness and model string.</li>
+    <li><b>Atomic Default Switching:</b> Setting a pipeline as default executes inside an SQLite transaction ensuring at most one pipeline has <code>is_default = 1</code> at any time.</li>
+    <li><b>Stage Overrides JSON Serialization:</b> Safely serializes stage overrides and per-stage parameters to JSON without loss of arbitrary configuration fields.</li>
+    <li><b>Built-in Protection:</b> Built-in presets (<code>isBuiltin: true</code>) cannot be deleted, guarding system defaults from accidental removal.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Migration 002 Up &amp; Down</td>
+        <td>Verified migration creates <code>pipelines</code> table and down migration drops it cleanly.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Pipeline Creation</td>
+        <td>Verified creating pipeline preset across all four stages with UUID and timestamps.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unique Name Enforcement</td>
+        <td>Verified duplicate pipeline names throw descriptive collision error.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stage Validation</td>
+        <td>Verified empty harness or model throws descriptive validation error.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Default Atomic Switch</td>
+        <td>Verified setting new default resets previous default in a transaction.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Partial Updates</td>
+        <td>Verified updating individual fields or stage parameters preserves untouched stages.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Built-in Deletion Guard</td>
+        <td>Verified deleting built-in preset is blocked with descriptive error.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 31 test suites, 296 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-23. Verified in QA with all 16 pipeline store and migration tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

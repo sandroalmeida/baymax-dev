@@ -233,8 +233,8 @@ export class ProcessSupervisor extends EventEmitter {
           this.activeProcesses.delete(processId);
 
           const durationMs = Date.now() - startTime;
-          this.emit('exit', 1, null, processId);
-          this.emit(`exit:${processId}`, 1, null);
+          this.emit('exit', 1, null, processId, durationMs);
+          this.emit(`exit:${processId}`, 1, null, durationMs);
 
           resolve({
             command: options.command,
@@ -258,8 +258,8 @@ export class ProcessSupervisor extends EventEmitter {
         this.activeProcesses.delete(processId);
 
         const durationMs = Date.now() - startTime;
-        this.emit('exit', code, signal, processId);
-        this.emit(`exit:${processId}`, code, signal);
+        this.emit('exit', code, signal, processId, durationMs);
+        this.emit(`exit:${processId}`, code, signal, durationMs);
 
         resolve({
           command: options.command,

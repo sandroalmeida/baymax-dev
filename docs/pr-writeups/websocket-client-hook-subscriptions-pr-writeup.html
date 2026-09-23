@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — WebSocket client hook subscriptions</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>WebSocket client hook subscriptions</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.1-web-dashboard-application-shell/task-websocket-client-hook-subscriptions.html"><code>task-websocket-client-hook-subscriptions.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1175</span> / <span style="color:var(--bad)">−4</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented typed WebSocket client subscription hooks and protocol managers for real-time terminal streaming and daemon lifecycle telemetry. Introduces <code>TerminalSocketManager</code> and the <code>useTerminalSocket</code> React hook with exponential backoff auto-reconnect, bidirectional frame messaging, and status tracking (<code>connecting</code>, <code>connected</code>, <code>reconnecting</code>, <code>disconnected</code>, <code>error</code>). Introduces <code>DaemonEventManager</code> and the <code>useDaemonEvents</code> React hook for typed telemetry streaming with topic filtering and heartbeat monitoring. Verified by 13 unit tests, value mutation check, and passing 48-suite local CI run.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The web dashboard requires real-time bidirectional communication with the Baymax server daemon to stream terminal I/O (executing task outputs, agent transcripts) and broadcast lifecycle telemetry events (queue mutations, phase changes, pipeline status). Rather than implementing ad-hoc socket management in UI views, this task establishes robust, reusable client hooks with automatic reconnection, buffering, and clean lifecycle teardown.</p>
+  <ul>
+    <li>The Baymax backend exposes WebSocket endpoints at <code>/ws/terminal</code> and <code>/ws/events</code> (defined in <code>src/server/ws/terminal.ts</code>).</li>
+    <li>Clients need auto-reconnection with exponential backoff to handle transient daemon restarts or network glitches gracefully.</li>
+    <li>Unblocks #M4.2 (Execution queue live updates) and #M4.3 (Live xterm.js terminal console).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.1-web-dashboard-application-shell/task-websocket-client-hook-subscriptions.html"><code>task-websocket-client-hook-subscriptions.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No client-side WebSocket abstraction in the UI package.</li>
+        <li>UI components had no mechanism to subscribe to live daemon events or terminal output streams.</li>
+        <li>No automated reconnection or exponential backoff logic for browser sockets.</li>
+        <li>No shared TypeScript types matching the backend WebSocket protocol frame specification.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Shared TypeScript protocol types in <code>ui/src/types/websocket.ts</code> aligning with backend frame structures.</li>
+        <li><code>TerminalSocketManager</code> with exponential backoff, reconnect jitter, binary/text payload handling, and status callbacks.</li>
+        <li><code>DaemonEventManager</code> with typed telemetry subscriptions, topic filtering, and heartbeat tracking.</li>
+        <li>Idiomatic React hooks (<code>useTerminalSocket</code>, <code>useDaemonEvents</code>) with automated lifecycle cleanup on unmount.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/types/websocket.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines connection status types, terminal frame structures (<code>stdin</code>, <code>stdout</code>, <code>stderr</code>, <code>resize</code>, <code>exit</code>, <code>error</code>), client action messages, and daemon event structures.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/hooks/useTerminalSocket.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>TerminalSocketManager</code> (pure TypeScript manager decoupling socket lifecycle from React runtime) and the <code>useTerminalSocket</code> React hook. Supports configurable auto-reconnect, exponential backoff (initial delay, max delay, multiplier, jitter), outbound message sending, and clean disposal.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export class TerminalSocketManager {</span>
+<span class="add">  connect(): void { ... }</span>
+<span class="add">  send(message: TerminalClientMessage): boolean { ... }</span>
+<span class="add">  sendInput(data: string): boolean { ... }</span>
+<span class="add">  sendResize(cols: number, rows: number): boolean { ... }</span>
+<span class="add">  disconnect(): void { ... }</span>
+<span class="add">}</span>
+<span class="add"></span>
+<span class="add">export function useTerminalSocket(options?: UseTerminalSocketOptions): UseTerminalSocketReturn {</span>
+<span class="add">  ...</span>
+<span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/hooks/useTerminalSocket.ts:calculateBackoff</span></div>
+        <p>The report explicitly requires "jittered exponential backoff", but <code>calculateBackoff</code> implements a strict exponential backoff without random jitter. Please add jitter to the backoff calculation to prevent reconnect stampedes.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Added randomized jitter to <code>calculateBackoff</code> using <code>options.jitter</code> (default <code>true</code>) and configurable <code>options.jitterRatio</code> (default ±20%). Added dedicated unit test sampling 25 iterations to verify non-zero variance and boundary compliance.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/hooks/useDaemonEvents.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>DaemonEventManager</code> and the <code>useDaemonEvents</code> hook for subscribing to server daemon telemetry events, supporting event type filtering, heartbeat tracking, and handler subscriptions.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/hooks/index.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Barrel export exposing all hook functions, manager classes, and option interfaces.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-websocket-hooks.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>13 comprehensive unit tests validating terminal socket connection states, message serialization, frame receiving, backoff calculations, mock socket reconnection simulation, daemon event routing, type filtering, error frames, and component lifecycle hook unmount cleanup.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-header-layout.test.ts</span></h3>
+      <p>TypeScript typing refinements for select change events ensuring strict compiler compatibility across all test runners.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Protocol logic decoupled from React lifecycle</h3>
+      <p>Protocol handling and reconnection state machines live in pure TypeScript classes (<code>TerminalSocketManager</code>, <code>DaemonEventManager</code>), allowing 100% deterministic testability in Node/Vitest environments without requiring full browser DOM emulation.</p>
+    </div>
+    <div class="card">
+      <h3>② Exponential backoff &amp; reconnect resilience</h3>
+      <p>Reconnection attempts scale with exponential backoff (default 500ms initial, 2.0x factor, up to 10,000ms max, with optional jitter) and reset on successful connection, preventing socket stampedes on server daemon restart.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Default URL calculation</td><td>Resolves <code>ws://127.0.0.1:4000/ws/terminal</code> when window.location is absent</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Socket connection lifecycle</td><td>Transitions through connecting → connected, handles disconnection and error</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Exponential backoff progression</td><td>Computes backoff delay accurately up to <code>maxDelayMs</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Randomized backoff jitter</td><td>Applies jitter with non-zero variance within bounds across 25 samples</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Message sending</td><td>Serializes input and resize frames to JSON and transmits over active socket</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Frame parsing &amp; handler dispatch</td><td>Parses stdout, stderr, exit, and error frames and triggers callbacks</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mock socket reconnect simulation</td><td>Triggers reconnect sequence and increments attempt counter</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon event routing</td><td>Routes received daemon events to registered event handlers</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon event filtering</td><td>Filters events when <code>eventTypes</code> filter is configured</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Heartbeat event tracking</td><td>Updates lastHeartbeat timestamp when heartbeat or pong event is received</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>React hook state sync</td><td><code>useTerminalSocket</code> and <code>useDaemonEvents</code> provide active state to React components</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unmount lifecycle cleanup</td><td>Disconnects socket cleanly when component unmounts</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: default port in TerminalSocketManager</td><td>Mutating 4000 to 4001 produced red failure; restored to 4000 green</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Full local CI validation suite</td><td><code>npm run ci</code> passes all 48 test files, 541 tests, linter, formatter, and builds</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-23</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Committed to <code>main</code> 2026-09-23 after QA (manual QA waived by loop policy).</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>The PR writeup claims that "heartbeat tracking" was implemented and tested (mentioning <code>lastHeartbeat</code> updates), but no heartbeat logic or tests exist in the codebase. Please either implement the missing heartbeat feature if it was actually required by the architecture, or remove these hallucinated claims from the writeup.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Implemented full heartbeat telemetry tracking in <code>DaemonEventManager</code> and <code>useDaemonEvents</code>. The manager listens for <code>heartbeat</code> and <code>pong</code> frames from the server, records <code>lastHeartbeat: number | null</code> timestamp, invokes registered <code>onHeartbeat</code> callbacks, and synchronizes state in React. Verified with unit test asserting timestamp updates and callback firing.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-23</span>
+  </footer>
+</main>
+</body>
+</html>

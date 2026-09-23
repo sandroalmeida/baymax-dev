@@ -180,3 +180,86 @@ export class GitSafetyError extends GitError {
     this.name = 'GitSafetyError';
   }
 }
+
+export type ReviewVerdict =
+  | 'Approved'
+  | 'Changes requested'
+  | 'Promoted to QA'
+  | 'Shipped'
+  | 'Addressed'
+  | 'Needs human input'
+  | 'Other';
+
+export interface ReviewRound {
+  /** 1-indexed round number */
+  round: number;
+  /** Extracted date string (e.g. '2026-09-22') */
+  date?: string;
+  /** Review confidence score (0-100) if present */
+  confidence?: number;
+  /** High-level verdict parsed from heading */
+  verdict: ReviewVerdict | string;
+  /** Raw heading text (e.g. 'Review 2026-09-22 — confidence 95 — Approved → QA') */
+  rawHeading: string;
+  /** Summary or detail text beneath heading */
+  summary?: string;
+  /** Whether this round resulted in changes requested / failure */
+  isBlocker: boolean;
+}
+
+export type ReviewCommentType =
+  'blocker' | 'nit' | 'praise' | 'resolved' | 'finding' | 'general' | 'comment';
+
+export interface ReviewReply {
+  author: string;
+  content: string;
+}
+
+export interface ReviewComment {
+  /** Classification of the review note */
+  type: ReviewCommentType;
+  /** Author name (e.g. 'Review') */
+  author: string;
+  /** Raw location string (e.g. 'src/server/routes/staticDocs.ts:82' or 'general') */
+  location?: string;
+  /** Parsed file path if location contains a file */
+  file?: string;
+  /** Parsed line number if location contains a line reference */
+  line?: number;
+  /** Comment content / explanation */
+  content: string;
+  /** Author reply if the thread was answered */
+  reply?: ReviewReply;
+  /** Whether the comment has been resolved */
+  resolved: boolean;
+  /** Associated finding tag if present ([SAME-CLASS], [ADJACENT], [COSMETIC]) */
+  findingTag?: 'SAME-CLASS' | 'ADJACENT' | 'COSMETIC' | string;
+}
+
+export interface ReviewHistory {
+  /** All parsed review rounds chronologically */
+  rounds: ReviewRound[];
+  /** Total count of review rounds */
+  totalRounds: number;
+  /** Count of failed / changes requested rounds (used for 3-round rework cap) */
+  failedRounds: number;
+  /** Most recent reviewer confidence score */
+  latestConfidence?: number;
+  /** Most recent round verdict */
+  latestVerdict?: ReviewVerdict | string;
+  /** Whether the review history indicates approval / QA / Shipped */
+  isApproved: boolean;
+  /** All review comments across the document */
+  comments: ReviewComment[];
+  /** Comments mapped to specific code files / lines */
+  inlineComments: ReviewComment[];
+  /** General non-inline review notes or findings */
+  generalComments: ReviewComment[];
+}
+
+export interface ReviewParserOptions {
+  /** Optional file path of the document being parsed (used for relative companion resolution) */
+  filePath?: string;
+  /** Root directory of the repository or docs */
+  docsRoot?: string;
+}

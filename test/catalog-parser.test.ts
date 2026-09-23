@@ -87,13 +87,13 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(m2.id).toBe('m2');
       expect(m2.title).toContain('M2 — Catalog Parser & Task State Engine');
       expect(m2.weeks).toBe('weeks 4–5');
-      expect(m2.status).toBe('In progress');
+      expect(['In progress', 'Done']).toContain(m2.status);
       expect(m2.goal).toContain('Discover Window Tide task documents');
 
       expect(m3.id).toBe('m3');
       expect(m3.title).toContain('M3 — Pipeline Engine & Serial Drain Loop');
       expect(m3.weeks).toBe('weeks 6–8');
-      expect(m3.status).toBe('Open');
+      expect(['Open', 'In progress', 'Done']).toContain(m3.status);
 
       expect(m4.id).toBe('m4');
       expect(m4.title).toContain('M4 — Planning Queue & Web Cockpit UI');

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Confidence threshold evaluator</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Confidence threshold evaluator</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a
+              href="../tasks/m3/m3.3-halt-supervisor-review-threshold-enforcement/task-confidence-threshold-evaluator.html"
+              ><code>task-confidence-threshold-evaluator.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 4 files</span>
+          <span
+            ><b>Diff</b> — <span style="color: var(--good)">+397</span> /
+            <span style="color: var(--bad)">−0</span></span
+          >
+          <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Implements the confidence threshold evaluator in
+          <code>src/orchestrator/evaluator.ts</code> that takes numerical review confidence scores,
+          deterministically routes scores &ge; 90 to <code>QA</code> and &lt; 90 to
+          <code>rework</code>, supports custom threshold overrides, and halts with
+          <code>MISSING_CONFIDENCE_SCORE</code> or <code>INVALID_CONFIDENCE_SCORE</code> when the
+          score is missing, non-numeric, NaN, or out of range.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        In the Window Tide drain loop, review outputs must be objectively evaluated against a
+        deterministic confidence threshold to decide whether a task is promoted to QA or routed to
+        rework. Rather than relying on unstructured heuristics or fragile string comparisons, this
+        evaluator provides pure, typed routing logic with rigorous input validation and explicit
+        halt states for anomalous reviews.
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a
+          href="../tasks/m3/m3.3-halt-supervisor-review-threshold-enforcement/task-confidence-threshold-evaluator.html"
+          ><code>task-confidence-threshold-evaluator.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>No dedicated confidence threshold evaluator existed in the orchestrator.</li>
+            <li>
+              Review score routing decisions lacked pure, testable boundary validation functions.
+            </li>
+            <li>
+              No dedicated halt reasons existed for missing or malformed review confidence scores.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Implemented <code>evaluateConfidenceScore</code> and
+              <code>evaluateReviewConfidence</code> in <code>src/orchestrator/evaluator.ts</code>.
+            </li>
+            <li>
+              Deterministic routing: scores &ge; 90 route to <code>QA</code>, scores &lt; 90 route
+              to <code>rework</code>.
+            </li>
+            <li>
+              Input sanitization: non-finite numbers, NaN, out-of-range values, or non-numeric types
+              halt with <code>INVALID_CONFIDENCE_SCORE</code>; null/undefined halt with
+              <code>MISSING_CONFIDENCE_SCORE</code>.
+            </li>
+            <li>
+              Configurable threshold support via <code>ConfidenceEvaluatorOptions</code> (default
+              90).
+            </li>
+            <li>
+              26 unit tests in <code>test/confidence-threshold-evaluator.test.ts</code> with 100%
+              path coverage and mutation test validation.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/orchestrator/types.ts</code></h3>
+          <p>
+            Added <code>MISSING_CONFIDENCE_SCORE</code> and
+            <code>INVALID_CONFIDENCE_SCORE</code> to <code>HaltReason</code>. Defined
+            <code>ConfidenceEvaluationAction</code>, <code>ConfidenceEvaluationRouting</code>,
+            <code>ConfidenceHaltReason</code>, <code>ConfidenceEvaluatorOptions</code>, and
+            <code>ConfidenceEvaluationResult</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/evaluator.ts</code></h3>
+          <p>
+            Implemented pure evaluator functions <code>evaluateConfidenceScore</code> and
+            <code>evaluateReviewConfidence</code> with default threshold constant
+            <code>DEFAULT_CONFIDENCE_THRESHOLD = 90</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/index.ts</code></h3>
+          <p>Exported evaluator functions, constants, and types.</p>
+        </div>
+        <div class="file-item">
+          <h3><code>test/confidence-threshold-evaluator.test.ts</code></h3>
+          <p>
+            Added 26 unit tests covering boundary values (0, 89, 89.9, 90, 95, 100), invalid/missing
+            inputs, custom thresholds, review source objects, and mutation proof.
+          </p>
+        </div>
+      </div>
+
+      <h2>Verification evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Evidence</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Unit Tests</td>
+            <td>
+              <code>vitest run test/confidence-threshold-evaluator.test.ts</code> passed all 26 tests
+              in 4ms.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Boundary Verification</td>
+            <td>
+              Tested exact boundaries 90 (promotes to QA) and 89.9 / 89 (routes to rework) with
+              strict equality.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Mutation Proof</td>
+            <td>
+              Mutated <code>DEFAULT_CONFIDENCE_THRESHOLD</code> from 90 to 85; verified 4 unit
+              tests failed red; restored to green.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full Local CI</td>
+            <td>
+              <code>npm run ci</code> passed 39 test files (427 tests), typecheck, lint, format
+              check, and build with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+        <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+        <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+      </div>
+
+      <div class="general-comments">
+        <h3>General comments</h3>
+        <div class="review-note review-note--praise">
+          <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+          <p>Clean implementation. Tests cover all boundaries perfectly.</p>
+        </div>
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+    </main>
+  </body>
+</html>

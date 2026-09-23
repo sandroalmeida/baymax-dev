@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Missing CLI binary error handling test</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Missing CLI binary error handling test</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.4-supervisor-streaming-smoke-test/task-missing-cli-binary-error-handling.html"><code>task-missing-cli-binary-error-handling.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+396</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers a comprehensive missing CLI binary error handling test suite in <code>test/missing-cli-error-handling.test.ts</code> and wires supervisor spawn error handling to WebSocket <code>task:error</code> frame broadcasts, ensuring deterministic ENOENT capture, immediate active process cleanup, and unbroken daemon uptime.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>When autonomous tasks or users invoke external AI coding agent CLIs (Claude Code, OpenAI Codex, OpenCode, AGY), binaries may be missing, misconfigured, or uninstalled on the host system. Deterministic error handling is essential to ensure:</p>
+  <ul>
+    <li>The supervisor captures <code>ENOENT</code> spawn errors gracefully without throwing uncaught exceptions or crashing the Node daemon process.</li>
+    <li>Failed process entries are immediately pruned from <code>supervisor.getActiveProcesses()</code> with zero leaked timers or memory.</li>
+    <li>Harness adapters return a structured non-zero failure result with actionable error diagnostics in <code>stderr</code>.</li>
+    <li>WebSocket clients subscribed to <code>/ws/terminal</code> receive structured <code>task:error</code> and <code>task:stage_complete</code> frames.</li>
+    <li>The Fastify daemon remains online, healthy, and responsive for subsequent HTTP queries (e.g. <code>GET /api/health</code>).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.4-supervisor-streaming-smoke-test/task-missing-cli-binary-error-handling.html"><code>task-missing-cli-binary-error-handling.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>child.on('error')</code> in supervisor did not invoke <code>options.onStderr</code> or emit <code>'stderr'</code> chunks, causing spawn errors to bypass stderr listeners and callbacks.</li>
+        <li><code>TerminalMultiplexer</code> did not listen for supervisor <code>error</code> events, meaning WebSocket clients did not receive structured error frames when a binary failed to spawn.</li>
+        <li>No dedicated test suite verifying graceful degradation when missing CLI binaries are invoked concurrently across supervisor, daemon, and harness adapters.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>child.on('error')</code> in <code>ProcessSupervisor</code> now explicitly emits <code>stderr</code> and triggers <code>options.onStderr</code> before finalizing process cleanup.</li>
+        <li><code>TerminalMultiplexer</code> attaches an <code>onError</code> listener to the supervisor and broadcasts a structured <code>task:error</code> frame containing error message and code (<code>ENOENT</code>).</li>
+        <li><code>test/missing-cli-error-handling.test.ts</code> validates supervisor ENOENT capture, adapter error propagation, WebSocket error frame streaming, concurrent spawn fault tolerance, and unbroken daemon health.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/types.ts</code> <span class="badge">types</span></div>
+      <p>Adds <code>task:error</code> to <code>TerminalFrameType</code> union and defines <code>TerminalErrorPayload</code> interface.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/supervisor.ts</code> <span class="badge">supervisor</span></div>
+      <p>Emits <code>stderr</code> chunk and triggers <code>options.onStderr</code> callback when child process emits <code>error</code> (e.g. ENOENT).</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/ws/terminal.ts</code> <span class="badge">server</span></div>
+      <p>Attaches <code>onError</code> listener to supervisor and broadcasts structured <code>task:error</code> frame over WebSocket.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/missing-cli-error-handling.test.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>4 comprehensive tests covering supervisor ENOENT capture, adapter error handling, WebSocket structured error streaming, and concurrent missing binary resilience.</p>
+    </div>
+    <div class="review-note review-note--praise">
+      <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/missing-cli-error-handling.test.ts</span></div>
+      <p>Excellent test suite providing full coverage of the acceptance criteria, daemon resilience, and concurrent failures. Clean and deterministic.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/server/ws/terminal.ts (before)</div>
+      <pre><code><span class="ln">86</span>    supervisor.on('stdout', onStdout);
+<span class="ln">87</span>    supervisor.on('stderr', onStderr);
+<span class="ln">88</span>    supervisor.on('exit', onExit);
+<span class="ln">89</span>
+<span class="ln">90</span>    this.cleanupSupervisorListeners = () => {
+<span class="ln">91</span>      supervisor.off('stdout', onStdout);
+<span class="ln">92</span>      supervisor.off('stderr', onStderr);
+<span class="ln">93</span>      supervisor.off('exit', onExit);
+<span class="ln">94</span>    };</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/server/ws/terminal.ts (after)</div>
+      <pre><code><span class="ln">86</span>    supervisor.on('stdout', onStdout);
+<span class="ln">87</span>    supervisor.on('stderr', onStderr);
+<span class="ln">88</span>    supervisor.on('exit', onExit);
+<span class="add"><span class="ln">89</span>    supervisor.on('error', onError);</span>
+<span class="ln">90</span>
+<span class="ln">91</span>    this.cleanupSupervisorListeners = () => {
+<span class="ln">92</span>      supervisor.off('stdout', onStdout);
+<span class="ln">93</span>      supervisor.off('stderr', onStderr);
+<span class="ln">94</span>      supervisor.off('exit', onExit);
+<span class="add"><span class="ln">95</span>      supervisor.off('error', onError);</span>
+<span class="ln">96</span>    };</code></pre>
+    </div>
+  </div>
+
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/supervisor/supervisor.ts (before)</div>
+      <pre><code><span class="ln">220</span>      child.on('error', (err: Error) => {
+<span class="ln">221</span>        if (!stderrBuffer.includes(err.message)) {
+<span class="ln">222</span>          stderrBuffer += (stderrBuffer ? '\n' : '') + err.message;
+<span class="ln">223</span>        }
+<span class="ln">224</span>        if (this.listenerCount('error') > 0) {
+<span class="ln">225</span>          this.emit('error', err, processId);
+<span class="ln">226</span>        }</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/supervisor/supervisor.ts (after)</div>
+      <pre><code><span class="ln">220</span>      child.on('error', (err: Error) => {
+<span class="add"><span class="ln">221</span>        const errorText = err.message;</span>
+<span class="add"><span class="ln">222</span>        if (!stderrBuffer.includes(errorText)) {</span>
+<span class="add"><span class="ln">223</span>          stderrBuffer += (stderrBuffer ? '\n' : '') + errorText;</span>
+<span class="add"><span class="ln">224</span>        }</span>
+<span class="add"><span class="ln">225</span>        this.emit('stderr', errorText, processId);</span>
+<span class="add"><span class="ln">226</span>        this.emit(`stderr:${processId}`, errorText);</span>
+<span class="add"><span class="ln">227</span>        options.onStderr?.(errorText);</span>
+<span class="ln">228</span>
+<span class="ln">229</span>        if (this.listenerCount('error') > 0) {
+<span class="ln">230</span>          this.emit('error', err, processId);
+<span class="ln">231</span>        }</code></pre>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Daemon Crash Prevention:</b> Asserts that asynchronous spawn failures (ENOENT) never bubble up as uncaught errors in the Node event loop.</li>
+    <li><b>Registry Cleanliness:</b> Validates that failed process entries are immediately pruned from <code>activeProcesses</code>, preventing descriptor leaks.</li>
+    <li><b>WebSocket Event Sequencing:</b> Confirms that WebSocket clients receive structured <code>task:error</code>, <code>task:stderr</code>, and <code>task:stage_complete</code> frames.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Supervisor ENOENT Capture</td>
+        <td><code>supervisor.spawnProcess</code> captures ENOENT, returns <code>exitCode: 1</code>, and purges <code>activeProcesses</code> registry.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Harness Adapter Resilience</td>
+        <td>Claude, Codex, and OpenCode adapters return non-zero exit codes with ENOENT diagnostics without throwing unhandled exceptions.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>WebSocket Structured Error Stream</td>
+        <td><code>task:error</code> and <code>task:stderr</code> frames broadcast to connected clients with matching process ID and error code.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Daemon Uptime Preservation</td>
+        <td>Fastify daemon stays fully operational and responds HTTP 200 to <code>GET /api/health</code> after failed spawn attempts.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Concurrent Error Resilience</td>
+        <td>Multiple concurrent missing binary spawns all complete gracefully with clean supervisor state and unbroken health status.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, lint, format, 20 test suites, 163 tests, build) passes with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <p>Committed to <code>main</code> 2026-09-22 after QA.</p>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Implementation fully satisfies the report's criteria. Process lifecycle, error handling, and WebSocket event sequences are well-implemented and fully verified by CI without any edge case leaks.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

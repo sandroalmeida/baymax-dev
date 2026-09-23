@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Refinement phase runner</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Refinement phase runner</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-refinement-phase-runner.html"><code>task-refinement-phase-runner.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+621</span> / <span style="color:var(--bad)">−1</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the refinement phase runner in <code>src/orchestrator/phases/refine.ts</code> that executes the configured harness adapter (<code>ClaudeCodeAdapter</code>, <code>CodexAdapter</code>, or <code>OpenCodeAdapter</code>) with <code>/refine-report &lt;taskFilePath&gt;</code>, streams stdout/stderr chunks in real time, and inspects the on-disk task document post-execution using <code>DrainStateMachine</code> to verify transitions to <code>Ready</code> or halt on clarification requests, execution failures, or unchanged statuses.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the Baymax serial drain loop, refinement brings filed task reports into implementation-ready specifications. The runner acts as the bridge between the multi-harness process supervisor and the deterministic disk state machine. It guarantees that process exit code 0 alone is never treated as success without verifying that the on-disk task badge actually transitioned to <code>Ready</code>.</p>
+  <p><b>Implements:</b> <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-refinement-phase-runner.html"><code>task-refinement-phase-runner.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>State machine could evaluate disk tasks, but no executable runner existed to dispatch harnesses for the refinement phase.</li>
+        <li>No prompt construction or stage configuration mapping existed for <code>/refine-report</code>.</li>
+        <li>No mechanism existed to capture streaming telemetry during refinement execution.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Implemented <code>runRefinementPhase</code> in <code>src/orchestrator/phases/refine.ts</code>.</li>
+        <li>Added adapter resolution matching stage configuration (<code>claude-code</code>, <code>codex</code>, <code>opencode</code>) with model, effort, and parameter injection.</li>
+        <li>Added real-time streaming output forwarding for <code>onStdoutChunk</code> and <code>onStderrChunk</code>.</li>
+        <li>Added on-disk post-execution verification evaluating <code>DrainStateMachine</code> for <code>Ready</code>, <code>NEEDS_CLARIFICATION</code>, <code>HARNESS_EXECUTION_FAILED</code>, and <code>STATUS_UNCHANGED</code>.</li>
+        <li>Added 12 unit tests in <code>test/refine-phase-runner.test.ts</code> covering all execution paths and mutation verification.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/orchestrator/types.ts</code></h3>
+      <p>Extended <code>HaltReason</code> to include <code>HARNESS_EXECUTION_FAILED</code> and <code>STATUS_UNCHANGED</code>. Defined <code>RefinementPhaseOptions</code> and <code>RefinementPhaseResult</code>.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/types.ts:55</span></div>
+        <p>Using <code>unknown</code> for <code>stateMachine</code> bypasses type safety and requires a cast in the implementation. Consider using a type import like <code>import type { DrainStateMachine } from './stateMachine.js'</code> instead.</p>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/phases/refine.ts</code></h3>
+      <p>Implements <code>runRefinementPhase</code>, <code>resolveHarnessAdapter</code>, and <code>buildRefinementPrompt</code>.</p>
+      <div class="diff-split">
+        <div class="ds-pane ds-old">
+          <div class="ds-head"><code>src/orchestrator/phases/refine.ts</code> (HEAD)</div>
+          <pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-pane ds-new">
+          <div class="ds-head"><code>src/orchestrator/phases/refine.ts</code> (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">56</span>export async function runRefinementPhase(</span>
+<span class="add"><span class="ln">57</span>  options: RefinementPhaseOptions,</span>
+<span class="add"><span class="ln">58</span>): Promise&lt;RefinementPhaseResult&gt; {</span>
+<span class="add"><span class="ln">59</span>  const workingDirectory = options.workingDirectory ?? process.cwd();</span>
+<span class="add"><span class="ln">60</span>  const stateMachine =</span>
+<span class="add"><span class="ln">61</span>    (options.stateMachine as DrainStateMachine) ??</span>
+<span class="add"><span class="ln">62</span>    new DrainStateMachine({ repoRoot: workingDirectory });</span>
+<span class="add"><span class="ln">63</span></span>
+<span class="add"><span class="ln">64</span>  const initialDecision = await stateMachine.evaluateFile(options.taskFilePath);</span>
+<span class="add"><span class="ln">65</span>  if (initialDecision.action === 'halt') {</span>
+<span class="add"><span class="ln">66</span>    return { success: false, taskStatus: initialDecision.taskStatus, shouldHalt: true, ... };</span>
+<span class="add"><span class="ln">67</span>  }</span>
+<span class="add"><span class="ln">68</span>  ...</span>
+<span class="add"><span class="ln">107</span>}</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/index.ts</code></h3>
+      <p>Exported refinement phase runner and utilities from module boundary.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/refine-phase-runner.test.ts</code></h3>
+      <p>Added 12 unit tests validating all phase execution flows, adapter dispatching, streaming chunk callbacks, error traps, and disk evaluation.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Disk Truth Over Exit Codes:</b> Process exit code 0 is insufficient for success; the runner checks <code>DrainStateMachine.evaluateFile(taskFilePath)</code> to verify the disk badge actually transitioned to <code>Ready</code>. If unchanged, it halts with <code>STATUS_UNCHANGED</code>.</li>
+    <li><b>Pre-flight Task Existence:</b> Evaluates the task file before launching the harness. If the file is missing, it immediately halts with <code>MISSING_TASK_FILE</code>.</li>
+    <li><b>Clarification Extraction:</b> When refinement results in <code>Needs clarification</code> or <code>&lt;!-- CLARIFY --&gt;</code>, the runner halts with <code>NEEDS_CLARIFICATION</code> and extracts the questions for operator review.</li>
+    <li><b>Harness Adapter Resolution:</b> Maps stage configuration harness names (<code>claude-code</code>, <code>codex</code>, <code>opencode</code>) to their respective adapter instances while allowing custom adapter injection for unit testing.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Prompt Construction</td>
+        <td><code>buildRefinementPrompt('docs/tasks/task-foo.html')</code> returns <code>/refine-report docs/tasks/task-foo.html</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Adapter Resolution</td>
+        <td>Resolves <code>ClaudeCodeAdapter</code>, <code>CodexAdapter</code>, and <code>OpenCodeAdapter</code> based on <code>stageConfig.harness</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Successful Refinement</td>
+        <td>Transitions task file badge from <code>Open</code> to <code>Ready</code>; returns <code>success: true</code> and <code>taskStatus: 'Ready'</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Clarification Blocking</td>
+        <td>Detects <code>Needs clarification</code> and <code>&lt;!-- CLARIFY --&gt;</code> block; halts with <code>NEEDS_CLARIFICATION</code> and extracts questions.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Non-Zero Process Exit</td>
+        <td>Harness process exits with code 1; halts with <code>HARNESS_EXECUTION_FAILED</code> and captures stderr.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unchanged Status Detection</td>
+        <td>Harness process exits 0 but disk status remains <code>Open</code> or <code>Proposed</code>; halts with <code>STATUS_UNCHANGED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unexpected Status Trap</td>
+        <td>Task document mutated to invalid status; halts with <code>UNEXPECTED_STATUS</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real-Time Streaming</td>
+        <td>Forwards <code>onStdoutChunk</code> and <code>onStderrChunk</code> emitted during adapter execution.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Adapter Exception Handling</td>
+        <td>Catches uncaught error thrown by adapter and halts cleanly with <code>HARNESS_EXECUTION_FAILED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stage Parameter Forwarding</td>
+        <td>Passes model, reasoning effort, and custom parameters to adapter execute options.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Missing Task File</td>
+        <td>Halts with <code>MISSING_TASK_FILE</code> when target file does not exist.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation Proof</td>
+        <td>Mutated <code>/refine-report</code> to <code>/refine-task</code> in <code>buildRefinementPrompt</code>; verified 3 unit tests failed red with string mismatch; restored to <code>/refine-report</code> and verified test suite returned green.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full Local CI</td>
+        <td><code>npm run ci</code> passed 35 test files (359 tests), typecheck, lint, format check, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+  </div>
+
+  <div class="general-comments">
+    <h3>General comments</h3>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

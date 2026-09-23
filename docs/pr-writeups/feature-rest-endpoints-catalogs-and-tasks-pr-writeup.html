@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — REST endpoints for catalogs and tasks</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>REST endpoints for catalogs and tasks</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.3-task-inspection-native-html-server/feature-rest-endpoints-catalogs-and-tasks.html"><code>feature-rest-endpoints-catalogs-and-tasks.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+450</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers REST API endpoints <code>GET /api/projects/:id/catalogs</code>, <code>GET /api/tasks/:id</code>, and <code>GET /api/tasks/:id/history</code> in Fastify with standardized JSON envelopes, zero in-memory caching, task ID/slug resolution, and seamless review history integration.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The Baymax execution cockpit (Subsystem 09) and supervisor loop require programmatic HTTP access to project task catalogs, individual task metadata (status, priority, effort, acceptance criteria), and structured review histories. Serving these endpoints directly from the Fastify server with zero-cache disk reads enables real-time queue dashboards and interactive inspection drawers without requiring the client to load and parse raw HTML files.</p>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.3-task-inspection-native-html-server/feature-rest-endpoints-catalogs-and-tasks.html"><code>feature-rest-endpoints-catalogs-and-tasks.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Fastify server only served static task documentation under <code>/tasks/*</code>, health status under <code>/api/health</code>, and harness probes under <code>/api/harnesses</code>.</li>
+        <li>No REST endpoint existed to query project task catalogs, requiring clients to request and parse <code>docs/tasks/index.html</code>.</li>
+        <li>No REST endpoint existed to fetch task document metadata or companion review histories programmatically.</li>
+        <li>Task document queries required clients to know exact disk paths rather than referencing task IDs or slugs.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Implemented <code>catalogsRoutes</code> in <code>src/server/routes/catalogs.ts</code> exposing <code>GET /api/projects/:id/catalogs</code> with project lookup via <code>ProjectStore</code> or active workspace fallback.</li>
+        <li>Implemented <code>tasksRoutes</code> in <code>src/server/routes/tasks.ts</code> exposing <code>GET /api/tasks/:id</code> supporting task IDs (e.g. <code>M1.0·1</code>, <code>#M2.3·1</code>), slug filenames, and relative paths.</li>
+        <li>Implemented <code>GET /api/tasks/:id/history</code> in <code>src/server/routes/tasks.ts</code> leveraging <code>parseTaskReviewHistory</code> to deliver full review rounds, scores, verdicts, and inline code comments with companion writeup resolution.</li>
+        <li>Integrated both plugins in <code>src/server/app.ts</code> and exported from <code>src/server/index.ts</code>.</li>
+        <li>Added comprehensive test suite in <code>test/catalogs-and-tasks-routes.test.ts</code> (12 tests) covering all acceptance criteria, edge cases, error envelopes, and custom doc roots.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/server/routes/catalogs.ts</code></h3>
+      <p>Created <code>catalogsRoutes</code> Fastify plugin implementing <code>GET /api/projects/:id/catalogs</code>. Supports resolving projects via <code>ProjectStore</code> or falling back to current workspace when ID is <code>active</code>, <code>current</code>, or <code>default</code>. Reads catalog hub fresh from disk and returns <code>{ data: { project, catalog } }</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/routes/tasks.ts</code></h3>
+      <p>Created <code>tasksRoutes</code> Fastify plugin implementing <code>GET /api/tasks/:id</code> and <code>GET /api/tasks/:id/history</code>. Implements multi-strategy task resolution (catalog index lookup, directory scanning, and slug matching), reads task documents fresh from disk, parses companion review history, and returns standardized envelopes.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/app.ts</code></h3>
+      <p>Registered <code>catalogsRoutes</code> and <code>tasksRoutes</code> with Fastify instance.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/index.ts</code></h3>
+      <p>Re-exported <code>catalogsRoutes</code> and <code>tasksRoutes</code> from the server package.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/catalogs-and-tasks-routes.test.ts</code></h3>
+      <p>Created test suite with 12 tests validating catalog retrieval, active project resolution, SQLite project store lookups, 404 error envelopes, task metadata queries by ID/slug/hash, and review history parsing.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Standardized Envelopes:</b> All responses adhere strictly to <code>{ data: ... }</code> for success and <code>{ error: { code, message, statusCode } }</code> for errors.</li>
+    <li><b>Zero-Cache Freshness:</b> Every request reads directly from the filesystem to ensure multi-agent mutations and concurrent edits are instantly visible without stale cache traps.</li>
+    <li><b>Flexible Task Resolution:</b> <code>findTaskPath</code> supports bare task IDs (<code>M1.0·1</code>), hash prefixes (<code>#M2.3·3</code>), slugs (<code>task-fastify-static-task-document-handler</code>), and relative file paths.</li>
+    <li><b>Review History Integration:</b> <code>GET /api/tasks/:id/history</code> delegates to <code>parseTaskReviewHistory</code>, accurately following companion writeups to deliver rich review rounds and inline code notes.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Default / Active Catalog</td>
+        <td>Verified <code>GET /api/projects/:id/catalogs</code> returns catalog metadata for active/default workspace.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Registered Project Catalog</td>
+        <td>Verified catalog endpoint resolves registered projects from SQLite database.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unknown Project 404</td>
+        <td>Verified unknown project ID returns 404 with standardized error envelope.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Task by ID</td>
+        <td>Verified <code>GET /api/tasks/:id</code> resolves tasks by ID (e.g. <code>M1.0·1</code>, <code>#M2.3·2</code>).</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Task by Slug</td>
+        <td>Verified resolving tasks by filename slug without <code>.html</code> extension.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Non-Existent Task 404</td>
+        <td>Verified non-existent task ID returns 404 with error code <code>NOT_FOUND</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Review History Query</td>
+        <td>Verified <code>GET /api/tasks/:id/history</code> returns full review rounds, scores, and comments.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unreviewed Task Fallback</td>
+        <td>Verified unreviewed task returns empty history (0 rounds, empty comments) without error.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 30 test suites, 280 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-22. Verified in QA with all 12 catalog and tasks route tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

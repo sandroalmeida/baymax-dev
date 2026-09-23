@@ -126,3 +126,32 @@ export interface ReviewPhaseResult {
   durationMs: number;
   error?: string;
 }
+
+export interface ReworkPhaseOptions {
+  taskFilePath: string;
+  stageConfig?: PipelineStageConfig;
+  workingDirectory?: string;
+  adapter?: import('../supervisor/types.js').HarnessAdapter;
+  timeoutMs?: number;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
+  stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  maxReworkRounds?: number;
+  initialCommitSha?: string;
+  skipGitCheck?: boolean;
+}
+
+export interface ReworkPhaseResult {
+  success: boolean;
+  taskStatus: TaskStatus;
+  shouldHalt: boolean;
+  haltReason?: HaltReason;
+  round?: number;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  initialCommitSha?: string;
+  finalCommitSha?: string;
+  error?: string;
+}

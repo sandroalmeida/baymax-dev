@@ -12,7 +12,13 @@ describe('Header & Layout Components (M4.1·2)', () => {
     { id: 'custom-harness', name: 'custom-harness' },
   ];
 
-  type TestElement = React.ReactElement<{ children?: any; [key: string]: any }>;
+  type TestElement = React.ReactElement<{
+    children?: unknown;
+    'data-testid'?: string;
+    onChange?: (e: React.ChangeEvent<HTMLSelectElement>) => void;
+    onClick?: () => void;
+    [key: string]: unknown;
+  }>;
 
   describe('Header Component', () => {
     it('renders Baymax logo, title, and subtitle correctly', () => {
@@ -51,7 +57,7 @@ describe('Header & Layout Components (M4.1·2)', () => {
       const selectElement = (selectorWrapper.props.children as TestElement[])[1];
 
       expect(selectElement.props['data-testid']).toBe('project-selector');
-      selectElement.props.onChange({
+      selectElement.props.onChange?.({
         currentTarget: { value: 'custom-harness' },
       } as React.ChangeEvent<HTMLSelectElement>);
 
@@ -103,7 +109,7 @@ describe('Header & Layout Components (M4.1·2)', () => {
       );
       expect(pipelinesButton).toBeDefined();
 
-      pipelinesButton?.props.onClick();
+      pipelinesButton?.props.onClick?.();
       expect(onTabChange).toHaveBeenCalledTimes(1);
       expect(onTabChange).toHaveBeenCalledWith('pipelines');
     });

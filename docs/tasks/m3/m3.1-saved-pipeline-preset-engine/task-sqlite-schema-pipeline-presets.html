@@ -15,42 +15,56 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.1·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m3</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>database</code>, <code>pipelines</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>SQLite schema and CRUD operations for pipeline_presets table.</p>
+  <p>Deliver the SQLite migration and CRUD repository layer for saved multi-agent execution pipeline presets in <code>src/db/migrations/002_pipelines.ts</code> and <code>src/db/pipelines.ts</code>, mapping harness, model, and reasoning effort combinations across the four lifecycle phases (Refine, Implement, Review, Rework) with stage-level parameter overrides and unique name constraints.</p>
 
-  <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
-  <ul>
-    <li>src/db/migrations/002_pipelines.sql, src/db/pipelines.ts.</li>
-    <li>Store pipeline presets with refine_harness, implement_harness, review_harness, and rework_harness configurations.</li>
-    <li>Support JSON parameter overrides per stage.</li>
+  <h2>User story</h2>
+  <div class="callout callout--tldr">
+    <p>As a <b>developer orchestrating autonomous multi-agent task execution</b>, I want a <b>persistent SQLite schema and CRUD store for pipeline presets</b> so that <b>I can configure, save, and recall distinct (Harness, Model, Effort) combinations for Refine, Implement, Review, and Rework stages with zero external database dependencies</b>.</p>
+  </div>
+
+  <h2>Background</h2>
+  <p>In accordance with Baymax Vision Principle 2 (Multi-Harness Architecture) and Subsystem 02 (Relational Configuration Engine), no single agent harness is optimal for every phase. The serial drain loop routes tasks through distinct harnesses (e.g., Claude Code for implementation, Codex for adversarial review, and OpenCode on home-lab GPUs for economy runs). Storing these pipeline presets in SQLite enables users to assign presets per task and choose default execution profiles.</p>
+
+  <h2>Requirements</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">Implement migration <code>002_pipelines</code> in <code>src/db/migrations/002_pipelines.ts</code> creating the <code>pipelines</code> table with indices.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Register <code>migration002</code> in <code>src/db/migrations/index.ts</code> in <code>DEFAULT_MIGRATIONS</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Define TypeScript interfaces in <code>src/db/types.ts</code> (<code>PipelineRecord</code>, <code>PipelineRow</code>, <code>PipelineStageConfig</code>, <code>CreatePipelineInput</code>, <code>UpdatePipelineInput</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement <code>PipelineStore</code> class in <code>src/db/pipelines.ts</code> with robust CRUD operations (create, getById, getByName, list, update, delete, setDefault, getDefault).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Enforce name uniqueness, valid JSON parameter parsing, and harness validation.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Re-export pipeline store and types from <code>src/db/index.ts</code>.</span></label></li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Migration creates pipeline_presets table with foreign key relations.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">CRUD methods support creating, listing, updating, and deleting presets.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Unique name constraint enforced.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given the database migrator running on a fresh or existing database, when <code>migration002</code> executes, then the <code>pipelines</code> table is created with unique name constraint and down migration drops it cleanly.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given valid pipeline parameters across Refine, Implement, Review, and Rework stages, when <code>createPipeline</code> is called, then it persists the record and returns the typed <code>PipelineRecord</code> with a generated UUID and timestamps.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an existing pipeline name, when attempting to create another pipeline with the same name, then it throws a descriptive error and aborts insertion.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given JSON stage overrides (e.g. temperature, custom CLI flags, home-lab URLs), when saving and retrieving the preset, then the JSON parameters are safely parsed and preserved without data loss.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given multiple registered pipelines, when <code>setDefaultPipeline(id)</code> is called, then it sets the selected pipeline as <code>is_default = 1</code> and unsets all other pipelines in an atomic transaction.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an existing pipeline ID, when <code>updatePipeline</code> or <code>deletePipeline</code> is called, then it updates or removes the record accurately, returning false or throwing when deleting non-existent IDs.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.1·2.</li>
+    <li>#M1.1·1 (Database manager SQLite initialization — completed).</li>
+    <li>#M1.1·2 (Schema migration runner with initial tables — completed).</li>
   </ul>
 
   <h2>Definition of done</h2>
   <div class="callout callout--good">
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked and verified.</li>
-      <li>Tests added or updated where applicable.</li>
+      <li>Comprehensive unit test suite created in <code>test/pipeline-store.test.ts</code>.</li>
       <li>Uncommitted working tree verified on main before review.</li>
       <li>Peer review confidence score &ge; 90 before QA promotion.</li>
     </ul>
@@ -58,7 +72,7 @@
 
   <footer class="doc-footer">
     <span>Task report · Window Tide</span>
-    <span>Filed 2026-09-22</span>
+    <span>Filed 2026-09-22 · Refined 2026-09-23</span>
   </footer>
 </main>
 </body>

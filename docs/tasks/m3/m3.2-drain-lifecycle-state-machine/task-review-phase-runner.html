@@ -15,35 +15,73 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.2·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m3</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>orchestrator</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Review phase runner launching adversarial reviewer in fresh context and extracting confidence score.</p>
+  <p>Implement the review phase runner in <code>src/orchestrator/phases/review.ts</code> that launches an independent reviewer in a fresh, isolated execution context using <code>/report-reviewer &lt;taskFilePath&gt;</code>, captures streaming real-time output, parses the post-review confidence score and verdict from disk (task document and companion PR writeup), and evaluates whether the task is promoted to <code>QA</code> (confidence &ge; 90) or returned to <code>In progress</code> for rework (confidence &lt; 90).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/phases/review.ts.</li>
-    <li>Launch review harness with /report-reviewer in a completely fresh context.</li>
-    <li>Extract confidence score (0-100) and review verdict from PR writeup.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/phases/review.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, <code>src/catalog/reviewParser.ts</code>, and <code>test/review-phase-runner.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol style="margin:4px 0 0; padding-left:20px;">
+        <li>Define <code>ReviewPhaseOptions</code> and <code>ReviewPhaseResult</code> in <code>src/orchestrator/types.ts</code> capturing task path, optional writeup path, stage configuration (harness, model, effort, parameters), working directory, optional custom adapter, timeout, confidence threshold (default 90), and streaming chunk callbacks.</li>
+        <li>Implement <code>runReviewPhase(options)</code> and <code>buildReviewPrompt(taskFilePath)</code> in <code>src/orchestrator/phases/review.ts</code>:
+          <ul>
+            <li>Pre-flight check: verify task file exists on disk via <code>DrainStateMachine.evaluateFile(taskFilePath)</code>. Halt immediately with <code>MISSING_TASK_FILE</code> if missing.</li>
+            <li>Construct prompt: <code>/report-reviewer &lt;taskFilePath&gt;</code>.</li>
+            <li>Dispatch harness adapter using <code>resolveHarnessAdapter(stageConfig, workingDirectory)</code> or <code>options.adapter</code> with fresh context isolation (new process invocation without prior chat memory).</li>
+            <li>Forward stdout and stderr chunks in real time to <code>onStdoutChunk</code> and <code>onStderrChunk</code> callbacks.</li>
+            <li>Post-execution evaluation:
+              <ul>
+                <li>If the harness process exited with a non-zero exit code, return halt with <code>HARNESS_EXECUTION_FAILED</code>.</li>
+                <li>Extract confidence score and verdict from disk using <code>parseTaskReviewHistory</code>.</li>
+                <li>Evaluate post-execution disk state via <code>DrainStateMachine.evaluateFile(taskFilePath)</code>:
+                  <ul>
+                    <li>If task document transitioned to <code>QA</code> (confidence &ge; 90), return <code>success: true</code>, <code>taskStatus: 'QA'</code>, <code>shouldHalt: false</code>, with parsed confidence and verdict.</li>
+                    <li>If task document transitioned to <code>In progress</code> (confidence &lt; 90, changes requested), return <code>success: true</code>, <code>taskStatus: 'In progress'</code>, <code>shouldHalt: false</code>, with parsed confidence and verdict.</li>
+                    <li>If task document contains <code>Needs human input</code> or transitioned to <code>Needs clarification</code>, return halt with <code>NEEDS_CLARIFICATION</code>.</li>
+                    <li>If process exited 0 but task badge remained <code>In Review</code> without updating, return halt with <code>STATUS_UNCHANGED</code>.</li>
+                    <li>Any other unexpected status returns halt with <code>UNEXPECTED_STATUS</code>.</li>
+                  </ul>
+                </li>
+              </ul>
+            </li>
+          </ul>
+        </li>
+        <li>Enhance companion PR writeup auto-discovery in <code>src/catalog/reviewParser.ts</code> to recognize <code>&lt;b&gt;PR writeup:&lt;/b&gt;</code> callouts in addition to <code>&lt;b&gt;Companions&lt;/b&gt;</code>.</li>
+        <li>Export <code>runReviewPhase</code> and <code>buildReviewPrompt</code> from <code>src/orchestrator/index.ts</code>.</li>
+        <li>Add comprehensive unit tests in <code>test/review-phase-runner.test.ts</code> validating all success promotions, rework demotions, confidence score extractions, streaming chunk forwarding, and error traps.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b> Must execute review in completely isolated process context (fresh context). Never assume success from exit code 0 alone; verify disk state and parsed confidence score.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Review harness launches with isolated context (no inherited memory).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Parses confidence score and reviewer verdict.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Routes to QA if confidence >= 90 or Rework if < 90.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task in <code>In Review</code>, when <code>runReviewPhase</code> executes and the reviewer approves with confidence &ge; 90 (promoting to <code>QA</code>), then it returns <code>success: true</code>, <code>taskStatus: 'QA'</code>, and the parsed confidence score and verdict.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task in <code>In Review</code>, when the reviewer requests changes with confidence &lt; 90 (returning to <code>In progress</code>), then <code>runReviewPhase</code> returns <code>success: true</code>, <code>taskStatus: 'In progress'</code>, and the parsed confidence score and verdict.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a review resulting in <code>Needs clarification</code> or <code>Needs human input</code>, then <code>runReviewPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>NEEDS_CLARIFICATION</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that exits with a non-zero exit code or throws an error, then <code>runReviewPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>HARNESS_EXECUTION_FAILED</code> with captured exit code and stderr.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a review execution that exits 0 but leaves task badge as <code>In Review</code> without recording a verdict or status change, then <code>runReviewPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>STATUS_UNCHANGED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given streaming callbacks (<code>onStdoutChunk</code>, <code>onStderrChunk</code>), all chunks emitted by the harness adapter are forwarded in real time.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a stage configuration specifying <code>harness</code>, <code>model</code>, or <code>effort</code>, <code>runReviewPhase</code> resolves and invokes the appropriate adapter with configured options.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document with a companion PR writeup linked via <code>&lt;b&gt;PR writeup:&lt;/b&gt;</code>, <code>runReviewPhase</code> correctly parses confidence and comments from the writeup.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.2·1, M2.3·2.</li>
+    <li><code>#M3.2·1</code> (Deterministic drain state machine).</li>
+    <li><code>#M2.3·2</code> (PR writeup review history & inline comments parser).</li>
+    <li><code>#M1.2·1</code> (Multi-harness process supervisor).</li>
+    <li><code>#M3.1·1</code> (Pipeline preset schema and types).</li>
   </ul>
 
   <h2>Definition of done</h2>

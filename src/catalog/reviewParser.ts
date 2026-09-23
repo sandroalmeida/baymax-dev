@@ -1,0 +1,410 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { stripHtml } from './parser.js';
+import type {
+  ReviewComment,
+  ReviewCommentType,
+  ReviewHistory,
+  ReviewParserOptions,
+  ReviewReply,
+  ReviewRound,
+  ReviewVerdict,
+} from './types.js';
+
+/**
+ * Extracts a complete <div>...</div> block from HTML starting at a specific index,
+ * accurately handling arbitrary nested <div> structures by tracking opening and closing tags.
+ */
+export function extractDivBlock(
+  html: string,
+  startIndex: number,
+): { content: string; endIndex: number } | null {
+  let depth = 0;
+  const divRegex = /<\/?div\b[^>]*>/gi;
+  divRegex.lastIndex = startIndex;
+  let match: RegExpExecArray | null;
+  let startPos = -1;
+
+  while ((match = divRegex.exec(html)) !== null) {
+    const tag = match[0].toLowerCase();
+    if (tag.startsWith('</div')) {
+      depth--;
+      if (depth === 0) {
+        return {
+          content: html.substring(startPos, divRegex.lastIndex),
+          endIndex: divRegex.lastIndex,
+        };
+      }
+    } else if (tag.startsWith('<div')) {
+      if (depth === 0) {
+        startPos = match.index;
+      }
+      depth++;
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses review rounds from HTML callout blocks.
+ */
+export function extractReviewRounds(html: string): ReviewRound[] {
+  const rounds: ReviewRound[] = [];
+  const calloutRegex = /<div\s+class="callout\s+([^"]*)"[^>]*>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = calloutRegex.exec(html)) !== null) {
+    const calloutStart = match.index;
+    const calloutClass = match[1];
+    const block = extractDivBlock(html, calloutStart);
+    if (!block) continue;
+
+    const blockHtml = block.content;
+
+    // Check if this callout represents a review round or review status
+    const headingMatch =
+      blockHtml.match(/<b>([\s\S]*?)<\/b>/i) ||
+      blockHtml.match(/<h3>([\s\S]*?)<\/h3>/i) ||
+      blockHtml.match(/<strong>([\s\S]*?)<\/strong>/i);
+
+    if (!headingMatch) continue;
+    const rawHeading = stripHtml(headingMatch[1]);
+
+    // Must look like a review round, shipped callout, or review feedback callout
+    const isReviewHeading =
+      /Review\b/i.test(rawHeading) ||
+      /Shipped\b/i.test(rawHeading) ||
+      /Review feedback\b/i.test(rawHeading);
+
+    if (!isReviewHeading) continue;
+
+    // Extract Date (YYYY-MM-DD)
+    let date: string | undefined;
+    const dateMatch = rawHeading.match(/([0-9]{4}-[0-9]{2}-[0-9]{2})/);
+    if (dateMatch) {
+      date = dateMatch[1];
+    }
+
+    // Extract confidence (0-100)
+    let confidence: number | undefined;
+    const confMatch = rawHeading.match(/confidence\s*([0-9]{1,3})/i);
+    if (confMatch) {
+      confidence = parseInt(confMatch[1], 10);
+    }
+
+    // Determine verdict
+    let verdict: ReviewVerdict = 'Other';
+    const isBad = calloutClass.includes('callout--bad');
+    const isWarn = calloutClass.includes('callout--warn');
+
+    if (/changes requested/i.test(rawHeading) || isBad) {
+      verdict = 'Changes requested';
+    } else if (/shipped/i.test(rawHeading)) {
+      verdict = 'Shipped';
+    } else if (/promoted to QA|Approved\s*→\s*QA/i.test(rawHeading) || /\bQA\b/i.test(rawHeading)) {
+      verdict = 'Promoted to QA';
+    } else if (/approved/i.test(rawHeading)) {
+      verdict = 'Approved';
+    } else if (/addressed/i.test(rawHeading)) {
+      verdict = 'Addressed';
+    } else if (/needs human input/i.test(rawHeading) || isWarn) {
+      verdict = 'Needs human input';
+    } else if (calloutClass.includes('callout--good')) {
+      verdict = 'Approved';
+    }
+
+    const isBlocker =
+      verdict === 'Changes requested' || isBad || /changes requested/i.test(rawHeading);
+
+    // Extract summary text beneath the heading
+    let summary: string | undefined;
+    const pMatch = blockHtml.match(/<p>([\s\S]*?)<\/p>/i);
+    if (pMatch) {
+      summary = stripHtml(pMatch[1]);
+    } else {
+      const ulMatch = blockHtml.match(/<ul>([\s\S]*?)<\/ul>/i);
+      if (ulMatch) {
+        summary = stripHtml(ulMatch[1]);
+      }
+    }
+
+    rounds.push({
+      round: rounds.length + 1,
+      date,
+      confidence,
+      verdict,
+      rawHeading,
+      summary,
+      isBlocker,
+    });
+  }
+
+  return rounds;
+}
+
+/**
+ * Parses individual review notes (inline code comments, nit, blocker, praise, findings) from HTML.
+ */
+export function extractReviewComments(html: string): ReviewComment[] {
+  const comments: ReviewComment[] = [];
+  const noteRegex = /<div\s+class="[^"]*\breview-note\b[^"]*"[^>]*>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = noteRegex.exec(html)) !== null) {
+    const noteStart = match.index;
+    const block = extractDivBlock(html, noteStart);
+    if (!block) continue;
+
+    const blockHtml = block.content;
+
+    // Extract classes
+    const classMatch = blockHtml.match(/^<div\s+class="([^"]*)"/i);
+    const classes = classMatch ? classMatch[1] : '';
+
+    // Extract author & location from .rn-head
+    let author = 'Review';
+    let location: string | undefined;
+
+    const headMatch = blockHtml.match(/<div\s+class="rn-head">([\s\S]*?)<\/div>/i);
+    if (headMatch) {
+      const headHtml = headMatch[1];
+      const authorMatch = headHtml.match(/<span class="rn-author">([^<]+)<\/span>/i);
+      if (authorMatch) {
+        author = stripHtml(authorMatch[1]);
+      }
+
+      const locMatch = headHtml.match(/<span class="rn-loc">([^<]+)<\/span>/i);
+      if (locMatch) {
+        location = stripHtml(locMatch[1]);
+      }
+    }
+
+    // Parse file & line if location is given
+    let file: string | undefined;
+    let line: number | undefined;
+
+    if (location && location.toLowerCase() !== 'general') {
+      const fileLineMatch = location.match(/^(.+?):([0-9]+)$/);
+      if (fileLineMatch) {
+        file = fileLineMatch[1].trim();
+        line = parseInt(fileLineMatch[2], 10);
+      } else {
+        file = location.trim();
+      }
+    }
+
+    // Parse reply if present
+    let reply: ReviewReply | undefined;
+    const replyRegex = /<div\s+class="[^"]*\brn-reply\b[^"]*"[^>]*>/i;
+    const replyMatch = blockHtml.match(replyRegex);
+
+    let mainContentHtml = blockHtml;
+
+    if (replyMatch && replyMatch.index !== undefined) {
+      const replyDiv = extractDivBlock(blockHtml, replyMatch.index);
+      if (replyDiv) {
+        const replyHtml = replyDiv.content;
+        let replyAuthor = 'Author';
+        const raMatch = replyHtml.match(/<span class="rn-author">([^<]+)<\/span>/i);
+        if (raMatch) {
+          replyAuthor = stripHtml(raMatch[1]);
+        }
+
+        const rpMatch = replyHtml.match(/<p>([\s\S]*?)<\/p>/i);
+        const replyContent = rpMatch ? stripHtml(rpMatch[1]) : '';
+
+        reply = {
+          author: replyAuthor,
+          content: replyContent,
+        };
+
+        // Strip reply portion from main content parsing
+        mainContentHtml = blockHtml.substring(0, replyMatch.index);
+      }
+    }
+
+    // Extract main comment content
+    let content: string;
+    const paragraphs = mainContentHtml.match(/<p>([\s\S]*?)<\/p>/gi);
+    if (paragraphs && paragraphs.length > 0) {
+      content = paragraphs.map((p) => stripHtml(p)).join('\n\n');
+    } else {
+      // Fallback: strip head div and extract text
+      const withoutHead = mainContentHtml.replace(/<div\s+class="rn-head">[\s\S]*?<\/div>/i, '');
+      content = stripHtml(withoutHead);
+    }
+
+    // Determine resolved status
+    const resolved =
+      classes.includes('review-note--resolved') || reply !== undefined || /resolved/i.test(classes);
+
+    // Determine comment type
+    let type: ReviewCommentType = 'comment';
+    if (classes.includes('review-note--blocker')) {
+      type = 'blocker';
+    } else if (classes.includes('review-note--nit')) {
+      type = 'nit';
+    } else if (classes.includes('review-note--praise')) {
+      type = 'praise';
+    } else if (classes.includes('review-note--resolved')) {
+      type = 'resolved';
+    } else if (/FINDING:/i.test(content)) {
+      type = 'finding';
+    }
+
+    // Extract finding tag if present
+    let findingTag: string | undefined;
+    const tagMatch = content.match(/\[(SAME-CLASS|ADJACENT|COSMETIC)\]/i);
+    if (tagMatch) {
+      findingTag = tagMatch[1].toUpperCase();
+    }
+
+    comments.push({
+      type,
+      author,
+      location,
+      file,
+      line,
+      content,
+      reply,
+      resolved,
+      findingTag,
+    });
+  }
+
+  return comments;
+}
+
+/**
+ * Parses complete review history from an HTML string (PR writeup or task report).
+ */
+export function parseReviewHistoryFromHtml(htmlContent: string): ReviewHistory {
+  if (!htmlContent || typeof htmlContent !== 'string') {
+    return {
+      rounds: [],
+      totalRounds: 0,
+      failedRounds: 0,
+      isApproved: false,
+      comments: [],
+      inlineComments: [],
+      generalComments: [],
+    };
+  }
+
+  const rounds = extractReviewRounds(htmlContent);
+  const comments = extractReviewComments(htmlContent);
+
+  const inlineComments: ReviewComment[] = [];
+  const generalComments: ReviewComment[] = [];
+
+  for (const c of comments) {
+    if (c.file && c.file.toLowerCase() !== 'general') {
+      inlineComments.push(c);
+    } else {
+      generalComments.push(c);
+    }
+  }
+
+  const failedRounds = rounds.filter((r) => r.isBlocker).length;
+
+  // Latest confidence: find latest round with defined confidence
+  let latestConfidence: number | undefined;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    if (rounds[i].confidence !== undefined) {
+      latestConfidence = rounds[i].confidence;
+      break;
+    }
+  }
+
+  const latestVerdict = rounds.length > 0 ? rounds[rounds.length - 1].verdict : undefined;
+
+  const isApproved =
+    latestVerdict === 'Approved' ||
+    latestVerdict === 'Promoted to QA' ||
+    latestVerdict === 'Shipped';
+
+  return {
+    rounds,
+    totalRounds: rounds.length,
+    failedRounds,
+    latestConfidence,
+    latestVerdict,
+    isApproved,
+    comments,
+    inlineComments,
+    generalComments,
+  };
+}
+
+/**
+ * Parses review history from a PR writeup document.
+ */
+export function parseReviewHistoryFromPrWriteup(writeupHtml: string): ReviewHistory {
+  return parseReviewHistoryFromHtml(writeupHtml);
+}
+
+/**
+ * Parses review history from a Window Tide task document HTML.
+ */
+export function parseReviewHistoryFromTaskDocument(taskHtml: string): ReviewHistory {
+  return parseReviewHistoryFromHtml(taskHtml);
+}
+
+/**
+ * Discovers and parses review history for a task document.
+ * If given a file path, automatically discovers companion PR writeup if linked,
+ * reading zero-cache from disk, and falls back to embedded review callouts in the task document.
+ */
+export async function parseTaskReviewHistory(
+  taskFilePathOrContent: string,
+  options?: ReviewParserOptions,
+): Promise<ReviewHistory> {
+  if (!taskFilePathOrContent || typeof taskFilePathOrContent !== 'string') {
+    return parseReviewHistoryFromHtml('');
+  }
+
+  // Check if argument is an existing HTML file path
+  let content = taskFilePathOrContent;
+  let filePath = options?.filePath;
+
+  if (
+    taskFilePathOrContent.endsWith('.html') &&
+    !taskFilePathOrContent.includes('<') &&
+    !taskFilePathOrContent.includes('\n')
+  ) {
+    try {
+      filePath = path.resolve(taskFilePathOrContent);
+      content = await fs.readFile(filePath, 'utf-8');
+    } catch {
+      // Not a readable file path on disk, treat as raw HTML
+    }
+  }
+
+  // If a file was read and has companion link to PR writeup, attempt companion writeup parsing
+  if (filePath) {
+    const compMatch =
+      content.match(/<span><b>Companions<\/b>\s*—\s*([\s\S]*?)<\/span>/i) ||
+      content.match(/<b>Companions<\/b>\s*—\s*([\s\S]*?)(?:<\/span>|<\/div>|$)/i);
+
+    if (compMatch) {
+      const linkMatch = compMatch[1].match(/href="([^"]+)"/i);
+      if (linkMatch) {
+        const companionHref = linkMatch[1];
+        const companionPath = path.resolve(path.dirname(filePath), companionHref);
+        try {
+          const companionContent = await fs.readFile(companionPath, 'utf-8');
+          const companionHistory = parseReviewHistoryFromPrWriteup(companionContent);
+
+          // If companion has rounds or comments, return its rich history
+          if (companionHistory.totalRounds > 0 || companionHistory.comments.length > 0) {
+            return companionHistory;
+          }
+        } catch {
+          // Companion writeup file could not be read, fallback to task document
+        }
+      }
+    }
+  }
+
+  return parseReviewHistoryFromHtml(content);
+}

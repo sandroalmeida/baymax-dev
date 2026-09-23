@@ -3,6 +3,8 @@ import fastifyWebsocket from '@fastify/websocket';
 import { healthRoutes } from './routes/health.js';
 import { harnessesRoutes } from './routes/harnesses.js';
 import { staticDocsRoutes } from './routes/staticDocs.js';
+import { catalogsRoutes } from './routes/catalogs.js';
+import { tasksRoutes } from './routes/tasks.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
 
@@ -93,6 +95,8 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.register(harnessesRoutes);
   app.register(terminalWsRoutes);
   app.register(staticDocsRoutes, { docsRoot: options?.docsRoot });
+  app.register(catalogsRoutes, { docsRoot: options?.docsRoot });
+  app.register(tasksRoutes, { docsRoot: options?.docsRoot });
 
   return app;
 }

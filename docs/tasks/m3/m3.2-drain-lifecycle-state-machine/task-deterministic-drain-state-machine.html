@@ -15,35 +15,52 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.2·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — L</span>
+      <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m3</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>orchestrator</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Deterministic state machine reading disk status badge to dispatch phase skills (refine-report, implement-report, report-reviewer, address-report-review).</p>
+  <p>Implement the deterministic drain state machine in <code>src/orchestrator/stateMachine.ts</code> and <code>src/orchestrator/types.ts</code> that evaluates on-disk task HTML documents and review writeups to determine the exact next execution phase (refine, implement, review, rework, finalize) or halt condition in strict adherence to the <code>drain-task-catalog</code> state machine protocol with zero volatile memory dependency.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/stateMachine.ts, src/orchestrator/types.ts.</li>
-    <li>Read on-disk status badge to decide which skill to execute next for the in-flight task.</li>
-    <li>Strictly serial execution on main; enforce single active task lock.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/stateMachine.ts</code>, <code>src/orchestrator/index.ts</code>, and <code>test/drain-state-machine.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol style="margin:4px 0 0; padding-left:20px;">
+        <li>Define TypeScript interfaces and enums in <code>src/orchestrator/types.ts</code> for lifecycle phases (<code>refine</code>, <code>implement</code>, <code>review</code>, <code>rework</code>, <code>finalize</code>), disk badge statuses (<code>Open</code>, <code>Proposed</code>, <code>Ready</code>, <code>In progress</code>, <code>In Review</code>, <code>QA</code>, <code>Done</code>, <code>Needs clarification</code>), halt reasons, transition verdicts, and state machine evaluation results.</li>
+        <li>Implement <code>DrainStateMachine</code> in <code>src/orchestrator/stateMachine.ts</code> that parses the task HTML document on disk, inspects badge status, extracts review failure callouts, parses clarification comments (<code>&lt;!-- CLARIFY --&gt;</code>, <code>Needs human input</code>), and inspects self-check failure callouts.</li>
+        <li>Implement priority-ordered dispatch logic strictly matching <code>drain-task-catalog</code>: <code>QA</code> &rarr; Finalize; <code>In Review</code> &rarr; Review; <code>In progress</code> with review callouts &rarr; Rework (if failed rounds &lt; 3) or HALT (if &ge; 3); <code>In progress</code> without review callouts or with blocked self-check &rarr; HALT; <code>Ready</code> &rarr; Implement; <code>Open</code>/<code>Proposed</code> &rarr; Refine; <code>Done</code> &rarr; Complete.</li>
+        <li>Implement pipeline stage resolver mapping the determined phase to the assigned pipeline preset's stage configuration (harness, model, effort, parameters).</li>
+        <li>Expose clean orchestrator exports from <code>src/orchestrator/index.ts</code>.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b> Zero volatile in-memory state dependencies — must resume deterministically after any crash, restart, or re-instantiation by reading directly from disk files. Purely synchronous or async file inspection without mutating task files during phase determination.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">State machine accurately transitions between Open -> Ready -> In progress -> In Review -> QA -> Done.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Dispatches appropriate CLI harness based on task assigned pipeline preset.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Zero volatile memory state dependence; state machine can resume after crash.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document on disk with badge <code>Open</code> or <code>Proposed</code>, when evaluated, then the state machine returns next phase <code>refine</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document on disk with badge <code>Ready</code>, when evaluated, then the state machine returns next phase <code>implement</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document on disk with badge <code>In Review</code>, when evaluated, then the state machine returns next phase <code>review</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document on disk with badge <code>In progress</code> and a review failure callout, when evaluated with &lt; 3 failed review rounds, then the state machine returns next phase <code>rework</code> with the failed round count.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document on disk with badge <code>In progress</code> and &ge; 3 failed review rounds, then the state machine returns a HALT with reason <code>REWORK_CAP_EXCEEDED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document with badge <code>In progress</code> without a review failure callout or containing <code>Blocked on self-check</code>, then the state machine returns a HALT with reason <code>INTERRUPTED_IMPLEMENTATION</code> or <code>BLOCKED_SELF_CHECK</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document containing <code>&lt;!-- CLARIFY --&gt;</code>, <code>Needs clarification</code>, or <code>Needs human input</code>, then the state machine returns a HALT with reason <code>NEEDS_CLARIFICATION</code> and extracts the questions.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document on disk with badge <code>QA</code>, when evaluated, then the state machine returns next phase <code>finalize</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document on disk with badge <code>Done</code>, when evaluated, then the state machine returns terminal status <code>complete</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an assigned pipeline preset, the state machine resolves the designated harness, model, and effort for the active phase.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M2.2·2, M1.2·1.</li>
+    <li><code>#M2.2·2</code> (Task document parser metadata extraction).</li>
+    <li><code>#M3.1·1</code> (Pipeline preset schema and types).</li>
+    <li><code>#M1.2·1</code> (Subprocess supervisor lifecycle manager).</li>
   </ul>
 
   <h2>Definition of done</h2>

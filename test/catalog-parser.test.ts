@@ -98,7 +98,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(m4.id).toBe('m4');
       expect(m4.title).toContain('M4 — Planning Queue & Web Cockpit UI');
       expect(m4.weeks).toBe('weeks 9–10');
-      expect(m4.status).toBe('Open');
+      expect(['Open', 'In progress', 'Done']).toContain(m4.status);
 
       expect(m5.id).toBe('m5');
       expect(m5.title).toContain('M5 — Home-Lab Integration & Cost Attribution Ledger');

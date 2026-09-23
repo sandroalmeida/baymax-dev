@@ -15,40 +15,62 @@
     <p style="color:var(--muted); margin: 8px 0 0;">New feature or enhancement.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.1·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Priority</b> <span class="badge badge--warn">Med</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Priority</b> <span class="badge badge--bad">High</span></span>
       <span><b>Target</b> — M3</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>feature</code>, <code>m3</code></span>
+      <span><b>Labels</b> — <code>feature</code>, <code>m3</code>, <code>api</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>REST endpoints GET /api/pipelines, POST /api/pipelines, and PUT /api/pipelines/:id.</p>
+  <p>Provide comprehensive REST endpoints (<code>GET /api/pipelines</code>, <code>GET /api/pipelines/:id</code>, <code>POST /api/pipelines</code>, <code>PUT /api/pipelines/:id</code>, <code>DELETE /api/pipelines/:id</code>, <code>POST /api/pipelines/:id/default</code>, and <code>POST /api/pipelines/:id/clone</code>) backed by Fastify and Zod validation, enabling the web cockpit and execution queue to inspect, create, mutate, clone, and configure saved execution pipeline presets in alignment with the "Specialized harnesses per phase" core principle.</p>
 
   <h2>User story</h2>
   <div class="callout callout--tldr">
-    <p>As a <b>developer using Baymax</b>, I want <b>rest endpoints for pipeline management</b> so that <b>I can efficiently manage and observe multi-agent task execution</b>.</p>
+    <p>As a <b>developer configuring autonomous task execution</b>, I want <b>REST endpoints for pipeline management</b> so that <b>I can inspect, create, update, clone, and set default multi-agent pipeline presets through the Baymax API and web cockpit</b>.</p>
   </div>
+
+  <h2>Background</h2>
+  <p>Milestone M3.1 established SQLite schema persistence (<code>#M3.1·1</code>) and default seeds (<code>#M3.1·2</code>) for multi-agent execution pipeline presets (e.g. "Triple-Check", "High Throughput", "Economy Local"). The web cockpit (M4) and execution queue manager need clean, typed HTTP endpoints to manage these presets dynamically and assign them to tasks staged in the drain lifecycle.</p>
 
   <h2>Requirements</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">src/server/routes/pipelines.ts.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Provide API endpoints for the web cockpit to manage saved pipeline presets.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Validate request payload against Zod schema.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement route plugin at <code>src/server/routes/pipelines.ts</code> registered with Fastify in <code>src/server/app.ts</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Define strict Zod schemas for request validation: stage configuration (<code>harness</code>, <code>model</code>, optional <code>effort</code>), stage overrides/parameters, creation payloads, and partial update payloads.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Support <code>GET /api/pipelines</code> to list all pipelines ordered by default, built-in, and name, and <code>GET /api/pipelines/:id</code> to retrieve a single preset.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Support <code>POST /api/pipelines</code> to create custom presets with validated stages (<code>refine</code>, <code>implement</code>, <code>review</code>, <code>rework</code>), rejecting duplicate names.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Support <code>PUT /api/pipelines/:id</code> to mutate stage bindings, name, description, or default flags, returning 404 for unknown IDs and 400 for invalid bodies.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Support <code>DELETE /api/pipelines/:id</code> to remove custom presets while protecting built-in presets from deletion (returning 400 BAD_REQUEST).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Support utility actions <code>POST /api/pipelines/:id/default</code> to atomically switch active default and <code>POST /api/pipelines/:id/clone</code> to duplicate presets.</span></label></li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">GET /api/pipelines returns all saved presets.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">POST /api/pipelines creates new preset with validated stage bindings.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">PUT /api/pipelines/:id updates existing preset.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a running daemon, when <code>GET /api/pipelines</code> is requested, then HTTP 200 is returned with a <code>data</code> array containing all pipeline records matching <code>PipelineStore.listPipelines()</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a valid preset ID, when <code>GET /api/pipelines/:id</code> is requested, then HTTP 200 is returned with the preset record; if ID does not exist, HTTP 404 with standard NOT_FOUND error envelope is returned.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given valid payload with required stages (refine, implement, review, rework), when <code>POST /api/pipelines</code> is sent, then HTTP 201 is returned with the newly created pipeline; if name is already taken or stage config is missing harness/model, HTTP 400 with BAD_REQUEST is returned.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an existing pipeline ID and partial stage/name update, when <code>PUT /api/pipelines/:id</code> is sent, then HTTP 200 is returned with the updated preset; if ID is invalid or body fails validation, HTTP 404 or 400 is returned.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an existing custom pipeline ID, when <code>DELETE /api/pipelines/:id</code> is sent, then HTTP 200 with <code>{ data: { deleted: true, id } }</code> is returned; if target is a built-in preset (<code>isBuiltin: true</code>), HTTP 400 with BAD_REQUEST is returned.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an existing pipeline ID, when <code>POST /api/pipelines/:id/default</code> is called, then HTTP 200 is returned and that preset becomes the exclusive default (<code>isDefault: true</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an existing pipeline ID, when <code>POST /api/pipelines/:id/clone</code> is called with optional <code>name</code>, then HTTP 201 is returned with the duplicated preset.</span></label></li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" checked /> <span class="label-text">Web cockpit React UI components for pipeline management (covered in Milestone M4).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Direct execution or subprocess spawning from these endpoints (covered in M3.2 state machine).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.1·1, M1.3·1.</li>
+    <li><code>#M3.1·1</code> (SQLite schema for pipeline presets).</li>
+    <li><code>#M3.1·2</code> (Default pipeline seeds).</li>
+    <li><code>#M1.3·1</code> (Fastify daemon server setup).</li>
   </ul>
+
+  <h2>Success signal</h2>
+  <p>100% of pipeline REST endpoints covered by automated integration tests with comprehensive input validation and error cases passing in <code>npm run ci</code>.</p>
 
   <h2>Definition of done</h2>
   <div class="callout callout--good">

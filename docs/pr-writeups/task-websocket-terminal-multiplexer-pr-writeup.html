@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — WebSocket terminal multiplexer</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>WebSocket terminal multiplexer</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-websocket-terminal-multiplexer.html"><code>task-websocket-terminal-multiplexer.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+715</span> / <span style="color:var(--bad)">−6</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Registers the <code>@fastify/websocket</code> plugin on the Fastify daemon and implements the <code>/ws/terminal</code> and <code>/api/ws/terminal</code> WebSocket multiplexer (<code>src/server/ws/terminal.ts</code>). Subscribes to <code>ProcessSupervisor</code> lifecycle streams (<code>stdout</code>, <code>stderr</code>, <code>exit</code>) and broadcasts real-time JSON frames (<code>task:stdout</code>, <code>task:stderr</code>, <code>task:stage_complete</code>) to connected frontend clients with per-process/task subscription filtering and resilient client disconnect handling that never interrupts running child processes.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The Baymax execution cockpit displays live streaming terminal logs from running harness processes (Claude Code, OpenAI Codex, OpenCode, Antigravity) directly in the web dashboard. Connected browser clients require a reliable WebSocket multiplexing endpoint:</p>
+  <ul>
+    <li>Real-time text chunk broadcast without polling latency.</li>
+    <li>Support for multiple connected browser tabs simultaneously receiving process output.</li>
+    <li>Optional subscription filtering by <code>processId</code> or <code>taskId</code> so focused task detail views receive only relevant chunks, while queue overview monitors receive all output.</li>
+    <li>Guaranteed process safety: client network drops or browser tab closures must never terminate or disturb background task execution.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-websocket-terminal-multiplexer.html"><code>task-websocket-terminal-multiplexer.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Fastify server had only HTTP REST endpoints (<code>/api/health</code>, <code>/api/harnesses</code>) without WebSocket support.</li>
+        <li>No bridge between <code>ProcessSupervisor</code> standard I/O events and connected web clients.</li>
+        <li>Connecting to <code>/ws/terminal</code> returned 404 Route Not Found.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>@fastify/websocket</code> registered on Fastify daemon binding strictly to <code>127.0.0.1</code>.</li>
+        <li><code>TerminalMultiplexer</code> in <code>src/server/ws/terminal.ts</code> bridges supervisor <code>stdout</code> and <code>stderr</code> events into structured JSON frames conforming to architecture Section 05.</li>
+        <li>Endpoints <code>ws://127.0.0.1:4000/ws/terminal</code> and <code>ws://127.0.0.1:4000/api/ws/terminal</code> accept WebSocket connections, emit initial greeting frames with active processes, and handle bidirectional control messages (<code>subscribe</code>, <code>unsubscribe</code>, <code>ping</code>).</li>
+        <li>Client socket disconnects or abrupt terminations clean up listener registrations with zero impact on running child processes.</li>
+        <li>9 unit and integration tests in <code>test/websocket-terminal.test.ts</code> verifying connection, broadcast multiplexing, stream filtering, ping-pong, and safe disconnections.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/types.ts</code> <span class="badge">types</span></div>
+      <p>Extends <code>FastifyInstance</code> and <code>ServerOptions</code> with <code>supervisor?: ProcessSupervisor</code> and <code>multiplexer?: TerminalMultiplexer</code>. Defines <code>TerminalFrameType</code>, <code>TerminalFrame</code>, payload interfaces (<code>TerminalStdoutPayload</code>, <code>TerminalStderrPayload</code>, <code>TerminalStageStartPayload</code>, <code>TerminalStageCompletePayload</code>, <code>TerminalHaltPayload</code>), and client message schemas.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/ws/terminal.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Implements <code>TerminalMultiplexer</code> class and <code>terminalWsRoutes</code> Fastify route plugin. Manages client connections, routes incoming messages, filters broadcasts by <code>processId</code>/<code>taskId</code>, and safely isolates child process lifecycles from socket disconnects.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/app.ts</code> <span class="badge">routes</span></div>
+      <p>Decorates Fastify instance with <code>supervisor</code> and <code>multiplexer</code>, registers <code>@fastify/websocket</code>, and mounts <code>terminalWsRoutes</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/index.ts</code> <span class="badge">exports</span></div>
+      <p>Re-exports <code>terminalWsRoutes</code> and terminal multiplexer types from <code>./ws/terminal.js</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>package.json</code> / <code>package-lock.json</code> <span class="badge">dependencies</span></div>
+      <p>Installs <code>@types/ws</code> in devDependencies for strict typing of WebSocket server and client instances.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/websocket-terminal.test.ts</code> <span class="badge badge--good">tests</span></div>
+      <p>9 automated integration and unit tests covering dual route accessibility, multi-client stdout/stderr broadcast fanout, process ID filtering, ping-pong responses, standalone multiplexer lifecycle, and abrupt socket disconnect resilience.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/server/app.ts (before)</div>
+      <pre><code><span class="ln">10</span>export function buildApp(options?: ServerOptions): FastifyInstance {
+<span class="ln">11</span>  const app = Fastify({
+<span class="ln">12</span>    logger: options?.logger ?? false,
+<span class="ln">13</span>  });
+<span class="ln">14</span>
+<span class="ln">15</span>  if (options?.db) {
+<span class="ln">16</span>    app.decorate('db', options.db);
+<span class="ln">17</span>  }
+<span class="ln">18</span>
+<span class="ln">19</span>  // Localhost CORS headers and OPTIONS preflight handling</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/server/app.ts (after)</div>
+      <pre><code><span class="ln">10</span>export function buildApp(options?: ServerOptions): FastifyInstance {
+<span class="ln">11</span>  const app = Fastify({
+<span class="ln">12</span>    logger: options?.logger ?? false,
+<span class="ln">13</span>  });
+<span class="ln">14</span>
+<span class="ln">15</span>  if (options?.db) {
+<span class="ln">16</span>    app.decorate('db', options.db);
+<span class="ln">17</span>  }
+<span class="ln">18</span><span class="add">  if (options?.supervisor) {</span>
+<span class="ln">19</span><span class="add">    app.decorate('supervisor', options.supervisor);</span>
+<span class="ln">20</span><span class="add">  }</span>
+<span class="ln">21</span><span class="add">  const multiplexer = options?.multiplexer ?? new TerminalMultiplexer(options?.supervisor);</span>
+<span class="ln">22</span><span class="add">  app.decorate('multiplexer', multiplexer);</span>
+<span class="ln">23</span><span class="add"></span>
+<span class="ln">24</span><span class="add">  // Register WebSocket plugin</span>
+<span class="ln">25</span><span class="add">  app.register(fastifyWebsocket);</span>
+<span class="ln">26</span>
+<span class="ln">27</span>  // Localhost CORS headers and OPTIONS preflight handling</code></pre>
+    </div>
+  </div>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/ws/terminal.ts:167</span></div>
+    <p>Clean child process decoupling on socket disconnect. Client socket close and error handlers cleanly dereference the socket without altering or interrupting running supervisor child processes.</p>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Child Process Decoupling:</b> On client socket error, close, or sudden termination, <code>cleanup()</code> only removes the socket registration from the multiplexer; it never touches or interrupts <code>ProcessSupervisor</code> child processes.</li>
+    <li><b>Filtering &amp; Fanout Semantics:</b> Clients receive all frames by default, or can send <code>{ action: "subscribe", processId, taskId }</code> to filter down to a specific task/process.</li>
+    <li><b>Safe Teardown:</b> <code>onClose</code> hook on Fastify server invokes <code>multiplexer.dispose()</code> which cleanly closes open client sockets and removes event listeners from the supervisor.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Dual Route Connection</td>
+        <td>WebSocket connects successfully to both <code>/ws/terminal</code> and <code>/api/ws/terminal</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Initial Status Greeting</td>
+        <td>Client receives <code>terminal:connected</code> containing client ID and active process snapshot upon opening.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stdout/Stderr Fanout</td>
+        <td>Child process output chunks are converted to <code>task:stdout</code> and <code>task:stderr</code> JSON frames and broadcast to all clients.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stage Complete Frame</td>
+        <td>Process exit triggers <code>task:stage_complete</code> frame with exit code.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Process ID Filtering</td>
+        <td>Subscribed client receives only matching process frames; global client receives all frames.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Task ID Filtering</td>
+        <td>Subscribed client filters by <code>taskId</code> correctly.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Ping-Pong Control</td>
+        <td>Sending <code>{ action: "ping" }</code> receives <code>{ type: "pong", timestamp }</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Disconnect Safety</td>
+        <td>Terminating client connection mid-stream does not disrupt running child process, which exits with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, eslint, prettier, 17 test suites, 150 tests, build) passes with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <p>Committed to <code>main</code> 2026-09-22 after QA.</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Solid multiplexer implementation with dual-route support (<code>/ws/terminal</code> and <code>/api/ws/terminal</code>), multi-client fanout, process and task filtering, ping-pong heartbeat, and graceful teardown hooks. All 17 test suites (150 tests) pass local CI cleanly.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

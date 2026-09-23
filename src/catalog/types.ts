@@ -1,4 +1,5 @@
 import type { ReportKind, TaskStatus } from '../types/index.js';
+export type { ReportKind, TaskStatus };
 
 export interface TaskDocumentMetadata {
   id: string;
@@ -9,8 +10,47 @@ export interface TaskDocumentMetadata {
   filePath: string;
 }
 
+export interface CatalogTaskEntry {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  type: ReportKind;
+  href: string;
+  resolvedPath: string;
+}
+
+export interface TaskGroupMetadata {
+  id: string;
+  title: string;
+  deps: string;
+  tasks: CatalogTaskEntry[];
+}
+
+export interface MilestoneMetadata {
+  id: string;
+  title: string;
+  weeks?: string;
+  status?: string;
+  goal?: string;
+  childCatalogHref?: string;
+  groups: TaskGroupMetadata[];
+}
+
+export interface CatalogHubMetadata {
+  filePath: string;
+  title: string;
+  lastUpdated?: string;
+  owner?: string;
+  reportCountSummary?: string;
+  status?: string;
+  companions: string[];
+  milestones: MilestoneMetadata[];
+  childCatalogs: string[];
+}
+
 export interface CatalogParser {
   parseTaskDocument(content: string, filePath: string): TaskDocumentMetadata;
+  parseCatalogHub(content: string, filePath?: string): CatalogHubMetadata;
 }
 
 export interface BadgeMutator {

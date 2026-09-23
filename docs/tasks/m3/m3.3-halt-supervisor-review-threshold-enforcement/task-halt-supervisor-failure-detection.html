@@ -15,35 +15,58 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m3</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>orchestrator</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Halt supervisor halting queue upon 3rd failed review round, CLI crash, or foreign git conflict.</p>
+  <p>Implement the halt supervisor in <code>src/orchestrator/haltSupervisor.ts</code> that halts execution upon a 3rd failed review round, CLI crash, foreign git conflict, or unhandled exception, halts queue advancement cleanly without data loss, and broadcasts <code>task:halt</code> / <code>task:halted</code> WebSocket frames with detailed error explanations.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/haltSupervisor.ts.</li>
-    <li>Trigger HALT condition when rework iterations exceed 3, or when unexpected git modifications occur.</li>
-    <li>Emit task:halted WebSocket event and stop queue advancement.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/haltSupervisor.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, <code>src/server/types.ts</code>, and <code>test/halt-supervisor.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol style="margin:4px 0 0; padding-left:20px;">
+        <li>Define <code>HaltSupervisorOptions</code>, <code>HaltEvent</code>, <code>HaltEventPayload</code>, and <code>TerminalHaltPayload</code> in <code>src/orchestrator/types.ts</code> and <code>src/server/types.ts</code>. Add <code>FOREIGN_GIT_CONFLICT</code> to <code>HaltReason</code>.</li>
+        <li>Implement <code>HaltSupervisor</code> extending <code>EventEmitter</code> in <code>src/orchestrator/haltSupervisor.ts</code>:
+          <ul>
+            <li>Track state: <code>isHalted: boolean</code>, <code>currentHalt?: HaltEvent</code>, <code>haltHistory: HaltEvent[]</code>.</li>
+            <li>Accept optional <code>multiplexer</code> for WebSocket broadcasting, working directory, and max rework rounds (default 3).</li>
+            <li>Implement <code>triggerHalt(payload)</code>: transitions supervisor state to halted, stores halt event with ISO timestamp, emits internal <code>'halt'</code> event, and broadcasts <code>task:halt</code> (and <code>task:halted</code>) frames via the multiplexer to connected clients.</li>
+            <li>Implement <code>evaluatePhaseResult(result, context)</code>: automatically triggers halt if <code>result.shouldHalt</code> is true.</li>
+            <li>Implement <code>checkReworkCap(failedRounds, maxRounds, context)</code>: triggers halt with <code>REWORK_CAP_EXCEEDED</code> when failed rounds reach or exceed threshold.</li>
+            <li>Implement <code>checkWorkingTreeCleanliness(options, context)</code>: checks for foreign uncommitted files and triggers halt with <code>FOREIGN_GIT_CONFLICT</code> if found.</li>
+            <li>Implement <code>handleHarnessCrash(err, context)</code>: captures unexpected CLI crash or exception, halting with <code>HARNESS_EXECUTION_FAILED</code> without modifying working tree files.</li>
+            <li>Implement <code>resume()</code> / <code>reset()</code> to restore queue execution after intervention.</li>
+          </ul>
+        </li>
+        <li>Export <code>HaltSupervisor</code> from <code>src/orchestrator/index.ts</code>.</li>
+        <li>Add comprehensive unit tests in <code>test/halt-supervisor.test.ts</code> verifying all failure detection triggers, WebSocket broadcast frames, state transitions, and mutation test verification.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b> Zero data loss: in-flight edits must never be reverted or overwritten upon halt; robust against missing multiplexer (safe fallback); strict typing throughout.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Queue halts cleanly on 3rd failed review round.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">CLI crash or unhandled exception halts queue without data loss.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">WebSocket broadcasts task:halted with error explanation.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task reaching its 3rd failed review round (&ge; 3 rounds), <code>HaltSupervisor</code> triggers a halt with <code>REWORK_CAP_EXCEEDED</code> and marks <code>isHalted = true</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a harness CLI crash, unhandled exception, or non-zero exit code, <code>HaltSupervisor</code> halts queue execution with <code>HARNESS_EXECUTION_FAILED</code> and preserves working tree files on disk.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given unexpected foreign files or git conflicts detected in the working tree, <code>HaltSupervisor</code> triggers a halt with <code>FOREIGN_GIT_CONFLICT</code> and reports the offending paths.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an attached <code>TerminalMultiplexer</code>, triggering a halt broadcasts a <code>task:halt</code> (and <code>task:halted</code>) WebSocket frame containing taskId, reason, explanation message, and diagnostics to all connected subscribers.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a halted supervisor, <code>isHalted</code> evaluates to true and rejects further execution steps until explicitly resumed or reset.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Mutating the halt trigger condition causes unit tests to fail red (verified by mutation testing).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.3·1, M1.3·4.</li>
+    <li><code>#M3.3·1</code> (Confidence threshold evaluator).</li>
+    <li><code>#M1.3·4</code> (WebSocket terminal multiplexer).</li>
+    <li><code>#M2.1·2</code> (Working tree cleanliness validator).</li>
   </ul>
 
   <h2>Definition of done</h2>

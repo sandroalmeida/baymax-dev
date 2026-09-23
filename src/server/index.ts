@@ -17,6 +17,7 @@ export * from './routes/staticDocs.js';
 export * from './routes/catalogs.js';
 export * from './routes/tasks.js';
 export * from './routes/pipelines.js';
+export * from './routes/haltResolution.js';
 export * from './ws/terminal.js';
 
 export const SERVER_SUBSYSTEM = 'server';
@@ -60,6 +61,7 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
     app,
     db,
     supervisor: options?.supervisor,
+    haltSupervisor: app.haltSupervisor,
     config,
     isRunning: false,
     async start(): Promise<string> {

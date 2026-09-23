@@ -98,3 +98,31 @@ export interface ImplementationPhaseResult {
   uncommittedFilesCount?: number;
   error?: string;
 }
+
+export interface ReviewPhaseOptions {
+  taskFilePath: string;
+  writeupFilePath?: string;
+  stageConfig?: PipelineStageConfig;
+  workingDirectory?: string;
+  adapter?: import('../supervisor/types.js').HarnessAdapter;
+  timeoutMs?: number;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
+  stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  confidenceThreshold?: number;
+}
+
+export interface ReviewPhaseResult {
+  success: boolean;
+  taskStatus: TaskStatus;
+  shouldHalt: boolean;
+  haltReason?: HaltReason;
+  confidence?: number;
+  verdict?: import('../catalog/types.js').ReviewVerdict | string;
+  commentsCount?: number;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  error?: string;
+}

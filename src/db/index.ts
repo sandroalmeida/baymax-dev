@@ -8,5 +8,6 @@ export * from './migrator.js';
 export * from './migrations/index.js';
 export * from './types.js';
 export * from './projects.js';
+export * from './pipelines.js';
 
 export const DB_SUBSYSTEM = 'db';

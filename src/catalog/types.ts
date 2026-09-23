@@ -60,8 +60,47 @@ export interface CatalogParser {
   parseCatalogHub(content: string, filePath?: string): CatalogHubMetadata;
 }
 
+export interface BadgeMutationOptions {
+  /** Optional target file path (used for logging or relative resolution) */
+  filePath?: string;
+  /** Encoding to use, defaults to 'utf-8' */
+  encoding?: BufferEncoding;
+}
+
+export interface BadgeMutationResult {
+  filePath: string;
+  previousStatus?: TaskStatus | string;
+  nextStatus: TaskStatus;
+  changed: boolean;
+  bytesWritten: number;
+}
+
+export class BadgeMutationError extends Error {
+  readonly code: string;
+  readonly filePath?: string;
+
+  constructor(message: string, code: string, filePath?: string) {
+    super(message);
+    this.name = 'BadgeMutationError';
+    this.code = code;
+    this.filePath = filePath;
+  }
+}
+
 export interface BadgeMutator {
   updateStatusBadge(content: string, nextStatus: TaskStatus): string;
+  updateCatalogTaskStatusBadge(content: string, taskId: string, nextStatus: TaskStatus): string;
+  mutateTaskDocumentBadgeOnDisk(
+    filePath: string,
+    nextStatus: TaskStatus,
+    options?: BadgeMutationOptions,
+  ): Promise<BadgeMutationResult>;
+  mutateCatalogTaskBadgeOnDisk(
+    filePath: string,
+    taskId: string,
+    nextStatus: TaskStatus,
+    options?: BadgeMutationOptions,
+  ): Promise<BadgeMutationResult>;
 }
 
 export interface GitRepoInfo {

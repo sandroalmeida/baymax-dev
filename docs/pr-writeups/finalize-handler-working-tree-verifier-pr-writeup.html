@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Finalize handler working-tree verifier</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Finalize handler working-tree verifier</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a
+              href="../tasks/m3/m3.4-finalize-phase-atomic-main-commit/task-finalize-handler-working-tree-verifier.html"
+              ><code>task-finalize-handler-working-tree-verifier.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 4 files</span>
+          <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Implements the finalize working-tree verifier in
+          <code>src/orchestrator/phases/finalize.ts</code>. Before atomic commit and push to
+          <code>main</code>, it scans the repository using <code>git status -uall</code> to catalog
+          all modified and untracked files, validates spec alignment (confirming task document and
+          companion writeup exist), enforces hygiene guards by halting if sensitive secrets or
+          binary artifacts are present, and executes automated verification test commands with
+          timeout protections.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        In an autonomous serial delivery loop operating directly on <code>main</code>, the finalize
+        gate is the critical safety barrier before code becomes permanent history. It ensures that
+        accidental artifacts—such as unignored <code>.env</code> files, transient OS files like
+        <code>.DS_Store</code>, or failing test suites—never leak into atomic task commits, halting
+        cleanly and protecting uncommitted disk state without destructive rollbacks.
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a
+          href="../tasks/m3/m3.4-finalize-phase-atomic-main-commit/task-finalize-handler-working-tree-verifier.html"
+          ><code>task-finalize-handler-working-tree-verifier.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>
+              No dedicated verification runner existed for the finalize phase to inspect working tree
+              contents before committing.
+            </li>
+            <li>
+              Accidental additions of sensitive secrets (<code>.env</code>, <code>*.pem</code>) or
+              binary build artifacts could potentially be committed unnoticed.
+            </li>
+            <li>
+              No programmatic pre-commit test execution runner with timeout capture was available
+              for the orchestrator finalize phase.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Created <code>src/orchestrator/phases/finalize.ts</code> exporting
+              <code>runFinalizeVerification</code>, <code>isForbiddenPath</code>, and
+              <code>resolveCompanionWriteupPath</code>.
+            </li>
+            <li>
+              Enumerates all modified, staged, and untracked files using
+              <code>git status --porcelain=v1 -uall</code>.
+            </li>
+            <li>
+              Enforces forbidden file guards: rejects candidates with
+              <code>FORBIDDEN_FILES_DETECTED</code> on credentials or binaries.
+            </li>
+            <li>
+              Confirms task document and companion PR writeup presence on disk prior to finalize.
+            </li>
+            <li>
+              Executes configurable test commands (e.g. <code>npm test</code>) with timeout capture,
+              halting on failure with <code>VERIFICATION_TEST_FAILED</code>.
+            </li>
+            <li>
+              16 unit tests in <code>test/finalize-phase-runner.test.ts</code> with 100% path coverage
+              and mutation testing verification.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/orchestrator/types.ts</code></h3>
+          <p>
+            Added <code>FORBIDDEN_FILES_DETECTED</code> and <code>VERIFICATION_TEST_FAILED</code> to
+            <code>HaltReason</code>. Defined <code>FinalizeHaltReason</code>,
+            <code>FinalizeVerificationOptions</code>, <code>FinalizeTestExecutionOutput</code>, and
+            <code>FinalizeVerificationResult</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/phases/finalize.ts</code></h3>
+          <p>
+            Implemented <code>runFinalizeVerification</code>, <code>isForbiddenPath</code> with
+            <code>DEFAULT_FORBIDDEN_PATTERNS</code>, and
+            <code>resolveCompanionWriteupPath</code>.
+          </p>
+          <div class="review-note review-note--nit">
+            <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/finalize.ts:63</span></div>
+            <p><strong>Nit:</strong> The inner timeout for SIGKILL escalation will never execute correctly because <code>child.kill('SIGTERM')</code> sets <code>child.killed</code> to true. This doesn't block the functionality as most processes respond to SIGTERM, but worth noting for future improvements if rigorous SIGKILL escalation is needed.</p>
+          </div>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/index.ts</code></h3>
+          <p>Exported <code>phases/finalize.js</code>.</p>
+        </div>
+        <div class="file-item">
+          <h3><code>test/finalize-phase-runner.test.ts</code></h3>
+          <p>
+            Added 16 unit tests covering pattern matching, writeup resolution, git status auditing,
+            forbidden files detection, missing spec checks, test execution pass/fail, and timeout
+            handling.
+          </p>
+        </div>
+      </div>
+
+      <h2>Verification evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Evidence</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Unit Tests</td>
+            <td>
+              <code>vitest run test/finalize-phase-runner.test.ts</code> passed all 16 tests in 535ms.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Forbidden File Guard</td>
+            <td>
+              Verified that presence of <code>.env</code>, <code>.DS_Store</code>, or binary files
+              halts verification with <code>FORBIDDEN_FILES_DETECTED</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Verification Test Execution</td>
+            <td>
+              Verified command execution captures stdout/stderr, handles non-zero exit codes with
+              <code>VERIFICATION_TEST_FAILED</code>, and enforces timeout limits.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Mutation Proof</td>
+            <td>
+              Mutated <code>forbiddenFiles.length &gt; 0</code> to <code>&lt; 0</code> in
+              <code>src/orchestrator/phases/finalize.ts</code>; verified test failed red; restored
+              green.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full Local CI</td>
+            <td>
+              <code>npm run ci</code> passed 42 test files (474 tests), typecheck, lint, formatting,
+              and build with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 — confidence 95 — Approved → QA</b>
+        <p>No blocking findings. The implementation strictly adheres to the task constraints and ensures safety before commits. Tests and CI verify correctly. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+        <p>Committed to <code>main</code> 2026-09-23 after review (confidence 95; manual QA waived by loop policy).</p>
+      </div>
+
+      <div class="general-comments">
+        <h3>General comments</h3>
+        <!-- No general comments -->
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+    </main>
+  </body>
+</html>

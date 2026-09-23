@@ -106,7 +106,7 @@ export async function probeHarness(
     };
   }
 
-  const timeoutMs = options?.timeoutMs ?? 2000;
+  const timeoutMs = options?.timeoutMs ?? 4000;
 
   try {
     const versionOutput = await new Promise<string>((resolve) => {

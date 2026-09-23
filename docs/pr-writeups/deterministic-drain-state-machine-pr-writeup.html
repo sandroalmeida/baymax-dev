@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Deterministic drain state machine</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Deterministic drain state machine</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-deterministic-drain-state-machine.html"><code>task-deterministic-drain-state-machine.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+685</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the deterministic drain lifecycle state machine in <code>src/orchestrator/stateMachine.ts</code> and <code>src/orchestrator/types.ts</code>. Purely evaluates on-disk task HTML documents and review writeups to determine the exact next execution phase (<code>refine</code>, <code>implement</code>, <code>review</code>, <code>rework</code>, <code>finalize</code>) or halt condition (<code>REWORK_CAP_EXCEEDED</code>, <code>INTERRUPTED_IMPLEMENTATION</code>, <code>BLOCKED_SELF_CHECK</code>, <code>NEEDS_CLARIFICATION</code>, <code>UNSUPPORTED_STATUS</code>, <code>TASK_NOT_FOUND</code>) with zero volatile memory dependencies. Also resolves pipeline stage bindings (harness, model, effort, parameters) against assigned presets.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax's core value proposition is an unattended, crash-resilient serial execution orchestrator that drains task catalogs without human intervention. The orchestrator must never rely on in-memory state or volatile variables to determine what to do next — disk badges and callout artifacts are the single source of truth. If the daemon process crashes or restarts, evaluating the task on disk must resume at the exact right phase.</p>
+  <p><b>Implements:</b> <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-deterministic-drain-state-machine.html"><code>task-deterministic-drain-state-machine.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No orchestrator module existed (<code>src/orchestrator/</code> was absent).</li>
+        <li>Lifecycle state evaluation rules were only documented in human markdown skills (<code>drain-task-catalog/SKILL.md</code>) without programmatic TypeScript implementations or executable tests.</li>
+        <li>No automated mechanism existed to map disk task documents and pipeline presets to execution parameters and dispatch decisions.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Implemented <code>DrainStateMachine</code> in <code>src/orchestrator/stateMachine.ts</code> strictly adhering to <code>drain-task-catalog</code> priority ordering.</li>
+        <li>Implemented <code>src/orchestrator/types.ts</code> defining all phase enums, disk badge statuses, halt reasons, and evaluation result shapes.</li>
+        <li>Added stage binding resolution mapping active phases to designated harnesses, models, and effort configurations.</li>
+        <li>Exported public APIs from <code>src/orchestrator/index.ts</code>.</li>
+        <li>Added 22 comprehensive unit tests in <code>test/drain-state-machine.test.ts</code> verifying all disk states, clarification halting, rework cap limits, self-check blocks, and pipeline preset bindings.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/orchestrator/types.ts</code></h3>
+      <p>Defines core interfaces and types for orchestrator phases, statuses, halt reasons, dispatch decisions, and state machine options.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/stateMachine.ts</code></h3>
+      <p>Implements <code>DrainStateMachine</code> class providing deterministic disk evaluation and pipeline stage resolution.</p>
+      <div class="diff-split">
+        <div class="ds-pane ds-old">
+          <div class="ds-head"><code>src/orchestrator/stateMachine.ts</code> (HEAD)</div>
+          <pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-pane ds-new">
+          <div class="ds-head"><code>src/orchestrator/stateMachine.ts</code> (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">41</span>export class DrainStateMachine {</span>
+<span class="add"><span class="ln">42</span>  private readonly maxReworkRounds: number;</span>
+<span class="add"><span class="ln">43</span></span>
+<span class="add"><span class="ln">44</span>  constructor(options?: StateMachineOptions) {</span>
+<span class="add"><span class="ln">45</span>    this.maxReworkRounds = options?.maxReworkRounds ?? DEFAULT_MAX_REWORK_ROUNDS;</span>
+<span class="add"><span class="ln">46</span>  }</span>
+<span class="add"><span class="ln">47</span></span>
+<span class="add"><span class="ln">48</span>  public async evaluate(taskFilePath: string): Promise&lt;DrainDispatchDecision&gt; {</span>
+<span class="add"><span class="ln">49</span>    // Evaluates disk task HTML and review writeup without in-memory state</span>
+<span class="add"><span class="ln">50</span>    ...</span>
+<span class="add"><span class="ln">107</span>  }</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/index.ts</code></h3>
+      <p>Barrel export exposing <code>DrainStateMachine</code> and all orchestrator types.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/drain-state-machine.test.ts</code></h3>
+      <p>Contains 22 unit tests covering all lifecycle transitions, edge cases, error conditions, and stage resolution.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Priority Ordering:</b> Evaluation strictly prioritizes <code>QA</code> &rarr; Finalize; <code>In Review</code> &rarr; Review; <code>In progress</code> &rarr; Rework / Halt; <code>Ready</code> &rarr; Implement; <code>Open</code>/<code>Proposed</code> &rarr; Refine; <code>Done</code> &rarr; Complete.</li>
+    <li><b>Rework Cap Rule:</b> Rework count counts occurrences of <code>Review YYYY-MM-DD — confidence &lt;score&gt;</code> where confidence &lt; 90. If count &ge; 3, halts with <code>REWORK_CAP_EXCEEDED</code>.</li>
+    <li><b>Clarification Halting:</b> If task content contains <code>&lt;!-- CLARIFY --&gt;</code>, <code>Needs clarification</code>, or <code>Needs human input</code>, halts with <code>NEEDS_CLARIFICATION</code> and extracts questions.</li>
+    <li><b>Zero Volatile State:</b> Pure evaluation directly from disk files without caching or modifying task files.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Open / Proposed &rarr; refine</td>
+        <td>Evaluates task with badge <code>Open</code> or <code>Proposed</code> and returns phase <code>refine</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Ready &rarr; implement</td>
+        <td>Evaluates task with badge <code>Ready</code> and returns phase <code>implement</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>In Review &rarr; review</td>
+        <td>Evaluates task with badge <code>In Review</code> and returns phase <code>review</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>In progress with 1 failed review</td>
+        <td>Returns phase <code>rework</code> with <code>reworkRound: 1</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>In progress with 2 failed reviews</td>
+        <td>Returns phase <code>rework</code> with <code>reworkRound: 2</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>In progress with 3 failed reviews</td>
+        <td>Halts with reason <code>REWORK_CAP_EXCEEDED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>In progress without failed review</td>
+        <td>Halts with reason <code>INTERRUPTED_IMPLEMENTATION</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>In progress with Blocked on self-check</td>
+        <td>Halts with reason <code>BLOCKED_SELF_CHECK</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Clarification comments</td>
+        <td>Detects <code>&lt;!-- CLARIFY --&gt;</code>, <code>Needs clarification</code>, and <code>Needs human input</code> and halts with <code>NEEDS_CLARIFICATION</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>QA &rarr; finalize</td>
+        <td>Evaluates task with badge <code>QA</code> and returns phase <code>finalize</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Done &rarr; complete</td>
+        <td>Evaluates task with badge <code>Done</code> and returns terminal status <code>complete</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stage resolution</td>
+        <td>Maps active phase to designated harness, model, and effort from pipeline record.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation Proof</td>
+        <td>Mutated <code>DEFAULT_MAX_REWORK_ROUNDS</code> from 3 to 10; verified test failed with <code>expected { shouldHalt: false, phase: 'rework' } to match { shouldHalt: true, haltReason: 'REWORK_CAP_EXCEEDED' }</code>; restored to 3 and verified test passed green.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full Local CI</td>
+        <td><code>npm run ci</code> passed 34 test files (347 tests), typecheck, lint, format check, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+  </div>
+
+  <div class="general-comments">
+    <h3>General comments</h3>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

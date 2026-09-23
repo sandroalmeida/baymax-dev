@@ -15,30 +15,57 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Type</b> <span class="badge">task</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m1</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m1</code>, <code>gateway</code>, <code>supervisor</code>, <code>probing</code>, <code>fastify</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>REST endpoint GET /api/harnesses probing and reporting status of local CLI binaries.</p>
+  <p>REST endpoint <code>GET /api/harnesses</code> probing and reporting detection status, executable path, version string, and installation hints for local CLI harnesses (<code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>agy</code>).</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (<code>docs/architecture.html</code>) and implementation plan:</p>
   <ul>
-    <li>src/server/routes/harnesses.ts, src/supervisor/detector.ts.</li>
-    <li>Detect installed CLI binaries (claude, codex, opencode, agy) using PATH probe.</li>
-    <li>Return presence, detected path, and version string for each harness.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/supervisor/types.ts</code> — defines <code>HarnessProbeResult</code> and <code>ProbeHarnessOptions</code> interfaces.</li>
+        <li><code>src/supervisor/detector.ts</code> — implements executable discovery in <code>PATH</code> (<code>findExecutable</code>), version execution with timeout, and <code>probeHarness</code> / <code>probeAllHarnesses</code>.</li>
+        <li><code>src/supervisor/index.ts</code> — re-exports detector functions and probing types.</li>
+        <li><code>src/server/routes/harnesses.ts</code> — implements Fastify plugin for <code>GET /api/harnesses</code> (and <code>/harnesses</code> alias).</li>
+        <li><code>src/server/app.ts</code> — registers <code>harnessesRoutes</code> into <code>buildApp</code>.</li>
+        <li><code>src/server/index.ts</code> — re-exports route plugin.</li>
+        <li><code>test/harnesses-probing.test.ts</code> — unit and integration tests covering binary detection, missing binary hints, version execution timeouts, and HTTP API responses.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Define metadata map for supported harnesses (<code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>agy</code>) with command names, display names, and actionable install hints.</li>
+        <li>Implement <code>findExecutable(command, envPath)</code> traversing system PATH directories and checking executable access permissions.</li>
+        <li>Implement <code>probeHarness(kind, options)</code> checking for binary presence and invoking <code>--version</code> with a strict timeout (default 2000ms) to extract version without hanging.</li>
+        <li>Implement <code>probeAllHarnesses(options)</code> running probes for all known harness kinds in parallel.</li>
+        <li>Register Fastify route <code>GET /api/harnesses</code> calling <code>probeAllHarnesses()</code> and returning JSON array.</li>
+        <li>Write comprehensive test suite in <code>test/harnesses-probing.test.ts</code> validating installed binaries, missing binaries with installation hints, and endpoint responses.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Version execution must be non-interactive and guarded by timeout to prevent hanging the daemon.</li>
+        <li>Must strictly handle missing binaries gracefully with <code>available: false</code> rather than throwing errors.</li>
+        <li><code>npm run ci</code> must pass with code 0.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">GET /api/harnesses returns array of detected harness objects.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Installed CLIs report available: true with their executable path.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Missing CLIs report available: false with installation hints.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>GET /api/harnesses</code> responds with HTTP 200 and an array of <code>HarnessProbeResult</code> objects for all supported harnesses (<code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>agy</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Installed CLI harnesses report <code>available: true</code>, their absolute executable <code>path</code>, and parsed <code>version</code> string.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Missing CLI harnesses report <code>available: false</code> and include actionable <code>installHint</code> guidance.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">PATH discovery and version probe execution enforce a timeout guard to prevent daemon blocking.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests in <code>test/harnesses-probing.test.ts</code> verify detection, missing binaries, version parsing, and route responses; <code>npm run ci</code> passes with code 0.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

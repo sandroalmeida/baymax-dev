@@ -15,8 +15,8 @@
     <p style="color:var(--muted); margin: 8px 0 0;">New feature or enhancement.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Priority</b> <span class="badge badge--warn">Med</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Priority</b> <span class="badge badge--bad">High</span></span>
       <span><b>Target</b> — M3</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
       <span><b>Labels</b> — <code>feature</code>, <code>m3</code></span>
@@ -24,31 +24,51 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Halt resolution API supporting explicit developer actions: retry stage, skip task, or abort queue.</p>
+  <p>HTTP REST endpoints (<code>POST /api/queue/resolve</code> and <code>GET /api/queue/halt-status</code>) empowering developers to inspect halt states and programmatically instruct the orchestrator to retry a failed phase, skip a blocked task, or cleanly abort queue execution. Traces directly to the core vision principle <em>Hard halt on ambiguity or repeated failure</em>.</p>
 
   <h2>User story</h2>
   <div class="callout callout--tldr">
-    <p>As a <b>developer using Baymax</b>, I want <b>halt resolution api controls</b> so that <b>I can efficiently manage and observe multi-agent task execution</b>.</p>
+    <p>As a <b>developer monitoring Baymax task drain execution</b>, I want <b>REST API controls to inspect and resolve orchestrator halt events</b> so that <b>when execution halts on review failures, CLI crashes, or foreign git conflicts, I can cleanly unblock execution (retry/skip) or abort without losing uncommitted progress or requiring manual daemon restarts</b>.</p>
   </div>
+
+  <h2>Background</h2>
+  <p>In #M3.3·2, <code>HaltSupervisor</code> introduced failure detection (rework round cap exceeded, harness CLI crashes, and foreign working-tree collisions), freezing queue execution and broadcasting <code>task:halt</code> / <code>task:halted</code> WebSocket frames. However, once halted, the orchestrator needs an explicit human decision to proceed safely. This feature provides the API control plane that powers both programmatic API clients and the upcoming Web Cockpit Halt Resolution Modal (#M4.3·4).</p>
 
   <h2>Requirements</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">src/server/routes/haltResolution.ts.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Provide POST /api/queue/resolve endpoint allowing developer to instruct orchestrator how to handle halt.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Actions: retry (re-run failed phase), skip (park task as blocked), abort (stop queue).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement Fastify route plugin <code>src/server/routes/haltResolution.ts</code> and register it in <code>src/server/app.ts</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Provide <code>GET /api/queue/halt-status</code> returning current halt state, active halt details (reason, taskId, message, clarification questions, foreign files), and history count.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Provide <code>POST /api/queue/resolve</code> accepting JSON payload <code>{ action: 'retry' | 'skip' | 'abort', taskId?: string, note?: string }</code> with strict schema validation.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Enforce state validation: return HTTP 409 Conflict with code <code>NOT_HALTED</code> if resolution is attempted when supervisor is not halted.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Execute resolution actions: <code>retry</code> clears halt state and signals phase re-execution; <code>skip</code> clears halt state and unblocks queue advancement; <code>abort</code> halts the queue run and requests process termination.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Broadcast resolution frames (<code>task:resumed</code>, <code>task:skipped</code>, or <code>queue:aborted</code>) across the WebSocket terminal multiplexer.</span></label></li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">POST /api/queue/resolve with retry restarts the halted phase.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">POST /api/queue/resolve with skip moves task aside and resumes queue.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">POST /api/queue/resolve with abort cancels queue execution cleanly.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a halted supervisor state, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "retry" }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "retry", resolved: true, timestamp: "..." } }</code> and supervisor <code>isHalted</code> becomes <code>false</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a halted supervisor state with a task in flight, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "skip", "taskId": "..." }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "skip", resolved: true, taskId: "..." } }</code> and clears the halt condition.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a halted or active supervisor, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "abort" }</code>, <b>Then</b> the server returns HTTP 200 with <code>{ data: { action: "abort", resolved: true } }</code>, terminates running child processes, and stops the queue.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> the supervisor is not halted, <b>When</b> <code>POST /api/queue/resolve</code> is called with <code>{ "action": "retry" }</code>, <b>Then</b> the server returns HTTP 409 Conflict with <code>{ error: { code: "NOT_HALTED", statusCode: 409, message: "..." } }</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> an invalid payload (missing action, unsupported action string, or invalid JSON), <b>When</b> <code>POST /api/queue/resolve</code> is called, <b>Then</b> the server returns HTTP 400 Bad Request with code <code>BAD_REQUEST</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> any supervisor state, <b>When</b> <code>GET /api/queue/halt-status</code> is queried, <b>Then</b> the server returns HTTP 200 with <code>{ data: { isHalted: boolean, currentHalt: object | null, haltCount: number } }</code>.</span></label></li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Interactive frontend UI modal component (deferred to #M4.3·4 <code>feature-halt-resolution-modal.html</code>).</li>
+    <li>Drag-and-drop queue reordering (deferred to #M4.2·1).</li>
+    <li>Automated LLM prompt mutation or auto-recovery heuristics without developer input.</li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.3·2, M1.3·1.</li>
+    <li>M3.3·2 (Halt supervisor failure detection — <code>src/orchestrator/haltSupervisor.ts</code>).</li>
+    <li>M1.3·1 (Fastify HTTP server daemon — <code>src/server/index.ts</code>).</li>
   </ul>
+
+  <h2>Success signal</h2>
+  <p>100% of detected halt conditions can be inspected via <code>GET /api/queue/halt-status</code> and successfully resolved via <code>POST /api/queue/resolve</code> without requiring process restarts.</p>
 
   <h2>Definition of done</h2>
   <div class="callout callout--good">

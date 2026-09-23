@@ -1,0 +1,206 @@
+import type { HarnessAdapter, HarnessExecuteOptions } from '../../supervisor/types.js';
+import { ClaudeCodeAdapter } from '../../supervisor/adapters/claude.js';
+import { CodexAdapter } from '../../supervisor/adapters/codex.js';
+import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
+import { DrainStateMachine } from '../stateMachine.js';
+import type {
+  PipelineStageConfig,
+  RefinementPhaseOptions,
+  RefinementPhaseResult,
+} from '../types.js';
+
+/**
+ * Resolves or instantiates the appropriate harness adapter according to the stage configuration.
+ */
+export function resolveHarnessAdapter(
+  stageConfig?: PipelineStageConfig,
+  _workingDirectory?: string,
+): HarnessAdapter {
+  const harness = (stageConfig?.harness ?? 'claude-code').toLowerCase();
+  const model = stageConfig?.model;
+  const effort = stageConfig?.effort;
+
+  if (harness === 'codex') {
+    return new CodexAdapter({
+      model,
+      reasoningEffort: effort,
+      ...(stageConfig?.parameters as Record<string, unknown>),
+    });
+  }
+
+  if (harness === 'opencode') {
+    return new OpenCodeAdapter({
+      model,
+      ...(stageConfig?.parameters as Record<string, unknown>),
+    });
+  }
+
+  // Default: claude-code or claude
+  return new ClaudeCodeAdapter({
+    model,
+    ...(stageConfig?.parameters as Record<string, unknown>),
+  });
+}
+
+/**
+ * Builds the canonical refinement prompt for the target task document.
+ */
+export function buildRefinementPrompt(taskFilePath: string): string {
+  return `/refine-report ${taskFilePath}`;
+}
+
+/**
+ * Executes the refinement phase by launching the designated harness adapter,
+ * streaming execution output, and verifying the resulting disk state.
+ */
+export async function runRefinementPhase(
+  options: RefinementPhaseOptions,
+): Promise<RefinementPhaseResult> {
+  const workingDirectory = options.workingDirectory ?? process.cwd();
+  const stateMachine =
+    options.stateMachine ?? new DrainStateMachine({ repoRoot: workingDirectory });
+
+  // Verify task file exists and is valid before running
+  const initialDecision = await stateMachine.evaluateFile(options.taskFilePath);
+
+  if (initialDecision.action === 'halt') {
+    return {
+      success: false,
+      taskStatus: initialDecision.taskStatus,
+      shouldHalt: true,
+      haltReason: initialDecision.reason,
+      clarificationQuestions: initialDecision.clarificationQuestions,
+      exitCode: -1,
+      stdout: '',
+      stderr: '',
+      durationMs: 0,
+      error: initialDecision.message,
+    };
+  }
+
+  // Resolve adapter
+  const adapter = options.adapter ?? resolveHarnessAdapter(options.stageConfig, workingDirectory);
+
+  // Construct prompt
+  const prompt = buildRefinementPrompt(options.taskFilePath);
+
+  // Construct execute options
+  const executeOptions: HarnessExecuteOptions = {
+    timeoutMs: options.timeoutMs,
+    onStdoutChunk: options.onStdoutChunk,
+    onStderrChunk: options.onStderrChunk,
+    model: options.stageConfig?.model,
+    reasoningEffort: options.stageConfig?.effort,
+    ...(options.stageConfig?.parameters as Record<string, unknown>),
+  };
+
+  const startTime = Date.now();
+  let executionResult: {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    durationMs: number;
+  };
+
+  try {
+    const res = await adapter.execute(prompt, workingDirectory, executeOptions);
+    executionResult = {
+      exitCode: res.exitCode,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      durationMs: res.durationMs ?? Date.now() - startTime,
+    };
+  } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    const durationMs = Date.now() - startTime;
+    return {
+      success: false,
+      taskStatus: 'Open',
+      shouldHalt: true,
+      haltReason: 'HARNESS_EXECUTION_FAILED',
+      exitCode: 1,
+      stdout: '',
+      stderr: errorMsg,
+      durationMs,
+      error: errorMsg,
+    };
+  }
+
+  // Pure on-disk post-evaluation via state machine
+  const postDecision = await stateMachine.evaluateFile(options.taskFilePath);
+  const durationMs = executionResult.durationMs;
+
+  // If the harness process exited with non-zero code
+  if (executionResult.exitCode !== 0) {
+    return {
+      success: false,
+      taskStatus: postDecision.taskStatus,
+      shouldHalt: true,
+      haltReason: 'HARNESS_EXECUTION_FAILED',
+      exitCode: executionResult.exitCode,
+      stdout: executionResult.stdout,
+      stderr: executionResult.stderr,
+      durationMs,
+      error: `Harness process failed with exit code ${executionResult.exitCode}: ${
+        executionResult.stderr || executionResult.stdout
+      }`,
+    };
+  }
+
+  // If the state machine signaled a halt (e.g. NEEDS_CLARIFICATION, UNEXPECTED_STATUS, MISSING_TASK_FILE)
+  if (postDecision.action === 'halt') {
+    return {
+      success: false,
+      taskStatus: postDecision.taskStatus,
+      shouldHalt: true,
+      haltReason: postDecision.reason,
+      clarificationQuestions: postDecision.clarificationQuestions,
+      exitCode: executionResult.exitCode,
+      stdout: executionResult.stdout,
+      stderr: executionResult.stderr,
+      durationMs,
+      error: postDecision.message,
+    };
+  }
+
+  // If task transitioned to Ready
+  if (postDecision.taskStatus === 'Ready') {
+    return {
+      success: true,
+      taskStatus: 'Ready',
+      shouldHalt: false,
+      exitCode: 0,
+      stdout: executionResult.stdout,
+      stderr: executionResult.stderr,
+      durationMs,
+    };
+  }
+
+  // If status is still Open or Proposed
+  if (postDecision.taskStatus === 'Open' || postDecision.taskStatus === 'Proposed') {
+    return {
+      success: false,
+      taskStatus: postDecision.taskStatus,
+      shouldHalt: true,
+      haltReason: 'STATUS_UNCHANGED',
+      exitCode: 0,
+      stdout: executionResult.stdout,
+      stderr: executionResult.stderr,
+      durationMs,
+      error: `Task status remained '${postDecision.taskStatus}' after refinement process completed with exit code 0`,
+    };
+  }
+
+  // Any other status
+  return {
+    success: false,
+    taskStatus: postDecision.taskStatus,
+    shouldHalt: true,
+    haltReason: 'UNEXPECTED_STATUS',
+    exitCode: 0,
+    stdout: executionResult.stdout,
+    stderr: executionResult.stderr,
+    durationMs,
+    error: `Unexpected task status '${postDecision.taskStatus}' after refinement phase`,
+  };
+}

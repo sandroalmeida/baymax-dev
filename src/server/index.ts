@@ -55,6 +55,7 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
   const instance: DaemonServerInstance = {
     app,
     db,
+    supervisor: options?.supervisor,
     config,
     isRunning: false,
     async start(): Promise<string> {

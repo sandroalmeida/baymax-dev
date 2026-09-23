@@ -15,35 +15,65 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.2·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m3</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>orchestrator</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Implementation phase runner verifying uncommitted working-tree and status transition to In Review.</p>
+  <p>Implement the implementation phase runner in <code>src/orchestrator/phases/implement.ts</code> that launches the designated harness adapter with <code>/implement-report &lt;taskFilePath&gt;</code>, monitors real-time streaming output, and inspects the on-disk task document post-execution to verify status transitions to <code>In Review</code> and asserts the critical invariant that code changes remain strictly uncommitted on <code>main</code>.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/phases/implement.ts.</li>
-    <li>Invoke assigned harness with /implement-report prompt.</li>
-    <li>Enforce invariant: code changes remain uncommitted on main.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/phases/implement.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, and <code>test/implement-phase-runner.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol style="margin:4px 0 0; padding-left:20px;">
+        <li>Define <code>ImplementationPhaseOptions</code> and <code>ImplementationPhaseResult</code> in <code>src/orchestrator/types.ts</code> capturing task path, stage configuration (harness, model, effort, parameters), working directory, optional custom adapter, timeout, and streaming chunk callbacks.</li>
+        <li>Implement <code>runImplementationPhase(options)</code> in <code>src/orchestrator/phases/implement.ts</code>:
+          <ul>
+            <li>Pre-flight checks: inspect target task document via <code>DrainStateMachine.evaluateFile(taskFilePath)</code> to verify it is in <code>Ready</code> status. Capture the initial HEAD commit hash using git helpers.</li>
+            <li>Construct prompt: <code>/implement-report &lt;taskFilePath&gt;</code>.</li>
+            <li>Dispatch harness adapter using <code>resolveHarnessAdapter(stageConfig, workingDirectory)</code> or <code>options.adapter</code> with configured model and effort.</li>
+            <li>Forward stdout and stderr chunks in real time to <code>onStdoutChunk</code> and <code>onStderrChunk</code> callbacks.</li>
+            <li>Post-execution evaluation via <code>DrainStateMachine.evaluateFile(taskFilePath)</code>:
+              <ul>
+                <li>If the harness process exited with a non-zero exit code, return halt with <code>HARNESS_EXECUTION_FAILED</code>.</li>
+                <li>If the task document contains <code>Blocked on self-check</code>, return halt with <code>BLOCKED_SELF_CHECK</code>.</li>
+                <li>If the task badge transitioned to <code>In Review</code>, verify that the current HEAD commit hash matches the initial HEAD hash (no commits were made on main). If commits were made, return halt with <code>UNAUTHORIZED_COMMITS_DETECTED</code>.</li>
+                <li>Verify that the working tree contains uncommitted diffs / files. If clean, flag warning or halt if expected code changes are absent.</li>
+                <li>If process exited 0 but task badge remained <code>Ready</code> or <code>In progress</code> without transitioning to <code>In Review</code>, return halt with <code>STATUS_UNCHANGED</code>.</li>
+              </ul>
+            </li>
+          </ul>
+        </li>
+        <li>Export <code>runImplementationPhase</code> and <code>buildImplementationPrompt</code> from <code>src/orchestrator/index.ts</code>.</li>
+        <li>Add comprehensive unit tests in <code>test/implement-phase-runner.test.ts</code> validating all success transitions, uncommitted invariant enforcement, git commit detection, self-check failure traps, and streaming chunk forwarding.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b> Strict on-main uncommitted invariant: changes must remain in the working tree without git commits until post-review finalization. Never rely on exit code 0 alone without disk badge and git verification.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Implementation runner executes on main without creating git commits.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Verifies task badge transitions to In Review.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Checks that working tree contains expected uncommitted diffs.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a <code>Ready</code> task document, when <code>runImplementationPhase</code> executes and the harness transitions disk badge to <code>In Review</code> with uncommitted changes on main, then it returns <code>success: true</code> and status <code>In Review</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that creates a git commit on main (advancing HEAD), then <code>runImplementationPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>UNAUTHORIZED_COMMITS_DETECTED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document where implementation fails self-check and records <code>Blocked on self-check</code>, then <code>runImplementationPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>BLOCKED_SELF_CHECK</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that exits with a non-zero exit code, then <code>runImplementationPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>HARNESS_EXECUTION_FAILED</code> with captured exit code and stderr.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that exits 0 but leaves task badge as <code>Ready</code> or <code>In progress</code> without transitioning to <code>In Review</code>, then <code>runImplementationPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>STATUS_UNCHANGED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given streaming callbacks (<code>onStdoutChunk</code>, <code>onStderrChunk</code>), then all chunks emitted by the harness adapter are forwarded in real time.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a stage configuration specifying <code>harness: 'claude-code'</code>, <code>'codex'</code>, or <code>'opencode'</code>, <code>runImplementationPhase</code> instantiates and invokes the correct adapter with configured model and effort.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.2·1, M2.1·2.</li>
+    <li><code>#M3.2·1</code> (Deterministic drain state machine).</li>
+    <li><code>#M2.1·2</code> (Working tree cleanliness validator).</li>
+    <li><code>#M1.2·1</code> (Multi-harness process supervisor).</li>
+    <li><code>#M3.1·1</code> (Pipeline preset schema and types).</li>
   </ul>
 
   <h2>Definition of done</h2>

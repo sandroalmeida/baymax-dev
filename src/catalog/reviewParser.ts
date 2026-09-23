@@ -381,27 +381,48 @@ export async function parseTaskReviewHistory(
   }
 
   // If a file was read and has companion link to PR writeup, attempt companion writeup parsing
-  if (filePath) {
-    const compMatch =
-      content.match(/<span><b>Companions<\/b>\s*—\s*([\s\S]*?)<\/span>/i) ||
-      content.match(/<b>Companions<\/b>\s*—\s*([\s\S]*?)(?:<\/span>|<\/div>|$)/i);
+  if (filePath || options?.writeupFilePath) {
+    let companionHref: string | undefined;
 
-    if (compMatch) {
-      const linkMatch = compMatch[1].match(/href="([^"]+)"/i);
-      if (linkMatch) {
-        const companionHref = linkMatch[1];
-        const companionPath = path.resolve(path.dirname(filePath), companionHref);
-        try {
-          const companionContent = await fs.readFile(companionPath, 'utf-8');
-          const companionHistory = parseReviewHistoryFromPrWriteup(companionContent);
+    if (options?.writeupFilePath) {
+      companionHref = options.writeupFilePath;
+    } else if (filePath) {
+      const compMatch =
+        content.match(/<span><b>Companions<\/b>\s*—\s*([\s\S]*?)<\/span>/i) ||
+        content.match(/<b>Companions<\/b>\s*—\s*([\s\S]*?)(?:<\/span>|<\/div>|$)/i);
 
-          // If companion has rounds or comments, return its rich history
-          if (companionHistory.totalRounds > 0 || companionHistory.comments.length > 0) {
-            return companionHistory;
-          }
-        } catch {
-          // Companion writeup file could not be read, fallback to task document
+      if (compMatch) {
+        const linkMatch = compMatch[1].match(/href="([^"]+)"/i);
+        if (linkMatch) {
+          companionHref = linkMatch[1];
         }
+      }
+
+      if (!companionHref) {
+        const writeupMatch =
+          content.match(/<b>PR writeup:?<\/b>\s*<a\s+[^>]*href="([^"]+)"/i) ||
+          content.match(/<a\s+[^>]*href="([^"]*pr-writeup[^"]*)"/i);
+        if (writeupMatch) {
+          companionHref = writeupMatch[1];
+        }
+      }
+    }
+
+    if (companionHref) {
+      const baseDir = filePath ? path.dirname(filePath) : process.cwd();
+      const companionPath = path.isAbsolute(companionHref)
+        ? companionHref
+        : path.resolve(baseDir, companionHref);
+      try {
+        const companionContent = await fs.readFile(companionPath, 'utf-8');
+        const companionHistory = parseReviewHistoryFromPrWriteup(companionContent);
+
+        // If companion has rounds or comments, return its rich history
+        if (companionHistory.totalRounds > 0 || companionHistory.comments.length > 0) {
+          return companionHistory;
+        }
+      } catch {
+        // Companion writeup file could not be read, fallback to task document
       }
     }
   }

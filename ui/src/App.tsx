@@ -1,74 +1,214 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Layout } from './components/Layout.js';
+import { NavigationTab, ProjectOption, DEFAULT_PROJECTS } from './components/Header.js';
 
 export interface AppProps {
   initialTitle?: string;
+  initialTab?: NavigationTab;
+  initialProject?: string;
+  projects?: ProjectOption[];
+  initialQueueCount?: number;
 }
 
-export function App({ initialTitle = 'Baymax' }: AppProps): React.JSX.Element {
+export function App({
+  initialTitle = 'Baymax',
+  initialTab = 'cockpit',
+  initialProject = 'baymax-dev',
+  projects = DEFAULT_PROJECTS,
+  initialQueueCount = 0,
+}: AppProps): React.JSX.Element {
+  const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
+  const [queueCount, setQueueCount] = useState<number>(initialQueueCount);
+
   return (
-    <div className="baymax-shell" data-testid="baymax-shell">
-      <header className="baymax-header">
-        <div className="baymax-brand">
-          <div>
-            <h1 className="baymax-title">{initialTitle}</h1>
-            <p className="baymax-subtitle">
-              Autonomous Development Cockpit &amp; Queue Orchestrator
+    <Layout
+      title={initialTitle}
+      projects={projects}
+      activeProjectId={activeProjectId}
+      onProjectChange={setActiveProjectId}
+      queueCount={queueCount}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+    >
+      {activeTab === 'cockpit' && (
+        <section
+          className="baymax-view baymax-view--cockpit"
+          id="view-cockpit"
+          role="tabpanel"
+          aria-labelledby="tab-cockpit"
+          data-testid="view-cockpit"
+        >
+          <div className="baymax-hero">
+            <h2>Operational Execution Cockpit</h2>
+            <p>
+              Local-first orchestrator running on your workstation with zero cloud dependencies.
+              Managing multi-harness agent pipelines, real-time terminal streaming, and
+              deterministic task catalog drains.
             </p>
           </div>
-        </div>
-        <div className="baymax-header-status">
-          <span className="baymax-badge" data-testid="version-badge">
-            Cockpit Shell v0.1.0
-          </span>
-        </div>
-      </header>
 
-      <main className="baymax-main">
-        <section className="baymax-hero">
-          <h2>Operational Execution Cockpit</h2>
-          <p>
-            Local-first orchestrator running on your workstation with zero cloud dependencies.
-            Managing multi-harness agent pipelines, real-time terminal streaming, and deterministic
-            task catalog drains.
-          </p>
+          <div className="cockpit-grid">
+            <div className="cockpit-card" data-testid="cockpit-card-queue">
+              <h3>Visual Execution Queue</h3>
+              <p>
+                Stage, prioritize, and monitor serial drain tasks across discovered Window Tide
+                catalogs.
+              </p>
+              <div className="cockpit-card-actions">
+                <span className="status-pill status-pill--ready">Ready</span>
+                <button
+                  type="button"
+                  className="baymax-btn baymax-btn--sm"
+                  data-testid="stage-demo-task-btn"
+                  onClick={() => setQueueCount((prev) => prev + 1)}
+                >
+                  + Stage Task
+                </button>
+              </div>
+            </div>
+
+            <div className="cockpit-card" data-testid="cockpit-card-terminal">
+              <h3>Live Terminal Stream</h3>
+              <p>
+                Multiplexed WebSocket telemetry broadcasting CLI subprocess stdout/stderr directly
+                to browser.
+              </p>
+              <span className="status-pill status-pill--ready">Listening</span>
+            </div>
+
+            <div className="cockpit-card" data-testid="cockpit-card-harnesses">
+              <h3>Agent Harnesses</h3>
+              <p>
+                Local adapter supervision for Claude Code, Antigravity, OpenAI Codex, and OpenCode
+                CLIs.
+              </p>
+              <span className="status-pill status-pill--ready">Supervised</span>
+            </div>
+          </div>
         </section>
+      )}
 
-        <div className="cockpit-grid">
-          <div className="cockpit-card" data-testid="cockpit-card-queue">
-            <h3>Visual Execution Queue</h3>
+      {activeTab === 'queue' && (
+        <section
+          className="baymax-view baymax-view--queue"
+          id="view-queue"
+          role="tabpanel"
+          aria-labelledby="tab-queue"
+          data-testid="view-queue"
+        >
+          <div className="baymax-hero">
+            <h2>Visual Execution Queue &amp; Staging</h2>
             <p>
-              Stage, prioritize, and monitor serial drain tasks across discovered Window Tide
-              catalogs.
+              Inspect discovered Window Tide tasks, configure execution priority, and manage serial
+              queue state machines for active workspace <strong>{activeProjectId}</strong>.
             </p>
-            <span className="status-pill status-pill--ready">Ready</span>
           </div>
 
-          <div className="cockpit-card" data-testid="cockpit-card-terminal">
-            <h3>Live Terminal Stream</h3>
+          <div className="cockpit-card" data-testid="queue-management-card">
+            <h3>Staged Execution Queue</h3>
             <p>
-              Multiplexed WebSocket telemetry broadcasting CLI subprocess stdout/stderr directly to
-              browser.
+              Currently <strong>{queueCount}</strong> task{queueCount === 1 ? '' : 's'} staged for
+              sequential execution.
             </p>
-            <span className="status-pill status-pill--ready">Listening</span>
+            <div className="queue-action-row">
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--primary"
+                data-testid="queue-add-btn"
+                onClick={() => setQueueCount((c) => c + 1)}
+              >
+                Stage Task
+              </button>
+              {queueCount > 0 && (
+                <button
+                  type="button"
+                  className="baymax-btn baymax-btn--secondary"
+                  data-testid="queue-clear-btn"
+                  onClick={() => setQueueCount(0)}
+                >
+                  Clear Queue
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'pipelines' && (
+        <section
+          className="baymax-view baymax-view--pipelines"
+          id="view-pipelines"
+          role="tabpanel"
+          aria-labelledby="tab-pipelines"
+          data-testid="view-pipelines"
+        >
+          <div className="baymax-hero">
+            <h2>Agent Pipeline Engine</h2>
+            <p>
+              Configure autonomous pipeline presets and multi-stage lifecycle runners for project{' '}
+              <strong>{activeProjectId}</strong>.
+            </p>
           </div>
 
-          <div className="cockpit-card" data-testid="cockpit-card-harnesses">
-            <h3>Agent Harnesses</h3>
-            <p>
-              Local adapter supervision for Claude Code, Antigravity, OpenAI Codex, and OpenCode
-              CLIs.
-            </p>
-            <span className="status-pill status-pill--ready">Supervised</span>
+          <div className="cockpit-grid">
+            <div className="cockpit-card" data-testid="pipeline-preset-card">
+              <h3>Standard Autonomous Drain</h3>
+              <p>
+                Refine &rarr; Implement &rarr; Review (Max Effort) &rarr; Rework &rarr; Finalize
+              </p>
+              <span className="status-pill status-pill--ready">Active Preset</span>
+            </div>
           </div>
-        </div>
-      </main>
+        </section>
+      )}
 
-      <footer className="baymax-footer">
-        <span>
-          Baymax Operational Cockpit &bull; Window Tide Design Tokens &bull; 127.0.0.1:4000
-        </span>
-      </footer>
-    </div>
+      {activeTab === 'costs' && (
+        <section
+          className="baymax-view baymax-view--costs"
+          id="view-costs"
+          role="tabpanel"
+          aria-labelledby="tab-costs"
+          data-testid="view-costs"
+        >
+          <div className="baymax-hero">
+            <h2>Cost Attribution Ledger</h2>
+            <p>Real-time token analytics, invocation expenditures, and model telemetry.</p>
+          </div>
+
+          <div className="cockpit-grid">
+            <div className="cockpit-card" data-testid="costs-summary-card">
+              <h3>Session Spend</h3>
+              <p>USD \$0.00 across 0 agent turns on project {activeProjectId}.</p>
+              <span className="status-pill status-pill--ready">Local Tracking</span>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'settings' && (
+        <section
+          className="baymax-view baymax-view--settings"
+          id="view-settings"
+          role="tabpanel"
+          aria-labelledby="tab-settings"
+          data-testid="view-settings"
+        >
+          <div className="baymax-hero">
+            <h2>Cockpit Settings &amp; Harness Configuration</h2>
+            <p>Workstation environment parameters, CLI binary overrides, and UI preferences.</p>
+          </div>
+
+          <div className="cockpit-card" data-testid="settings-card">
+            <h3>Active Project Context</h3>
+            <p>
+              Current Workspace ID: <code>{activeProjectId}</code>
+            </p>
+            <span className="status-pill status-pill--ready">Configured</span>
+          </div>
+        </section>
+      )}
+    </Layout>
   );
 }
 

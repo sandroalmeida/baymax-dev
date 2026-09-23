@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.4·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,46 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Atomic commit and push executor creating task: <title> commit directly on main.</p>
+  <p>Atomic commit and push executor in <code>src/orchestrator/gitCommit.ts</code> and <code>src/orchestrator/phases/finalize.ts</code> that stages verified task artifacts, generates conventional commit messages directly on <code>main</code>, captures commit SHAs, and pushes atomically to <code>origin/main</code> with configurable retry logic.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/gitCommit.ts.</li>
-    <li>Execute git add, git commit -m "task: <title>", and git push origin main atomically.</li>
-    <li>Handle remote reject or network failure with retry.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/gitCommit.ts</code>, <code>src/orchestrator/phases/finalize.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, <code>test/git-commit-executor.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Validate branch safety: verify repository is on <code>main</code> and not in detached HEAD state using <code>assertMainBranch</code>, rejecting mismatched branches with <code>BRANCH_MISMATCH</code>.</li>
+        <li>Stage files: support staging explicitly provided file paths or staging all repository modifications (<code>git add -A</code>); verify staged changes exist before committing, halting with <code>NOTHING_TO_COMMIT</code> if empty.</li>
+        <li>Format commit message: construct conventional commit message adhering to Window Tide convention (e.g. <code>task: &lt;title&gt;</code>, or <code>&lt;type&gt;: &lt;title&gt;</code>) or custom explicit message with optional commit body/trailers.</li>
+        <li>Create atomic commit: execute <code>git commit</code> on <code>main</code> and retrieve the new commit SHA (<code>git rev-parse HEAD</code>), short SHA, author identity, and commit timestamp.</li>
+        <li>Push to remote: execute <code>git push &lt;remote&gt; &lt;branch&gt;</code> (defaulting to <code>origin main</code>) with configurable retry logic (default up to 3 attempts with backoff) to gracefully handle transient network hiccups or temporary upstream rejections.</li>
+        <li>Support dry-run mode (<code>dryRun: true</code>) that validates branch, staged files, and commit formatting without creating actual git commits or pushing to remote.</li>
+        <li>Return structured <code>AtomicCommitAndPushResult</code> with commit metadata, retry counts, execution duration, and clear halt reasons on failure.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>BAYMAX-SAFETY: Commits are strictly prohibited on branches other than <code>main</code> or when in detached HEAD state.</li>
+        <li>Failure resilience: Transient push failures must retry before failing; hard push rejections (e.g. auth failures or non-fast-forwards) halt cleanly with <code>GIT_PUSH_FAILED</code> without corrupting local history.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Creates atomic git commit on main matching Window Tide convention.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Pushes commit to origin main.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Captures commit SHA for audit trail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Verifies branch safety before committing, halting with <code>BRANCH_MISMATCH</code> if active branch is not <code>main</code> or is detached HEAD.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Formats commit message matching Window Tide convention (default <code>task: &lt;title&gt;</code> or conventional commit prefix) or custom message.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Stages target files or repository changes and verifies changes exist before committing, halting with <code>NOTHING_TO_COMMIT</code> if staged tree is clean.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Creates atomic git commit directly on <code>main</code> and captures full commit SHA, short SHA, author, and timestamp.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Pushes commit to configured remote and branch (default <code>origin main</code>) with configurable retry attempts and backoff on transient failures.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Halts cleanly with <code>GIT_PUSH_FAILED</code> if push fails after all retry attempts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Supports dry-run mode (<code>dryRun: true</code>) returning valid simulated commit result without modifying git history or pushing.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Mutation proof: Inverting the branch safety check or nothing-to-commit check causes test suite to fail red.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.4·1.</li>
+    <li>M3.4·1 (Finalize handler working-tree verifier).</li>
   </ul>
 
   <h2>Definition of done</h2>

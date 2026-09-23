@@ -1,0 +1,138 @@
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
+import { HaltSupervisor } from '../../orchestrator/haltSupervisor.js';
+import type { HaltResolutionAction } from '../../orchestrator/types.js';
+
+interface ResolveRequestBody {
+  action: unknown;
+  taskId?: unknown;
+  note?: unknown;
+  force?: unknown;
+}
+
+export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
+  // Ensure a HaltSupervisor instance exists on the app if not already decorated
+  let supervisor = app.haltSupervisor;
+  if (!supervisor) {
+    supervisor = new HaltSupervisor({ multiplexer: app.multiplexer });
+    app.decorate('haltSupervisor', supervisor);
+  }
+
+  /**
+   * GET /api/queue/halt-status
+   * Returns current halt condition, details of the active halt (if any), and total halt count.
+   */
+  app.get('/api/queue/halt-status', async (_request: FastifyRequest, reply: FastifyReply) => {
+    const haltSup = app.haltSupervisor ?? supervisor;
+    return reply.status(200).send({
+      data: {
+        isHalted: haltSup.isHalted,
+        currentHalt: haltSup.currentHalt ?? null,
+        haltCount: haltSup.haltHistory.length,
+        history: haltSup.haltHistory,
+      },
+    });
+  });
+
+  /**
+   * POST /api/queue/resolve
+   * Resolves a halted state with an explicit developer action: retry, skip, or abort.
+   */
+  app.post(
+    '/api/queue/resolve',
+    async (
+      request: FastifyRequest<{
+        Body: ResolveRequestBody;
+      }>,
+      reply: FastifyReply,
+    ) => {
+      const haltSup = app.haltSupervisor ?? supervisor;
+      const body = request.body;
+
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return reply.status(400).send({
+          error: {
+            code: 'BAD_REQUEST',
+            message: 'Request body must be a valid JSON object.',
+            statusCode: 400,
+          },
+        });
+      }
+
+      const { action, taskId, note, force } = body;
+
+      const validActions: HaltResolutionAction[] = ['retry', 'skip', 'abort'];
+      if (
+        !action ||
+        typeof action !== 'string' ||
+        !validActions.includes(action as HaltResolutionAction)
+      ) {
+        return reply.status(400).send({
+          error: {
+            code: 'BAD_REQUEST',
+            message: "Invalid resolution action. Must be 'retry', 'skip', or 'abort'.",
+            statusCode: 400,
+          },
+        });
+      }
+
+      if (taskId !== undefined && typeof taskId !== 'string') {
+        return reply.status(400).send({
+          error: {
+            code: 'BAD_REQUEST',
+            message: 'Field "taskId" must be a string if provided.',
+            statusCode: 400,
+          },
+        });
+      }
+
+      if (note !== undefined && typeof note !== 'string') {
+        return reply.status(400).send({
+          error: {
+            code: 'BAD_REQUEST',
+            message: 'Field "note" must be a string if provided.',
+            statusCode: 400,
+          },
+        });
+      }
+
+      const resolutionAction = action as HaltResolutionAction;
+      const isForce = Boolean(force);
+
+      // Check halt state: retry and skip require an active halt unless force is true
+      if (!haltSup.isHalted && !isForce && resolutionAction !== 'abort') {
+        return reply.status(409).send({
+          error: {
+            code: 'NOT_HALTED',
+            message: 'Cannot resolve queue halt: supervisor is not currently halted.',
+            statusCode: 409,
+          },
+        });
+      }
+
+      // If action is abort, terminate any active subprocesses running under process supervisor
+      if (resolutionAction === 'abort') {
+        if (app.supervisor) {
+          app.supervisor.killAll('SIGTERM');
+        }
+      }
+
+      const result = haltSup.resolve({
+        action: resolutionAction,
+        taskId: typeof taskId === 'string' ? taskId.trim() : undefined,
+        note: typeof note === 'string' ? note.trim() : undefined,
+      });
+
+      return reply.status(200).send({
+        data: {
+          action: result.action,
+          resolved: result.resolved,
+          timestamp: result.timestamp,
+          taskId: result.taskId,
+          note: result.note,
+          message: result.message,
+          previousHalt: result.previousHalt ?? null,
+        },
+      });
+    },
+  );
+};

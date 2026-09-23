@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — REST endpoint for harnesses probing</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>REST endpoint for harnesses probing</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-rest-endpoint-harnesses-probing.html"><code>task-rest-endpoint-harnesses-probing.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+382</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements <code>GET /api/harnesses</code> (and <code>/harnesses</code> alias) REST endpoint (<code>src/server/routes/harnesses.ts</code>) and CLI detector subsystem (<code>src/supervisor/detector.ts</code>) probing local execution environments for <code>claude</code>, <code>codex</code>, <code>opencode</code>, and <code>agy</code> binaries. Returns detection presence, executable path, parsed version strings, and actionable installation hints for missing harnesses with strict 2000ms timeout guards.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax coordinates multiple autonomous coding harnesses. The dashboard and scheduling engine must detect which CLI binaries are available locally, what version is installed, and how to install any missing tools before assigning pipeline stages:</p>
+  <ul>
+    <li>Automated PATH traversal (<code>findExecutable</code>) verifies executable permissions cross-platform.</li>
+    <li>Installed tools report their absolute executable location and live version string.</li>
+    <li>Missing tools report <code>available: false</code> along with installation commands (e.g. npm install, curl script).</li>
+    <li>Probing is guarded by hard timeouts (default 2000ms) with process termination to prevent hanging on interactive or slow CLIs.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-rest-endpoint-harnesses-probing.html"><code>task-rest-endpoint-harnesses-probing.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No mechanism to detect installed AI harness CLI binaries on the host system.</li>
+        <li>No REST endpoint to inspect available tools; <code>GET /api/harnesses</code> returned HTTP 404 Route Not Found.</li>
+        <li>Harness adapters assumed binaries existed in default locations without validation or installation hints.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>src/supervisor/detector.ts</code> implements <code>findExecutable</code>, <code>probeHarness</code>, and <code>probeAllHarnesses</code> for <code>claude</code>, <code>codex</code>, <code>opencode</code>, and <code>agy</code>.</li>
+        <li><code>src/server/routes/harnesses.ts</code> exposes <code>GET /api/harnesses</code> returning array of harness status objects.</li>
+        <li>Actionable install hints provide exact commands for missing tools.</li>
+        <li>10 unit and integration tests in <code>test/harnesses-probing.test.ts</code> verifying PATH resolution, mock script detection, hanging probe timeout handling, and live HTTP requests.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/types.ts</code> <span class="badge">types</span></div>
+      <p>Defines <code>HarnessProbeResult</code> (with <code>kind</code>, <code>name</code>, <code>command</code>, <code>available</code>, <code>path</code>, <code>version</code>, <code>installHint</code>) and <code>ProbeHarnessOptions</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/detector.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Implements executable file discovery (<code>findExecutable</code>), harness metadata registry (<code>HARNESS_METADATA</code>), single harness probe with timeout guard (<code>probeHarness</code>), and parallel multi-harness probing (<code>probeAllHarnesses</code>).</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/index.ts</code> <span class="badge">exports</span></div>
+      <p>Re-exports detector utilities and probing functions.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/routes/harnesses.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Implements <code>harnessesRoutes</code> Fastify plugin serving <code>GET /api/harnesses</code> and <code>GET /harnesses</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/app.ts</code> <span class="badge">routes</span></div>
+      <p>Registers <code>harnessesRoutes</code> into <code>buildApp</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/index.ts</code> <span class="badge">exports</span></div>
+      <p>Re-exports <code>harnessesRoutes</code> from <code>./routes/harnesses.js</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/harnesses-probing.test.ts</code> <span class="badge badge--good">tests</span></div>
+      <p>10 unit and integration tests covering binary discovery, missing binary reporting, custom path detection, version execution timeout protection, and live daemon server calls.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/server/app.ts (before)</div>
+      <pre><code><span class="ln">77</span>  // Register route plugins
+<span class="ln">78</span>  app.register(healthRoutes);
+<span class="ln">79</span>
+<span class="ln">80</span>  return app;
+<span class="ln">81</span>}</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/server/app.ts (after)</div>
+      <pre><code><span class="ln">77</span>  // Register route plugins
+<span class="ln">78</span>  app.register(healthRoutes);
+<span class="ln">79</span><span class="add">  app.register(harnessesRoutes);</span>
+<span class="ln">80</span>
+<span class="ln">81</span>  return app;
+<span class="ln">82</span>}</code></pre>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Safe Version Execution:</b> Version queries (<code>--version</code>) are executed with isolated stdio and a timer that terminates the subprocess on timeout without hanging the event loop.</li>
+    <li><b>Harness Registry Completeness:</b> Covers all 4 harness types defined in domain types (<code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>agy</code>) with clear, actionable installation guidance.</li>
+    <li><b>Non-fatal Missing Binaries:</b> If a binary is not found, the endpoint returns HTTP 200 with <code>available: false</code> rather than throwing an exception.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>PATH Executable Discovery</td>
+        <td><code>findExecutable</code> locates standard system executables and returns <code>null</code> for nonexistent commands.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Installed Binary Detection</td>
+        <td>Discovers executable script, returns <code>available: true</code>, path, and parsed version string.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Missing Binary Guidance</td>
+        <td>Missing binary returns <code>available: false</code> and provides actionable <code>installHint</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Timeout Protection</td>
+        <td>Hanging version probe is cleanly terminated via timeout without blocking daemon.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Harness Array Completeness</td>
+        <td><code>probeAllHarnesses</code> returns array of 4 items covering all supported kinds. Dropping <code>agy</code> failed tests as expected during mutation check.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Fastify HTTP Route</td>
+        <td><code>GET /api/harnesses</code> and <code>/harnesses</code> respond with HTTP 200 and JSON array.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Live Socket Integration</td>
+        <td>Daemon bound to live socket responds with 200 OK on <code>/api/harnesses</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, lint, format, 141 vitest tests, build) passes with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <p>Committed to <code>main</code> 2026-09-22 after QA.</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] Blocking fs calls in findExecutable</b><br/>
+    The <code>findExecutable</code> utility uses synchronous <code>fs.accessSync</code> and <code>fs.statSync</code> to traverse the <code>PATH</code>. Since <code>probeAllHarnesses</code> runs this on every request to <code>GET /api/harnesses</code>, it briefly blocks the Node event loop. In this daemon context with low concurrency, it is likely harmless, but if probing becomes frequent or the PATH includes slow network drives, migrating to <code>fs.promises</code> would prevent stalls.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

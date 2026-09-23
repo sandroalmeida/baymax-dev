@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from 'fastify';
+import { healthRoutes } from './routes/health.js';
 import type { ServerOptions } from './types.js';
 
 export const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -34,7 +35,10 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.setErrorHandler((error: unknown, _request, reply) => {
     const err = (error ?? {}) as { statusCode?: number; code?: string; message?: string };
     const statusCode =
-      typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+      typeof err.statusCode === 'number' &&
+      err.statusCode >= 400 &&
+      error !== null &&
+      err.statusCode < 600
         ? err.statusCode
         : 500;
 
@@ -71,6 +75,9 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
       },
     });
   });
+
+  // Register route plugins
+  app.register(healthRoutes);
 
   return app;
 }

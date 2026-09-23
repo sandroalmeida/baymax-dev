@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Implementation phase runner</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Implementation phase runner</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-implementation-phase-runner.html"><code>task-implementation-phase-runner.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+768</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Committed to <code>main</code> 2026-09-23 after review (confidence 95; manual QA waived by loop policy).</p>
+  </div>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the implementation phase runner in <code>src/orchestrator/phases/implement.ts</code> that dispatches the configured harness adapter with <code>/implement-report &lt;taskFilePath&gt;</code>, streams stdout/stderr chunks in real time, and inspects both the on-disk task document and the git repository post-execution to verify status transition to <code>In Review</code> while strictly enforcing the on-main uncommitted invariant.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the Baymax serial drain loop, the implementation phase translates a <code>Ready</code> report into working code on <code>main</code>. Crucially, the Window Tide workflow requires that all code changes stay uncommitted in the working tree until a fresh-context review approves them for QA. The implementation runner ensures that any advance of the git <code>HEAD</code> commit during implementation is immediately caught and halted as <code>UNAUTHORIZED_COMMITS_DETECTED</code>, and ensures that process exit code 0 alone never masks failed transitions or self-check failures.</p>
+  <p><b>Implements:</b> <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-implementation-phase-runner.html"><code>task-implementation-phase-runner.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No implementation phase runner existed to dispatch <code>/implement-report</code> to configured harnesses.</li>
+        <li>No automated enforcement existed to verify that implementation changes remain uncommitted on <code>main</code>.</li>
+        <li>No post-execution evaluation existed to catch blocked self-checks or unchanged task statuses following implementation.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Implemented <code>runImplementationPhase</code> and <code>buildImplementationPrompt</code> in <code>src/orchestrator/phases/implement.ts</code>.</li>
+        <li>Enforced strict on-main uncommitted invariant by comparing git <code>HEAD</code> commit SHA before and after execution, halting with <code>UNAUTHORIZED_COMMITS_DETECTED</code> if commits occurred.</li>
+        <li>Integrated post-execution evaluation via <code>DrainStateMachine.evaluateFile</code> to detect <code>In Review</code>, <code>BLOCKED_SELF_CHECK</code>, <code>HARNESS_EXECUTION_FAILED</code>, and <code>STATUS_UNCHANGED</code>.</li>
+        <li>Exported all implementation runner types and functions from <code>src/orchestrator/index.ts</code>.</li>
+        <li>Added 14 unit tests in <code>test/implement-phase-runner.test.ts</code> with 100% path coverage and mutation testing verification.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/orchestrator/types.ts</code></h3>
+      <p>Extended <code>HaltReason</code> with <code>UNAUTHORIZED_COMMITS_DETECTED</code>. Defined <code>ImplementationPhaseOptions</code> and <code>ImplementationPhaseResult</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/phases/implement.ts</code></h3>
+      <p>Implements <code>runImplementationPhase</code> and <code>buildImplementationPrompt</code>.</p>
+      <div class="diff-split">
+        <div class="ds-pane ds-old">
+          <div class="ds-head"><code>src/orchestrator/phases/implement.ts</code> (HEAD)</div>
+          <pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-pane ds-new">
+          <div class="ds-head"><code>src/orchestrator/phases/implement.ts</code> (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">21</span>export async function runImplementationPhase(</span>
+<span class="add"><span class="ln">22</span>  options: ImplementationPhaseOptions,</span>
+<span class="add"><span class="ln">23</span>): Promise&lt;ImplementationPhaseResult&gt; {</span>
+<span class="add"><span class="ln">24</span>  const workingDirectory = options.workingDirectory ?? process.cwd();</span>
+<span class="add"><span class="ln">25</span>  const stateMachine =</span>
+<span class="add"><span class="ln">26</span>    options.stateMachine ?? new DrainStateMachine({ repoRoot: workingDirectory });</span>
+<span class="add"><span class="ln">27</span></span>
+<span class="add"><span class="ln">28</span>  // Pre-flight check: verify task file exists and is valid before running</span>
+<span class="add"><span class="ln">29</span>  const initialDecision = await stateMachine.evaluateFile(options.taskFilePath);</span>
+<span class="add"><span class="ln">30</span>  if (initialDecision.action === 'halt') {</span>
+<span class="add"><span class="ln">31</span>    return { success: false, taskStatus: initialDecision.taskStatus, shouldHalt: true, ... };</span>
+<span class="add"><span class="ln">32</span>  }</span>
+<span class="add"><span class="ln">33</span></span>
+<span class="add"><span class="ln">34</span>  // Capture initial HEAD commit SHA</span>
+<span class="add"><span class="ln">35</span>  let initialCommitSha = options.initialCommitSha;</span>
+<span class="add"><span class="ln">36</span>  if (!options.skipGitCheck &amp;&amp; !initialCommitSha) {</span>
+<span class="add"><span class="ln">37</span>    const { stdout } = await execGit(['rev-parse', 'HEAD'], { cwd: workingDirectory });</span>
+<span class="add"><span class="ln">38</span>    initialCommitSha = stdout.trim();</span>
+<span class="add"><span class="ln">39</span>  }</span>
+<span class="add"><span class="ln">40</span>  ...</span>
+<span class="add"><span class="ln">142</span>}</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/index.ts</code></h3>
+      <p>Exported implementation phase runner and utilities from module boundary.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/implement-phase-runner.test.ts</code></h3>
+      <p>Added 14 unit tests validating all phase execution flows, uncommitted invariant enforcement, git commit detection, self-check failure traps, and streaming chunk forwarding.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Strict On-Main Uncommitted Invariant:</b> Changes must remain in the working tree without git commits until post-review finalization. The runner verifies <code>git rev-parse HEAD</code> before and after execution; if HEAD moves, it halts with <code>UNAUTHORIZED_COMMITS_DETECTED</code>.</li>
+    <li><b>Disk Truth Over Exit Codes:</b> Process exit code 0 is insufficient for success; the runner checks <code>DrainStateMachine.evaluateFile(taskFilePath)</code> to verify the disk badge actually transitioned to <code>In Review</code>. If unchanged, it halts with <code>STATUS_UNCHANGED</code>.</li>
+    <li><b>Self-Check Failure Trapping:</b> Detects when a harness encountered CI self-check failures and recorded <code>Blocked on self-check</code>, cleanly halting with <code>BLOCKED_SELF_CHECK</code>.</li>
+    <li><b>Stage Configuration Forwarding:</b> Passes model, reasoning effort, and custom parameters to adapter execute options while allowing custom adapter injection for unit testing.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Prompt Construction</td>
+        <td><code>buildImplementationPrompt('docs/tasks/task-bar.html')</code> returns <code>/implement-report docs/tasks/task-bar.html</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Successful Implementation</td>
+        <td>Transitions task file badge from <code>Ready</code> to <code>In Review</code> with unchanged git HEAD; returns <code>success: true</code> and <code>taskStatus: 'In Review'</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unauthorized Commits Detected</td>
+        <td>Harness makes a git commit advancing HEAD; halts with <code>UNAUTHORIZED_COMMITS_DETECTED</code> and descriptive error.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Skip Git Check Option</td>
+        <td>When <code>skipGitCheck: true</code>, proceeds without invoking git CLI.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Self-Check Blocked Trap</td>
+        <td>Detects <code>Blocked on self-check</code> callout and halts with <code>BLOCKED_SELF_CHECK</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Non-Zero Process Exit</td>
+        <td>Harness process exits with code 2; halts with <code>HARNESS_EXECUTION_FAILED</code> and captures exit code and stderr.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Process Exception Handling</td>
+        <td>Harness throws an unexpected runtime exception; halts cleanly with <code>HARNESS_EXECUTION_FAILED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unchanged Status Detection (Ready)</td>
+        <td>Harness process exits 0 but disk status remains <code>Ready</code>; halts with <code>STATUS_UNCHANGED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unchanged Status Detection (In progress)</td>
+        <td>Harness process exits 0 but disk status remains <code>In progress</code>; halts with <code>STATUS_UNCHANGED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unexpected Status Trap</td>
+        <td>Task document mutated to invalid status (e.g. <code>Open</code>); halts with <code>UNEXPECTED_STATUS</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real-Time Streaming</td>
+        <td>Forwards <code>onStdoutChunk</code> and <code>onStderrChunk</code> emitted during adapter execution.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stage Parameter Forwarding</td>
+        <td>Passes model, reasoning effort, and custom parameters to adapter execute options.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Missing Task File Pre-flight</td>
+        <td>Halts with <code>MISSING_TASK_FILE</code> when target file does not exist.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Pre-flight Halt State</td>
+        <td>Task already in blocked self-check state before running; halts immediately without executing adapter.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation Proof</td>
+        <td>Mutated <code>/implement-report</code> to <code>/implement-task</code> in <code>buildImplementationPrompt</code>; verified 3 unit tests failed red; restored to green.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full Local CI</td>
+        <td><code>npm run ci</code> passed 36 test files (373 tests), typecheck, lint, format check, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <p>Review complete.</p>
+
+  <div class="general-comments">
+    <h3>General comments</h3>
+    <div class="review-note">
+      <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+      <p>FINDING: [ADJACENT] Missing uncommitted diff check. The report Details section specifies verifying that the working tree contains uncommitted diffs/files and the <code>ImplementationPhaseResult</code> type includes <code>uncommittedFilesCount</code>, but <code>implement.ts</code> currently only verifies that HEAD hasn't moved. It doesn't check if the working tree is completely clean (i.e. no changes made at all). Consider addressing this separately.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

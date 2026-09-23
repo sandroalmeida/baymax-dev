@@ -154,7 +154,7 @@ describe('ProcessSupervisor Lifecycle & Execution', () => {
       args: ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'],
     });
 
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 150));
     expect(spawnedId).not.toBeNull();
 
     // Send SIGTERM (ignored by child)

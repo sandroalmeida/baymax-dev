@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Git inspector branch verification</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Git inspector branch verification</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.1-git-environment-safety-validator/task-git-inspector-branch-verification.html"><code>task-git-inspector-branch-verification.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+395</span> / <span style="color:var(--bad)">−18</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the core Git environment safety inspector in <code>src/catalog/git.ts</code> and <code>src/catalog/types.ts</code> to locate repository roots, verify that execution occurs strictly on <code>main</code>, extract upstream tracking metadata (ahead/behind counts), and throw typed <code>GitSafetyError</code> on detached HEAD or feature branches.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax executes autonomous task lifecycle operations (refinement, implementation, review, commit) directly on the local repository's <code>main</code> branch without creating intermediate branches or PRs. An environment safety inspector is required to:</p>
+  <ul>
+    <li>Identify the absolute repository root from any project subfolder using <code>git rev-parse --show-toplevel</code>.</li>
+    <li>Enforce the invariant that operations run exclusively on <code>main</code>, blocking execution with <code>GitSafetyError</code> if detached or on a feature branch.</li>
+    <li>Expose tracking status and ahead/behind commit metrics for the active branch relative to its upstream remote.</li>
+    <li>Handle non-git directory invocations safely by throwing structured <code>GitNotRepositoryError</code>.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.1-git-environment-safety-validator/task-git-inspector-branch-verification.html"><code>task-git-inspector-branch-verification.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>src/catalog/</code> only contained placeholder stubs without any git inspection or safety verification functionality.</li>
+        <li>No automated guard to prevent Baymax operations from running on detached commits or accidental feature branches.</li>
+        <li>No standard typed errors for git repository discovery failures.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>src/catalog/git.ts</code> exports <code>findGitRoot</code>, <code>getGitBranch</code>, <code>inspectGitEnvironment</code>, and <code>assertMainBranch</code> using native <code>child_process.execFile</code> with timeout guards.</li>
+        <li><code>src/catalog/types.ts</code> defines <code>GitRepoInfo</code>, <code>GitError</code>, <code>GitNotRepositoryError</code>, and <code>GitSafetyError</code>.</li>
+        <li><code>assertMainBranch</code> enforces strict execution on <code>main</code> and rejects detached HEAD.</li>
+        <li>Comprehensive unit tests in <code>test/git-inspector.test.ts</code> exercise clean repos, non-git dirs, feature branches, detached HEAD states, and upstream tracking calculation.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/catalog/types.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Defines catalog document metadata and typed Git inspection interfaces (<code>GitRepoInfo</code>) along with custom error classes (<code>GitError</code>, <code>GitNotRepositoryError</code>, <code>GitSafetyError</code>).</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/catalog/git.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Implements git inspection primitives (<code>execGit</code>, <code>findGitRoot</code>, <code>getGitBranch</code>, <code>inspectGitEnvironment</code>, <code>assertMainBranch</code>) with locale pinning and timeout handling.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/catalog/index.ts</code> <span class="badge">catalog</span></div>
+      <p>Re-exports types and git module functions from <code>./types.js</code> and <code>./git.js</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/git-inspector.test.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>6 unit tests verifying root discovery, branch inspection, non-git errors, feature branch rejection, detached HEAD safety, and upstream tracking counters.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/catalog/index.ts (before)</div>
+      <pre><code><span class="ln">1</span>/**
+<span class="ln">2</span> * Baymax Window Tide Catalog Parser &amp; Task State Mutator Subsystem
+<span class="ln">3</span> */
+<span class="ln">4</span>
+<span class="del">5 import type { ReportKind, TaskStatus } from '../types/index.js';</span>
+<span class="del">6 export interface TaskDocumentMetadata { ... }</span>
+<span class="del">7 export interface CatalogParser { ... }</span>
+<span class="del">8 export interface BadgeMutator { ... }</span>
+<span class="ln">9</span>export const CATALOG_SUBSYSTEM = 'catalog';</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/catalog/index.ts (after)</div>
+      <pre><code><span class="ln">1</span>/**
+<span class="ln">2</span> * Baymax Window Tide Catalog Parser &amp; Task State Mutator Subsystem
+<span class="ln">3</span> */
+<span class="ln">4</span>
+<span class="add"><span class="ln">5</span>export * from './types.js';</span>
+<span class="add"><span class="ln">6</span>export * from './git.js';</span>
+<span class="ln">7</span>
+<span class="ln">8</span>export const CATALOG_SUBSYSTEM = 'catalog';</code></pre>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Safety Invariant:</b> <code>assertMainBranch</code> must throw <code>GitSafetyError</code> whenever the repository is not on the canonical <code>main</code> branch or is in detached HEAD state.</li>
+    <li><b>Platform Path Resolution:</b> Handles symlink differences (e.g. macOS <code>/var</code> vs <code>/private/var</code>) through canonical <code>git rev-parse --show-toplevel</code> outputs.</li>
+    <li><b>Subprocess Robustness:</b> Pinned <code>LC_ALL: 'C'</code> ensures error parsing matches standard English outputs regardless of system locale.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Repository Root Discovery</td>
+        <td><code>findGitRoot</code> resolves top-level path from repo root and nested subdirectories.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Active Branch Detection</td>
+        <td><code>getGitBranch</code> and <code>inspectGitEnvironment</code> correctly return active branch and <code>isMain: true</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Non-Git Directory Guard</td>
+        <td>Calling inspection methods in a non-git directory throws <code>GitNotRepositoryError</code> with <code>targetPath</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Feature Branch Rejection</td>
+        <td><code>assertMainBranch</code> rejects non-main branches with explicit <code>GitSafetyError</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Detached HEAD Rejection</td>
+        <td><code>assertMainBranch</code> detects detached HEAD and throws <code>GitSafetyError</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Upstream Tracking &amp; Counts</td>
+        <td>Correctly parses tracking branch (<code>origin/main</code>) and computes ahead/behind delta counts.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, lint, format, 21 test suites, 169 tests, build) passes with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-22. Fully verified with 6 unit tests passing across all safety requirements, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

@@ -15,39 +15,49 @@
     <p style="color:var(--muted); margin: 8px 0 0;">New feature or enhancement.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M2.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Priority</b> <span class="badge badge--warn">Med</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Priority</b> <span class="badge badge--warn">High</span></span>
       <span><b>Target</b> — M2</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>feature</code>, <code>m2</code></span>
+      <span><b>Labels</b> — <code>feature</code>, <code>m2</code>, <code>server</code>, <code>api</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>REST endpoints GET /api/projects/:id/catalogs, GET /api/tasks/:id, and GET /api/tasks/:id/history.</p>
+  <p>Expose REST API endpoints <code>GET /api/projects/:id/catalogs</code>, <code>GET /api/tasks/:id</code>, and <code>GET /api/tasks/:id/history</code> in Fastify with standardized JSON envelopes, zero in-memory caching, and robust project store integration, enabling dashboard clients to inspect catalogs, task document metadata, and review rounds (aligns with Vision Principles 1 &amp; 5).</p>
 
   <h2>User story</h2>
   <div class="callout callout--tldr">
-    <p>As a <b>developer using Baymax</b>, I want <b>rest endpoints for catalogs and tasks</b> so that <b>I can efficiently manage and observe multi-agent task execution</b>.</p>
+    <p>As a <b>developer using the Baymax web cockpit</b>, I want <b>dedicated REST endpoints for catalogs, task documents, and review history</b> so that <b>I can inspect live queue progress, review rounds, confidence scores, and task specifications directly in the visual dashboard without reloading or parsing raw files clientside</b>.</p>
   </div>
+
+  <h2>Background</h2>
+  <p>Subsystem 05 (Native HTML Server &amp; Fastify Gateway) connects the embedded SQLite configuration engine and the Window Tide task parser to the web dashboard (Milestone M4). Providing structured endpoints allows clients to fetch catalogs by project ID, read any task's disk badge and metadata by ID or slug, and query review history with full confidence and line comment breakdowns.</p>
 
   <h2>Requirements</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">src/server/routes/tasks.ts, src/server/routes/catalogs.ts.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Expose catalog structure, task metadata, and review history over REST API.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Return standardized JSON envelopes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement <code>catalogsRoutes</code> Fastify plugin in <code>src/server/routes/catalogs.ts</code> exposing <code>GET /api/projects/:id/catalogs</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement <code>tasksRoutes</code> Fastify plugin in <code>src/server/routes/tasks.ts</code> exposing <code>GET /api/tasks/:id</code> and <code>GET /api/tasks/:id/history</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Register both plugins in <code>src/server/app.ts</code> and re-export from <code>src/server/index.ts</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Support resolution by project ID, active project fallback, and optional <code>docsRoot</code> configuration.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Return standardized JSON envelopes (<code>{ data: ... }</code> and <code>{ error: { code, message, statusCode } }</code>).</span></label></li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">GET /api/projects/:id/catalogs returns all discovered child catalogs and tasks.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">GET /api/tasks/:id returns full task details and disk status badge.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">GET /api/tasks/:id/history returns parsed review rounds and confidence.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a valid registered project ID or active project, when <code>GET /api/projects/:id/catalogs</code> is called, then it returns 200 with project metadata and all discovered milestones, groups, child catalogs, and task entries.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an unknown project ID, when <code>GET /api/projects/:id/catalogs</code> is called, then it returns 404 with error code <code>NOT_FOUND</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a valid task ID (e.g. <code>M1.0·1</code>, <code>#M2.3·1</code>) or slug, when <code>GET /api/tasks/:id</code> is called, then it returns 200 with full task metadata including title, status, kind, effort, assignees, labels, companions, and acceptance criteria.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a non-existent task ID, when <code>GET /api/tasks/:id</code> is called, then it returns 404 with error code <code>NOT_FOUND</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a valid task ID, when <code>GET /api/tasks/:id/history</code> is called, then it returns 200 with structured review history containing review rounds, confidence scores, verdicts, inline comments (with file/line references), and author replies.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an unreviewed task ID, when <code>GET /api/tasks/:id/history</code> is called, then it returns 200 with an empty review history (<code>totalRounds: 0</code>, <code>comments: []</code>).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M2.3·1, M2.3·2.</li>
+    <li>#M1.1·3 (Project repository registration store — completed).</li>
+    <li>#M2.3·1 (Fastify static task document handler — completed).</li>
+    <li>#M2.3·2 (PR writeup review history parser — completed).</li>
   </ul>
 
   <h2>Definition of done</h2>

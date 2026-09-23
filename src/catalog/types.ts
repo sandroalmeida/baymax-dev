@@ -6,7 +6,14 @@ export interface TaskDocumentMetadata {
   title: string;
   status: TaskStatus;
   kind: ReportKind;
+  type?: string;
   effort?: string;
+  severity?: string;
+  priority?: string;
+  assignees: string[];
+  labels: string[];
+  summary?: string;
+  companionLinks: string[];
   filePath: string;
 }
 
@@ -49,7 +56,7 @@ export interface CatalogHubMetadata {
 }
 
 export interface CatalogParser {
-  parseTaskDocument(content: string, filePath: string): TaskDocumentMetadata;
+  parseTaskDocument(content: string, filePath?: string): TaskDocumentMetadata;
   parseCatalogHub(content: string, filePath?: string): CatalogHubMetadata;
 }
 

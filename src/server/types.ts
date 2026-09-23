@@ -24,6 +24,7 @@ export interface ServerOptions {
   multiplexer?: TerminalMultiplexer;
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
   docsRoot?: string;
+  uiDistRoot?: string;
 }
 
 export interface StandardErrorPayload {

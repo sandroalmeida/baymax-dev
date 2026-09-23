@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.4·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">test</span></span>
       <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,47 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Deterministic error handling test verifying graceful failure when a requested CLI binary is missing.</p>
+  <p>Deliver a deterministic error handling test suite in <code>test/missing-cli-error-handling.test.ts</code> verifying graceful failure when a requested CLI binary is missing, uninstalled, or inaccessible, ensuring supervisor state cleanup, daemon stability, and structured WebSocket error streaming.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>test/supervisor/errors.test.ts.</li>
-    <li>Request execution with an uninstalled or invalid binary name and verify structured error envelope.</li>
-    <li>Ensure process supervisor state remains clean.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>test/missing-cli-error-handling.test.ts</code> — Dedicated test suite verifying supervisor, harness adapters, and daemon resilience against missing CLI binaries.</li>
+        <li><code>src/supervisor/supervisor.ts</code> — Ensure spawn error events properly emit stderr chunks and purge internal process registry.</li>
+        <li><code>src/server/ws/terminal.ts</code> — Ensure supervisor error events are forwarded to WebSocket clients as structured error frames.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Spawn non-existent commands directly via <code>ProcessSupervisor.spawnProcess</code> and verify return payload contains <code>exitCode: 1</code>, <code>timedOut: false</code>, and <code>ENOENT</code> in <code>stderr</code>.</li>
+        <li>Verify <code>supervisor.getActiveProcesses()</code> immediately purges the failed process without dangling references or timers.</li>
+        <li>Execute commands with bogus binaries across harness adapters (<code>ClaudeCodeAdapter</code>, <code>CodexAdapter</code>, <code>OpenCodeAdapter</code>) and assert non-zero exit codes with error diagnostics.</li>
+        <li>Run missing CLI invocations on a running Fastify daemon and verify the daemon does not crash or unhandle exceptions, remaining fully healthy on subsequent <code>GET /api/health</code> calls.</li>
+        <li>Assert WebSocket clients connected to <code>/ws/terminal</code> receive structured error / stderr frames and <code>task:stage_complete</code> with exit code 1.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Daemon process and Node runtime must never crash or terminate unexpectedly when a missing binary is requested.</li>
+        <li>Supervisor internal state must remain completely pristine after failed spawns.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Attempting to run an uninstalled CLI returns an explicit ENOENT error.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Daemon does not crash or hang.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">WebSocket emits structured error event before closing.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Attempting to run an uninstalled or missing CLI command via <code>supervisor.spawnProcess</code> returns an explicit result with <code>exitCode: 1</code> and <code>stderr</code> containing <code>ENOENT</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Supervisor internal registry (<code>activeProcesses</code>) immediately prunes the failed process entry with zero leaked state.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Harness adapters (Claude, Codex, OpenCode) handle missing binaries deterministically with non-zero exit code without uncaught exceptions.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Fastify daemon remains online, healthy, and responsive (subsequent <code>GET /api/health</code> succeeds) after missing binary execution attempts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">WebSocket clients subscribed to <code>/ws/terminal</code> receive structured error/stderr frames and <code>task:stage_complete</code> with failure exit code.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.2·1, M1.3·4.</li>
+    <li>M1.2·1 (Process supervisor lifecycle manager), M1.3·4 (WebSocket terminal multiplexer), M1.4·1 (Automated E2E supervisor smoke test).</li>
   </ul>
 
   <h2>Definition of done</h2>

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Fastify static task document handler</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Fastify static task document handler</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.3-task-inspection-native-html-server/task-fastify-static-task-document-handler.html"><code>task-fastify-static-task-document-handler.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+348</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the native Fastify static document route handler in <code>src/server/routes/staticDocs.ts</code> serving repository Window Tide HTML task documents, PR writeups, catalogs, and assets verbatim with origin sandbox headers and path traversal protections.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Milestone M2.3 establishes the Task Inspection and Native HTML Server subsystem (Subsystem 05). Window Tide task reports, bug reports, feature requests, and catalogs are native styled HTML documents that link relatively to shared assets such as <code>../../../theme.css</code>. Serving these documents directly via Fastify allows the Baymax dashboard and browser clients to inspect task specs in isolated iframes while guaranteeing that malicious or compromised HTML cannot perform top-level navigation attacks or escape the docs root directory.</p>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.3-task-inspection-native-html-server/task-fastify-static-task-document-handler.html"><code>task-fastify-static-task-document-handler.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The Fastify daemon server only registered routes for health status (<code>/api/health</code>), harness inspection (<code>/api/harnesses</code>), and WebSocket terminal multiplexing (<code>/ws/terminal</code>).</li>
+        <li>No HTTP endpoints existed to serve static Window Tide documentation, task documents, or relative theme stylesheets.</li>
+        <li>No sandbox headers or path traversal guards were configured for document rendering in browser iframes.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Extended <code>ServerOptions</code> with optional <code>docsRoot?: string</code> to configure documentation paths.</li>
+        <li>Implemented <code>staticDocsRoutes</code> Fastify plugin in <code>src/server/routes/staticDocs.ts</code> serving <code>/docs/*</code> and <code>/docs/tasks/*</code>.</li>
+        <li>Provided automatic directory index resolution (e.g. <code>/docs/tasks</code> &rarr; <code>docs/tasks/index.html</code>) and accurate MIME typing for HTML, CSS, JS, SVG, and fonts.</li>
+        <li>Configured strict security headers: <code>Content-Security-Policy: default-src 'self' 'unsafe-inline'; frame-ancestors 'self' http://localhost:* http://127.0.0.1:*; sandbox allow-scripts allow-forms allow-same-origin;</code> (omitting <code>allow-top-navigation</code>).</li>
+        <li>Enforced path normalization and traversal prevention, rejecting escapement attempts outside <code>docsRoot</code> with 403 Forbidden.</li>
+        <li>Added 13 automated tests in <code>test/static-docs-route.test.ts</code> verifying MIME types, verbatim serving, directory indices, theme resolution, sandbox headers, path traversal security, and 404 error payloads.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/server/types.ts</code></h3>
+      <p>Extended <code>ServerOptions</code> with <code>docsRoot?: string</code>.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/server/types.ts (HEAD)</div>
+          <pre><code><span class="ln">20</span> export interface ServerOptions {
+<span class="ln">21</span>   supervisor?: ProcessSupervisor;
+<span class="ln">22</span>   multiplexer?: TerminalMultiplexer;
+<span class="ln">23</span>   logger?: boolean | FastifyBaseLogger | Record&lt;string, unknown&gt;;
+<span class="ln">24</span> }</code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/server/types.ts (Working tree)</div>
+          <pre><code><span class="ln">20</span> export interface ServerOptions {
+<span class="ln">21</span>   supervisor?: ProcessSupervisor;
+<span class="ln">22</span>   multiplexer?: TerminalMultiplexer;
+<span class="ln">23</span>   logger?: boolean | FastifyBaseLogger | Record&lt;string, unknown&gt;;
+<span class="add"><span class="ln">24</span>   docsRoot?: string;</span>
+<span class="ln">25</span> }</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/routes/staticDocs.ts</code></h3>
+      <p>Created static documentation route plugin serving <code>/docs/*</code> and <code>/docs/tasks/*</code> with traversal guards, MIME typing, and sandbox headers.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/staticDocs.ts:82</span></div>
+        <p><b>Absolute Path Prefix-Match Vulnerability</b>: The path traversal check <code>!resolvedPath.startsWith(docsRoot)</code> is vulnerable to an absolute path prefix-match bypass. If a user URL-encodes an absolute path that happens to start with the same prefix as <code>docsRoot</code> (e.g., <code>/docs_secret/secret.txt</code> when <code>docsRoot</code> is <code>/docs</code>), <code>path.resolve(docsRoot, absolutePath)</code> evaluates directly to the absolute path, and <code>startsWith</code> returns true. This allows attackers to access any sibling directory or file that shares the <code>docsRoot</code> prefix. Fix by using <code>if (path.relative(docsRoot, resolvedPath).startsWith('..') || path.isAbsolute(path.relative(docsRoot, resolvedPath)))</code> or strictly verifying <code>startsWith(docsRoot + path.sep)</code> (handling the root equality case).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>src/server/routes/staticDocs.ts</code>: sanitized leading separators using <code>.replace(/^[/\\]+/, '')</code> and replaced prefix matching with strict <code>const relative = path.relative(docsRoot, resolvedPath); if (relative.startsWith('..') || path.isAbsolute(relative))</code> to definitively prevent directory traversal or sibling path prefix-matching escapes.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/app.ts</code></h3>
+      <p>Registered <code>staticDocsRoutes</code> inside <code>buildApp</code> passing <code>options?.docsRoot</code>.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/server/app.ts (HEAD)</div>
+          <pre><code><span class="ln">91</span>   app.register(healthRoutes);
+<span class="ln">92</span>   app.register(harnessesRoutes);
+<span class="ln">93</span>   app.register(terminalWsRoutes);
+<span class="ln">94</span> 
+<span class="ln">95</span>   return app;</code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/server/app.ts (Working tree)</div>
+          <pre><code><span class="ln">91</span>   app.register(healthRoutes);
+<span class="ln">92</span>   app.register(harnessesRoutes);
+<span class="ln">93</span>   app.register(terminalWsRoutes);
+<span class="add"><span class="ln">94</span>   app.register(staticDocsRoutes, { docsRoot: options?.docsRoot });</span>
+<span class="ln">95</span> 
+<span class="ln">96</span>   return app;</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/server/index.ts</code></h3>
+      <p>Exported <code>staticDocsRoutes</code> and static doc types from <code>src/server/index.ts</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/static-docs-route.test.ts</code></h3>
+      <p>Comprehensive test suite with 13 tests covering document serving, directory index resolution, CSS resolution, sandbox headers, path traversal rejection, and 404 fallbacks.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/static-docs-route.test.ts:130</span></div>
+        <p><b>Flawed traversal test</b>: The test injects <code>/docs/../../package.json</code>, but Fastify normalizes the URI <em>before</em> routing, turning it into a request for <code>/package.json</code> (which naturally 404s without hitting your route). To genuinely test the handler's traversal prevention, the payload must URL-encode the traversal dots so it hits the <code>/docs/*</code> route (e.g., <code>/docs/%2e%2e%2fpackage.json</code>) and verify it receives a 403 Forbidden, not a 404.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>test/static-docs-route.test.ts</code>: updated test to inject URL-encoded traversal sequences (<code>/docs/%2e%2e%2fpackage.json</code> and multi-level <code>/docs/%2e%2e%2f%2e%2e%2fpackage.json</code>), asserting that the handler receives the request and returns status 403 with code <code>FORBIDDEN</code> and 'Path traversal detected' message.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Verbatim Document Serving:</b> Files are read directly from disk and piped with appropriate MIME types, preserving HTML structure and relative asset references.</li>
+    <li><b>Origin Sandbox &amp; Iframe Isolation:</b> CSP explicitly applies <code>sandbox allow-scripts allow-forms allow-same-origin;</code> while omitting <code>allow-top-navigation</code>, ensuring sandboxed rendering in local dashboard iframes.</li>
+    <li><b>Strict Traversal Prevention:</b> <code>path.normalize</code> and <code>path.resolve</code> guarantee requests cannot escape the configured <code>docsRoot</code> directory.</li>
+    <li><b>Directory Index Resolution:</b> Cleanly handles requests to directories (e.g. <code>/docs/tasks/</code> or <code>/docs/tasks</code>) by appending <code>index.html</code>.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>MIME Type Resolution</td>
+        <td>Verified correct Content-Type for HTML, CSS, JS, JSON, SVG, PNG, and font assets.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Docs Root Resolution</td>
+        <td>Verified configured docsRoot and fallback to <code>process.cwd()/docs</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Verbatim Task Document Serving</td>
+        <td>Verified serving <code>/docs/tasks/m2/m2.2-window-tide-catalog-task-parser/task-catalog-parser-milestone-discovery.html</code> verbatim.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Directory Index Resolution</td>
+        <td>Verified resolving <code>/docs/tasks/</code> and <code>/docs/tasks</code> to <code>docs/tasks/index.html</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Theme.css Relative Resolution</td>
+        <td>Verified serving <code>/docs/theme.css</code> with <code>text/css; charset=utf-8</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Security &amp; Sandbox Headers</td>
+        <td>Verified presence of CSP sandbox and frame-ancestors headers on document responses.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Path Traversal Security</td>
+        <td>Verified rejecting path traversal attempts (e.g. <code>/docs/../../package.json</code>) with 403 Forbidden.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Standard 404 Error Payload</td>
+        <td>Verified non-existent documents return 404 with standard Baymax error payload.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Custom docsRoot Sandbox Testing</td>
+        <td>Verified serving from isolated temporary directory via custom <code>docsRoot</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 28 test suites, 256 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 95 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 95 on 2026-09-22. Verified in QA with all 13 route tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

@@ -15,35 +15,60 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M2.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m2</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m2</code>, <code>parser</code>, <code>review</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>PR writeup parser extracting review rounds, reviewer confidence score, and inline comments from task HTML.</p>
+  <p>Deliver a structured PR writeup and task document review history parser in <code>src/catalog/reviewParser.ts</code> that extracts review rounds, reviewer confidence scores, verdicts, and inline code comments with file/line references and author replies, powering the 3-round rework supervisor and dashboard review history drawer.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (Subsystem 04 Catalog Parser &amp; Subsystem 05 Native HTML Server) and implementation plan:</p>
   <ul>
-    <li>src/catalog/reviewParser.ts.</li>
-    <li>Parse review comments, reviewer identity, and confidence score from task HTML PR writeup section.</li>
-    <li>Format parsed review history as structured JSON.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/catalog/types.ts</code> — Define <code>ReviewRound</code>, <code>ReviewComment</code>, <code>ReviewHistory</code>, and <code>ReviewParserOptions</code> interfaces.</li>
+        <li><code>src/catalog/reviewParser.ts</code> — Implement <code>parseReviewHistoryFromHtml</code>, <code>parseReviewHistoryFromPrWriteup</code>, <code>parseReviewHistoryFromTaskDocument</code>, and <code>parseTaskReviewHistory</code>.</li>
+        <li><code>src/catalog/index.ts</code> — Re-export types and review parser functions.</li>
+        <li><code>test/review-parser.test.ts</code> — Unit and integration tests validating multi-round parsing (approved vs changes requested), confidence extraction, inline comment file/line mapping, author replies, unreviewed task fallbacks, and real repository PR writeups.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Parse HTML documents using Cheerio (already bundled in Baymax dependencies).</li>
+        <li>Extract review callouts (both <code>callout--bad</code> changes requested and <code>callout--good</code> approved / addressed / QA) from the Review section.</li>
+        <li>Parse date, confidence score (integer 0–100), and verdict status from callout headers (e.g. <code>Review 2026-09-22 — confidence 95 — Approved → QA</code>).</li>
+        <li>Parse <code>review-note</code> elements: extract comment type (<code>blocker</code>, <code>nit</code>, <code>praise</code>, <code>resolved</code>, <code>finding</code>), author, target location (<code>rn-loc</code>, e.g. <code>src/server/routes/staticDocs.ts:82</code>), parse file path and line number, comment text, and any nested <code>rn-reply</code> (author + text).</li>
+        <li>Distinguish between inline code comments (having <code>rn-loc</code> with file/line) and general comments (under <code>General comments</code> heading or without file reference).</li>
+        <li>Compute <code>failedRounds</code> (number of changes-requested rounds) to directly feed the 3-round review cap enforcement in Subsystem 03.</li>
+        <li>For task documents that link a companion PR writeup via <code>Companions</code> link, resolve and parse the companion writeup, falling back to any review callouts embedded directly in the task document.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Zero in-memory caching to guarantee fresh reads on every parser call.</li>
+        <li>Gracefully return empty review history (<code>totalRounds: 0</code>, <code>comments: []</code>) when documents have not undergone review.</li>
+        <li>Never throw on malformed HTML, unexpected date formats, or missing comment attributes; fall back safely.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Parser extracts review round count, verdicts, and confidence numbers.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Inline reviewer comments are mapped with line references.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Returns empty history gracefully when task has not undergone review.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Parser extracts review rounds with round index, date, confidence score, and verdict from PR writeups and task documents.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Inline reviewer comments extract comment type (<code>blocker</code>, <code>nit</code>, <code>resolved</code>, <code>praise</code>), author, file path, line number, comment content, and author reply.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">General review comments (without line references) and findings are captured in structured format.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Correctly computes <code>failedRounds</code> (count of changes requested rounds) to support the 3-round rework halt threshold.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unreviewed tasks and documents without a Review section gracefully return empty history without errors.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M2.2·2.</li>
+    <li>#M2.2·2 (Task document parser metadata extraction — completed).</li>
   </ul>
 
   <h2>Definition of done</h2>

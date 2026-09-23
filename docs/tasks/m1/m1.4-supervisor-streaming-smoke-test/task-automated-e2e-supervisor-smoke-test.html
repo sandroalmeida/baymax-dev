@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.4·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">test</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,47 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Automated end-to-end smoke test spinning up daemon, launching test CLI job, and receiving streamed output over WebSocket.</p>
+  <p>Build an automated end-to-end smoke test spinning up the complete Baymax daemon, initiating a supervised CLI job across harness adapters, and streaming real-time stdout/stderr chunks and completion events over WebSocket to verify full subsystem integration.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>test/e2e/smoke.test.ts.</li>
-    <li>Launch Fastify daemon, spawn a mock CLI process, subscribe via WebSocket, and assert output chunks match.</li>
-    <li>Verify exit code 0 triggers task completion event.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>test/e2e-supervisor-smoke.test.ts</code> — Full end-to-end smoke test suite mounting daemon, supervisor, adapters, and WebSocket client.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Initialize ephemeral daemon with <code>createDaemonServer</code> and start it on dynamic port.</li>
+        <li>Register harness adapters (e.g. <code>ClaudeCodeAdapter</code>, <code>CodexAdapter</code>, <code>OpenCodeAdapter</code>) onto the supervisor.</li>
+        <li>Connect a WebSocket client to <code>ws://127.0.0.1:&lt;port&gt;/ws/terminal</code> and verify initial handshake frame.</li>
+        <li>Launch a test job through the supervisor executing a multi-chunk command.</li>
+        <li>Assert all stdout and stderr chunks stream across the WebSocket connection without dropped frames or ordering corruption.</li>
+        <li>Verify process exit with code 0 emits <code>task:stage_complete</code> with matching execution metadata.</li>
+        <li>Clean up daemon and client cleanly in under 5 seconds total.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Smoke test must run completely headless and standalone without requiring external API keys or pre-installed host CLI binaries (uses Node or mock runner scripts).</li>
+        <li>Entire test suite must execute in under 5 seconds.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">End-to-end smoke test executes end-to-end without manual setup.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Streamed output chunks match child process emissions exactly.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Completes in under 5 seconds.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">End-to-end smoke test executes completely headless without manual environment setup or external network dependencies.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Daemon boots, attaches supervisor and adapters, and establishes WebSocket stream connection on <code>/ws/terminal</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Streamed output chunks received over WebSocket match child process emissions exactly in ordering and content.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Process exit with code 0 emits <code>task:stage_complete</code> frame with matching process ID and exit code.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Entire test suite executes and terminates cleanly in under 5 seconds.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.3·4, M1.2·1.</li>
+    <li>M1.3·4 (WebSocket terminal multiplexer), M1.2·1 (Process supervisor lifecycle manager).</li>
   </ul>
 
   <h2>Definition of done</h2>

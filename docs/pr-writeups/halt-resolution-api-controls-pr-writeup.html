@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Halt resolution API controls</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Halt resolution API controls</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a
+              href="../tasks/m3/m3.3-halt-supervisor-review-threshold-enforcement/feature-halt-resolution-api-controls.html"
+              ><code>feature-halt-resolution-api-controls.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 6 files</span>
+          <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Implements REST control endpoints (<code>POST /api/queue/resolve</code> and
+          <code>GET /api/queue/halt-status</code>) empowering developers to inspect orchestrator halt
+          states and instruct execution recovery via explicit actions: <code>retry</code> (re-run
+          failed phase), <code>skip</code> (park blocked task and unblock queue), or
+          <code>abort</code> (terminate running subprocesses and cancel queue processing cleanly).
+          Integrates with <code>HaltSupervisor</code> and broadcasts real-time
+          <code>task:resumed</code>, <code>task:skipped</code>, and <code>queue:aborted</code>
+          frames over the WebSocket terminal multiplexer.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        In an autonomous development cockpit, detecting halt conditions is only half the circuit
+        breaker; the system requires an explicit developer control plane to resolve halts without
+        losing uncommitted working tree progress or forcing manual daemon restarts. This feature
+        delivers the REST backend required by CLI scripts, automated operators, and the upcoming
+        Web Cockpit Halt Resolution Modal (#M4.3·4).
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a
+          href="../tasks/m3/m3.3-halt-supervisor-review-threshold-enforcement/feature-halt-resolution-api-controls.html"
+          ><code>feature-halt-resolution-api-controls.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>
+              When <code>HaltSupervisor</code> triggered a halt, developers had no HTTP API
+              mechanism to query the halt diagnostics or command the orchestrator to resume.
+            </li>
+            <li>
+              Resolving a halt required restarting the daemon process or manual memory hacking.
+            </li>
+            <li>
+              No route plugin existed to cancel child processes across <code>ProcessSupervisor</code>
+              upon queue abort.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Created <code>src/server/routes/haltResolution.ts</code> registering
+              <code>GET /api/queue/halt-status</code> and <code>POST /api/queue/resolve</code>.
+            </li>
+            <li>
+              Added <code>HaltSupervisor.resolve()</code> method supporting <code>retry</code>,
+              <code>skip</code>, and <code>abort</code> actions, with event emission and history
+              preservation.
+            </li>
+            <li>
+              Enforced state safety: returns HTTP 409 Conflict (code <code>NOT_HALTED</code>) if
+              resolution is attempted on an unhalted supervisor without force override.
+            </li>
+            <li>
+              Graceful cancellation: aborting automatically terminates active subprocesses via
+              <code>ProcessSupervisor.killAll('SIGTERM')</code>.
+            </li>
+            <li>
+              Multiplexer broadcasting: emits <code>task:resumed</code>, <code>task:skipped</code>,
+              and <code>queue:aborted</code> terminal frames to live WebSocket subscribers.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/orchestrator/types.ts</code></h3>
+          <p>
+            Added <code>HaltResolutionAction</code> ('retry' | 'skip' | 'abort'),
+            <code>HaltResolutionOptions</code>, and <code>HaltResolutionResult</code> interfaces.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/haltSupervisor.ts</code></h3>
+          <p>
+            Implemented <code>resolve()</code> method on <code>HaltSupervisor</code>, updating internal
+            halt state, broadcasting terminal multiplexer frames, and emitting lifecycle events.
+            Added <code>hasMultiplexer</code> getter.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/server/types.ts</code></h3>
+          <p>
+            Added <code>haltSupervisor</code> to <code>FastifyInstance</code>,
+            <code>ServerOptions</code>, and <code>DaemonServerInstance</code>. Added resolution frame
+            types <code>task:resumed</code>, <code>task:skipped</code>, and <code>queue:aborted</code>
+            to <code>TerminalFrameType</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/server/routes/haltResolution.ts</code></h3>
+          <p>
+            Created Fastify route plugin with <code>GET /api/queue/halt-status</code> and
+            <code>POST /api/queue/resolve</code> with strict payload validation, conflict handling,
+            process supervisor cancellation, and supervisor resolution.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/server/app.ts</code> &amp; <code>src/server/index.ts</code></h3>
+          <p>
+            Registered <code>haltResolutionRoutes</code> and exported route handlers and types in server
+            subsystem.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>test/halt-resolution-routes.test.ts</code></h3>
+          <p>
+            Added 14 unit and integration tests verifying status queries, input validation, 409
+            conflict checks, action dispatching, process termination, WebSocket frame broadcasting,
+            and mutation resistance.
+          </p>
+        </div>
+      </div>
+
+      <h2>Verification evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Evidence</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Unit &amp; Route Tests</td>
+            <td>
+              <code>vitest run test/halt-resolution-routes.test.ts</code> passed all 14 tests in 190ms.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>State Validation &amp; Conflict Check</td>
+            <td>
+              Verified HTTP 409 Conflict with <code>NOT_HALTED</code> returned when unhalted, and
+              bypassed only when <code>force: true</code> is provided.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Subprocess Abort Safety</td>
+            <td>
+              Verified <code>supervisor.killAll('SIGTERM')</code> is invoked when resolving with
+              <code>abort</code>.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Mutation Proof</td>
+            <td>
+              Inverted halt condition check in <code>src/server/routes/haltResolution.ts</code>;
+              verified 4 route tests failed red; restored to green.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full Local CI</td>
+            <td>
+              <code>npm run ci</code> passed 41 test files (458 tests), typecheck, lint, formatting,
+              and build with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 &mdash; confidence 100 &mdash; Approved &rarr; QA</b>
+        <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+        <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+      </div>
+
+      <div class="general-comments">
+        <h3>General comments</h3>
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+    </main>
+  </body>
+</html>

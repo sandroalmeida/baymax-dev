@@ -1,0 +1,418 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { createDatabaseManager, type DatabaseManager } from '../src/db/connection.js';
+import { DEFAULT_MIGRATIONS, MigrationRunner } from '../src/db/index.js';
+import { seedDefaultPipelines } from '../src/db/seeds/pipelines.js';
+import { buildApp } from '../src/server/app.js';
+import type { PipelineRecord } from '../src/db/types.js';
+
+describe('Pipelines REST Endpoints', () => {
+  let app: FastifyInstance;
+  let tempDir: string;
+  let dbManager: DatabaseManager;
+
+  beforeEach(async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-pipelines-test-'));
+    const dbPath = path.join(tempDir, 'test.db');
+    dbManager = createDatabaseManager({ dbPath });
+    await dbManager.initialize();
+
+    const runner = new MigrationRunner(dbManager.getDatabase(), DEFAULT_MIGRATIONS);
+    runner.runPendingMigrations();
+    seedDefaultPipelines(dbManager.getDatabase());
+
+    app = buildApp({
+      db: dbManager,
+      logger: false,
+    });
+    await app.ready();
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await dbManager.close();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  });
+
+  describe('GET /api/pipelines', () => {
+    it('returns 200 with all seeded default pipelines', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/pipelines',
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.payload);
+      expect(body.data).toBeDefined();
+      expect(Array.isArray(body.data)).toBe(true);
+      expect(body.data.length).toBe(3);
+
+      const names = body.data.map((p: PipelineRecord) => p.name);
+      expect(names).toContain('Triple-Check');
+      expect(names).toContain('High Throughput');
+      expect(names).toContain('Economy Local');
+
+      const defaultPreset = body.data.find((p: PipelineRecord) => p.isDefault);
+      expect(defaultPreset).toBeDefined();
+      expect(defaultPreset.name).toBe('Triple-Check');
+    });
+  });
+
+  describe('GET /api/pipelines/:id', () => {
+    it('returns 200 with pipeline data for a valid ID', async () => {
+      const listRes = await app.inject({
+        method: 'GET',
+        url: '/api/pipelines',
+      });
+      const pipelines = JSON.parse(listRes.payload).data;
+      const target = pipelines[0];
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/pipelines/${target.id}`,
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.payload);
+      expect(body.data.id).toBe(target.id);
+      expect(body.data.name).toBe(target.name);
+      expect(body.data.refine).toBeDefined();
+      expect(body.data.implement).toBeDefined();
+      expect(body.data.review).toBeDefined();
+      expect(body.data.rework).toBeDefined();
+    });
+
+    it('returns 404 NOT_FOUND for an unknown ID', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/pipelines/non-existent-uuid-1234',
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.payload);
+      expect(body.error).toBeDefined();
+      expect(body.error.code).toBe('NOT_FOUND');
+      expect(body.error.message).toContain('Pipeline preset "non-existent-uuid-1234" not found');
+    });
+  });
+
+  describe('POST /api/pipelines', () => {
+    it('creates a new custom pipeline preset with valid stage configurations', async () => {
+      const payload = {
+        name: 'Frontier Custom Rigor',
+        description: 'Custom multi-agent pipeline with max effort',
+        refine: { harness: 'claude', model: 'claude-3-7-sonnet', effort: 'high' },
+        implement: { harness: 'agy', model: 'gemini-2.5-pro', effort: 'max' },
+        review: { harness: 'codex', model: 'gpt-4.5', effort: 'max' },
+        rework: { harness: 'claude', model: 'claude-3-7-sonnet', effort: 'high' },
+        isDefault: false,
+      };
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload,
+      });
+
+      expect(res.statusCode).toBe(201);
+      const body = JSON.parse(res.payload);
+      expect(body.data.id).toBeDefined();
+      expect(body.data.name).toBe('Frontier Custom Rigor');
+      expect(body.data.description).toBe('Custom multi-agent pipeline with max effort');
+      expect(body.data.implement.harness).toBe('agy');
+      expect(body.data.implement.model).toBe('gemini-2.5-pro');
+      expect(body.data.isBuiltin).toBe(false);
+      expect(body.data.isDefault).toBe(false);
+
+      // Verify it appears in listing
+      const listRes = await app.inject({ method: 'GET', url: '/api/pipelines' });
+      const all = JSON.parse(listRes.payload).data;
+      expect(all.length).toBe(4);
+    });
+
+    it('returns 400 when missing required stage bindings', async () => {
+      const invalidPayload = {
+        name: 'Incomplete Pipeline',
+        refine: { harness: 'claude', model: 'claude-3-7-sonnet' },
+        // missing implement, review, rework
+      };
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: invalidPayload,
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('BAD_REQUEST');
+      expect(body.error.message).toContain('implement');
+    });
+
+    it('returns 400 when stage configuration has empty harness or model', async () => {
+      const invalidPayload = {
+        name: 'Invalid Stage Pipeline',
+        refine: { harness: '', model: 'test-model' },
+        implement: { harness: 'agy', model: 'gemini' },
+        review: { harness: 'codex', model: 'gpt' },
+        rework: { harness: 'claude', model: 'claude' },
+      };
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: invalidPayload,
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('BAD_REQUEST');
+      expect(body.error.message).toContain('refine.harness');
+    });
+
+    it('returns 400 when attempting to create preset with duplicate name', async () => {
+      const duplicatePayload = {
+        name: 'Triple-Check', // Already exists as default seed
+        refine: { harness: 'claude', model: 'claude-3-7-sonnet' },
+        implement: { harness: 'agy', model: 'gemini' },
+        review: { harness: 'codex', model: 'gpt' },
+        rework: { harness: 'claude', model: 'claude' },
+      };
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: duplicatePayload,
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('BAD_REQUEST');
+      expect(body.error.message).toContain('already exists');
+    });
+  });
+
+  describe('PUT /api/pipelines/:id', () => {
+    it('updates pipeline name and stage configuration', async () => {
+      // First create custom preset
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: {
+          name: 'Modifiable Pipeline',
+          refine: { harness: 'claude', model: 'sonnet' },
+          implement: { harness: 'agy', model: 'flash' },
+          review: { harness: 'codex', model: 'gpt' },
+          rework: { harness: 'claude', model: 'sonnet' },
+        },
+      });
+      const createdId = JSON.parse(createRes.payload).data.id;
+
+      // Update implement stage to different model
+      const updateRes = await app.inject({
+        method: 'PUT',
+        url: `/api/pipelines/${createdId}`,
+        payload: {
+          name: 'Updated Modifiable Pipeline',
+          implement: { model: 'gemini-pro', effort: 'high' },
+        },
+      });
+
+      expect(updateRes.statusCode).toBe(200);
+      const body = JSON.parse(updateRes.payload);
+      expect(body.data.name).toBe('Updated Modifiable Pipeline');
+      expect(body.data.implement.model).toBe('gemini-pro');
+      expect(body.data.implement.harness).toBe('agy'); // Preserved original harness
+      expect(body.data.implement.effort).toBe('high');
+    });
+
+    it('returns 404 when updating non-existent pipeline', async () => {
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/pipelines/non-existent-uuid',
+        payload: { name: 'New Name' },
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('NOT_FOUND');
+    });
+
+    it('returns 400 when updating with duplicate name', async () => {
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: {
+          name: 'Custom Pipeline 1',
+          refine: { harness: 'claude', model: 'sonnet' },
+          implement: { harness: 'agy', model: 'flash' },
+          review: { harness: 'codex', model: 'gpt' },
+          rework: { harness: 'claude', model: 'sonnet' },
+        },
+      });
+      const createdId = JSON.parse(createRes.payload).data.id;
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/api/pipelines/${createdId}`,
+        payload: { name: 'Triple-Check' },
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('BAD_REQUEST');
+      expect(body.error.message).toContain('already exists');
+    });
+  });
+
+  describe('DELETE /api/pipelines/:id', () => {
+    it('returns 400 when attempting to delete a built-in pipeline preset', async () => {
+      const listRes = await app.inject({ method: 'GET', url: '/api/pipelines' });
+      const builtin = JSON.parse(listRes.payload).data.find(
+        (p: PipelineRecord) => p.name === 'Triple-Check',
+      );
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: `/api/pipelines/${builtin.id}`,
+      });
+
+      expect(res.statusCode).toBe(400);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('BAD_REQUEST');
+      expect(body.error.message).toContain('Cannot delete built-in pipeline preset');
+    });
+
+    it('deletes a custom pipeline preset', async () => {
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: {
+          name: 'Deletable Pipeline',
+          refine: { harness: 'claude', model: 'sonnet' },
+          implement: { harness: 'agy', model: 'flash' },
+          review: { harness: 'codex', model: 'gpt' },
+          rework: { harness: 'claude', model: 'sonnet' },
+        },
+      });
+      const customId = JSON.parse(createRes.payload).data.id;
+
+      const res = await app.inject({
+        method: 'DELETE',
+        url: `/api/pipelines/${customId}`,
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.payload);
+      expect(body.data.deleted).toBe(true);
+      expect(body.data.id).toBe(customId);
+
+      // Verify it is gone
+      const verifyRes = await app.inject({
+        method: 'GET',
+        url: `/api/pipelines/${customId}`,
+      });
+      expect(verifyRes.statusCode).toBe(404);
+    });
+
+    it('returns 404 when deleting non-existent preset', async () => {
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/api/pipelines/non-existent-uuid',
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('POST /api/pipelines/:id/default', () => {
+    it('switches the active default pipeline', async () => {
+      const listRes = await app.inject({ method: 'GET', url: '/api/pipelines' });
+      const pipelines = JSON.parse(listRes.payload).data;
+      const target = pipelines.find((p: PipelineRecord) => p.name === 'High Throughput');
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/pipelines/${target.id}/default`,
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.payload);
+      expect(body.data.isDefault).toBe(true);
+      expect(body.data.name).toBe('High Throughput');
+
+      // Verify former default is now false
+      const listAfter = await app.inject({ method: 'GET', url: '/api/pipelines' });
+      const pipelinesAfter = JSON.parse(listAfter.payload).data;
+      const former = pipelinesAfter.find((p: PipelineRecord) => p.name === 'Triple-Check');
+      expect(former.isDefault).toBe(false);
+    });
+
+    it('returns 404 when setting default for non-existent pipeline', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines/non-existent-uuid/default',
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('POST /api/pipelines/:id/clone', () => {
+    it('clones an existing pipeline preset with auto-generated copy name', async () => {
+      const listRes = await app.inject({ method: 'GET', url: '/api/pipelines' });
+      const target = JSON.parse(listRes.payload).data.find(
+        (p: PipelineRecord) => p.name === 'Triple-Check',
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/pipelines/${target.id}/clone`,
+      });
+
+      expect(res.statusCode).toBe(201);
+      const body = JSON.parse(res.payload);
+      expect(body.data.id).not.toBe(target.id);
+      expect(body.data.name).toBe('Triple-Check (Copy)');
+      expect(body.data.isBuiltin).toBe(false);
+      expect(body.data.isDefault).toBe(false);
+      expect(body.data.implement.harness).toBe(target.implement.harness);
+    });
+
+    it('clones an existing pipeline preset with provided name', async () => {
+      const listRes = await app.inject({ method: 'GET', url: '/api/pipelines' });
+      const target = JSON.parse(listRes.payload).data.find(
+        (p: PipelineRecord) => p.name === 'Triple-Check',
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/pipelines/${target.id}/clone`,
+        payload: { name: 'My Cloned Triple-Check' },
+      });
+
+      expect(res.statusCode).toBe(201);
+      const body = JSON.parse(res.payload);
+      expect(body.data.name).toBe('My Cloned Triple-Check');
+      expect(body.data.isBuiltin).toBe(false);
+    });
+
+    it('returns 404 when cloning non-existent pipeline', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines/non-existent-uuid/clone',
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.payload);
+      expect(body.error.code).toBe('NOT_FOUND');
+    });
+  });
+});

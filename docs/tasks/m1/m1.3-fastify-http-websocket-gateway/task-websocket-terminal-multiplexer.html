@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M1.3·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,51 @@
   </header>
 
   <h2>Summary</h2>
-  <p>WebSocket endpoint /ws/terminal multiplexing live stdout/stderr streams to connected clients.</p>
+  <p>Register the <code>@fastify/websocket</code> plugin on the Fastify daemon and expose <code>/ws/terminal</code> to multiplex and stream real-time subprocess <code>stdout</code> and <code>stderr</code> text chunks to connected clients with multi-client fanout, subscription filtering, and robust client disconnection handling.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/server/ws/terminal.ts.</li>
-    <li>Register @fastify/websocket plugin and broadcast supervisor stdout/stderr chunks as JSON frames.</li>
-    <li>Support client subscription by task ID or global active process.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/server/types.ts</code> — Extend <code>ServerOptions</code> and <code>FastifyInstance</code> decoration with <code>supervisor?: ProcessSupervisor</code>; define WebSocket inbound message and outbound frame schemas (<code>task:stdout</code>, <code>task:stderr</code>, <code>task:stage_start</code>, <code>task:stage_complete</code>, <code>task:halt</code>).</li>
+        <li><code>src/server/ws/terminal.ts</code> — Implement <code>terminalWsRoutes</code> Fastify plugin managing connected sockets, subscribing to <code>ProcessSupervisor</code> stream events, and dispatching JSON frames.</li>
+        <li><code>src/server/app.ts</code> — Register <code>@fastify/websocket</code> and register <code>terminalWsRoutes</code> plugin.</li>
+        <li><code>src/server/index.ts</code> — Re-export WebSocket route plugins and terminal frame types.</li>
+        <li><code>test/websocket-terminal.test.ts</code> — Automated unit and integration tests verifying WebSocket connection, multiplexing, stream filtering, and safe disconnects.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Register <code>@fastify/websocket</code> in <code>buildApp</code> with robust error handling hooks.</li>
+        <li>Decorate <code>app</code> with <code>supervisor</code> when provided in <code>ServerOptions</code>.</li>
+        <li>Implement <code>terminalWsRoutes</code> supporting <code>GET /ws/terminal</code> (with <code>websocket: true</code>) and mirror route <code>GET /api/ws/terminal</code> for flexible client integration.</li>
+        <li>Maintain a client registry tracking connected sockets and optional subscription filters (e.g. filter by <code>processId</code> or receive global stream by default).</li>
+        <li>Listen to supervisor <code>stdout</code> and <code>stderr</code> events and broadcast formatted JSON frames: <code>{ type: "task:stdout", processId, chunk, timestamp }</code>.</li>
+        <li>Clean up socket registrations and listeners on socket <code>close</code> or <code>error</code> without interrupting active child processes.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Fastify daemon must bind strictly to <code>127.0.0.1</code>.</li>
+        <li>Abrupt socket closure from client side must never kill or alter execution of supervised child processes.</li>
+        <li>WebSocket connection drops must not leave dangling event listeners on <code>ProcessSupervisor</code>.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">WebSocket connection succeeds on ws://127.0.0.1:4000/ws/terminal.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Subprocess text chunks are broadcast to all connected WebSocket clients.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Client disconnection does not interrupt running child process.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">WebSocket connection succeeds on <code>ws://127.0.0.1:4000/ws/terminal</code> and <code>ws://127.0.0.1:4000/api/ws/terminal</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Subprocess stdout and stderr chunks emitted by <code>ProcessSupervisor</code> are broadcast as JSON frames (<code>task:stdout</code>, <code>task:stderr</code>) to all connected WebSocket clients.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Connected clients can optionally filter broadcasts by sending a <code>{ action: "subscribe", processId: "..." }</code> message.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Client disconnection or sudden socket closure does not interrupt running child process or supervisor execution.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">All socket listeners and references are cleaned up upon disconnect, preventing memory leaks across multiple connections.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.3·1, M1.2·1.</li>
+    <li>M1.3·1 (Fastify daemon server setup), M1.2·1 (Subprocess supervisor lifecycle manager).</li>
   </ul>
 
   <h2>Definition of done</h2>

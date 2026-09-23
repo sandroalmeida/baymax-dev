@@ -7,3 +7,4 @@ export * from './phases/rework.js';
 export * from './evaluator.js';
 export * from './haltSupervisor.js';
 export * from './phases/finalize.js';
+export * from './gitCommit.js';

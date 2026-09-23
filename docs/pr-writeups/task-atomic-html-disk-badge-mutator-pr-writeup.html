@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Atomic HTML disk badge mutator</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Atomic HTML disk badge mutator</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-atomic-html-disk-badge-mutator.html"><code>task-atomic-html-disk-badge-mutator.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+700</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the atomic HTML disk badge mutator in <code>src/catalog/mutator.ts</code>, implementing <code>updateStatusBadge</code>, <code>updateCatalogTaskStatusBadge</code>, <code>mutateTaskDocumentBadgeOnDisk</code>, and <code>mutateCatalogTaskBadgeOnDisk</code> to rewrite Window Tide status badges in place without altering surrounding markup, supported by atomic temporary file swaps and 24 new unit tests.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In Baymax's autonomous pipeline (Subsystem 04 Catalog Parser &amp; Subsystem 03 Drain Lifecycle State Machine), tasks transition dynamically through phases (Refine &rarr; Implement &rarr; Review &rarr; Rework &rarr; Finalize &rarr; QA &rarr; Done). The system must update task document status badges and catalog index row badges directly on disk with zero data corruption risk, strict UTF-8 preservation, and zero collateral damage to adjacent metadata (Effort, Type, Priority, Severity, Assignees, Labels).</p>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-atomic-html-disk-badge-mutator.html"><code>task-atomic-html-disk-badge-mutator.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>BadgeMutator</code> interface in <code>src/catalog/types.ts</code> contained only a single placeholder method signature without implementation.</li>
+        <li>No mechanism existed to safely mutate task document status badges in HTML strings without risking collateral changes to adjacent metadata badges.</li>
+        <li>No atomic disk writing mechanism existed to safely rewrite HTML files in-place using temporary file swaps to guarantee corruption resistance against process interruptions.</li>
+        <li>No catalog hub status mutator existed to update specific task rows inside catalog hub index files by task ID.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Expanded <code>BadgeMutator</code> interface and declared <code>BadgeMutationOptions</code>, <code>BadgeMutationResult</code>, and typed <code>BadgeMutationError</code> in <code>src/catalog/types.ts</code>.</li>
+        <li>Implemented <code>updateStatusBadge</code> in <code>src/catalog/mutator.ts</code> with precise regex scoping to <code>&lt;b&gt;Status&lt;/b&gt;</code>, strictly preserving surrounding markup, indentation, and adjacent badges.</li>
+        <li>Implemented <code>updateCatalogTaskStatusBadge</code> targeting specific task rows by task ID inside catalog index documents, formatting canonical <code>tstatus</code> badge classes.</li>
+        <li>Implemented <code>mutateTaskDocumentBadgeOnDisk</code> and <code>mutateCatalogTaskBadgeOnDisk</code> with atomic sibling temporary file swaps (<code>.${filename}.${randomUUID()}.tmp</code>) and automatic failure cleanup.</li>
+        <li>Added <code>test/badge-mutator.test.ts</code> with 24 unit tests covering class mappings, markup preservation, catalog row mutations, atomic disk swaps, and failure cleanup.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/types/index.ts</code></h3>
+      <p>Added <code>Proposed</code> to the <code>TaskStatus</code> union type to comprehensively support all Window Tide report lifecycle states.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/types/index.ts (HEAD)</div>
+          <pre><code><span class="ln">5</span> export type TaskStatus =
+<span class="ln">6</span>   'Open' | 'Ready' | 'In progress' | 'In Review' | 'QA' | 'Done' | 'Needs clarification';</code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/types/index.ts (Working tree)</div>
+          <pre><code><span class="ln">5</span> export type TaskStatus =
+<span class="ln">6</span>   | 'Open'
+<span class="ln">7</span>   | 'Ready'
+<span class="ln">8</span>   | 'In progress'
+<span class="ln">9</span>   | 'In Review'
+<span class="ln">10</span>   | 'QA'
+<span class="ln">11</span>   | 'Done'
+<span class="ln">12</span>   | 'Needs clarification'
+<span class="add"><span class="ln">13</span>   | 'Proposed';</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/types.ts</code></h3>
+      <p>Defined <code>BadgeMutationOptions</code>, <code>BadgeMutationResult</code>, <code>BadgeMutationError</code>, and updated <code>BadgeMutator</code> interface.</p>
+      <div class="diff-split">
+        <div class="ds-old">
+          <div class="ds-head">src/catalog/types.ts (HEAD)</div>
+          <pre><code><span class="ln">63</span> export interface BadgeMutator {
+<span class="ln">64</span>   updateStatusBadge(content: string, nextStatus: TaskStatus): string;
+<span class="ln">65</span> }</code></pre>
+        </div>
+        <div class="ds-new">
+          <div class="ds-head">src/catalog/types.ts (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">63</span> export interface BadgeMutationOptions { ... }</span>
+<span class="add"><span class="ln">70</span> export interface BadgeMutationResult { ... }</span>
+<span class="add"><span class="ln">78</span> export class BadgeMutationError extends Error { ... }</span>
+<span class="ln">89</span> export interface BadgeMutator {
+<span class="ln">90</span>   updateStatusBadge(content: string, nextStatus: TaskStatus): string;
+<span class="add"><span class="ln">91</span>   updateCatalogTaskStatusBadge(content: string, taskId: string, nextStatus: TaskStatus): string;</span>
+<span class="add"><span class="ln">92</span>   mutateTaskDocumentBadgeOnDisk(filePath: string, nextStatus: TaskStatus, options?: BadgeMutationOptions): Promise&lt;BadgeMutationResult&gt;;</span>
+<span class="add"><span class="ln">96</span>   mutateCatalogTaskBadgeOnDisk(filePath: string, taskId: string, nextStatus: TaskStatus, options?: BadgeMutationOptions): Promise&lt;BadgeMutationResult&gt;;</span>
+<span class="ln">100</span> }</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/mutator.ts</code></h3>
+      <p>Implemented <code>getBadgeClassForStatus</code>, <code>extractStatusFromDocument</code>, <code>extractTaskStatusFromCatalog</code>, <code>updateStatusBadge</code>, <code>updateCatalogTaskStatusBadge</code>, <code>mutateTaskDocumentBadgeOnDisk</code>, and <code>mutateCatalogTaskBadgeOnDisk</code> with atomic temp file writes and cleanup.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/index.ts</code></h3>
+      <p>Re-exported all mutator functions and classes from <code>./mutator.js</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/badge-mutator.test.ts</code></h3>
+      <p>Comprehensive unit tests validating badge class mapping, in-memory mutation, collateral isolation, catalog task row targeting, atomic file writes on disk, and temp file error cleanup.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Collateral Markup Isolation:</b> Regex substitution in <code>updateStatusBadge</code> strictly anchors to <code>&lt;b&gt;Status&lt;/b&gt;</code> to prevent mutating adjacent badges (e.g. <code>&lt;b&gt;Type&lt;/b&gt; &lt;span class="badge"&gt;chore&lt;/span&gt;</code> or Effort/Priority).</li>
+    <li><b>Atomic Filesystem Safety:</b> Sibling temporary files (<code>.${filename}.${randomUUID()}.tmp</code>) are written on the same filesystem partition and swapped atomically using <code>fs.rename</code>. Failed writes cleanly unlink the temporary file.</li>
+    <li><b>No-Op Short Circuiting:</b> When target status and classes already match existing disk content, the mutator returns <code>changed: false, bytesWritten: 0</code> without redundant disk I/O.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Badge Class Mappings</td>
+        <td>Verified correct CSS classes for all 8 statuses across task documents and catalog rows (with <code>tstatus</code>).</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>In-Memory Task Mutation</td>
+        <td>Verified updating status to Ready, In progress, Done, QA, In Review while preserving all adjacent badges and attributes.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Catalog Task Row Mutation</td>
+        <td>Verified mutating specific task row by ID (with or without <code>#</code>) while preserving all other task rows and headings.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Atomic Disk Write</td>
+        <td>Verified creating sibling temporary file and atomically renaming to target, leaving no leftover <code>.tmp</code> files.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>No-Op Change Detection</td>
+        <td>Verified unchanged files return <code>changed: false</code> and 0 bytes written.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Error Cleanup &amp; Exceptions</td>
+        <td>Verified simulated write failure unlinks temp file and throws typed <code>BadgeMutationError</code> with <code>WRITE_FAILED</code>. Missing files throw <code>FILE_NOT_FOUND</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 26 test suites, 235 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-22. Verified in QA with all 24 unit tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

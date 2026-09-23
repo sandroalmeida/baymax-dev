@@ -6,5 +6,6 @@ export * from './types.js';
 export * from './git.js';
 export * from './cleanliness.js';
 export * from './parser.js';
+export * from './mutator.js';
 
 export const CATALOG_SUBSYSTEM = 'catalog';

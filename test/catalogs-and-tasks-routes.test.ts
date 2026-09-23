@@ -263,7 +263,7 @@ describe('Catalogs and Tasks REST Endpoints', () => {
     it('returns empty history gracefully for unreviewed open task', async () => {
       const res = await app.inject({
         method: 'GET',
-        url: '/api/tasks/task-sqlite-schema-pipeline-presets/history',
+        url: '/api/tasks/feature-cost-view-toggle-direct-vs-amortized/history',
       });
 
       expect(res.statusCode).toBe(200);

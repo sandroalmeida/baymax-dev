@@ -3,9 +3,11 @@ import path from 'node:path';
 import { findGitRoot } from './git.js';
 import type {
   CatalogHubMetadata,
+  CatalogParser,
   CatalogTaskEntry,
   MilestoneMetadata,
   ReportKind,
+  TaskDocumentMetadata,
   TaskGroupMetadata,
   TaskStatus,
 } from './types.js';
@@ -308,3 +310,215 @@ export async function discoverMilestones(catalogPath?: string): Promise<CatalogH
     };
   }
 }
+
+/**
+ * Parses a Window Tide task, feature, or bug document HTML string into TaskDocumentMetadata.
+ */
+export function parseTaskDocument(htmlContent: string, filePath = ''): TaskDocumentMetadata {
+  if (!htmlContent || typeof htmlContent !== 'string') {
+    return {
+      id: '',
+      title: '',
+      status: 'Open',
+      kind: 'task',
+      assignees: [],
+      labels: [],
+      companionLinks: [],
+      filePath,
+    };
+  }
+
+  // Kind from eyebrow or fallback to filename
+  let kind: ReportKind = 'task';
+  const eyebrowMatch = htmlContent.match(/<div class="eyebrow">([\s\S]*?)<\/div>/i);
+  if (eyebrowMatch) {
+    const rawEyebrow = stripHtml(eyebrowMatch[1]).toLowerCase();
+    if (rawEyebrow.includes('bug')) {
+      kind = 'bug';
+    } else if (rawEyebrow.includes('feature')) {
+      kind = 'feature';
+    } else {
+      kind = 'task';
+    }
+  } else if (filePath) {
+    const base = path.basename(filePath).toLowerCase();
+    if (base.startsWith('bug-')) {
+      kind = 'bug';
+    } else if (base.startsWith('feature-')) {
+      kind = 'feature';
+    }
+  }
+
+  // Title from <h1> or <title>
+  let title = '';
+  const h1Match = htmlContent.match(/<h1>([\s\S]*?)<\/h1>/i);
+  if (h1Match) {
+    title = stripHtml(h1Match[1]);
+  } else {
+    const titleMatch = htmlContent.match(/<title>([\s\S]*?)<\/title>/i);
+    if (titleMatch) {
+      const rawTitle = stripHtml(titleMatch[1]);
+      const dashIdx = rawTitle.indexOf('—');
+      title = dashIdx !== -1 ? rawTitle.substring(dashIdx + 1).trim() : rawTitle;
+    }
+  }
+
+  // ID from meta-row: <span><b>ID</b>\s*—\s*#?([^<]+)</span>
+  let id = '';
+  const idMatch = htmlContent.match(/<b>ID<\/b>\s*—\s*([^<\n]+)/i);
+  if (idMatch) {
+    id = stripHtml(idMatch[1]);
+  }
+
+  // Status from meta-row
+  let status: TaskStatus = 'Open';
+  const statusMatch = htmlContent.match(
+    /<b>Status<\/b>\s*<span class="badge[^"]*">([\s\S]*?)<\/span>/i,
+  );
+  if (statusMatch) {
+    status = stripHtml(statusMatch[1]) as TaskStatus;
+  }
+
+  // Type: <span><b>Type</b>\s*(?:—|<span class="badge[^"]*">)([^<]+)
+  let type: string | undefined;
+  const typeMatch =
+    htmlContent.match(/<b>Type<\/b>\s*<span class="badge[^"]*">([\s\S]*?)<\/span>/i) ||
+    htmlContent.match(/<b>Type<\/b>\s*—\s*([^<\n]+)/i);
+  if (typeMatch) {
+    type = stripHtml(typeMatch[1]);
+  }
+
+  // Effort: <span><b>Effort</b>\s*(?:—|<span class="badge[^"]*">)([^<]+)
+  let effort: string | undefined;
+  const effortMatch =
+    htmlContent.match(/<b>Effort<\/b>\s*<span class="badge[^"]*">([\s\S]*?)<\/span>/i) ||
+    htmlContent.match(/<b>Effort<\/b>\s*—\s*([^<\n]+)/i);
+  if (effortMatch) {
+    effort = stripHtml(effortMatch[1]);
+  }
+
+  // Severity: <span><b>Severity</b>\s*(?:—|<span class="badge[^"]*">)([^<]+)
+  let severity: string | undefined;
+  const severityMatch =
+    htmlContent.match(/<b>Severity<\/b>\s*<span class="badge[^"]*">([\s\S]*?)<\/span>/i) ||
+    htmlContent.match(/<b>Severity<\/b>\s*—\s*([^<\n]+)/i);
+  if (severityMatch) {
+    severity = stripHtml(severityMatch[1]);
+  }
+
+  // Priority: <span><b>Priority</b>\s*(?:—|<span class="badge[^"]*">)([^<]+)
+  let priority: string | undefined;
+  const priorityMatch =
+    htmlContent.match(/<b>Priority<\/b>\s*<span class="badge[^"]*">([\s\S]*?)<\/span>/i) ||
+    htmlContent.match(/<b>Priority<\/b>\s*—\s*([^<\n]+)/i);
+  if (priorityMatch) {
+    priority = stripHtml(priorityMatch[1]);
+  }
+
+  // Assignees: <span><b>Assignees</b>\s*—\s*([^<\n]+)
+  const assignees: string[] = [];
+  const assigneesMatch = htmlContent.match(/<b>Assignees<\/b>\s*—\s*([^<\n]+)/i);
+  if (assigneesMatch) {
+    const rawAssignees = stripHtml(assigneesMatch[1]);
+    rawAssignees
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((a) => assignees.push(a));
+  }
+
+  // Labels: <span><b>Labels</b>\s*—\s*([\s\S]*?)<\/span>
+  const labels: string[] = [];
+  const labelsMatch = htmlContent.match(/<b>Labels<\/b>\s*—\s*([\s\S]*?)<\/span>/i);
+  if (labelsMatch) {
+    const codeRegex = /<code>([^<]+)<\/code>/gi;
+    let codeMatch: RegExpExecArray | null;
+    while ((codeMatch = codeRegex.exec(labelsMatch[1])) !== null) {
+      labels.push(stripHtml(codeMatch[1]));
+    }
+    if (labels.length === 0) {
+      const fallback = stripHtml(labelsMatch[1]);
+      if (fallback) {
+        fallback
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .forEach((l) => labels.push(l));
+      }
+    }
+  }
+
+  // Companion links & PR writeup links
+  const companionLinksSet = new Set<string>();
+  const compSpansMatch =
+    htmlContent.match(/<span><b>Companions?<\/b>\s*—\s*([\s\S]*?)<\/span>/i) ||
+    htmlContent.match(/<b>Companions?<\/b>\s*—\s*([\s\S]*?)(?:<\/span>|<\/div>|$)/i);
+  if (compSpansMatch) {
+    const linkRegex = /<a\s+[^>]*href="([^"]+)"[^>]*>/gi;
+    let lMatch: RegExpExecArray | null;
+    while ((lMatch = linkRegex.exec(compSpansMatch[1])) !== null) {
+      companionLinksSet.add(lMatch[1]);
+    }
+  }
+
+  // Check PR writeup link callouts
+  const prCalloutMatch = htmlContent.match(
+    /<b>PR writeup<\/b>\s*—\s*see\s*<a\s+[^>]*href="([^"]+)"[^>]*>/i,
+  );
+  if (prCalloutMatch) {
+    companionLinksSet.add(prCalloutMatch[1]);
+  }
+
+  // Summary: <h2>Summary</h2>\s*<p>([\s\S]*?)</p>
+  let summary: string | undefined;
+  const summaryMatch = htmlContent.match(/<h2>Summary<\/h2>[\s\S]*?<p>([\s\S]*?)<\/p>/i);
+  if (summaryMatch) {
+    summary = stripHtml(summaryMatch[1]);
+  }
+
+  return {
+    id,
+    title,
+    status,
+    kind,
+    type,
+    effort,
+    severity,
+    priority,
+    assignees,
+    labels,
+    summary,
+    companionLinks: Array.from(companionLinksSet),
+    filePath,
+  };
+}
+
+/**
+ * Reads and parses a task document from disk without in-memory caching.
+ * Returns safe fallback default metadata if missing or invalid.
+ */
+export async function readTaskDocument(filePath: string): Promise<TaskDocumentMetadata> {
+  try {
+    const content = await fs.readFile(filePath, 'utf-8');
+    return parseTaskDocument(content, filePath);
+  } catch {
+    return {
+      id: '',
+      title: '',
+      status: 'Open',
+      kind: 'task',
+      assignees: [],
+      labels: [],
+      companionLinks: [],
+      filePath,
+    };
+  }
+}
+
+/**
+ * Default CatalogParser implementation providing parseTaskDocument and parseCatalogHub.
+ */
+export const defaultCatalogParser: CatalogParser = {
+  parseTaskDocument,
+  parseCatalogHub,
+};

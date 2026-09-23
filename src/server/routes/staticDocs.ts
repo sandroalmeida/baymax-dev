@@ -1,0 +1,129 @@
+import { createReadStream } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+
+export interface StaticDocsPluginOptions {
+  docsRoot?: string;
+}
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+/**
+ * Returns the appropriate MIME type for a given file path based on extension.
+ */
+export function getMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  return MIME_TYPES[ext] || 'application/octet-stream';
+}
+
+/**
+ * Resolves the root directory for documentation files.
+ */
+export function resolveDocsRoot(configuredRoot?: string): string {
+  if (configuredRoot) {
+    return path.resolve(configuredRoot);
+  }
+  return path.resolve(process.cwd(), 'docs');
+}
+
+/**
+ * Fastify plugin serving static Window Tide documentation, task reports, catalogs, and assets
+ * with origin sandbox headers and path traversal protections.
+ */
+export async function staticDocsRoutes(
+  app: FastifyInstance,
+  options?: StaticDocsPluginOptions,
+): Promise<void> {
+  const docsRoot = resolveDocsRoot(options?.docsRoot);
+
+  const handleStaticDoc = async (
+    request: FastifyRequest<{ Params: { '*'?: string } }>,
+    reply: FastifyReply,
+  ) => {
+    const rawSubpath = request.params['*'] ?? '';
+
+    let decodedSubpath: string;
+    try {
+      decodedSubpath = decodeURIComponent(rawSubpath);
+    } catch {
+      return reply.status(400).send({
+        error: {
+          code: 'BAD_REQUEST',
+          message: 'Invalid URI encoding in requested path',
+          statusCode: 400,
+        },
+      });
+    }
+
+    // Normalize path and strip leading separators to prevent absolute path override
+    const normalizedSubpath = path.normalize(decodedSubpath).replace(/^[/\\]+/, '');
+    const resolvedPath = path.resolve(docsRoot, normalizedSubpath);
+
+    // Strict path traversal verification: ensure resolved path is strictly within docsRoot
+    const relative = path.relative(docsRoot, resolvedPath);
+    const isInsideDocsRoot = !relative.startsWith('..') && !path.isAbsolute(relative);
+
+    if (!isInsideDocsRoot) {
+      return reply.status(403).send({
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Access denied: Path traversal detected',
+          statusCode: 403,
+        },
+      });
+    }
+
+    let targetFilePath = resolvedPath;
+    try {
+      const stat = await fs.stat(targetFilePath);
+      if (stat.isDirectory()) {
+        targetFilePath = path.join(targetFilePath, 'index.html');
+        await fs.stat(targetFilePath);
+      }
+    } catch {
+      return reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: `Document not found: /docs/${rawSubpath}`,
+          statusCode: 404,
+        },
+      });
+    }
+
+    const mimeType = getMimeType(targetFilePath);
+
+    reply.header('Content-Type', mimeType);
+    reply.header(
+      'Content-Security-Policy',
+      "default-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self' http://localhost:* http://127.0.0.1:*; sandbox allow-scripts allow-forms allow-same-origin;",
+    );
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'SAMEORIGIN');
+
+    const stream = createReadStream(targetFilePath);
+    return reply.send(stream);
+  };
+
+  // Serve all docs routes under /docs/*
+  app.get('/docs/*', handleStaticDoc);
+  app.get('/docs', handleStaticDoc);
+}

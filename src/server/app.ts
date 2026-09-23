@@ -1,5 +1,6 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { healthRoutes } from './routes/health.js';
+import { harnessesRoutes } from './routes/harnesses.js';
 import type { ServerOptions } from './types.js';
 
 export const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -78,6 +79,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
 
   // Register route plugins
   app.register(healthRoutes);
+  app.register(harnessesRoutes);
 
   return app;
 }

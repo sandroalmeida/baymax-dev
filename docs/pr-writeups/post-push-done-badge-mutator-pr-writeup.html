@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Post-push Done badge mutator</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Post-push Done badge mutator</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a
+              href="../tasks/m3/m3.4-finalize-phase-atomic-main-commit/task-post-push-done-badge-mutator.html"
+              ><code>task-post-push-done-badge-mutator.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 5 files</span>
+          <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Implements the post-push Done badge mutator in
+          <code>src/orchestrator/doneMutator.ts</code> and <code>src/orchestrator/phases/finalize.ts</code>.
+          Following successful code commits and push to <code>main</code>, it promotes the task status badge
+          to <code>Done</code> on disk, updates companion PR writeups to <code>Shipped</code>, updates catalog
+          hub task rows to <code>Done</code>, creates and pushes an atomic docs commit directly on
+          <code>main</code>, and emits the <code>task:completed</code> lifecycle event over callbacks and
+          the WebSocket terminal multiplexer.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        In Window Tide's file-based orchestration model, document status badges serve as the authoritative
+        state machine across git history and filesystem reads. After code changes are verified and committed,
+        the post-push finalization step safely transitions documentation artifacts into their final completed state,
+        records the doc commit on <code>main</code>, and notifies queue monitors that the active task is complete.
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a
+          href="../tasks/m3/m3.4-finalize-phase-atomic-main-commit/task-post-push-done-badge-mutator.html"
+          ><code>task-post-push-done-badge-mutator.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>
+              No programmatic coordinator existed to transition task documents and companion writeups
+              to Done / Shipped after code push.
+            </li>
+            <li>
+              Catalog hub index status badges had to be manually synchronized or left out of date.
+            </li>
+            <li>
+              No dedicated doc commit workflow existed to stage and push documentation status changes
+              independently from code changes.
+            </li>
+            <li>
+              Real-time terminal subscribers and supervisors received no structured <code>task:completed</code>
+              broadcast notification upon task completion.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Delivered <code>mutatePostPushDone</code> and <code>runPostPushDoneBadgeMutation</code> in
+              <code>src/orchestrator/doneMutator.ts</code> and <code>src/orchestrator/phases/finalize.ts</code>.
+            </li>
+            <li>
+              Atomically mutates task HTML status badge to <code>Done</code> (with <code>badge--good</code>)
+              using safe temporary file swaps.
+            </li>
+            <li>
+              Updates companion PR writeup status badge to <code>Shipped</code> on disk when present.
+            </li>
+            <li>
+              Synchronizes catalog hub row status badges to <code>Done</code> for the matching task ID.
+            </li>
+            <li>
+              Creates an atomic doc commit directly on <code>main</code> and pushes to remote with retry mechanics.
+            </li>
+            <li>
+              Emits structured <code>task:completed</code> events to listeners and broadcasts over WebSocket multiplexers.
+            </li>
+            <li>
+              6 unit tests in <code>test/done-mutator.test.ts</code> with isolated git repositories.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/orchestrator/types.ts</code></h3>
+          <p>
+            Defined <code>TaskCompletedEventPayload</code>, <code>PostPushDoneOptions</code>, and
+            <code>PostPushDoneResult</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/doneMutator.ts</code></h3>
+          <p>
+            Implemented <code>mutatePostPushDone</code> coordinating task report mutation, companion writeup
+            updating, catalog row mutation, doc commit creation on <code>main</code>, and <code>task:completed</code>
+            event broadcasting.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/phases/finalize.ts</code></h3>
+          <p>
+            Re-exported <code>mutatePostPushDone</code> and alias <code>runPostPushDoneBadgeMutation</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/index.ts</code></h3>
+          <p>Exported <code>doneMutator.js</code>.</p>
+        </div>
+        <div class="file-item">
+          <h3><code>test/done-mutator.test.ts</code></h3>
+          <p>
+            Added 6 comprehensive unit tests validating environment safety, missing file traps, atomic badge
+            mutation across task reports, writeups, and catalogs, commit/push flows, skipCommit options, and
+            multiplexer broadcasts.
+          </p>
+        </div>
+      </div>
+
+      <h2>Verification evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Evidence</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Unit Tests</td>
+            <td>
+              <code>vitest run test/done-mutator.test.ts</code> passed all 6 tests in 2.74s.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Atomic Badge Mutation Guard</td>
+            <td>
+              Verified that task report is updated to <code>Done</code>, writeup to <code>Shipped</code>,
+              and catalog index row to <code>Done</code> without corrupting surrounding markup.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Doc Commit on Main</td>
+            <td>
+              Verified that documentation updates are committed directly on <code>main</code> with
+              <code>docs(tasks): mark &lt;title&gt; as done</code> and pushed upstream.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Event Broadcast</td>
+            <td>
+              Verified that <code>task:completed</code> payload is dispatched to event callbacks and
+              WebSocket multiplexer subscribers.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Mutation Proof</td>
+            <td>
+              Mutated badge status update target from <code>Done</code> to <code>QA</code> in
+              <code>src/orchestrator/doneMutator.ts</code>; verified tests failed red; restored green.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full Local CI</td>
+            <td>
+              <code>npm run ci</code> passed 44 test files (496 tests), typecheck, lint, formatting,
+              and build with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+        <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+        <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+      </div>
+
+      <div class="general-comments">
+        <h3>General comments</h3>
+        <!-- To be filled during review -->
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> once approved — completes Milestone M3.</p>
+    </main>
+  </body>
+</html>

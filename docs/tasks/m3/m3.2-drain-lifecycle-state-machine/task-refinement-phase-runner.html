@@ -15,35 +15,56 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.2·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m3</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m3</code>, <code>orchestrator</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Refinement phase runner verifying status transitions from Open to Ready.</p>
+  <p>Implement the refinement phase runner in <code>src/orchestrator/phases/refine.ts</code> that launches the designated harness adapter with <code>/refine-report &lt;taskFilePath&gt;</code>, monitors streaming output, and inspects the on-disk task document post-execution to verify status transitions to <code>Ready</code> or halts on <code>Needs clarification</code>.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/phases/refine.ts.</li>
-    <li>Invoke assigned harness with /refine-report prompt.</li>
-    <li>Verify disk status badge transitions to Ready upon exit code 0.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/phases/refine.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, and <code>test/refine-phase-runner.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol style="margin:4px 0 0; padding-left:20px;">
+        <li>Define <code>RefinementPhaseOptions</code> and <code>RefinementPhaseResult</code> in <code>src/orchestrator/types.ts</code> capturing task path, stage configuration (harness, model, effort, parameters), working directory, optional custom adapter/supervisor, and streaming chunk listeners.</li>
+        <li>Implement <code>runRefinementPhase(options)</code> in <code>src/orchestrator/phases/refine.ts</code> that builds the refinement prompt (<code>/refine-report &lt;taskFilePath&gt;</code>), instantiates the appropriate adapter (<code>ClaudeAdapter</code>, <code>CodexAdapter</code>, or <code>OpenCodeAdapter</code>) or uses an injected adapter, and dispatches the execution.</li>
+        <li>Stream stdout and stderr chunks through <code>onStdoutChunk</code> and <code>onStderrChunk</code> callbacks for live terminal telemetry.</li>
+        <li>On process completion, evaluate the task document on disk via <code>DrainStateMachine.evaluate(taskFilePath)</code>:
+          <ul>
+            <li>If disk badge transitioned to <code>Ready</code>, return <code>{ success: true, status: 'Ready', durationMs, exitCode }</code>.</li>
+            <li>If disk badge is <code>Needs clarification</code> or task contains <code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code>, return <code>{ success: false, status: 'Needs clarification', shouldHalt: true, haltReason: 'NEEDS_CLARIFICATION', questions, durationMs, exitCode }</code>.</li>
+            <li>If exit code is non-zero, return <code>{ success: false, status, shouldHalt: true, haltReason: 'HARNESS_EXECUTION_FAILED', error, durationMs, exitCode }</code>.</li>
+            <li>If exit code is 0 but status badge remained <code>Open</code> or <code>Proposed</code>, return <code>{ success: false, status, shouldHalt: true, haltReason: 'STATUS_UNCHANGED', error: 'Task status remained unrefined after process exit 0', durationMs, exitCode }</code>.</li>
+          </ul>
+        </li>
+        <li>Export <code>runRefinementPhase</code> and related types from <code>src/orchestrator/index.ts</code>.</li>
+        <li>Add comprehensive unit tests in <code>test/refine-phase-runner.test.ts</code> verifying all execution paths, adapter dispatching, streaming chunk forwarding, and disk verification outcomes.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b> Zero assumption of success from exit code alone — the disk file badge is the source of truth. Does not mutate the task document directly (the harness does the editing). Real-time streaming without excessive in-memory buffering.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Refinement runner launches configured harness with task file path.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Detects transition to Ready and completes phase.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Detects Needs clarification and signals halt.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an <code>Open</code> task document, when <code>runRefinementPhase</code> executes and the harness transitions disk badge to <code>Ready</code>, then it returns <code>success: true</code> and status <code>Ready</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task document where refinement results in <code>Needs clarification</code> or <code>&lt;!-- CLARIFY --&gt;</code>, when <code>runRefinementPhase</code> finishes, then it returns <code>success: false</code>, <code>shouldHalt: true</code>, halt reason <code>NEEDS_CLARIFICATION</code>, and extracts questions.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that exits with a non-zero exit code, then <code>runRefinementPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>HARNESS_EXECUTION_FAILED</code> with the captured exit code and stderr.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a harness process that exits 0 but leaves task badge as <code>Open</code> or <code>Proposed</code>, then <code>runRefinementPhase</code> returns <code>success: false</code>, <code>shouldHalt: true</code>, and halt reason <code>STATUS_UNCHANGED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given streaming callbacks (<code>onStdoutChunk</code>, <code>onStderrChunk</code>), then all chunks emitted by the harness adapter are forwarded in real time.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a stage configuration specifying <code>harness: 'claude-code'</code>, <code>'codex'</code>, or <code>'opencode'</code>, <code>runRefinementPhase</code> instantiates and invokes the correct adapter with configured model and effort.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.2·1.</li>
+    <li><code>#M3.2·1</code> (Deterministic drain state machine).</li>
+    <li><code>#M1.2·1</code> (Multi-harness process supervisor).</li>
+    <li><code>#M3.1·1</code> (Pipeline preset schema and types).</li>
   </ul>
 
   <h2>Definition of done</h2>

@@ -3,7 +3,14 @@
  */
 
 export type TaskStatus =
-  'Open' | 'Ready' | 'In progress' | 'In Review' | 'QA' | 'Done' | 'Needs clarification';
+  | 'Open'
+  | 'Ready'
+  | 'In progress'
+  | 'In Review'
+  | 'QA'
+  | 'Done'
+  | 'Needs clarification'
+  | 'Proposed';
 
 export type ReportKind = 'task' | 'bug' | 'feature';
 

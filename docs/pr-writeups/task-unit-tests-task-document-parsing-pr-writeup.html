@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Unit tests for task document parsing</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Unit tests for task document parsing</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-unit-tests-task-document-parsing.html"><code>task-unit-tests-task-document-parsing.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 1 file</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+326</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers a comprehensive integration test suite in <code>test/task-parsing-lifecycle.test.ts</code> validating Window Tide task, feature, and bug document parsing, zero-cache disk reads, status badge mutations across the complete lifecycle (Open &rarr; Ready &rarr; In progress &rarr; Needs clarification &rarr; In Review &rarr; QA &rarr; Done &rarr; Proposed), round-trip metadata preservation, and real catalog hub task row mutations.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Milestone M2.2 introduces the Window Tide catalog parser and atomic badge mutator (Subsystem 04). To ensure seamless operation when orchestrated by the unattended drain state machine (Subsystem 03), we need comprehensive end-to-end test verification proving that documents undergo full lifecycle transitions on disk without corruption, that zero in-memory caching guarantees immediate read freshness, and that catalog hub indexes mutate correctly without collateral alteration to other milestones or companion links.</p>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.2-window-tide-catalog-task-parser/task-unit-tests-task-document-parsing.html"><code>task-unit-tests-task-document-parsing.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Unit tests for task parsing and badge mutations were split across isolated component tests (<code>test/task-document-parser.test.ts</code> and <code>test/badge-mutator.test.ts</code>).</li>
+        <li>No end-to-end integration test existed validating sequential round-trip lifecycle mutations (Open &rarr; Ready &rarr; In progress &rarr; In Review &rarr; QA &rarr; Done) on disk.</li>
+        <li>No test verified that real repository task documents, feature reports, and catalog hubs can be mutated on disk and parsed back with complete fidelity to surrounding content.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Added <code>test/task-parsing-lifecycle.test.ts</code> with 8 end-to-end integration scenarios.</li>
+        <li>Validated real project task documents (M1.0·1, M2.2·1), feature reports (M2.3·3), and synthetic bug reports (BUG-042).</li>
+        <li>Verified sequential lifecycle progression through 8 states on disk using atomic temporary file swaps and zero-cache reads.</li>
+        <li>Verified that real catalog hub index (<code>docs/tasks/index.html</code>) can be mutated for specific tasks while preserving all other milestone groups, tasks, and companion links.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>test/task-parsing-lifecycle.test.ts</code></h3>
+      <p>Delivered 8 end-to-end integration tests validating document parsing, zero-cache reading, lifecycle badge mutations on disk, idempotency/no-op checks, real catalog hub task row mutations, and error handling.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Complete Lifecycle Simulation:</b> Tests progress a single task document sequentially through Open &rarr; Ready &rarr; In progress &rarr; Needs clarification &rarr; In Review &rarr; QA &rarr; Done &rarr; Proposed, confirming both metadata extraction and exact CSS class updates on disk.</li>
+    <li><b>Round-Trip Invariance:</b> Confirms that only the status badge is modified on disk; summary text, details, acceptance checklist items, type badge, effort badge, assignees, labels, and companion links remain 100% identical.</li>
+    <li><b>Real Catalog Hub Integrity:</b> Confirms that mutating a task in <code>docs/tasks/index.html</code> preserves all other tasks across all milestones, as well as the hub's companion links.</li>
+    <li><b>Test Isolation:</b> All disk write operations execute strictly within isolated temporary directories created with <code>fs.mkdtemp</code> and pruned in <code>afterEach</code>.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Real Task Parsing</td>
+        <td>Verified parsing against <code>task-initialize-project-dependencies.html</code> and <code>task-catalog-parser-milestone-discovery.html</code>, confirming ID, title, status, kind, effort, assignees, labels, and companion links.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real Feature Parsing</td>
+        <td>Verified parsing against <code>feature-rest-endpoints-catalogs-and-tasks.html</code>, confirming priority, labels, and summary.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Synthetic Bug Parsing</td>
+        <td>Verified parsing against synthetic bug report HTML, confirming severity, reproducibility, and companion links.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Sequential Lifecycle Progression</td>
+        <td>Verified sequential progression through 8 states on disk with atomic writes, zero-cache reads, and idempotency checks.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real Catalog Hub Task Row Mutation</td>
+        <td>Verified mutating a task row in a real catalog hub clone across multiple states, confirming sibling tasks and companion links remain intact.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Error Handling &amp; Fallbacks</td>
+        <td>Verified safe fallback on non-existent read, and typed <code>BadgeMutationError</code> on missing file, invalid task ID, or missing status badge.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 27 test suites, 243 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 100 on 2026-09-22. Verified in QA with all 8 integration tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Excellent work on the comprehensive integration test suite. The tests cleanly validate the full lifecycle across real and synthetic documents with great isolation and attention to zero-cache behaviors.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

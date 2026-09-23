@@ -429,4 +429,36 @@ export class PipelineStore {
     const result = this.db.prepare<[string]>('DELETE FROM pipelines WHERE id = ?').run(id);
     return result.changes > 0;
   }
+
+  clonePipeline(id: string, newName?: string): PipelineRecord {
+    const existing = this.getPipeline(id);
+    if (!existing) {
+      throw new Error(`Cannot clone pipeline: preset not found with id "${id}"`);
+    }
+
+    let targetName: string;
+    if (newName && newName.trim().length > 0) {
+      targetName = newName.trim();
+    } else {
+      let candidate = `${existing.name} (Copy)`;
+      let counter = 2;
+      while (this.getPipelineByName(candidate)) {
+        candidate = `${existing.name} (Copy ${counter})`;
+        counter++;
+      }
+      targetName = candidate;
+    }
+
+    return this.createPipeline({
+      name: targetName,
+      description: existing.description,
+      refine: existing.refine,
+      implement: existing.implement,
+      review: existing.review,
+      rework: existing.rework,
+      stageOverrides: existing.stageOverrides,
+      isDefault: false,
+      isBuiltin: false,
+    });
+  }
 }

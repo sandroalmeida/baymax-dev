@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Halt supervisor failure detection</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Halt supervisor failure detection</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a
+              href="../tasks/m3/m3.3-halt-supervisor-review-threshold-enforcement/task-halt-supervisor-failure-detection.html"
+              ><code>task-halt-supervisor-failure-detection.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 5 files</span>
+          <span
+            ><b>Diff</b> — <span style="color: var(--good)">+591</span> /
+            <span style="color: var(--bad)">−1</span></span
+          >
+          <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Implements the <code>HaltSupervisor</code> in
+          <code>src/orchestrator/haltSupervisor.ts</code> that halts queue execution upon reaching
+          the 3rd failed review round (rework cap exceeded), harness CLI crashes or unhandled
+          exceptions, or foreign git conflicts. It preserves uncommitted working tree data on disk
+          without data loss and broadcasts real-time <code>task:halt</code> and
+          <code>task:halted</code> WebSocket frames with detailed diagnostics.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        In an autonomous development cockpit, failure modes such as endless rework loops,
+        subprocess crashes, and git working-tree pollution must be detected immediately to prevent
+        cascading errors or destructive operations. The Halt Supervisor acts as the centralized
+        circuit breaker: when any halting condition triggers, it halts execution, protects all
+        in-progress disk state, and alerts developers over WebSockets so they can intervene cleanly.
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a
+          href="../tasks/m3/m3.3-halt-supervisor-review-threshold-enforcement/task-halt-supervisor-failure-detection.html"
+          ><code>task-halt-supervisor-failure-detection.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>
+              No centralized Halt Supervisor existed to coordinate queue halt conditions and
+              WebSocket broadcasts.
+            </li>
+            <li>
+              Rework caps were evaluated solely inside the state machine without emitting real-time
+              alert frames to dashboard clients.
+            </li>
+            <li>
+              Unexpected foreign git changes lacked a dedicated supervisor trap to prevent queue
+              pollution.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Implemented <code>HaltSupervisor</code> extending <code>EventEmitter</code> in
+              <code>src/orchestrator/haltSupervisor.ts</code>.
+            </li>
+            <li>
+              Automated failure detection for 3rd failed review rounds
+              (<code>REWORK_CAP_EXCEEDED</code>), harness CLI crashes
+              (<code>HARNESS_EXECUTION_FAILED</code>), and foreign git modifications
+              (<code>FOREIGN_GIT_CONFLICT</code>).
+            </li>
+            <li>
+              Guaranteed zero data loss: in-flight edits remain intact on disk when halting occurs.
+            </li>
+            <li>
+              Broadcasts structured <code>task:halt</code> and <code>task:halted</code> frames over
+              <code>TerminalMultiplexer</code> to WebSocket subscribers.
+            </li>
+            <li>
+              17 unit tests in <code>test/halt-supervisor.test.ts</code> with 100% path coverage and
+              mutation test validation.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/server/types.ts</code></h3>
+          <p>
+            Added <code>task:halted</code> to <code>TerminalFrameType</code> and expanded
+            <code>TerminalHaltPayload</code> with diagnostics, taskId, timestamp, and metadata.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/types.ts</code></h3>
+          <p>
+            Added <code>FOREIGN_GIT_CONFLICT</code> to <code>HaltReason</code>. Defined
+            <code>HaltEventPayload</code>, <code>HaltEvent</code>, and
+            <code>HaltSupervisorOptions</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/haltSupervisor.ts</code></h3>
+          <p>
+            Implemented <code>HaltSupervisor</code> with methods <code>triggerHalt</code>,
+            <code>evaluatePhaseResult</code>, <code>checkReworkCap</code>,
+            <code>checkWorkingTreeCleanliness</code>, <code>handleHarnessCrash</code>,
+            <code>resume</code>, and <code>reset</code>.
+          </p>
+        </div>
+        <div class="file-item">
+          <h3><code>src/orchestrator/index.ts</code></h3>
+          <p>Exported <code>HaltSupervisor</code>.</p>
+        </div>
+        <div class="file-item">
+          <h3><code>test/halt-supervisor.test.ts</code></h3>
+          <p>
+            Added 17 unit tests covering rework cap traps, CLI crashes, disk preservation, git
+            cleanliness checks, WebSocket broadcasts, lifecycle transitions, and mutation proof.
+          </p>
+        </div>
+      </div>
+
+      <h2>Verification evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Evidence</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Unit Tests</td>
+            <td>
+              <code>vitest run test/halt-supervisor.test.ts</code> passed all 17 tests in 172ms.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Zero Data Loss Check</td>
+            <td>
+              Verified uncommitted in-flight working tree files remain unaltered on disk upon
+              harness crash.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Mutation Proof</td>
+            <td>
+              Mutated rework cap condition in <code>checkReworkCap</code> from <code>&gt;=</code> to
+              <code>&gt;</code>; verified 2 tests failed red; restored to green.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full Local CI</td>
+            <td>
+              <code>npm run ci</code> passed 40 test files (444 tests), typecheck, lint, format
+              check, and build with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Review 2026-09-23 — confidence 100 — Approved → QA</b>
+        <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+        <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+      </div>
+
+      <div class="general-comments">
+        <h3>General comments</h3>
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+    </main>
+  </body>
+</html>

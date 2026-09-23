@@ -262,4 +262,6 @@ export interface ReviewParserOptions {
   filePath?: string;
   /** Root directory of the repository or docs */
   docsRoot?: string;
+  /** Optional explicit file path to companion PR writeup */
+  writeupFilePath?: string;
 }

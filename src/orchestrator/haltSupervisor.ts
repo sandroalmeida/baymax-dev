@@ -7,6 +7,8 @@ import type {
   HaltEvent,
   HaltEventPayload,
   HaltReason,
+  HaltResolutionOptions,
+  HaltResolutionResult,
   HaltSupervisorOptions,
   TaskStatus,
 } from './types.js';
@@ -55,6 +57,10 @@ export class HaltSupervisor extends EventEmitter {
 
   get maxReworkRounds(): number {
     return this._maxReworkRounds;
+  }
+
+  get hasMultiplexer(): boolean {
+    return Boolean(this._multiplexer);
   }
 
   attachMultiplexer(multiplexer: {
@@ -240,6 +246,70 @@ export class HaltSupervisor extends EventEmitter {
       error: errorMsg,
       exitCode,
     });
+  }
+
+  /**
+   * Resolves a halted state with an explicit developer action (retry, skip, abort).
+   */
+  resolve(options: HaltResolutionOptions): HaltResolutionResult {
+    const timestamp = new Date().toISOString();
+    const previousHalt = this._currentHalt;
+    const taskId = options.taskId ?? previousHalt?.taskId;
+
+    this._isHalted = false;
+    this._currentHalt = undefined;
+
+    let message = '';
+    let frameType: string = 'task:resumed';
+
+    switch (options.action) {
+      case 'retry':
+        message = `Halt resolved via retry${taskId ? ` for task ${taskId}` : ''}.${options.note ? ` Note: ${options.note}` : ''}`;
+        frameType = 'task:resumed';
+        break;
+      case 'skip':
+        message = `Halt resolved via skip${taskId ? ` for task ${taskId}` : ''}.${options.note ? ` Note: ${options.note}` : ''}`;
+        frameType = 'task:skipped';
+        break;
+      case 'abort':
+        message = `Queue execution aborted by developer.${options.note ? ` Note: ${options.note}` : ''}`;
+        frameType = 'queue:aborted';
+        break;
+    }
+
+    if (this._multiplexer) {
+      this._multiplexer.broadcast({
+        type: frameType,
+        timestamp,
+        taskId,
+        chunk: message,
+        data: {
+          action: options.action,
+          taskId,
+          note: options.note,
+          previousHalt,
+          timestamp,
+        },
+      });
+    }
+
+    const result: HaltResolutionResult = {
+      action: options.action,
+      resolved: true,
+      timestamp,
+      taskId,
+      note: options.note,
+      previousHalt,
+      message,
+    };
+
+    this.emit('resolve', result);
+    this.emit(options.action, result);
+    if (options.action === 'retry') {
+      this.emit('resume', result);
+    }
+
+    return result;
   }
 
   /**

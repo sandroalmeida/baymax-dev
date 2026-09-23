@@ -12,7 +12,9 @@ export type HaltReason =
   | 'MISSING_TASK_FILE'
   | 'HARNESS_EXECUTION_FAILED'
   | 'STATUS_UNCHANGED'
-  | 'UNAUTHORIZED_COMMITS_DETECTED';
+  | 'UNAUTHORIZED_COMMITS_DETECTED'
+  | 'MISSING_CONFIDENCE_SCORE'
+  | 'INVALID_CONFIDENCE_SCORE';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -154,4 +156,25 @@ export interface ReworkPhaseResult {
   initialCommitSha?: string;
   finalCommitSha?: string;
   error?: string;
+}
+
+export type ConfidenceEvaluationAction = 'promote' | 'rework' | 'halt';
+
+export type ConfidenceEvaluationRouting = 'QA' | 'rework' | 'halt';
+
+export type ConfidenceHaltReason = 'MISSING_CONFIDENCE_SCORE' | 'INVALID_CONFIDENCE_SCORE';
+
+export interface ConfidenceEvaluatorOptions {
+  threshold?: number;
+}
+
+export interface ConfidenceEvaluationResult {
+  score: number | null;
+  threshold: number;
+  action: ConfidenceEvaluationAction;
+  routing: ConfidenceEvaluationRouting;
+  targetStatus: TaskStatus;
+  shouldHalt: boolean;
+  haltReason?: ConfidenceHaltReason;
+  message: string;
 }

@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M2.1·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,48 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Working-tree cleanliness validator checking uncommitted changes and blocking execution if foreign dirty files exist.</p>
+  <p>Deliver the working-tree cleanliness validator in <code>src/catalog/cleanliness.ts</code> that parses <code>git status --porcelain</code> output, verifies uncommitted changes, permits expected task-scoped changes, and halts execution via <code>GitSafetyError</code> if unexpected foreign dirty files exist.</p>
 
   <h2>Details</h2>
-  <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
+  <p>The shape of the work for this step as derived from the Baymax architecture (Section 09 Error handling &amp; halt protocol — Dirty Tree Guard) and implementation plan:</p>
   <ul>
-    <li>src/catalog/cleanliness.ts.</li>
-    <li>Run git status --porcelain and compare dirty files against the active task uncommitted working bundle.</li>
-    <li>Halt if unexpected dirty files are found before task start.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/catalog/types.ts</code> — Declare <code>GitFileStatus</code>, <code>WorkingTreeStatus</code>, <code>WorkingTreeCleanlinessOptions</code>, and <code>WorkingTreeCleanlinessResult</code> interfaces.</li>
+        <li><code>src/catalog/cleanliness.ts</code> — Implement <code>getWorkingTreeStatus</code>, <code>checkWorkingTreeCleanliness</code>, and <code>assertWorkingTreeCleanliness</code>.</li>
+        <li><code>src/catalog/index.ts</code> — Re-export cleanliness validator functions and types.</li>
+        <li><code>test/working-tree-cleanliness.test.ts</code> — Comprehensive test suite validating clean, allowed-dirty, foreign-dirty, and subfolder execution.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ul>
+        <li>Invoke <code>execGit(cwd, ['status', '--porcelain=v1', '-uall'])</code> to inspect uncommitted index and working-tree changes without pagination or user-configured formatting.</li>
+        <li>Parse porcelain entries into structured <code>GitFileStatus</code> objects containing <code>indexStatus</code>, <code>workingTreeStatus</code>, <code>path</code> (relative to repository root), and <code>absolutePath</code>.</li>
+        <li>Compare detected dirty files against an optional list of allowed paths or regex patterns (e.g. active report file, PR writeup, catalog index).</li>
+        <li>If any dirty file does not match the allowed task scope, classify it into <code>foreignFiles</code> and throw typed <code>GitSafetyError</code> in <code>assertWorkingTreeCleanliness</code>.</li>
+      </ul>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Never execute commands with shell interpolation; use existing <code>execGit</code> helper in <code>src/catalog/git.ts</code>.</li>
+        <li>All relative file paths must be normalized relative to the git repository root, regardless of the current working directory from which inspection is called.</li>
+        <li>Throw standard <code>GitSafetyError</code> on foreign dirty files with clear diagnostic listing of offending paths.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Clean tree returns clean: true.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Dirty files matching expected task scope are allowed during task execution.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Foreign modified files trigger safety rejection.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>getWorkingTreeStatus</code> parses git status porcelain output into structured entries containing index status, working tree status, and repo-relative paths.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A completely clean repository returns <code>clean: true</code> with empty <code>dirtyFiles</code> and <code>foreignFiles</code> arrays.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>checkWorkingTreeCleanliness</code> allows dirty files matching configured task-scoped paths or patterns while isolating unmatched files as <code>foreignFiles</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>assertWorkingTreeCleanliness</code> succeeds when no foreign files exist and throws typed <code>GitSafetyError</code> listing all unexpected files when foreign changes are detected.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Accurately normalizes paths when invoked from a nested subdirectory inside the git repository.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M2.1·1.</li>
+    <li>#M2.1·1 (Git inspector branch verification — completed).</li>
   </ul>
 
   <h2>Definition of done</h2>

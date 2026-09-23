@@ -15,35 +15,45 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M4.1·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m4</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m4</code>, <code>ui</code>, <code>websocket</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>WebSocket client hook with auto-reconnect subscribing to daemon execution events.</p>
+  <p>Implement React client hooks <code>useTerminalSocket</code> and <code>useDaemonEvents</code> with exponential backoff auto-reconnect, event multiplexing, and typed message dispatching for live terminal telemetry and daemon lifecycle streaming.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>ui/src/hooks/useTerminalSocket.ts, ui/src/hooks/useDaemonEvents.ts.</li>
-    <li>Manage WebSocket connection to /ws/terminal with automatic reconnection exponential backoff.</li>
-    <li>Provide typed event hooks for UI components.</li>
+    <li><b>Area touched:</b> <code>ui/src/hooks/useTerminalSocket.ts</code>, <code>ui/src/hooks/useDaemonEvents.ts</code>, <code>ui/src/types/websocket.ts</code>, <code>test/ui-websocket-hooks.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol style="margin-top:4px; padding-left:20px;">
+        <li>Define TypeScript models for WebSocket connection states (<code>'connecting' | 'connected' | 'disconnected' | 'reconnecting' | 'error'</code>) and incoming/outgoing protocol frames matching <code>src/server/ws/terminal.ts</code>.</li>
+        <li>Implement <code>useTerminalSocket</code> hook maintaining socket instance, auto-reconnect with jittered exponential backoff (e.g. 500ms initial to 5000ms cap), connection state, and raw input send capabilities.</li>
+        <li>Implement <code>useDaemonEvents</code> hook subscribing to typed broadcast frames (<code>task:stdout</code>, <code>task:stderr</code>, <code>task:stage_complete</code>, <code>task:error</code>) with automatic listener cleanup.</li>
+        <li>Implement unit test suite in <code>test/ui-websocket-hooks.test.ts</code> covering handshake, backoff retry schedule, stream dispatching, unmount teardown, and mutation verification.</li>
+      </ol>
+    </li>
+    <li><b>Constraint:</b> Unmount must cleanly close the socket (code 1000) and cancel all pending backoff timers without React state update warnings on unmounted components.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Hook connects to WebSocket and maintains connection state.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Dispatches incoming chunks and state changes to React state.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Re-establishes connection automatically if daemon restarts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a component using <code>useTerminalSocket</code>, <b>When</b> connected to <code>/ws/terminal</code>, <b>Then</b> state transitions from <code>connecting</code> to <code>connected</code> upon socket open.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> active telemetry broadcasts from the daemon, <b>When</b> <code>task:stdout</code> or <code>task:stderr</code> chunks arrive, <b>Then</b> <code>useDaemonEvents</code> delivers chunks to registered callbacks and appends them to message history.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> an abnormal socket disconnection, <b>When</b> connection closes, <b>Then</b> state updates to <code>reconnecting</code> and schedules exponential backoff reconnection attempts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> client action requests, <b>When</b> invoking <code>sendMessage</code> or <code>subscribe(processId)</code>, <b>Then</b> formatted JSON frames are sent over the open WebSocket.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> component unmounting or manual disconnect, <b>When</b> cleanup executes, <b>Then</b> WebSocket is closed cleanly and pending reconnect timers are cleared.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M4.1·1, M1.3·4.</li>
+    <li>M4.1·1 (Vite React SPA shell setup — <code>ui/src/App.tsx</code>).</li>
+    <li>M1.3·4 (Terminal multiplexer WebSocket endpoint — <code>src/server/ws/terminal.ts</code>).</li>
   </ul>
 
   <h2>Definition of done</h2>

@@ -65,7 +65,12 @@ export class TerminalMultiplexer {
       });
     };
 
-    const onExit = (exitCode: number | null, signal: NodeJS.Signals | null, processId: string) => {
+    const onExit = (
+      exitCode: number | null,
+      signal: NodeJS.Signals | null,
+      processId: string,
+      durationMs?: number,
+    ) => {
       this.broadcast<TerminalStageCompletePayload>({
         type: 'task:stage_complete',
         timestamp: new Date().toISOString(),
@@ -73,7 +78,7 @@ export class TerminalMultiplexer {
         data: {
           exitCode,
           signal,
-          durationMs: 0,
+          durationMs: durationMs ?? 0,
         },
       });
     };

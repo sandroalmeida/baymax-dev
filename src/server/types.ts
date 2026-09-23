@@ -61,6 +61,7 @@ export type TerminalFrameType =
   | 'task:error'
   | 'task:stage_complete'
   | 'task:halt'
+  | 'task:halted'
   | 'terminal:connected'
   | 'terminal:subscribed'
   | 'terminal:unsubscribed'
@@ -105,8 +106,18 @@ export interface TerminalStageCompletePayload {
 
 export interface TerminalHaltPayload {
   reason: string;
+  message?: string;
+  taskId?: string;
   taskFile?: string;
+  processId?: string;
+  timestamp?: string;
+  error?: string;
+  exitCode?: number;
+  failedRounds?: number;
+  clarificationQuestions?: string[];
+  foreignFiles?: string[];
   details?: unknown;
+  metadata?: Record<string, unknown>;
 }
 
 export interface TerminalClientMessage {

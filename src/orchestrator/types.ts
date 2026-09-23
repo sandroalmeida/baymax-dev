@@ -322,3 +322,50 @@ export interface AtomicCommitAndPushResult {
   durationMs: number;
   error?: string;
 }
+
+export interface TaskCompletedEventPayload {
+  taskId?: string;
+  taskTitle?: string;
+  taskFilePath: string;
+  writeupFilePath?: string;
+  catalogPath?: string;
+  commitSha?: string;
+  timestamp: string;
+}
+
+export interface PostPushDoneOptions {
+  taskFilePath: string;
+  catalogPath?: string;
+  writeupFilePath?: string;
+  taskId?: string;
+  taskTitle?: string;
+  commitMessage?: string;
+  repoRoot?: string;
+  workingDirectory?: string;
+  skipCommit?: boolean;
+  skipPush?: boolean;
+  pushRetries?: number;
+  pushRetryDelayMs?: number;
+  onTaskCompleted?: (payload: TaskCompletedEventPayload) => void;
+  multiplexer?: {
+    broadcast: <T = unknown>(frame: import('../server/types.js').TerminalFrame<T>) => number;
+  };
+}
+
+export interface PostPushDoneResult {
+  success: boolean;
+  shouldHalt: boolean;
+  haltReason?: HaltReason;
+  message: string;
+  taskId?: string;
+  taskTitle?: string;
+  taskFilePath: string;
+  updatedFiles: string[];
+  commitSha?: string;
+  shortSha?: string;
+  pushedRemote?: string;
+  pushedBranch?: string;
+  eventEmitted: boolean;
+  durationMs: number;
+  error?: string;
+}

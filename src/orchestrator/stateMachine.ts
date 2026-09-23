@@ -20,7 +20,8 @@ const STATUS_BADGE_REGEX =
  * Regex matching failed review callout headers. Passing reviews include "— promoted to QA"
  * before the closing </b> tag, so they will not match this pattern.
  */
-const FAILED_REVIEW_REGEX = /<b>Review\s+\d{4}-\d{2}-\d{2}\s+—\s+confidence\s+\d{1,3}<\/b>/gi;
+const FAILED_REVIEW_REGEX =
+  /<b>Review\s+\d{4}-\d{2}-\d{2}\s+—\s+confidence\s+\d{1,3}\b(?!\s*—\s*(?:promoted|approved|shipped))[^<]*<\/b>/gi;
 
 /**
  * Regex for clarification blocks (<!-- CLARIFY ... -->).
@@ -30,12 +31,14 @@ const CLARIFY_COMMENT_REGEX = /<!--\s*CLARIFY([\s\S]*?)-->/i;
 /**
  * Regex detecting blocked self-check indicators in callouts.
  */
-const BLOCKED_SELF_CHECK_REGEX = /<div class="callout[^"]*">[\s\S]*?<b>Blocked on self-check<\/b>/i;
+const BLOCKED_SELF_CHECK_REGEX =
+  /<div class="callout[^"]*">(?:(?!<\/div>)[\s\S])*?<b>Blocked on self-check<\/b>/i;
 
 /**
  * Regex detecting "Needs human input" review callouts.
  */
-const NEEDS_HUMAN_INPUT_REGEX = /<div class="callout[^"]*">[\s\S]*?Needs human input/i;
+const NEEDS_HUMAN_INPUT_REGEX =
+  /<div class="callout[^"]*">(?:(?!<\/div>)[\s\S])*?Needs human input/i;
 
 /**
  * Counts failed review rounds recorded on disk.

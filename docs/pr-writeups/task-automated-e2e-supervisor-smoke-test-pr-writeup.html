@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Automated E2E supervisor smoke test</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Automated E2E supervisor smoke test</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.4-supervisor-streaming-smoke-test/task-automated-e2e-supervisor-smoke-test.html"><code>task-automated-e2e-supervisor-smoke-test.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 3 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+439</span> / <span style="color:var(--bad)">−6</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers a full headless end-to-end supervisor smoke test suite in <code>test/e2e-supervisor-smoke.test.ts</code> spinning up the Baymax daemon, registering multi-harness adapters (<code>ClaudeCodeAdapter</code>, <code>CodexAdapter</code>, <code>OpenCodeAdapter</code>), establishing WebSocket subscriptions on <code>/ws/terminal</code>, and verifying real-time stdout/stderr streaming and final <code>task:stage_complete</code> event emissions under strict duration limits.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax relies on the interaction between its Fastify HTTP/WebSocket gateway, SQLite configuration storage, and the Multi-Harness Process Supervisor to run autonomous coding agents. An automated, headless end-to-end smoke test is essential to:</p>
+  <ul>
+    <li>Prove that daemon startup boots the complete supervisor engine and registers harness adapters cleanly without manual setup or network dependencies.</li>
+    <li>Validate that child process stdout and stderr chunks stream across WebSocket connections without dropping frames or corrupting message order.</li>
+    <li>Ensure that upon child termination (exit code 0), the supervisor emits <code>exit</code> with accurate duration metadata, triggering a broadcast <code>task:stage_complete</code> frame.</li>
+    <li>Confirm that client-side filtering by <code>processId</code> strictly isolates process output streams.</li>
+    <li>Guarantee that the entire integration stack executes reliably in well under 5 seconds (current execution: ~1.2s).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.4-supervisor-streaming-smoke-test/task-automated-e2e-supervisor-smoke-test.html"><code>task-automated-e2e-supervisor-smoke-test.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No dedicated end-to-end smoke test suite linking daemon, registered harness adapters, and real-time WebSocket terminal streaming.</li>
+        <li>Supervisor <code>exit</code> event did not propagate actual elapsed <code>durationMs</code> to listeners, leaving <code>task:stage_complete</code> frames with hardcoded <code>0</code> ms duration.</li>
+        <li>No automated smoke verification proving that adapter execution (e.g. Claude Code adapter) correctly drives the supervisor and streams events end-to-end to WebSocket subscribers.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>test/e2e-supervisor-smoke.test.ts</code> boots ephemeral daemon on port 0, mounts all adapters, connects WebSocket clients, and tests sequential multi-chunk stdout/stderr streaming.</li>
+        <li>Supervisor now emits computed <code>durationMs</code> on <code>exit</code>, and <code>TerminalMultiplexer</code> broadcasts accurate duration inside <code>task:stage_complete</code> data payload.</li>
+        <li>Validates synthetic harness execution through <code>ClaudeCodeAdapter</code> using a mock CLI binary, verifying chunk parity between adapter results and WebSocket frames.</li>
+        <li>Verifies process ID stream isolation for filtered WebSocket subscribers.</li>
+        <li>All tests run headless and execute in under 1.5 seconds (under the 5-second ceiling).</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/supervisor/supervisor.ts</code> <span class="badge">supervisor</span></div>
+      <p>Passes computed <code>durationMs</code> as an argument to <code>this.emit('exit', ...)</code> on process close and spawn error.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/ws/terminal.ts</code> <span class="badge">server</span></div>
+      <p>Accepts <code>durationMs</code> parameter in supervisor <code>onExit</code> handler and includes it in <code>task:stage_complete</code> broadcast payload.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/e2e-supervisor-smoke.test.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>4 comprehensive end-to-end smoke tests exercising daemon boot, multi-harness registration, WebSocket streaming, adapter execution, stream isolation, and timing constraints.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/server/ws/terminal.ts (before)</div>
+      <pre><code><span class="ln">68</span>    const onExit = (exitCode: number | null, signal: NodeJS.Signals | null, processId: string) => {
+<span class="ln">69</span>      this.broadcast&lt;TerminalStageCompletePayload&gt;({
+<span class="ln">70</span>        type: 'task:stage_complete',
+<span class="ln">71</span>        timestamp: new Date().toISOString(),
+<span class="ln">72</span>        processId,
+<span class="ln">73</span>        data: {
+<span class="ln">74</span>          exitCode,
+<span class="ln">75</span>          signal,
+<span class="del">76          durationMs: 0,</span>
+<span class="ln">77</span>        },
+<span class="ln">78</span>      });
+<span class="ln">79</span>    };</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/server/ws/terminal.ts (after)</div>
+      <pre><code><span class="ln">68</span>    const onExit = (
+<span class="ln">69</span>      exitCode: number | null,
+<span class="ln">70</span>      signal: NodeJS.Signals | null,
+<span class="ln">71</span>      processId: string,
+<span class="add">72      durationMs?: number,</span>
+<span class="ln">73</span>    ) => {
+<span class="ln">74</span>      this.broadcast&lt;TerminalStageCompletePayload&gt;({
+<span class="ln">75</span>        type: 'task:stage_complete',
+<span class="ln">76</span>        timestamp: new Date().toISOString(),
+<span class="ln">77</span>        processId,
+<span class="ln">78</span>        data: {
+<span class="ln">79</span>          exitCode,
+<span class="ln">80</span>          signal,
+<span class="add">81          durationMs: durationMs ?? 0,</span>
+<span class="ln">82</span>        },
+<span class="ln">83</span>      });
+<span class="ln">84</span>    };</code></pre>
+    </div>
+  </div>
+
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/supervisor/supervisor.ts (before)</div>
+      <pre><code><span class="ln">258</span>        this.activeProcesses.delete(processId);
+<span class="ln">259</span>
+<span class="ln">260</span>        const durationMs = Date.now() - startTime;
+<span class="del">261        this.emit('exit', code, signal, processId);</span>
+<span class="del">262        this.emit(`exit:${processId}`, code, signal);</span></code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/supervisor/supervisor.ts (after)</div>
+      <pre><code><span class="ln">258</span>        this.activeProcesses.delete(processId);
+<span class="ln">259</span>
+<span class="ln">260</span>        const durationMs = Date.now() - startTime;
+<span class="add">261        this.emit('exit', code, signal, processId, durationMs);</span>
+<span class="add">262        this.emit(`exit:${processId}`, code, signal, durationMs);</span></code></pre>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Headless Reliability:</b> Smoke tests must execute deterministically in CI environments without external tools or network calls.</li>
+    <li><b>Stream Invariance:</b> Ensure stdout and stderr chunks preserve exact order and content between process emissions and WebSocket client delivery.</li>
+    <li><b>Performance:</b> Verification that daemon bootstrap, process execution, and socket teardown cleanly finish in well under 5 seconds.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Headless Daemon Bootstrap</td>
+        <td>Daemon boots on ephemeral port with supervisor and registered adapters (Claude, Codex, OpenCode); <code>GET /api/health</code> responds ok.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>WebSocket Stream Fidelity</td>
+        <td>Sequential stdout chunks and stderr notice stream over <code>/ws/terminal</code>; content matches child process exactly.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stage Completion Event</td>
+        <td>Subprocess exit emits <code>task:stage_complete</code> with matching process ID, <code>exitCode: 0</code>, <code>signal: null</code>, and accurate <code>durationMs</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Harness Adapter Execution</td>
+        <td><code>ClaudeCodeAdapter.execute()</code> drives child execution through supervisor and streams real-time frames to WebSocket.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Subscriber Stream Isolation</td>
+        <td>WebSocket client subscribed with <code>processId</code> filter only receives frames matching that target process.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Execution Time Limit</td>
+        <td>All smoke tests execute and terminate in ~1.2 seconds, well below the 5.0 second budget.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, lint, format, 19 test suites, 159 tests, build) passes with exit code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <p>Committed to <code>main</code> 2026-09-22 after QA.</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Full headless end-to-end smoke test suite linking daemon bootstrap, multi-harness adapters, WebSocket multiplexer, accurate duration metadata propagation, and process stream isolation. Executes reliably in ~1.2 seconds with 100% pass rate in CI.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

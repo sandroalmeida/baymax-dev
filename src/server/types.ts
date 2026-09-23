@@ -1,5 +1,6 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { DatabaseManager } from '../db/connection.js';
+import type { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import type { ProcessSupervisor } from '../supervisor/index.js';
 import type { DaemonConfig } from '../types/index.js';
 import type { TerminalMultiplexer } from './ws/terminal.js';
@@ -8,6 +9,7 @@ declare module 'fastify' {
   interface FastifyInstance {
     db?: DatabaseManager;
     supervisor?: ProcessSupervisor;
+    haltSupervisor?: HaltSupervisor;
     multiplexer?: TerminalMultiplexer;
   }
 }
@@ -18,6 +20,7 @@ export interface ServerOptions {
   dbPath?: string;
   db?: DatabaseManager;
   supervisor?: ProcessSupervisor;
+  haltSupervisor?: HaltSupervisor;
   multiplexer?: TerminalMultiplexer;
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
   docsRoot?: string;
@@ -35,6 +38,7 @@ export interface DaemonServerInstance {
   app: FastifyInstance;
   db: DatabaseManager;
   supervisor?: ProcessSupervisor;
+  haltSupervisor?: HaltSupervisor;
   config: DaemonConfig;
   isRunning: boolean;
   start: () => Promise<string>;
@@ -62,6 +66,9 @@ export type TerminalFrameType =
   | 'task:stage_complete'
   | 'task:halt'
   | 'task:halted'
+  | 'task:resumed'
+  | 'task:skipped'
+  | 'queue:aborted'
   | 'terminal:connected'
   | 'terminal:subscribed'
   | 'terminal:unsubscribed'

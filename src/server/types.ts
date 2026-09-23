@@ -1,10 +1,14 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { DatabaseManager } from '../db/connection.js';
+import type { ProcessSupervisor } from '../supervisor/index.js';
 import type { DaemonConfig } from '../types/index.js';
+import type { TerminalMultiplexer } from './ws/terminal.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     db?: DatabaseManager;
+    supervisor?: ProcessSupervisor;
+    multiplexer?: TerminalMultiplexer;
   }
 }
 
@@ -13,6 +17,8 @@ export interface ServerOptions {
   port?: number;
   dbPath?: string;
   db?: DatabaseManager;
+  supervisor?: ProcessSupervisor;
+  multiplexer?: TerminalMultiplexer;
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
 }
 
@@ -45,3 +51,59 @@ export interface HealthResponse {
 }
 
 export const APP_VERSION = '0.1.0';
+
+export type TerminalFrameType =
+  | 'task:stage_start'
+  | 'task:stdout'
+  | 'task:stderr'
+  | 'task:stage_complete'
+  | 'task:halt'
+  | 'terminal:connected'
+  | 'terminal:subscribed'
+  | 'terminal:unsubscribed'
+  | 'pong'
+  | string;
+
+export interface TerminalFrame<T = unknown> {
+  type: TerminalFrameType;
+  timestamp: string;
+  processId?: string;
+  taskId?: string;
+  chunk?: string;
+  data?: T;
+}
+
+export interface TerminalStdoutPayload {
+  chunk: string;
+}
+
+export interface TerminalStderrPayload {
+  chunk: string;
+}
+
+export interface TerminalStageStartPayload {
+  taskFile: string;
+  phase: string;
+  harness: string;
+  model?: string;
+}
+
+export interface TerminalStageCompletePayload {
+  exitCode: number | null;
+  signal?: NodeJS.Signals | null;
+  newDiskBadge?: string;
+  durationMs?: number;
+}
+
+export interface TerminalHaltPayload {
+  reason: string;
+  taskFile?: string;
+  details?: unknown;
+}
+
+export interface TerminalClientMessage {
+  action?: 'subscribe' | 'unsubscribe' | 'ping' | string;
+  type?: 'subscribe' | 'unsubscribe' | 'ping' | string;
+  processId?: string;
+  taskId?: string;
+}

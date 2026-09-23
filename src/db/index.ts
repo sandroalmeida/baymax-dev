@@ -9,5 +9,6 @@ export * from './migrations/index.js';
 export * from './types.js';
 export * from './projects.js';
 export * from './pipelines.js';
+export * from './seeds/index.js';
 
 export const DB_SUBSYSTEM = 'db';

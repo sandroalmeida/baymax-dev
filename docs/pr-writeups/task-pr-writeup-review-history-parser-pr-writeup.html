@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — PR writeup review history parser</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>PR writeup review history parser</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m2/m2.3-task-inspection-native-html-server/task-pr-writeup-review-history-parser.html"><code>task-pr-writeup-review-history-parser.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+484</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers a dedicated Window Tide PR writeup and task review history parser in <code>src/catalog/reviewParser.ts</code>, parsing review rounds, dates, confidence scores, verdicts, and inline code comments (with file/line references and author replies) with zero in-memory caching.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The Baymax serial drain loop (Subsystem 03) and execution cockpit (Subsystem 09) require fine-grained visibility into task review history. Specifically, the supervisor must track the 3-round review cap (halting when <code>failedRounds &ge; 3</code>), and the dashboard inspection drawer displays review rounds, reviewer confidence, and inline code feedback with author replies. Delivering this parser satisfies Milestone M2.3's data extraction requirements without adding external database dependencies.</p>
+  <p><b>Implements:</b> <a href="../tasks/m2/m2.3-task-inspection-native-html-server/task-pr-writeup-review-history-parser.html"><code>task-pr-writeup-review-history-parser.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The catalog parser (<code>src/catalog/parser.ts</code>) only extracted high-level task document metadata (ID, title, status, assignees, labels, companions, acceptance criteria).</li>
+        <li>No parser existed to extract review rounds, reviewer confidence scores, or verdicts from PR writeups or task documents.</li>
+        <li>No mechanism existed to parse inline code comments (<code>.review-note</code>) with file and line references, author replies (<code>.rn-reply</code>), or finding tags (<code>[SAME-CLASS]</code>, <code>[ADJACENT]</code>).</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Defined <code>ReviewRound</code>, <code>ReviewComment</code>, <code>ReviewHistory</code>, and <code>ReviewParserOptions</code> in <code>src/catalog/types.ts</code>.</li>
+        <li>Implemented <code>extractDivBlock</code> in <code>src/catalog/reviewParser.ts</code> to accurately isolate nested HTML <code>&lt;div&gt;</code> structures by balancing tag depth.</li>
+        <li>Implemented <code>extractReviewRounds</code> parsing date, confidence numbers (0–100), verdicts, summaries, and blocker status from review callouts.</li>
+        <li>Implemented <code>extractReviewComments</code> extracting inline code comments with line references (e.g. <code>src/...:82</code>), comment types (blocker, nit, praise, resolved, finding), finding tags, and author replies.</li>
+        <li>Implemented <code>parseReviewHistoryFromHtml</code>, <code>parseReviewHistoryFromPrWriteup</code>, <code>parseReviewHistoryFromTaskDocument</code>, and disk-aware <code>parseTaskReviewHistory</code>.</li>
+        <li>Added 12 unit and integration tests in <code>test/review-parser.test.ts</code> verifying multi-round parsing, failure counts, inline/general separation, empty fallbacks, and real project PR writeups.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/catalog/types.ts</code></h3>
+      <p>Added review history interfaces: <code>ReviewVerdict</code>, <code>ReviewRound</code>, <code>ReviewCommentType</code>, <code>ReviewReply</code>, <code>ReviewComment</code>, <code>ReviewHistory</code>, and <code>ReviewParserOptions</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/reviewParser.ts</code></h3>
+      <p>Implemented nested div extraction, callout round parsing, comment extraction with line references, and high-level history aggregation.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/index.ts</code></h3>
+      <p>Re-exported review parser functions from the catalog subsystem.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/review-parser.test.ts</code></h3>
+      <p>Created 12 tests covering nested div extraction, round parsing, inline comments, finding tags, unreviewed task fallbacks, and real repository writeup parsing.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Robust Tag-Balanced HTML Parsing:</b> <code>extractDivBlock</code> accurately handles arbitrary nested <code>&lt;div&gt;</code> structures without external dependencies or regex recursion limits.</li>
+    <li><b>3-Round Cap Support:</b> Accurately computes <code>failedRounds</code> (counting <code>callout--bad</code> / changes-requested rounds) to directly enforce the supervisor halt threshold.</li>
+    <li><b>Inline Comment Line Mapping:</b> Automatically parses <code>path/to/file.ts:line</code> from <code>rn-loc</code> to populate <code>file</code> and <code>line</code> on <code>ReviewComment</code>.</li>
+    <li><b>Companion Writeup Resolution:</b> <code>parseTaskReviewHistory</code> seamlessly detects companion writeup links in task documents and loads rich review data from disk.</li>
+    <li><b>Zero-Cache Freshness &amp; Graceful Fallbacks:</b> Unreviewed tasks and documents without review callouts safely return clean empty histories without throwing.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Nested Div Extraction</td>
+        <td>Verified extracting arbitrarily nested div trees by balancing tag depth.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Review Round Callouts</td>
+        <td>Verified extracting round index, date, confidence, verdict, and blocker status.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Shipped &amp; Warning Callouts</td>
+        <td>Verified parsing shipped callouts and human-input warning callouts.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Inline Comments &amp; Line Mapping</td>
+        <td>Verified extracting file path, line number, content, and author from <code>rn-loc</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Author Replies &amp; Resolution</td>
+        <td>Verified parsing nested author replies and marking resolved comments.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Nits, General Comments &amp; Findings</td>
+        <td>Verified parsing nits, praise, general comments, and <code>[SAME-CLASS]</code> finding tags.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Summary Statistics &amp; Failure Count</td>
+        <td>Verified calculation of <code>totalRounds</code>, <code>failedRounds</code>, and <code>isApproved</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Empty &amp; Unreviewed Fallbacks</td>
+        <td>Verified graceful zero-round fallback on empty or unreviewed task documents.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real Project PR Writeup Parsing</td>
+        <td>Verified parsing real writeup for <code>task-fastify-static-task-document-handler</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Companion PR Writeup Resolution</td>
+        <td>Verified disk companion link resolution from task document to PR writeup.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> passed 29 test suites, 268 tests, typecheck, lint, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 95 — Approved → QA → Shipped</b>
+    <p>Reviewed with confidence 95 on 2026-09-22. Verified in QA with all 12 review parser tests passing, and shipped directly to <code>main</code>.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [COSMETIC] The spec suggested using Cheerio, but the implementation uses regex instead. Since Cheerio was not actually a dependency and the regex parser handles the tag-balancing requirements without issues, this design choice is fully acceptable and avoids adding unnecessary dependencies.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+
+</main>
+</body>
+</html>

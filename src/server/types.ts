@@ -57,6 +57,7 @@ export type TerminalFrameType =
   | 'task:stage_start'
   | 'task:stdout'
   | 'task:stderr'
+  | 'task:error'
   | 'task:stage_complete'
   | 'task:halt'
   | 'terminal:connected'
@@ -80,6 +81,11 @@ export interface TerminalStdoutPayload {
 
 export interface TerminalStderrPayload {
   chunk: string;
+}
+
+export interface TerminalErrorPayload {
+  message: string;
+  code?: string;
 }
 
 export interface TerminalStageStartPayload {

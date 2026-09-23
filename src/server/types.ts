@@ -32,3 +32,16 @@ export interface DaemonServerInstance {
   start: () => Promise<string>;
   stop: () => Promise<void>;
 }
+
+export type HealthStatus = 'ok' | 'degraded';
+export type DatabaseStatus = 'connected' | 'error' | 'disconnected';
+
+export interface HealthResponse {
+  status: HealthStatus;
+  version: string;
+  uptimeSeconds: number;
+  dbStatus: DatabaseStatus;
+  timestamp: string;
+}
+
+export const APP_VERSION = '0.1.0';

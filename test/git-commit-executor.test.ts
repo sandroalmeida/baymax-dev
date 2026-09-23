@@ -1,0 +1,370 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  executeAtomicCommitAndPush,
+  formatTaskCommitMessage,
+  runAtomicCommitAndPush,
+} from '../src/orchestrator/index.js';
+
+const execFileAsync = promisify(execFile);
+
+describe('Atomic Commit and Push Executor (M3.4·2)', () => {
+  let tempBaseDir: string;
+  let localRepoDir: string;
+  let remoteRepoDir: string;
+
+  beforeEach(async () => {
+    const rawTemp = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-commit-test-'));
+    tempBaseDir = await fs.realpath(rawTemp);
+    localRepoDir = path.join(tempBaseDir, 'local');
+    remoteRepoDir = path.join(tempBaseDir, 'remote.git');
+
+    await fs.mkdir(localRepoDir, { recursive: true });
+    await fs.mkdir(remoteRepoDir, { recursive: true });
+
+    // 1. Create bare remote repository
+    await execFileAsync('git', ['init', '--bare', '-b', 'main'], { cwd: remoteRepoDir });
+
+    // 2. Create local repository
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: localRepoDir });
+    await execFileAsync('git', ['config', 'user.name', 'Baymax Committer'], { cwd: localRepoDir });
+    await execFileAsync('git', ['config', 'user.email', 'committer@baymax.dev'], {
+      cwd: localRepoDir,
+    });
+    await execFileAsync('git', ['remote', 'add', 'origin', remoteRepoDir], { cwd: localRepoDir });
+
+    // 3. Initial commit and push to establish remote main
+    const initFile = path.join(localRepoDir, 'README.md');
+    await fs.writeFile(initFile, '# Test Repo\n');
+    await execFileAsync('git', ['add', 'README.md'], { cwd: localRepoDir });
+    await execFileAsync('git', ['commit', '-m', 'chore: initial commit'], { cwd: localRepoDir });
+    await execFileAsync('git', ['push', '-u', 'origin', 'main'], { cwd: localRepoDir });
+  });
+
+  afterEach(async () => {
+    try {
+      await fs.rm(tempBaseDir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup error
+    }
+  });
+
+  describe('formatTaskCommitMessage', () => {
+    it('formats default Window Tide commit message', () => {
+      const msg = formatTaskCommitMessage({
+        taskTitle: 'Fix database connection timeout',
+      });
+      expect(msg).toBe('task: Fix database connection timeout');
+    });
+
+    it('formats conventional commit prefix when convention is conventional', () => {
+      const featMsg = formatTaskCommitMessage({
+        taskTitle: 'New API routes',
+        taskType: 'feature',
+        convention: 'conventional',
+      });
+      expect(featMsg).toBe('feat: New API routes');
+
+      const bugMsg = formatTaskCommitMessage({
+        taskTitle: 'Corrupt lock file',
+        taskType: 'bug',
+        convention: 'conventional',
+      });
+      expect(bugMsg).toBe('fix: Corrupt lock file');
+
+      const choreMsg = formatTaskCommitMessage({
+        taskTitle: 'Update dependencies',
+        taskType: 'chore',
+        convention: 'conventional',
+      });
+      expect(choreMsg).toBe('chore: Update dependencies');
+    });
+
+    it('appends commit body and Task-ID trailers', () => {
+      const msg = formatTaskCommitMessage({
+        taskTitle: 'Atomic commit runner',
+        taskId: '#M3.4·2',
+        commitBody: 'Implements atomic commit execution directly on main.',
+        trailers: {
+          'Reviewed-by': 'Reviewer <rev@baymax.dev>',
+        },
+      });
+
+      expect(msg).toContain('task: Atomic commit runner');
+      expect(msg).toContain('\n\nImplements atomic commit execution directly on main.');
+      expect(msg).toContain('Reviewed-by: Reviewer <rev@baymax.dev>');
+      expect(msg).toContain('Task-ID: #M3.4·2');
+    });
+
+    it('respects explicit commitMessage override', () => {
+      const msg = formatTaskCommitMessage({
+        taskTitle: 'Ignored Title',
+        commitMessage: 'custom: explicit commit message',
+      });
+      expect(msg).toBe('custom: explicit commit message');
+    });
+  });
+
+  describe('executeAtomicCommitAndPush safety and validation', () => {
+    it('halts with ENVIRONMENT_INTEGRITY_COMPROMISED when target is not a git repository', async () => {
+      const nonGitDir = path.join(tempBaseDir, 'not-a-repo');
+      await fs.mkdir(nonGitDir, { recursive: true });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: nonGitDir,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.shouldHalt).toBe(true);
+      expect(result.haltReason).toBe('ENVIRONMENT_INTEGRITY_COMPROMISED');
+      expect(result.message).toContain('Failed to determine Git repository root');
+    });
+
+    it('halts with BRANCH_MISMATCH when on a branch other than main', async () => {
+      await execFileAsync('git', ['checkout', '-b', 'feat/unauthorized-branch'], {
+        cwd: localRepoDir,
+      });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Test task',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.shouldHalt).toBe(true);
+      expect(result.haltReason).toBe('BRANCH_MISMATCH');
+      expect(result.message).toContain('Active branch is "feat/unauthorized-branch"');
+    });
+
+    it('halts with BRANCH_MISMATCH when in detached HEAD state', async () => {
+      // Detach HEAD to current commit
+      await execFileAsync('git', ['checkout', '--detach', 'HEAD'], { cwd: localRepoDir });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Test task',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.shouldHalt).toBe(true);
+      expect(result.haltReason).toBe('BRANCH_MISMATCH');
+      expect(result.message).toContain('detached HEAD');
+    });
+
+    it('halts with NOTHING_TO_COMMIT when working tree and index are clean', async () => {
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Clean working tree',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.shouldHalt).toBe(true);
+      expect(result.haltReason).toBe('NOTHING_TO_COMMIT');
+      expect(result.message).toBe('No staged changes detected to commit.');
+      expect(result.stagedFiles).toEqual([]);
+    });
+  });
+
+  describe('dry run execution', () => {
+    it('simulates staging, commit formatting, and push without modifying git log or remote', async () => {
+      const newFile = path.join(localRepoDir, 'docs', 'new-doc.md');
+      await fs.mkdir(path.dirname(newFile), { recursive: true });
+      await fs.writeFile(newFile, 'Simulated doc\n');
+
+      const { stdout: beforeSha } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        cwd: localRepoDir,
+      });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        dryRun: true,
+        taskTitle: 'Simulate commit',
+        taskId: '#M3.4·2',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.shouldHalt).toBe(false);
+      expect(result.commitSha).toBe('0000000000000000000000000000000000000000');
+      expect(result.shortSha).toBe('0000000');
+      expect(result.commitMessage).toContain('task: Simulate commit');
+      expect(result.stagedFiles).toContain('docs/new-doc.md');
+
+      const { stdout: afterSha } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        cwd: localRepoDir,
+      });
+      // Git HEAD was NOT moved
+      expect(afterSha.trim()).toBe(beforeSha.trim());
+    });
+  });
+
+  describe('atomic commit and remote push execution', () => {
+    it('stages specified files, creates commit, and pushes to remote main', async () => {
+      const file1 = path.join(localRepoDir, 'src', 'feature.ts');
+      const file2 = path.join(localRepoDir, 'docs', 'feature.md');
+      await fs.mkdir(path.dirname(file1), { recursive: true });
+      await fs.mkdir(path.dirname(file2), { recursive: true });
+      await fs.writeFile(file1, 'export const val = 42;\n');
+      await fs.writeFile(file2, '# Feature doc\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        files: ['src/feature.ts', 'docs/feature.md'],
+        taskTitle: 'Atomic feature delivery',
+        taskId: '#M3.4·2',
+        commitBody: 'Detailed description of the feature delivery.',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.shouldHalt).toBe(false);
+      expect(result.commitSha).toBeDefined();
+      expect(result.commitSha?.length).toBe(40);
+      expect(result.shortSha).toBe(result.commitSha?.slice(0, 7));
+      expect(result.stagedFiles).toEqual(['docs/feature.md', 'src/feature.ts']);
+      expect(result.pushedRemote).toBe('origin');
+      expect(result.pushedBranch).toBe('main');
+
+      // Verify local HEAD matches commitSha
+      const { stdout: localHead } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        cwd: localRepoDir,
+      });
+      expect(localHead.trim()).toBe(result.commitSha);
+
+      // Verify remote received the commit
+      const { stdout: remoteHead } = await execFileAsync('git', ['rev-parse', 'main'], {
+        cwd: remoteRepoDir,
+      });
+      expect(remoteHead.trim()).toBe(result.commitSha);
+
+      // Verify commit log message format
+      const { stdout: commitLog } = await execFileAsync('git', ['log', '-1', '--format=%B'], {
+        cwd: localRepoDir,
+      });
+      expect(commitLog).toContain('task: Atomic feature delivery');
+      expect(commitLog).toContain('Detailed description of the feature delivery.');
+      expect(commitLog).toContain('Task-ID: #M3.4·2');
+    });
+
+    it('stages all changes when files parameter is omitted', async () => {
+      const file1 = path.join(localRepoDir, 'a.txt');
+      const file2 = path.join(localRepoDir, 'b.txt');
+      await fs.writeFile(file1, 'hello a\n');
+      await fs.writeFile(file2, 'hello b\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Stage all files',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.stagedFiles).toEqual(['a.txt', 'b.txt']);
+      expect(result.commitMessage).toBe('task: Stage all files');
+    });
+
+    it('supports custom author identity', async () => {
+      const testFile = path.join(localRepoDir, 'custom-author.txt');
+      await fs.writeFile(testFile, 'custom author\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Custom author commit',
+        author: {
+          name: 'Jane Dev',
+          email: 'jane@baymax.dev',
+        },
+      });
+
+      expect(result.success).toBe(true);
+
+      const { stdout: authorLog } = await execFileAsync(
+        'git',
+        ['log', '-1', '--format=%an <%ae>'],
+        {
+          cwd: localRepoDir,
+        },
+      );
+      expect(authorLog.trim()).toBe('Jane Dev <jane@baymax.dev>');
+    });
+
+    it('supports skipPush option to create commit locally without pushing to remote', async () => {
+      const testFile = path.join(localRepoDir, 'no-push.txt');
+      await fs.writeFile(testFile, 'no push content\n');
+
+      const { stdout: remoteHeadBefore } = await execFileAsync('git', ['rev-parse', 'main'], {
+        cwd: remoteRepoDir,
+      });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Local commit only',
+        skipPush: true,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('push skipped as requested');
+
+      const { stdout: remoteHeadAfter } = await execFileAsync('git', ['rev-parse', 'main'], {
+        cwd: remoteRepoDir,
+      });
+      // Remote HEAD did not move
+      expect(remoteHeadAfter.trim()).toBe(remoteHeadBefore.trim());
+    });
+
+    it('automatically extracts task metadata from taskFilePath when provided', async () => {
+      const taskDocPath = path.join(localRepoDir, 'docs', 'task-sample.html');
+      await fs.mkdir(path.dirname(taskDocPath), { recursive: true });
+      await fs.writeFile(
+        taskDocPath,
+        `<!doctype html>
+<html>
+<body>
+  <h1>Sample Task Header</h1>
+  <div class="meta-row">
+    <span><b>ID</b> — #M3.4·99</span>
+    <span><b>Type</b> <span class="badge">feature</span></span>
+  </div>
+</body>
+</html>`,
+      );
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskFilePath: 'docs/task-sample.html',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.commitMessage).toContain('task: Sample Task Header');
+      expect(result.commitMessage).toContain('Task-ID: #M3.4·99');
+    });
+
+    it('retries push on transient failures and halts with GIT_PUSH_FAILED if exhausted', async () => {
+      const testFile = path.join(localRepoDir, 'retry-test.txt');
+      await fs.writeFile(testFile, 'push retry test\n');
+
+      // Point remote to a non-existent invalid path
+      await execFileAsync('git', ['remote', 'set-url', 'origin', '/nonexistent/path.git'], {
+        cwd: localRepoDir,
+      });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Retry push task',
+        pushRetries: 2,
+        pushRetryDelayMs: 10,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.shouldHalt).toBe(true);
+      expect(result.haltReason).toBe('GIT_PUSH_FAILED');
+      expect(result.retriesAttempted).toBe(2);
+      expect(result.message).toContain('after 2 attempts');
+    });
+
+    it('aliases runAtomicCommitAndPush identically to executeAtomicCommitAndPush', () => {
+      expect(runAtomicCommitAndPush).toBe(executeAtomicCommitAndPush);
+    });
+  });
+});

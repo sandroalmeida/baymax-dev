@@ -17,7 +17,12 @@ export type HaltReason =
   | 'INVALID_CONFIDENCE_SCORE'
   | 'FOREIGN_GIT_CONFLICT'
   | 'FORBIDDEN_FILES_DETECTED'
-  | 'VERIFICATION_TEST_FAILED';
+  | 'VERIFICATION_TEST_FAILED'
+  | 'BRANCH_MISMATCH'
+  | 'NOTHING_TO_COMMIT'
+  | 'GIT_COMMIT_FAILED'
+  | 'GIT_PUSH_FAILED'
+  | 'ENVIRONMENT_INTEGRITY_COMPROMISED';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -232,6 +237,11 @@ export type FinalizeHaltReason =
   | 'MISSING_TASK_SPEC'
   | 'MISSING_WRITEUP'
   | 'GIT_STATUS_FAILED'
+  | 'BRANCH_MISMATCH'
+  | 'NOTHING_TO_COMMIT'
+  | 'GIT_COMMIT_FAILED'
+  | 'GIT_PUSH_FAILED'
+  | 'ENVIRONMENT_INTEGRITY_COMPROMISED'
   | 'UNEXPECTED_ERROR';
 
 export interface FinalizeVerificationOptions {
@@ -267,4 +277,48 @@ export interface FinalizeVerificationResult {
   missingFiles: string[];
   testOutput?: FinalizeTestExecutionOutput;
   durationMs: number;
+}
+
+export interface GitCommitAuthor {
+  name?: string;
+  email?: string;
+}
+
+export interface AtomicCommitAndPushOptions {
+  workingDirectory?: string;
+  repoRoot?: string;
+  files?: string[];
+  taskFilePath?: string;
+  taskTitle?: string;
+  taskType?: string;
+  taskId?: string;
+  commitMessage?: string;
+  commitBody?: string;
+  trailers?: Record<string, string>;
+  author?: GitCommitAuthor;
+  remote?: string;
+  branch?: string;
+  pushRetries?: number;
+  pushRetryDelayMs?: number;
+  dryRun?: boolean;
+  skipPush?: boolean;
+  stageConfig?: PipelineStageConfig;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
+}
+
+export interface AtomicCommitAndPushResult {
+  success: boolean;
+  shouldHalt: boolean;
+  haltReason?: HaltReason;
+  message: string;
+  stagedFiles: string[];
+  commitSha?: string;
+  shortSha?: string;
+  commitMessage?: string;
+  pushedRemote?: string;
+  pushedBranch?: string;
+  retriesAttempted: number;
+  durationMs: number;
+  error?: string;
 }

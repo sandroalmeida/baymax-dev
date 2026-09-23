@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR writeup — Seed default pipeline presets</title>
+    <link rel="stylesheet" href="../theme.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="doc-header">
+        <div class="eyebrow">Pull request writeup</div>
+        <h1>Seed default pipeline presets</h1>
+        <div class="meta-row">
+          <span
+            ><b>Report</b> —
+            <a
+              href="../tasks/m3/m3.1-saved-pipeline-preset-engine/task-seed-default-pipeline-presets.html"
+              ><code>task-seed-default-pipeline-presets.html</code></a
+            ></span
+          >
+          <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+          <span><b>Files</b> — 5 files</span>
+          <span
+            ><b>Diff</b> — <span style="color: var(--good)">+270</span> /
+            <span style="color: var(--bad)">−0</span></span
+          >
+          <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+        </div>
+      </header>
+
+      <div class="callout callout--tldr">
+        <h3>TL;DR</h3>
+        <p>
+          Delivers default multi-agent execution pipeline presets ("Triple-Check", "High
+          Throughput", "Economy Local") in <code>src/db/seeds/pipelines.ts</code>, idempotent
+          database seeding, preset cloning via <code>PipelineStore.clonePipeline</code>, and
+          deletion protection for built-in presets.
+        </p>
+      </div>
+
+      <h2>Why</h2>
+      <p>
+        In accordance with Baymax Vision Principle 2 (Multi-Harness Architecture) and Subsystem 02
+        (Relational Configuration Engine), users should not have to manually configure complex
+        harness, model, and endpoint combinations on initial setup. Seeding canonical presets
+        provides out-of-the-box support for cloud and home-lab workflows while preserving the
+        ability to clone presets for project-specific customization.
+      </p>
+      <p>
+        <b>Implements:</b>
+        <a
+          href="../tasks/m3/m3.1-saved-pipeline-preset-engine/task-seed-default-pipeline-presets.html"
+          ><code>task-seed-default-pipeline-presets.html</code></a
+        >
+      </p>
+
+      <h2>Before &amp; after</h2>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3 style="color: var(--bad)">Before</h3>
+          <ul>
+            <li>
+              The <code>pipelines</code> table was initialized empty with zero default or built-in
+              presets.
+            </li>
+            <li>
+              No standard multi-agent patterns (like Claude Opus + Codex or OpenCode on local GPUs)
+              were pre-configured.
+            </li>
+            <li>
+              No cloning mechanism existed to duplicate an existing preset into a customizable user
+              configuration.
+            </li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3 style="color: var(--good)">After</h3>
+          <ul>
+            <li>
+              Implemented <code>DEFAULT_PIPELINE_SEEDS</code> and
+              <code>seedDefaultPipelines</code> in <code>src/db/seeds/pipelines.ts</code>.
+            </li>
+            <li>
+              Defined three canonical profiles: <b>Triple-Check</b> (Opus planning + Codex
+              implementation/review, default), <b>High Throughput</b> (Sonnet + Codex fast
+              turnaround), and <b>Economy Local</b> (OpenCode with Gemma 4 and Qwen 3.8 on home-lab
+              GPUs).
+            </li>
+            <li>
+              Implemented <code>clonePipeline(id, newName)</code> on <code>PipelineStore</code> with
+              automatic name collision resolution (<code>Copy</code>, <code>Copy 2</code>).
+            </li>
+            <li>
+              Protected built-in presets (<code>isBuiltin: true</code>) from accidental deletion.
+            </li>
+            <li>
+              Added 11 unit and integration tests in
+              <code>test/pipeline-seeds.test.ts</code> verifying seeding, idempotency, endpoints,
+              cloning, and deletion guards.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <h2>File-by-file tour</h2>
+      <div class="file-tour">
+        <div class="file-item">
+          <h3><code>src/db/seeds/pipelines.ts</code></h3>
+          <p>
+            Created default pipeline preset seeds and the idempotent
+            <code>seedDefaultPipelines</code> function that accepts either a
+            <code>PipelineStore</code> or <code>SqliteDatabase</code> instance.
+          </p>
+        </div>
+
+        <div class="file-item">
+          <h3><code>src/db/seeds/index.ts</code></h3>
+          <p>Re-exported pipeline seed definitions and helpers.</p>
+        </div>
+
+        <div class="file-item">
+          <h3><code>src/db/pipelines.ts</code></h3>
+          <p>
+            Added <code>clonePipeline</code> method to <code>PipelineStore</code>, enabling users to
+            duplicate any preset into an editable non-built-in user record.
+          </p>
+          <div class="review-note review-note--praise">
+            <div class="rn-head">
+              <span class="rn-author">Review</span>
+              <span class="rn-loc">src/db/pipelines.ts:440</span>
+            </div>
+            <p>
+              Good job implementing the automatic name collision resolution loop for cloned
+              pipelines. It makes duplicating presets seamless for users.
+            </p>
+          </div>
+        </div>
+
+        <div class="file-item">
+          <h3><code>src/db/index.ts</code></h3>
+          <p>Re-exported seeds module from the database package.</p>
+        </div>
+
+        <div class="file-item">
+          <h3><code>test/pipeline-seeds.test.ts</code></h3>
+          <p>
+            Created test suite with 11 tests covering empty seeding, default election, home-lab
+            endpoint parameters, idempotency, cloning, and deletion guards.
+          </p>
+        </div>
+      </div>
+
+      <h2>Focus areas for review</h2>
+      <ul>
+        <li>
+          <b>Canonical Pipeline Definitions:</b> "Triple-Check" correctly configures Claude Code and
+          Codex with high reasoning effort and is set as default; "Economy Local" routes to OpenCode
+          with explicit home-lab endpoints (<code>llm-server:8080</code>,
+          <code>tesla-server:8080</code>).
+        </li>
+        <li>
+          <b>Idempotent Seeding:</b> Calling <code>seedDefaultPipelines</code> on an already
+          populated table checks by name and avoids creating duplicates or overwriting user
+          customizations.
+        </li>
+        <li>
+          <b>Safe Preset Cloning:</b> <code>clonePipeline</code> creates a new independent record
+          with <code>isBuiltin = false</code>, auto-incrementing copy names if needed.
+        </li>
+        <li>
+          <b>Built-in Protection:</b> Built-in presets are protected from deletion via
+          <code>isBuiltin</code> guard in <code>deletePipeline</code>.
+        </li>
+      </ul>
+
+      <h2>Test plan &amp; verification</h2>
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Scenario</th>
+            <th>Description</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Default Seeding</td>
+            <td>
+              Verified seeding 3 default presets into an empty database with Triple-Check as
+              default.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Triple-Check Stages</td>
+            <td>
+              Verified Claude Code Opus planning and Codex GPT-5 implementation/review stages.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Economy Local Endpoints</td>
+            <td>
+              Verified OpenCode home-lab URLs (<code>llm-server:8080</code>,
+              <code>tesla-server:8080</code>) in stage parameters.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Seeding Idempotency</td>
+            <td>Verified re-running seeding does not duplicate records or error.</td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Built-in Deletion Guard</td>
+            <td>Verified all built-in presets reject deletion attempts.</td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Preset Cloning</td>
+            <td>
+              Verified cloning built-in preset generates editable user preset with copied stage
+              configs.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+          <tr>
+            <td>Full CI Pipeline</td>
+            <td>
+              <code>npm run ci</code> passed 32 test suites, 307 tests, typecheck, lint, and build
+              with zero errors.
+            </td>
+            <td><span class="badge badge--good">Pass</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>Review</h2>
+      <div class="callout callout--good">
+        <b>Approved → QA → Shipped — 2026-09-23</b>
+        <p>Review confidence 100/100. Verification complete and merged to main.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head">
+          <span class="rn-author">Review</span> <span class="rn-loc">general</span>
+        </div>
+        <p>
+          The Definition of Done originally mentioned adding tests to both
+          <code>test/pipeline-seeds.test.ts</code> and <code>test/pipeline-store.test.ts</code>. All
+          cloning tests were successfully placed in <code>pipeline-seeds.test.ts</code>, which
+          provides full coverage, so no updates to <code>pipeline-store.test.ts</code> were strictly
+          needed.
+        </p>
+      </div>
+
+      <h2>Rollout</h2>
+      <p>Direct commit to <code>main</code> following peer review approval and QA promotion.</p>
+    </main>
+  </body>
+</html>

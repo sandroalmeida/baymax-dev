@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Review phase runner</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Review phase runner</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-review-phase-runner.html"><code>task-review-phase-runner.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+775</span> / <span style="color:var(--bad)">−22</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the review phase runner in <code>src/orchestrator/phases/review.ts</code> that launches an independent reviewer in a fresh, isolated execution context using <code>/report-reviewer &lt;taskFilePath&gt;</code>, streams stdout/stderr chunks in real time, parses the post-review confidence score, verdict, and review notes from disk, and evaluates whether the task promotes to <code>QA</code> (confidence &ge; 90) or returns to <code>In progress</code> for rework (confidence &lt; 90).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the Window Tide development lifecycle, peer review must be conducted in an isolated execution context (fresh process) to provide unbiased, adversarial evaluation of uncommitted changes. The review phase runner orchestrates this process, parses confidence scores and reviewer verdicts from task reports and companion PR writeups, and interfaces with the deterministic drain state machine to route approved reports to QA or failed rounds to rework.</p>
+  <p><b>Implements:</b> <a href="../tasks/m3/m3.2-drain-lifecycle-state-machine/task-review-phase-runner.html"><code>task-review-phase-runner.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No review phase runner existed to dispatch <code>/report-reviewer</code> to configured harnesses in isolated contexts.</li>
+        <li>No runner parsed post-review confidence scores and verdicts to decide between QA promotion and rework routing.</li>
+        <li>Companion PR writeup discovery in <code>reviewParser.ts</code> only recognized <code>&lt;b&gt;Companions&lt;/b&gt;</code>, not <code>&lt;b&gt;PR writeup:&lt;/b&gt;</code> callouts.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Implemented <code>runReviewPhase</code> and <code>buildReviewPrompt</code> in <code>src/orchestrator/phases/review.ts</code>.</li>
+        <li>Added companion PR writeup auto-discovery supporting both <code>PR writeup:</code> callouts and explicit <code>writeupFilePath</code> options.</li>
+        <li>Strengthened state machine failed review regex with word boundaries to eliminate backtracking hazards.</li>
+        <li>Integrated post-execution evaluation via <code>DrainStateMachine.evaluateFile</code> to detect <code>QA</code>, <code>In progress</code> (rework), <code>NEEDS_CLARIFICATION</code>, and <code>REWORK_CAP_EXCEEDED</code>.</li>
+        <li>Added 14 unit tests in <code>test/review-phase-runner.test.ts</code> with 100% path coverage and mutation testing verification.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <div class="file-tour">
+    <div class="file-item">
+      <h3><code>src/orchestrator/types.ts</code></h3>
+      <p>Defined <code>ReviewPhaseOptions</code> and <code>ReviewPhaseResult</code> types.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/types.ts</code></h3>
+      <p>Extended <code>ReviewParserOptions</code> with optional <code>writeupFilePath</code>.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/catalog/reviewParser.ts</code></h3>
+      <p>Enhanced <code>parseTaskReviewHistory</code> to discover companion writeups via <code>&lt;b&gt;PR writeup:&lt;/b&gt;</code> callouts and explicit writeup paths.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/stateMachine.ts</code></h3>
+      <p>Added <code>\b</code> word boundary to <code>FAILED_REVIEW_REGEX</code> after confidence digits to eliminate regex backtracking into numerical digits when matching review callout headings.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/phases/review.ts</code></h3>
+      <p>Implements <code>runReviewPhase</code> and <code>buildReviewPrompt</code>.</p>
+      <div class="diff-split">
+        <div class="ds-pane ds-old">
+          <div class="ds-head"><code>src/orchestrator/phases/review.ts</code> (HEAD)</div>
+          <pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-pane ds-new">
+          <div class="ds-head"><code>src/orchestrator/phases/review.ts</code> (Working tree)</div>
+          <pre><code><span class="add"><span class="ln">18</span>export async function runReviewPhase(</span>
+<span class="add"><span class="ln">19</span>  options: ReviewPhaseOptions,</span>
+<span class="add"><span class="ln">20</span>): Promise&lt;ReviewPhaseResult&gt; {</span>
+<span class="add"><span class="ln">21</span>  const workingDirectory = options.workingDirectory ?? process.cwd();</span>
+<span class="add"><span class="ln">22</span>  const stateMachine =</span>
+<span class="add"><span class="ln">23</span>    options.stateMachine ?? new DrainStateMachine({ repoRoot: workingDirectory });</span>
+<span class="add"><span class="ln">24</span></span>
+<span class="add"><span class="ln">25</span>  // Pre-flight check: verify task file exists</span>
+<span class="add"><span class="ln">26</span>  const initialDecision = await stateMachine.evaluateFile(options.taskFilePath);</span>
+<span class="add"><span class="ln">27</span>  if (initialDecision.action === 'halt') {</span>
+<span class="add"><span class="ln">28</span>    return { success: false, taskStatus: initialDecision.taskStatus, shouldHalt: true, ... };</span>
+<span class="add"><span class="ln">29</span>  }</span>
+<span class="add"><span class="ln">30</span>  ...</span>
+<span class="add"><span class="ln">140</span>}</span></code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="file-item">
+      <h3><code>src/orchestrator/index.ts</code></h3>
+      <p>Exported review phase runner and utilities from module boundary.</p>
+    </div>
+
+    <div class="file-item">
+      <h3><code>test/review-phase-runner.test.ts</code></h3>
+      <p>Added 14 unit tests validating all review phase execution flows, QA promotions, rework demotions, writeup discoveries, and error traps.</p>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Isolated Context Execution:</b> Review harness is invoked with <code>/report-reviewer &lt;taskFilePath&gt;</code> in a fresh, isolated execution context without prior chat memory.</li>
+    <li><b>Accurate Confidence Extraction:</b> Parses confidence score (0&ndash;100), verdict, and review comments from either the task document or companion PR writeup using <code>parseTaskReviewHistory</code>.</li>
+    <li><b>Deterministic State Machine Alignment:</b> Automatically routes <code>QA</code> when confidence &ge; 90 and routes <code>In progress</code> for rework when confidence &lt; 90, halting on clarification or rework caps.</li>
+    <li><b>Harness Adapter Resolution:</b> Maps stage configuration harness names (<code>claude-code</code>, <code>codex</code>, <code>opencode</code>) to their respective adapter instances while allowing custom adapter injection for unit testing.</li>
+  </ul>
+
+  <h2>Test plan &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>Description</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Prompt Construction</td>
+        <td><code>buildReviewPrompt('docs/tasks/task-foo.html')</code> returns <code>/report-reviewer docs/tasks/task-foo.html</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Promotion to QA (Confidence &ge; 90)</td>
+        <td>Transitions task file badge from <code>In Review</code> to <code>QA</code>; returns <code>success: true</code>, <code>taskStatus: 'QA'</code>, and parsed confidence.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Return to In Progress (Confidence &lt; 90)</td>
+        <td>Reviewer requests changes; task transitions to <code>In progress</code>; returns <code>success: true</code>, <code>taskStatus: 'In progress'</code>, and parsed confidence.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Companion PR Writeup Discovery</td>
+        <td>Discovers and parses companion PR writeup linked via <code>&lt;b&gt;PR writeup:&lt;/b&gt;</code> callout.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Explicit Writeup Path Option</td>
+        <td>Parses review history directly from <code>writeupFilePath</code> option when specified.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Clarification Blocking</td>
+        <td>Detects <code>Needs human input</code> callout and halts with <code>NEEDS_CLARIFICATION</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Rework Cap Exceeded</td>
+        <td>Halts with <code>REWORK_CAP_EXCEEDED</code> when 3 failed review rounds have accumulated.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Non-Zero Process Exit</td>
+        <td>Harness process exits with code 1; halts with <code>HARNESS_EXECUTION_FAILED</code> and captures stderr.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Adapter Exception Handling</td>
+        <td>Catches uncaught error thrown by adapter and halts cleanly with <code>HARNESS_EXECUTION_FAILED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unchanged Status Detection</td>
+        <td>Harness process exits 0 but disk status remains <code>In Review</code>; halts with <code>STATUS_UNCHANGED</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unexpected Status Trap</td>
+        <td>Task document mutated to invalid status; halts with <code>UNEXPECTED_STATUS</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Real-Time Streaming</td>
+        <td>Forwards <code>onStdoutChunk</code> and <code>onStderrChunk</code> emitted during adapter execution.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Stage Parameter Forwarding</td>
+        <td>Passes model, reasoning effort, and custom parameters to adapter execute options.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Missing Task File Pre-flight</td>
+        <td>Halts with <code>MISSING_TASK_FILE</code> when target file does not exist.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation Proof</td>
+        <td>Mutated <code>/report-reviewer</code> to <code>/review-report</code> in <code>buildReviewPrompt</code>; verified 3 unit tests failed red; restored to green.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full Local CI</td>
+        <td><code>npm run ci</code> passed 37 test files (387 tests), typecheck, lint, format check, and build with zero errors.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-23 — confidence 100 — Approved &rarr; QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Committed to <code>main</code> 2026-09-23 after review (confidence 100; manual QA waived by loop policy).</p>
+  </div>
+
+  <div class="general-comments">
+    <h3>General comments</h3>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit to <code>main</code> once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

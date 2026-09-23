@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M3.4·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
@@ -24,26 +24,38 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Finalize handler verifying working-tree diff against task specification.</p>
+  <p>Finalize phase working-tree verifier in <code>src/orchestrator/phases/finalize.ts</code> that audits the working tree diff prior to atomic commit, ensuring expected task files and companion writeups are present, blocking unexpected binaries or sensitive secrets, and executing automated verify commands.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/orchestrator/phases/finalize.ts.</li>
-    <li>Verify that working tree diff is clean, valid, and matches task files before commit.</li>
-    <li>Ensure tests are green before committing.</li>
+    <li><b>Area touched:</b> <code>src/orchestrator/phases/finalize.ts</code>, <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/index.ts</code>, <code>test/finalize-phase-runner.test.ts</code>.</li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Inspect git status and diff across the working tree to catalog modified, staged, and untracked files using existing cleanliness and git utilities.</li>
+        <li>Audit the changed paths against security policies: reject commit candidates if forbidden secrets (e.g., <code>.env</code>, <code>*.pem</code>, <code>*.key</code>, <code>*.secret</code>, <code>credentials.json</code>) or transient junk (e.g., <code>.DS_Store</code>, <code>node_modules/</code>, <code>*.bin</code>) are detected.</li>
+        <li>Confirm spec alignment: verify that the target task report file and companion PR writeup exist on disk.</li>
+        <li>Execute configured verification command (e.g. <code>npm test</code> or custom verify script) if configured in options or stage config, capturing stdout/stderr and exit code.</li>
+        <li>Return structured <code>FinalizeVerificationResult</code> with pass/fail status, detailed diagnostics, and halt reasons on violations.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b> Working tree changes remain intact on disk without destructive resets when verification fails; non-zero verification tests or forbidden file detections trigger a clean halt.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Finalize checks git diff for modified files.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Runs quick verify test if configured.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Rejects commit if unexpected binary or secret files are present.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Finalize working-tree verifier audits git status and diff to catalog all modified, staged, and untracked files across the repository.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Rejects commit candidates with <code>FORBIDDEN_FILES_DETECTED</code> if sensitive secrets (<code>.env*</code>, <code>*.pem</code>, <code>*.key</code>, <code>*.secret</code>) or transient binary files (<code>.DS_Store</code>, <code>*.bin</code>, <code>node_modules/</code>) are present.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Executes configured verification test command (e.g. <code>npm test</code> or custom command) and returns failure with <code>VERIFICATION_TEST_FAILED</code> if exit code is non-zero.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Validates that the target task report document and companion PR writeup exist on disk.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Returns structured <code>FinalizeVerificationResult</code> containing file lists, verification pass/fail status, and diagnostic messages.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Mutation proof: Inverting the forbidden files check or test verification check causes tests to fail red.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M3.2·1, M2.1·2.</li>
+    <li>M3.2·1 (Deterministic drain state machine — <code>src/orchestrator/stateMachine.ts</code>).</li>
+    <li>M2.1·2 (Working-tree cleanliness safety guard — <code>src/catalog/cleanliness.ts</code>).</li>
   </ul>
 
   <h2>Definition of done</h2>

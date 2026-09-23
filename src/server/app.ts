@@ -7,6 +7,7 @@ import { catalogsRoutes } from './routes/catalogs.js';
 import { tasksRoutes } from './routes/tasks.js';
 import { pipelinesRoutes } from './routes/pipelines.js';
 import { haltResolutionRoutes } from './routes/haltResolution.js';
+import { uiRoutes } from './routes/ui.js';
 import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
@@ -108,6 +109,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.register(tasksRoutes, { docsRoot: options?.docsRoot });
   app.register(pipelinesRoutes);
   app.register(haltResolutionRoutes);
+  app.register(uiRoutes, { uiDistRoot: options?.uiDistRoot });
 
   return app;
 }

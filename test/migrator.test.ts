@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   DatabaseManager,
+  DEFAULT_MIGRATIONS,
   MigrationRunner,
   createDatabaseManager,
   createMigrationRunner,
@@ -22,11 +23,13 @@ describe('Schema Migration Runner & Initial Tables', () => {
     const runner = createMigrationRunner(db);
 
     const result = runner.runPendingMigrations();
-    expect(result.appliedCount).toBe(1);
-    expect(result.appliedNames).toEqual(['001_initial_schema']);
+    expect(result.appliedCount).toBe(DEFAULT_MIGRATIONS.length);
+    expect(result.appliedNames).toContain('001_initial_schema');
+    expect(result.appliedNames).toContain('002_pipelines');
 
     const applied = runner.getAppliedMigrationNames();
-    expect(applied).toEqual(['001_initial_schema']);
+    expect(applied).toContain('001_initial_schema');
+    expect(applied).toContain('002_pipelines');
   });
 
   it('creates app_config, projects, and harness_registry tables', () => {
@@ -78,7 +81,7 @@ describe('Schema Migration Runner & Initial Tables', () => {
     const runner = createMigrationRunner(db);
 
     const firstRun = runner.runPendingMigrations();
-    expect(firstRun.appliedCount).toBe(1);
+    expect(firstRun.appliedCount).toBe(DEFAULT_MIGRATIONS.length);
 
     const secondRun = runner.runPendingMigrations();
     expect(secondRun.appliedCount).toBe(0);

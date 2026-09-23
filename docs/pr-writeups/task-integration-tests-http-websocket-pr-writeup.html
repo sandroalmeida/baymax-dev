@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Integration tests for HTTP and WebSocket</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Integration tests for HTTP and WebSocket</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-integration-tests-http-websocket.html"><code>task-integration-tests-http-websocket.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+295</span> / <span style="color:var(--bad)">−6</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers a unified end-to-end integration test suite in <code>test/http-websocket-integration.test.ts</code> verifying full Fastify daemon lifecycle management (<code>createDaemonServer</code>), standardized HTTP REST responses (<code>/api/health</code>, <code>/api/harnesses</code>, 404, CORS preflights), and concurrent real-time WebSocket terminal output streaming (<code>/ws/terminal</code>) under heavy concurrent HTTP request loads, concluding Milestone M1.3.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The Fastify daemon is the single runtime boundary connecting local SQLite persistence, child process execution supervision, and web frontend clients. While isolated unit tests cover specific routes or classes, end-to-end integration tests are required to prove:</p>
+  <ul>
+    <li>The unified daemon boots cleanly with all subsystems attached (SQLite, Supervisor, HTTP routes, WebSocket multiplexer).</li>
+    <li>Dynamic ephemeral port binding (<code>port: 0</code>) works reliably and reports bound port metadata accurately.</li>
+    <li>REST request processing and WebSocket message broadcasting operate concurrently without interference or cross-talk.</li>
+    <li>Daemon shutdown cleanly terminates active client connections and closes SQLite handles without leaking processes or descriptors.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-integration-tests-http-websocket.html"><code>task-integration-tests-http-websocket.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Routes and multiplexers had isolated component tests but no end-to-end test mounting all components into a running daemon instance.</li>
+        <li>No automated verification that concurrent HTTP REST queries execute reliably while high-frequency WebSocket process output is actively streaming.</li>
+        <li>No test verifying daemon graceful shutdown closes both HTTP listener, WebSocket multiplexer, and SQLite connection simultaneously.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>test/http-websocket-integration.test.ts</code> boots a full daemon server on dynamic ephemeral ports with SQLite and supervisor attached.</li>
+        <li>Verifies live HTTP endpoints: <code>GET /api/health</code> returns status and uptime; <code>GET /api/harnesses</code> returns probe results; undefined routes return standardized 404 JSON envelopes.</li>
+        <li>Verifies CORS preflights and localhost origin allowance.</li>
+        <li>Executes streaming child processes while firing 10 concurrent HTTP REST queries, asserting 100% success on both planes without interference.</li>
+        <li>Verifies clean teardown of client sockets and SQLite connection during <code>daemon.stop()</code> with full idempotency.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/types.ts</code> <span class="badge">types</span></div>
+      <p>Exposes optional <code>supervisor?: ProcessSupervisor</code> field on <code>DaemonServerInstance</code> for direct access by consumers.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/index.ts</code> <span class="badge">server</span></div>
+      <p>Attaches <code>supervisor: options?.supervisor</code> to the created <code>DaemonServerInstance</code> object.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/http-websocket-integration.test.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>5 comprehensive end-to-end integration tests verifying daemon startup, REST endpoints, CORS headers, error envelopes, concurrent WebSocket streaming, and clean lifecycle teardown.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/server/types.ts (before)</div>
+      <pre><code><span class="ln">33</span>export interface DaemonServerInstance {
+<span class="ln">34</span>  app: FastifyInstance;
+<span class="ln">35</span>  db: DatabaseManager;
+<span class="ln">36</span>  config: DaemonConfig;
+<span class="ln">37</span>  isRunning: boolean;
+<span class="ln">38</span>  start: () => Promise<string>;
+<span class="ln">39</span>  stop: () => Promise<void>;
+<span class="ln">40</span>}</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/server/types.ts (after)</div>
+      <pre><code><span class="ln">33</span>export interface DaemonServerInstance {
+<span class="ln">34</span>  app: FastifyInstance;
+<span class="ln">35</span>  db: DatabaseManager;
+<span class="ln">36</span><span class="add">  supervisor?: ProcessSupervisor;</span>
+<span class="ln">37</span>  config: DaemonConfig;
+<span class="ln">38</span>  isRunning: boolean;
+<span class="ln">39</span>  start: () => Promise<string>;
+<span class="ln">40</span>  stop: () => Promise<void>;
+<span class="ln">41</span>}</code></pre>
+    </div>
+  </div>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/types.ts:36</span></div>
+    <p>Exposing optional <code>supervisor?: ProcessSupervisor</code> directly on <code>DaemonServerInstance</code> cleanly makes the active supervisor accessible without breaking existing contracts or introducing leaky abstractions.</p>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Unified Stack Verification:</b> Tests exercise the full integrated application stack via public daemon APIs rather than internal unit mocks.</li>
+    <li><b>Concurrency Safety:</b> Validates that rapid HTTP queries do not drop or delay in-flight WebSocket frames emitted by active subprocesses.</li>
+    <li><b>Clean Teardown:</b> Confirms that stopping the daemon disconnects clients, closes the database connection, and allows the test process to exit cleanly without hanging timers.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Full Daemon Boot</td>
+        <td><code>createDaemonServer</code> starts successfully on ephemeral port and binds to <code>127.0.0.1</code>.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Live REST Endpoints</td>
+        <td><code>GET /api/health</code> and <code>GET /api/harnesses</code> return valid payloads via live HTTP requests.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Error Envelope &amp; CORS</td>
+        <td>404 returns structured error object; CORS preflight responds 204 with localhost allowance headers.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>WebSocket Streaming</td>
+        <td>Subprocess stdout/stderr chunks stream across live WebSocket connection as JSON frames.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Concurrency Plane Isolation</td>
+        <td>10 concurrent REST requests execute successfully in parallel while child process streams chunks over WebSocket.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Clean Teardown</td>
+        <td><code>daemon.stop()</code> terminates socket connections, closes SQLite database, and resolves idempotently.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, lint, format, 18 test suites, 155 tests, build) passes with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <p>Committed to <code>main</code> 2026-09-22 after QA.</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Comprehensive integration test suite covering the unified Fastify daemon lifecycle, dynamic port allocation, HTTP REST endpoints (<code>/api/health</code> and <code>/api/harnesses</code>), CORS preflights, JSON error envelopes, concurrent WebSocket streaming under HTTP load, and clean database / socket teardown. All 18 test suites and 155 tests pass cleanly in local CI.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

@@ -1,37 +1,46 @@
 import { describe, it, expect } from 'vitest';
 import React from 'react';
+import { renderToString } from 'react-dom/server';
 import { App } from '../ui/src/App.js';
+import { Layout } from '../ui/src/components/Layout.js';
 
-describe('App React Shell Component (M4.1·1)', () => {
+describe('App React Shell Component (M4.1·1 & M4.1·2)', () => {
   it('instantiates App component and returns expected element tree', () => {
     const element = React.createElement(App, { initialTitle: 'Baymax Dev Cockpit' });
     expect(element).toBeDefined();
     expect(element.props.initialTitle).toBe('Baymax Dev Cockpit');
 
-    const rendered = App({ initialTitle: 'Baymax Dev Cockpit' });
+    const html = renderToString(element);
+    expect(html).toContain('data-testid="baymax-shell"');
+    expect(html).toContain('data-testid="baymax-header"');
+    expect(html).toContain('data-testid="baymax-main"');
+    expect(html).toContain('data-testid="baymax-footer"');
+    expect(html).toContain('Baymax Dev Cockpit');
+    expect(html).toContain('Operational Execution Cockpit');
+  });
+
+  it('uses default initialTitle when omitted', () => {
+    const html = renderToString(React.createElement(App, {}));
+    expect(html).toContain('data-testid="baymax-shell"');
+    expect(html).toContain('Baymax');
+  });
+
+  it('renders Layout directly as structural component', () => {
+    const rendered = Layout({
+      title: 'Direct Layout Test',
+      children: React.createElement(
+        'div',
+        { 'data-testid': 'custom-child' },
+        'Custom Child Content',
+      ),
+    });
     expect(rendered.type).toBe('div');
     expect(rendered.props.className).toBe('baymax-shell');
     expect(rendered.props['data-testid']).toBe('baymax-shell');
 
-    // Verify children structure: header, main, footer
-    const children = React.Children.toArray(rendered.props.children) as Array<
-      React.ReactElement<{ className?: string }>
-    >;
-    expect(children).toHaveLength(3);
-
-    const [header, main, footer] = children;
-    expect(header.type).toBe('header');
-    expect(header.props.className).toBe('baymax-header');
-
-    expect(main.type).toBe('main');
-    expect(main.props.className).toBe('baymax-main');
-
-    expect(footer.type).toBe('footer');
-    expect(footer.props.className).toBe('baymax-footer');
-  });
-
-  it('uses default initialTitle when omitted', () => {
-    const rendered = App({});
-    expect(rendered.props['data-testid']).toBe('baymax-shell');
+    const html = renderToString(rendered);
+    expect(html).toContain('Direct Layout Test');
+    expect(html).toContain('data-testid="custom-child"');
+    expect(html).toContain('Custom Child Content');
   });
 });

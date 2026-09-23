@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — REST endpoint for health status</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>REST endpoint for health status</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-rest-endpoint-health-status.html"><code>task-rest-endpoint-health-status.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 files</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+176</span> / <span style="color:var(--bad)">−1</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Closed</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implements <code>GET /api/health</code> (and <code>/health</code> alias) REST endpoint (<code>src/server/routes/health.ts</code>) returning daemon runtime version, active uptime in seconds, ISO timestamp, and SQLite database connectivity verified via <code>SELECT 1 as result</code>. Returns HTTP 200 with <code>status: "ok"</code> when healthy, and HTTP 503 with <code>status: "degraded"</code> if database connectivity fails or is absent.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>External monitoring agents, frontend dashboard shells, and developers running the Baymax daemon need a reliable, lightweight mechanism to verify that the daemon is actively serving HTTP requests and capable of executing SQLite operations before submitting jobs.</p>
+  <ul>
+    <li>Active SQLite probe (<code>SELECT 1</code>) validates that database handles are alive and WAL read operations succeed.</li>
+    <li>Positive runtime uptime and version tracking provides visibility into daemon stability and release level.</li>
+    <li>Degraded state reporting (HTTP 503) alerts clients when database locks or connection issues arise without crashing the daemon.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m1/m1.3-fastify-http-websocket-gateway/task-rest-endpoint-health-status.html"><code>task-rest-endpoint-health-status.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Fastify daemon server listened on port 4000 but had no health status endpoints.</li>
+        <li>Requests to <code>/api/health</code> or <code>/health</code> returned HTTP 404 Route Not Found.</li>
+        <li>No automated probe to verify SQLite connection health or uptime metrics.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>src/server/routes/health.ts</code> defines <code>healthRoutes</code> plugin registering <code>GET /api/health</code> and <code>GET /health</code>.</li>
+        <li>Returns HTTP 200 with <code>{ status: "ok", version: "0.1.0", uptimeSeconds, dbStatus: "connected", timestamp }</code> when healthy.</li>
+        <li>Returns HTTP 503 with <code>status: "degraded"</code> and <code>dbStatus: "error" | "disconnected"</code> if database probe fails.</li>
+        <li>5 unit/integration tests in <code>test/health-route.test.ts</code> covering 200, 503, database exceptions, and live HTTP socket queries.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Every modified file and why it changed.
+  </p>
+
+  <div class="file-tour">
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/types.ts</code> <span class="badge">types</span></div>
+      <p>Defines <code>HealthStatus</code>, <code>DatabaseStatus</code>, <code>HealthResponse</code> interface, and <code>APP_VERSION</code> constant.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/routes/health.ts</code> <span class="badge badge--good">new file</span></div>
+      <p>Implements <code>healthRoutes</code> Fastify plugin with handlers for <code>GET /api/health</code> and <code>GET /health</code> probing SQLite with <code>SELECT 1 as result</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/app.ts</code> <span class="badge">routes</span></div>
+      <p>Registers <code>healthRoutes</code> plugin on the Fastify instance in <code>buildApp</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>src/server/index.ts</code> <span class="badge">exports</span></div>
+      <p>Re-exports <code>healthRoutes</code> and types from <code>./routes/health.js</code>.</p>
+    </div>
+
+    <div class="file-entry">
+      <div class="file-path"><code>test/health-route.test.ts</code> <span class="badge badge--good">tests</span></div>
+      <p>5 unit and integration tests verifying healthy HTTP 200 payload, uptime reporting, version matching, disconnected/missing DB 503 response, throwing DB 503 response, and live HTTP socket call.</p>
+    </div>
+  </div>
+
+  <h2>Side-by-side diff</h2>
+  <div class="diff-split">
+    <div class="ds-pane ds-old">
+      <div class="ds-title">src/server/app.ts (before)</div>
+      <pre><code><span class="ln">1</span>import Fastify, { type FastifyInstance } from 'fastify';
+<span class="ln">2</span>import type { ServerOptions } from './types.js';
+<span class="ln">3</span>
+<span class="ln">4</span>export const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+...
+<span class="ln">71</span>  // Standardized not found handler
+<span class="ln">72</span>  app.setNotFoundHandler((request, reply) => {
+<span class="ln">73</span>    reply.status(404).send({ ... });
+<span class="ln">74</span>  });
+<span class="ln">75</span>
+<span class="ln">76</span>  return app;
+<span class="ln">77</span>}</code></pre>
+    </div>
+    <div class="ds-pane ds-new">
+      <div class="ds-title">src/server/app.ts (after)</div>
+      <pre><code><span class="ln">1</span>import Fastify, { type FastifyInstance } from 'fastify';
+<span class="ln">2</span><span class="add">import { healthRoutes } from './routes/health.js';</span>
+<span class="ln">3</span>import type { ServerOptions } from './types.js';
+<span class="ln">4</span>
+<span class="ln">5</span>export const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+...
+<span class="ln">72</span>  // Standardized not found handler
+<span class="ln">73</span>  app.setNotFoundHandler((request, reply) => {
+<span class="ln">74</span>    reply.status(404).send({ ... });
+<span class="ln">75</span>  });
+<span class="ln">76</span>
+<span class="ln">77</span><span class="add">  // Register route plugins</span>
+<span class="ln">78</span><span class="add">  app.register(healthRoutes);</span>
+<span class="ln">79</span>
+<span class="ln">80</span>  return app;
+<span class="ln">81</span>}</code></pre>
+    </div>
+  </div>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Lightweight DB Probe:</b> Active SQLite check executes <code>SELECT 1 as result</code> against <code>app.db.getDatabase()</code> without creating tables or modifying data.</li>
+    <li><b>Degraded Response Status:</b> Database failure yields HTTP 503 with <code>status: "degraded"</code> rather than unhandled 500 error, allowing health monitors to observe service degradation.</li>
+    <li><b>Timestamp &amp; Uptime:</b> <code>uptimeSeconds</code> is represented as a high-precision number derived from <code>process.uptime()</code> and <code>timestamp</code> is an ISO 8601 string.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Criterion / Area</th>
+        <th>Assertion</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Healthy 200 Response</td>
+        <td><code>GET /api/health</code> returns HTTP 200 with <code>status: "ok"</code>, <code>version: "0.1.0"</code>, and <code>dbStatus: "connected"</code>. Mutation from <code>ok</code> to <code>healthy</code> failed tests as expected.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Endpoint Alias</td>
+        <td><code>GET /health</code> responds identically with HTTP 200 and matching schema.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Missing DB Handling</td>
+        <td>Returns HTTP 503 with <code>status: "degraded"</code> and <code>dbStatus: "disconnected"</code> when DB is not configured.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Database Error Handling</td>
+        <td>Returns HTTP 503 with <code>status: "degraded"</code> and <code>dbStatus: "error"</code> when DB query throws.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Live Socket Integration</td>
+        <td>Real HTTP fetch against live listening daemon server port returns 200 OK.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Pipeline</td>
+        <td><code>npm run ci</code> (typecheck, lint, format, 131 vitest tests, build) passes with code 0.</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-22 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <p>Committed to <code>main</code> 2026-09-22 after QA.</p>
+
+  <h3>General comments</h3>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+</main>
+</body>
+</html>

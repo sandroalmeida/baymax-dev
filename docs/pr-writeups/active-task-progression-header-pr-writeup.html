@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Active task progression header</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Active task progression header</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-active-task-progression-header.html"><code>feature-active-task-progression-header.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1019</span> / <span style="color:var(--bad)">−9</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the operational active task progression header component (<code>CockpitHeader</code>) in the Execution Cockpit tab. Displays active task metadata (task ID, title, milestone context), assigned execution pipeline preset badge, live elapsed runtime counter (<code>mm:ss</code>), and animated lifecycle progression pills (<code>Refine</code> &rarr; <code>Implement</code> &rarr; <code>Review</code> &rarr; <code>QA</code>, with support for <code>Rework</code> iteration indicators). Features an accessible idle/standby view when no task is executing, pause indicator styling, and seamless synchronization with the serial queue execution loop in <code>App.tsx</code>. Verified by 18 unit and integration tests, with clean passage across all 52 test suites (623 tests), mutation testing, and a production build.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the Baymax architecture (Feature 4 in <code>specs-mockup.html</code> and Section 4 Flow 1 in <code>architecture.html</code>), Milestone M4.3 introduces the Execution Cockpit &amp; Live Terminal Console. Following Milestone M4.2 (which established the visual queue staging manager and control bar), developers transitioning to the operational Cockpit view need immediate, persistent situational awareness of what task is executing, which pipeline preset is active, what lifecycle stage is in flight, and how long the stage has been running without digging through terminal logs. This unblocks live terminal streaming (#M4.3·2) and emergency halt controls (#M4.3·3).</p>
+  <ul>
+    <li>Fulfills core vision principles: <em>Specialized harnesses per phase</em>, <em>Statuses on disk are the only state machine</em>, and <em>Strictly serial execution on main</em>.</li>
+    <li>Gives developers persistent visibility into active task identity, assigned pipeline presets, and stage progression directly above the terminal console.</li>
+    <li>Maintains accurate stage timers and clear phase status indicators (completed with checkmark, running with pulsing glow dot, upcoming as pending/muted).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-active-task-progression-header.html"><code>feature-active-task-progression-header.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The Execution Cockpit tab rendered only static placeholder cards without active task context.</li>
+        <li>No operational header existed to display which task was in flight, which pipeline preset was assigned, or which lifecycle stage was running.</li>
+        <li>No runtime elapsed counter existed to monitor execution duration.</li>
+        <li>No visual stage progression track existed (Refine &rarr; Implement &rarr; Review &rarr; QA).</li>
+        <li>No idle standby state guided the developer when the execution engine had no active task.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>CockpitHeader</code> component providing a prominent, responsive header for the Execution Cockpit.</li>
+        <li>Displays active task ID (mono badge), title, milestone context, and assigned pipeline preset badge (e.g. <code>Triple-Check</code>).</li>
+        <li>Ordered stage progression track: <code>Refine</code> &rarr; <code>Implement</code> &rarr; <code>Review</code> &rarr; <code>QA</code> with checkmarks for completed phases, animated pulse indicator for active phase, and muted styles for pending phases.</li>
+        <li>Full support for <code>Rework</code> loop status, displaying round iteration tags (e.g. <code>Review (Rework R1)</code>).</li>
+        <li>Live elapsed runtime counter (<code>mm:ss</code> or <code>hh:mm:ss</code>) updating every second, freezing when paused, and resetting on new task dispatch.</li>
+        <li>Clean, accessible standby banner when no task is executing, with an action button to open the execution queue.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/CockpitHeader.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements the <code>CockpitHeader</code> React component with <code>formatDuration</code> and <code>computeProgressionSteps</code> pure helpers. Handles standby banners, running/paused/completed states, live runtime ticker, and progression pill tracks with semantic ARIA attributes.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export function formatDuration(totalSeconds: number): string { ... }</span>
+<span class="add">export function computeProgressionSteps(...): StageStepInfo[] { ... }</span>
+<span class="add"></span>
+<span class="add">export function CockpitHeader({</span>
+<span class="add">  activeTask = null,</span>
+<span class="add">  pipelinePresetName = 'Standard Autonomous Drain',</span>
+<span class="add">  currentPhase = 'refine',</span>
+<span class="add">  reworkRound = 0,</span>
+<span class="add">  isExecuting = false,</span>
+<span class="add">  isPaused = false,</span>
+<span class="add">  elapsedSeconds,</span>
+<span class="add">  onSwitchToQueue,</span>
+<span class="add">}: CockpitHeaderProps) {</span>
+<span class="add">  ...</span>
+<span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span></h3>
+      <p>Exports <code>CockpitHeader</code> and associated types from the components barrel.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Adds styles for <code>.cockpit-header</code>, standby banners, task identity badges, telemetry timer, stage progression pills (<code>.cockpit-stage-step--completed</code>, <code>.cockpit-stage-step--active</code>, <code>.cockpit-stage-step--rework</code>), pulse dots, and responsive mobile wrapping.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Integrates <code>CockpitHeader</code> into the Cockpit tab (<code>#view-cockpit</code>). Synchronizes active executing task, assigned pipeline preset, lifecycle phases (cycling through Refine &rarr; Implement &rarr; Review &rarr; QA during simulated runs), and queue execution states.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">176</span>        &lt;section
+<span class="ln">177</span>          className="baymax-view baymax-view--cockpit"
+<span class="ln">178</span>          id="view-cockpit"
+<span class="ln">179</span>          role="tabpanel"
+<span class="ln">180</span>          aria-labelledby="tab-cockpit"
+<span class="ln">181</span>          data-testid="view-cockpit"
+<span class="ln">182</span>        &gt;
+<span class="ln">183</span>          &lt;div className="baymax-hero"&gt;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">176</span>        &lt;section
+<span class="ln">177</span>          className="baymax-view baymax-view--cockpit"
+<span class="ln">178</span>          id="view-cockpit"
+<span class="ln">179</span>          role="tabpanel"
+<span class="ln">180</span>          aria-labelledby="tab-cockpit"
+<span class="ln">181</span>          data-testid="view-cockpit"
+<span class="ln">182</span>        &gt;
+<span class="add"><span class="ln">183</span>          &lt;CockpitHeader</span>
+<span class="add"><span class="ln">184</span>            activeTask={activeExecutingTask}</span>
+<span class="add"><span class="ln">185</span>            pipelinePresetName={activeExecutingTask?.assignedPipeline || 'Standard Autonomous Drain'}</span>
+<span class="add"><span class="ln">186</span>            currentPhase={currentPhase}</span>
+<span class="add"><span class="ln">187</span>            reworkRound={reworkRound}</span>
+<span class="add"><span class="ln">188</span>            isExecuting={isExecuting}</span>
+<span class="add"><span class="ln">189</span>            isPaused={queueState === 'paused'}</span>
+<span class="add"><span class="ln">190</span>            onSwitchToQueue={() =&gt; setActiveTab('queue')}</span>
+<span class="add"><span class="ln">191</span>          /&gt;</span>
+<span class="ln">192</span>          &lt;div className="baymax-hero"&gt;</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-cockpit-header.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>18 unit and integration tests covering <code>formatDuration</code>, <code>computeProgressionSteps</code>, standby banner rendering, active task telemetry, paused runtime behavior, completed task state, rework round badges, and <code>App.tsx</code> view integration.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Standby vs Active Lifecycle Switching:</b> Verifying that when the queue has no active task (or completes), the component renders an accessible standby banner guiding the user to the queue tab, rather than empty or broken stage pills.</li>
+    <li><b>Elapsed Runtime Freezing on Pause:</b> Ensuring that when execution pauses between tasks, the timer halts at its current second without drift or resetting until resumed.</li>
+    <li><b>Accessibility &amp; ARIA Semantics:</b> Progression track structured as an ordered list with <code>aria-current="step"</code> on the active phase and <code>aria-live="polite"</code> on the elapsed runtime counter.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Check / Assertion</th>
+        <th>Scope</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>formatDuration</code> formats 0s, seconds, mm:ss, and hh:mm:ss with padding</td>
+        <td>Unit (helper)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td><code>computeProgressionSteps</code> maps Refine, Implement, Review, Rework, and QA to active/completed/pending states</td>
+        <td>Unit (helper)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Standby banner renders when activeTask is null with button linking to execution queue</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Active task header renders task ID, title, milestone context, and assigned pipeline badge</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Progression track highlights active phase with animated pulse dot and marks completed phases with checkmark</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Paused execution freezes elapsed timer styling and displays paused status badge</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Rework phase displays round iteration count (e.g. Review (Rework R1))</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>App renders CockpitHeader on Cockpit tab, syncing active task progression and phase transitions</td>
+        <td>Integration (App)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: verified formatDuration assertion fails red on value mutation and restores green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Local CI (<code>npm run ci</code>): typecheck, lint, format check, 52 test files (623 tests), Vite production build</td>
+        <td>Full CI Suite</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

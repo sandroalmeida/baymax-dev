@@ -30,6 +30,7 @@ export interface HeaderProps {
   activeTab?: NavigationTab;
   onTabChange?: (tab: NavigationTab) => void;
   version?: string;
+  isExecuting?: boolean;
 }
 
 export const DEFAULT_PROJECTS: ProjectOption[] = [
@@ -48,6 +49,7 @@ export function Header({
   activeTab = 'cockpit',
   onTabChange,
   version = 'Cockpit Shell v0.1.0',
+  isExecuting = false,
 }: HeaderProps): React.JSX.Element {
   return (
     <header className="baymax-header" data-testid="baymax-header">
@@ -126,12 +128,15 @@ export function Header({
 
       <div className="baymax-header-controls">
         <div
-          className={`baymax-queue-badge ${queueCount > 0 ? 'baymax-queue-badge--active' : 'baymax-queue-badge--empty'}`}
+          className={`baymax-queue-badge ${queueCount > 0 ? 'baymax-queue-badge--active' : 'baymax-queue-badge--empty'} ${isExecuting ? 'baymax-queue-badge--executing' : ''}`}
           data-testid="queue-count-badge"
           role="status"
-          aria-label={`Execution queue: ${queueCount} staged tasks`}
+          aria-label={`Execution queue: ${queueCount} staged tasks${isExecuting ? ' (executing)' : ''}`}
         >
-          <span className="baymax-queue-badge-dot" aria-hidden="true" />
+          <span
+            className={`baymax-queue-badge-dot ${isExecuting ? 'baymax-queue-badge-dot--running' : ''}`}
+            aria-hidden="true"
+          />
           <span className="baymax-queue-badge-label">Queue</span>
           <span className="baymax-queue-badge-count" data-testid="queue-count-value">
             {queueCount}
@@ -139,6 +144,15 @@ export function Header({
         </div>
 
         <div className="baymax-header-status">
+          {isExecuting && (
+            <span
+              className="badge badge--good queue-status-badge-running"
+              data-testid="header-execution-badge"
+            >
+              <span className="queue-pulse-dot" aria-hidden="true" />
+              Running
+            </span>
+          )}
           <span className="baymax-badge" data-testid="version-badge">
             {version}
           </span>

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Catalog staging drawer</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Catalog staging drawer</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.2-visual-execution-queue-staging-manager/feature-catalog-staging-drawer.html"><code>feature-catalog-staging-drawer.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1020</span> / <span style="color:var(--bad)">−15</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the interactive slide-over catalog staging drawer component enabling developers to browse discovered Window Tide task catalogs across project milestones, search in real-time by keyword/ID/status, select multiple tasks, and stage them directly into the active execution queue. Built with a pure TypeScript state manager (<code>CatalogStagingManager</code>) decoupling business logic from the React rendering loop, backdrop dismissal, ESC key listener, ARIA modal dialog accessibility semantics, distinct indicators for already-staged tasks, and full App integration. Verified by 16 unit tests, mutation verification, and clean passage across all 49 test suites (557 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The Baymax architecture establishes a visual execution queue where developers curate which tasks will be executed by multi-agent pipelines (Feature 3 in <code>specs-mockup.html</code> and Section 4 in <code>architecture.html</code>). With milestone M4.1 complete, the dashboard shell, navigation layout, and WebSocket hooks are established. The Catalog Staging Drawer provides the visual discovery and staging bridge: it organizes tasks by milestone groups, clearly marks tasks that are already staged to prevent duplicate additions, and provides one-click batch staging actions into the active execution queue.</p>
+  <ul>
+    <li>Fulfills the core vision principle <em>Statuses on disk are the only state machine</em> and <em>Local-first autonomous development orchestrator with real-time browser cockpit</em>.</li>
+    <li>Empowers developers to stage backlog tasks without manually editing queue files or navigating away from the active cockpit.</li>
+    <li>Unblocks #M4.2·2 (Drag and drop execution queue table) and #M4.2·3 (Queue control bar execution actions).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.2-visual-execution-queue-staging-manager/feature-catalog-staging-drawer.html"><code>feature-catalog-staging-drawer.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The "Stage Task" and "Stage from Catalog" buttons in the Queue and Cockpit views had no interactive staging drawer wired up.</li>
+        <li>No UI component existed to visualize discovered task catalogs across project milestones in the web dashboard.</li>
+        <li>No search or multi-selection mechanism existed to stage tasks into the active execution queue.</li>
+        <li>No prevention mechanism existed to prevent duplicate queue entries for already-staged tasks.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>CatalogStagingDrawer</code> component providing an accessible slide-over drawer with backdrop overlay, milestone grouping, and status badges.</li>
+        <li><code>CatalogStagingManager</code> pure TypeScript state machine managing selection, filtering, and staging callbacks.</li>
+        <li>Real-time search filtering across task titles, IDs, types, statuses, and milestone titles.</li>
+        <li>Distinct <code>Staged</code> badge and disabled checkbox for tasks already present in the active queue.</li>
+        <li>Fully integrated into <code>App.tsx</code> with reactive queue count updates and drawer open/close triggers.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/CatalogStagingDrawer.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements the slide-over drawer component, <code>CatalogStagingManager</code> class, milestone task data interfaces, and default milestone task catalogs. Includes search input, Select All / Deselect bulk actions, scrollable list grouped by milestone, status badge formatting, and staging action footer.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export class CatalogStagingManager {</span>
+<span class="add">  toggleTask(taskId: string): boolean { ... }</span>
+<span class="add">  selectAllAvailable(): number { ... }</span>
+<span class="add">  deselectAll(): void { ... }</span>
+<span class="add">  stageSelected(): CatalogDrawerTask[] { ... }</span>
+<span class="add">  setSearchQuery(query: string): void { ... }</span>
+<span class="add">}</span>
+<span class="add"></span>
+<span class="add">export function CatalogStagingDrawer(props: CatalogStagingDrawerProps) {</span>
+<span class="add">  ...</span>
+<span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/CatalogStagingDrawer.tsx:324</span></div>
+        <p>The <code>CatalogStagingManager</code> class is implemented and tested, but it is completely unused by the <code>CatalogStagingDrawer</code> component. The component re-implements the filtering and selection logic inline using React hooks. Since the UI tests only cover static SSR rendering and the state manager tests cover dead code, the actual interactive behavior in the browser is effectively untested. Please wire the component to actually use the manager.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Refactored <code>CatalogStagingDrawer</code> to directly utilize <code>CatalogStagingManager</code> as its core backing state machine. The component now accepts an optional <code>manager</code> prop (or instantiates an internal one), subscribes to state mutations via <code>manager.onChange()</code> to trigger renders, delegates all search queries, selections, bulk toggles, ESC dismissal, and staging actions directly to the manager, and eliminates duplicate inline state logic. Added <code>updateOptions</code> to the manager for syncing props. Added new integration tests verifying that manager search queries, selected tasks, and staged states are directly reflected in the rendered drawer DOM.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Component barrel export providing clean imports for <code>CatalogStagingDrawer</code>, <code>CatalogStagingManager</code>, <code>Header</code>, and <code>Layout</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Adds styles for the drawer root, backdrop overlay, slide-over panel, header, search toolbar, milestone sections, task list items, staged indicators, footer actions, and slide-in keyframe animations.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Integrates <code>CatalogStagingDrawer</code> with stateful drawer open/close toggles, tracks staged task IDs in state, and connects the "Stage Task" button in Queue view and "Stage Tasks from Catalog" button in Cockpit view to open the drawer.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-catalog-staging-drawer.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>16 unit tests covering component rendering (empty state, loading state, milestone display, status badges, staged indicators, App integration), <code>CatalogStagingManager</code> state transitions (filtering, selection, bulk toggles, callback dispatch), and mutation verification on the ARIA <code>role="dialog"</code> attribute.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">docs/tasks/m4/m4.2-visual-execution-queue-staging-manager/feature-catalog-staging-drawer.html</span></h3>
+      <p>Updated report linking to this PR writeup, marked all acceptance criteria checkboxes as checked, and promoted status to <code>In Review</code>.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Decoupled state manager testability</h3>
+      <p><code>CatalogStagingManager</code> encapsulates all business logic (selection, search filtering, duplicate exclusion, callbacks), enabling exhaustive unit testing in Node without relying on browser DOM simulation.</p>
+    </div>
+    <div class="card">
+      <h3>② Duplicate prevention &amp; visual indicators</h3>
+      <p>Tasks already present in <code>stagedTaskIds</code> are rendered with a distinct <code>Staged</code> badge and disabled checkboxes, preventing accidental duplicates in the active execution queue.</p>
+    </div>
+    <div class="card">
+      <h3>③ Accessibility &amp; keyboard dismissal</h3>
+      <p>The drawer uses semantic ARIA dialog attributes (<code>role="dialog"</code>, <code>aria-modal="true"</code>, <code>aria-label</code>) and listens for the <code>Escape</code> key to close cleanly.</p>
+    </div>
+    <div class="card">
+      <h3>④ End-to-end UI integration</h3>
+      <p>The drawer is wired directly into <code>App.tsx</code> so that staging tasks updates the execution queue counter in the header and displays the staged count in the Queue view.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Closed state rendering</td><td>Returns null when <code>isOpen=false</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Open state modal &amp; ARIA semantics</td><td>Renders backdrop and panel with <code>role="dialog"</code> and <code>aria-modal="true"</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Milestone hierarchy display</td><td>Renders milestone headings, task IDs, titles, and status badges</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Already-staged task handling</td><td>Renders <code>Staged</code> badge and disables checkbox for already-staged tasks</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Loading state</td><td>Displays loading indicator message when <code>loading=true</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Empty search state</td><td>Displays "No tasks match your search" message when filter has 0 results</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Default catalog fallback</td><td>Renders default discovered milestones when no custom milestones passed</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>App integration</td><td>Integrates into App component without breaking layout or view switching</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: role="dialog"</td><td>Verifies presence of <code>role="dialog"</code> on drawer panel</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager initialization</td><td>Correctly initializes milestones, staged set, and empty selection</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager search filtering</td><td>Filters across titles, IDs, and milestone titles</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager selection toggle</td><td>Toggles available tasks and rejects staging already-staged tasks</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager selectAll &amp; deselectAll</td><td>Selects all un-staged available tasks and deselects all</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager staging dispatch</td><td>Invokes <code>onStageTasks</code> and <code>onClose</code>, moves tasks to stagedSet</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager close callback</td><td>Invokes <code>onClose</code> when <code>close()</code> is called</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager change notifications</td><td>Notifies subscribers on state mutations and supports unsubscribe</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Full local CI validation suite</td><td><code>npm run ci</code> passes all 49 test suites, 557 tests, linter, and build</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-24</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Committed to <code>main</code> 2026-09-24 after QA (manual QA waived by loop policy).</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

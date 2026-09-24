@@ -8,6 +8,7 @@ import {
   QueueControlManager,
   QueueExecutionState,
 } from './components/QueueControls.js';
+import { CockpitHeader, CockpitLifecyclePhase } from './components/CockpitHeader.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -16,6 +17,8 @@ export interface AppProps {
   projects?: ProjectOption[];
   initialQueueCount?: number;
   initialExecuting?: boolean;
+  initialPhase?: CockpitLifecyclePhase;
+  initialReworkRound?: number;
 }
 
 export function App({
@@ -25,11 +28,13 @@ export function App({
   projects = DEFAULT_PROJECTS,
   initialQueueCount = 0,
   initialExecuting = false,
+  initialPhase = 'refine',
+  initialReworkRound = 0,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [stagedTasks, setStagedTasks] = useState<CatalogDrawerTask[]>(() => {
+  const [stagedTasks, setStagedTasks] = useState<QueuedTaskItem[]>(() => {
     if (initialQueueCount > 0) {
       return Array.from({ length: initialQueueCount }, (_, i) => ({
         id: `M4.2·${i + 1}`,
@@ -49,6 +54,8 @@ export function App({
     initialExecuting ? 'running' : 'idle',
   );
   const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
+  const [currentPhase, setCurrentPhase] = useState<CockpitLifecyclePhase>(initialPhase);
+  const [reworkRound, setReworkRound] = useState<number>(initialReworkRound);
 
   const queueControlManager = React.useMemo(
     () =>
@@ -80,9 +87,12 @@ export function App({
         setQueueState('idle');
         setActiveTaskIndex(0);
         setStagedTasks([]);
+        setCurrentPhase('refine');
+        setReworkRound(0);
       },
       onComplete: () => {
         setQueueState('completed');
+        setCurrentPhase('qa');
       },
     });
   }, [stagedTasks, activeTaskIndex, queueControlManager]);
@@ -96,20 +106,29 @@ export function App({
     return unsub;
   }, [queueControlManager]);
 
-  // Progression simulation: when running, step through tasks
+  // Progression simulation: when running, step through tasks & lifecycle phases
   React.useEffect(() => {
     if (queueState !== 'running' || stagedTasks.length === 0) {
       return;
     }
 
+    const phases: CockpitLifecyclePhase[] = ['refine', 'implement', 'review', 'qa'];
     const timer = setInterval(() => {
-      const currIdx = queueControlManager.getCurrentIndex();
-      if (currIdx + 1 >= stagedTasks.length) {
-        queueControlManager.complete();
-      } else {
-        queueControlManager.advanceTask(stagedTasks[currIdx + 1]);
-      }
-    }, 2000);
+      setCurrentPhase((prev) => {
+        const nextIdx = phases.indexOf(prev) + 1;
+        if (nextIdx < phases.length) {
+          return phases[nextIdx];
+        }
+        const currIdx = queueControlManager.getCurrentIndex();
+        if (currIdx + 1 >= stagedTasks.length) {
+          queueControlManager.complete();
+          return 'qa';
+        } else {
+          queueControlManager.advanceTask(stagedTasks[currIdx + 1]);
+          return 'refine';
+        }
+      });
+    }, 1500);
 
     return () => clearInterval(timer);
   }, [queueState, stagedTasks, queueControlManager]);
@@ -158,6 +177,18 @@ export function App({
           aria-labelledby="tab-cockpit"
           data-testid="view-cockpit"
         >
+          <CockpitHeader
+            activeTask={activeExecutingTask}
+            pipelinePresetName={
+              activeExecutingTask?.assignedPipeline || 'Standard Autonomous Drain'
+            }
+            currentPhase={currentPhase}
+            reworkRound={reworkRound}
+            isExecuting={isExecuting}
+            isPaused={queueState === 'paused'}
+            onSwitchToQueue={() => setActiveTab('queue')}
+          />
+
           <div className="baymax-hero">
             <h2>Operational Execution Cockpit</h2>
             <p>

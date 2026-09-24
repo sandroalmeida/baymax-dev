@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Layout } from './components/Layout.js';
 import { NavigationTab, ProjectOption, DEFAULT_PROJECTS } from './components/Header.js';
 import { CatalogStagingDrawer, CatalogDrawerTask } from './components/CatalogStagingDrawer.js';
+import { QueueTable, QueuedTaskItem } from './components/QueueTable.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -30,6 +31,20 @@ export function App({
       const fresh = newTasks.filter((t) => !existingIds.has(t.id));
       return [...prev, ...fresh];
     });
+  };
+
+  const handleReorderQueue = (reordered: QueuedTaskItem[]) => {
+    setStagedTasks(reordered);
+  };
+
+  const handlePipelineChange = (taskId: string, pipelineId: string) => {
+    setStagedTasks((prev) =>
+      prev.map((t) => (t.id === taskId ? { ...t, assignedPipeline: pipelineId } : t)),
+    );
+  };
+
+  const handleRemoveQueueTask = (taskId: string) => {
+    setStagedTasks((prev) => prev.filter((t) => t.id !== taskId));
   };
 
   return (
@@ -143,6 +158,14 @@ export function App({
               )}
             </div>
           </div>
+
+          <QueueTable
+            items={stagedTasks}
+            onReorder={handleReorderQueue}
+            onPipelineChange={handlePipelineChange}
+            onRemoveTask={handleRemoveQueueTask}
+            onOpenCatalogDrawer={() => setIsDrawerOpen(true)}
+          />
         </section>
       )}
 

@@ -3,6 +3,11 @@ import { Layout } from './components/Layout.js';
 import { NavigationTab, ProjectOption, DEFAULT_PROJECTS } from './components/Header.js';
 import { CatalogStagingDrawer, CatalogDrawerTask } from './components/CatalogStagingDrawer.js';
 import { QueueTable, QueuedTaskItem } from './components/QueueTable.js';
+import {
+  QueueControls,
+  QueueControlManager,
+  QueueExecutionState,
+} from './components/QueueControls.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -10,6 +15,7 @@ export interface AppProps {
   initialProject?: string;
   projects?: ProjectOption[];
   initialQueueCount?: number;
+  initialExecuting?: boolean;
 }
 
 export function App({
@@ -18,12 +24,98 @@ export function App({
   initialProject = 'baymax-dev',
   projects = DEFAULT_PROJECTS,
   initialQueueCount = 0,
+  initialExecuting = false,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [stagedTasks, setStagedTasks] = useState<CatalogDrawerTask[]>([]);
-  const queueCount = stagedTasks.length + initialQueueCount;
+  const [stagedTasks, setStagedTasks] = useState<CatalogDrawerTask[]>(() => {
+    if (initialQueueCount > 0) {
+      return Array.from({ length: initialQueueCount }, (_, i) => ({
+        id: `M4.2·${i + 1}`,
+        title: `Staged Task ${i + 1}`,
+        status: 'Ready',
+        type: 'feature',
+        href: `m4/m4.2-visual-execution-queue-staging-manager/feature-task-${i + 1}.html`,
+        milestoneId: 'm4.2',
+        milestoneTitle: 'M4.2 — Visual execution queue & staging manager',
+      }));
+    }
+    return [];
+  });
+  const queueCount = stagedTasks.length;
+
+  const [queueState, setQueueState] = useState<QueueExecutionState>(
+    initialExecuting ? 'running' : 'idle',
+  );
+  const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
+
+  const queueControlManager = React.useMemo(
+    () =>
+      new QueueControlManager({
+        state: initialExecuting ? 'running' : 'idle',
+        totalTasks: stagedTasks.length,
+        currentTaskIndex: 0,
+        activeTask: stagedTasks[0] || null,
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  // Sync manager with updated task list and callbacks
+  React.useEffect(() => {
+    queueControlManager.updateOptions({
+      totalTasks: stagedTasks.length,
+      activeTask: stagedTasks[activeTaskIndex] || null,
+      onStart: () => {
+        setQueueState('running');
+      },
+      onPause: () => {
+        setQueueState('paused');
+      },
+      onResume: () => {
+        setQueueState('running');
+      },
+      onClear: () => {
+        setQueueState('idle');
+        setActiveTaskIndex(0);
+        setStagedTasks([]);
+      },
+      onComplete: () => {
+        setQueueState('completed');
+      },
+    });
+  }, [stagedTasks, activeTaskIndex, queueControlManager]);
+
+  // Subscribe to queue control manager changes
+  React.useEffect(() => {
+    const unsub = queueControlManager.onChange(() => {
+      setQueueState(queueControlManager.getState());
+      setActiveTaskIndex(queueControlManager.getCurrentIndex());
+    });
+    return unsub;
+  }, [queueControlManager]);
+
+  // Progression simulation: when running, step through tasks
+  React.useEffect(() => {
+    if (queueState !== 'running' || stagedTasks.length === 0) {
+      return;
+    }
+
+    const timer = setInterval(() => {
+      const currIdx = queueControlManager.getCurrentIndex();
+      if (currIdx + 1 >= stagedTasks.length) {
+        queueControlManager.complete();
+      } else {
+        queueControlManager.advanceTask(stagedTasks[currIdx + 1]);
+      }
+    }, 2000);
+
+    return () => clearInterval(timer);
+  }, [queueState, stagedTasks, queueControlManager]);
+
+  const isExecuting = queueState === 'running';
+  const activeExecutingTask = stagedTasks[activeTaskIndex] || null;
 
   const handleStageTasks = (newTasks: CatalogDrawerTask[]) => {
     setStagedTasks((prev) => {
@@ -56,6 +148,7 @@ export function App({
       queueCount={queueCount}
       activeTab={activeTab}
       onTabChange={setActiveTab}
+      isExecuting={isExecuting}
     >
       {activeTab === 'cockpit' && (
         <section
@@ -137,26 +230,12 @@ export function App({
               Currently <strong>{queueCount}</strong> task{queueCount === 1 ? '' : 's'} staged for
               sequential execution.
             </p>
-            <div className="queue-action-row">
-              <button
-                type="button"
-                className="baymax-btn baymax-btn--primary"
-                data-testid="queue-add-btn"
-                onClick={() => setIsDrawerOpen(true)}
-              >
-                Stage Task
-              </button>
-              {queueCount > 0 && (
-                <button
-                  type="button"
-                  className="baymax-btn baymax-btn--secondary"
-                  data-testid="queue-clear-btn"
-                  onClick={() => setStagedTasks([])}
-                >
-                  Clear Queue
-                </button>
-              )}
-            </div>
+            <QueueControls
+              items={stagedTasks}
+              manager={queueControlManager}
+              activeTaskId={activeExecutingTask?.id}
+              onStageTasks={() => setIsDrawerOpen(true)}
+            />
           </div>
 
           <QueueTable

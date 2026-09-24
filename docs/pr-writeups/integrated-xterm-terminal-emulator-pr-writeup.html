@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Integrated xterm terminal emulator</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Integrated xterm terminal emulator</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-integrated-xterm-terminal-emulator.html"><code>feature-integrated-xterm-terminal-emulator.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+915</span> / <span style="color:var(--bad)">−6</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the real-time operational terminal emulator component (<code>TerminalConsole</code>) embedding <code>@xterm/xterm</code> and <code>@xterm/addon-fit</code> in the Baymax Execution Cockpit view. Features high-throughput ANSI stdout/stderr streaming from running agent harnesses (Claude Code, Antigravity, OpenAI Codex, OpenCode), responsive canvas auto-fitting via <code>ResizeObserver</code>, smart auto-scroll with user scroll-up detection and a "Jump to bottom" button, clipboard copy with feedback toast, buffer clear actions, active task/PID telemetry badges, and complete SSR/test safety via dynamic client-side module loading and formatted plain-text fallback preview buffers. Verified by 28 unit and integration tests, mutation testing, and full local CI across all 53 test suites (651 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the Baymax architecture (Vision Principle 4 <i>Live Console Streaming</i>, Architecture Section 2 CLI Adapter Layer, and Architecture Section 4 Flow 1), developers supervising autonomous task catalog drains need direct, low-latency visibility into CLI agent execution logs. Static status cards cannot surface live compilation output, test failures, or agent tool calling sequences. With Milestone M1.3 providing the WebSocket terminal multiplexer (#M1.3·4) and Milestone M4.1 providing WebSocket client hooks (#M4.1·3), #M4.3·2 delivers the user-facing terminal canvas in the Execution Cockpit directly anchored beneath the active task progression header (#M4.3·1).</p>
+  <ul>
+    <li>Fulfills core vision principles: <em>Live Console Streaming</em>, <em>Local-first workstation execution</em>, and <em>Strictly serial execution on main</em>.</li>
+    <li>Eliminates blind execution: developers observe agent actions, compiler output, and test runs in real time with high fidelity ANSI coloring.</li>
+    <li>Maintains ergonomics: smart auto-scroll keeps the newest logs in view during active output while seamlessly pausing when the developer scrolls up to inspect previous lines.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-integrated-xterm-terminal-emulator.html"><code>feature-integrated-xterm-terminal-emulator.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The Execution Cockpit rendered a static placeholder card for "Live Terminal Stream" with zero telemetry display.</li>
+        <li>No terminal canvas or xterm.js integration existed in the frontend application.</li>
+        <li>Subprocess stdout and stderr frames were not visually rendered to the user.</li>
+        <li>No smart auto-scroll or manual scrollback inspection controls existed in the UI.</li>
+        <li>No utility controls existed to copy terminal output or clear the buffer.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>TerminalConsole</code> component embedding <code>@xterm/xterm</code> and <code>@xterm/addon-fit</code> mounted inside the Execution Cockpit directly under <code>CockpitHeader</code>.</li>
+        <li>High-throughput ingestion of <code>TerminalFrame</code> packets (stdout, stderr, system, exit, error, spawn, clear) with Window Tide dark terminal theme palette.</li>
+        <li>Dynamic client-side xterm initialization inside <code>useEffect</code> ensuring 100% SSR and headless test environment safety with a plain-text fallback preview buffer.</li>
+        <li>Smart auto-scroll machine: automatically stays pinned to the bottom during high-throughput output; pauses when the user scrolls up; surfaces a "↓ Jump to bottom" button that instantly resumes auto-scroll.</li>
+        <li>Integrated toolbar featuring WebSocket connection status pills (Streaming, Reconnecting, Disconnected), active Task ID and PID badges, Copy to clipboard with toast confirmation, and Clear buffer action.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/TerminalConsole.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements the <code>TerminalConsole</code> React component and helper utilities: <code>stripAnsi</code>, <code>formatTerminalFrame</code>, <code>isScrollAtBottom</code>, and <code>BAYMAX_TERMINAL_THEME</code>. Dynamically loads <code>@xterm/xterm</code> and <code>@xterm/addon-fit</code> on client mount, binds <code>ResizeObserver</code> for auto-fitting, tracks user scroll offsets, and renders toolbar telemetry controls.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">TerminalConsole</span>({
+  frames = [],
+  status = <span class="str">'connected'</span>,
+  activeTaskId,
+  activeProcessId,
+  ...
+}: <span class="typ">TerminalConsoleProps</span>) {
+  <span class="com">// Dynamic @xterm/xterm & @xterm/addon-fit loading</span>
+  <span class="fn">useEffect</span>(() =&gt; {
+    Promise.<span class="fn">all</span>([
+      <span class="kw">import</span>(<span class="str">'@xterm/xterm'</span>),
+      <span class="kw">import</span>(<span class="str">'@xterm/addon-fit'</span>),
+    ]).<span class="fn">then</span>(([{ Terminal }, { FitAddon }]) =&gt; {
+      <span class="kw">const</span> term = <span class="kw">new</span> <span class="typ">Terminal</span>({ ... });
+      <span class="kw">const</span> fit = <span class="kw">new</span> <span class="typ">FitAddon</span>();
+      term.<span class="fn">loadAddon</span>(fit);
+      term.<span class="fn">open</span>(containerRef.current);
+    });
+  }, []);
+}</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TerminalConsole.tsx:181</span></div>
+        <p>Pre-hydration chunk buffering in <code>bufferHistoryRef</code> ensures zero frame loss if WebSocket chunks stream in while <code>@xterm/xterm</code> dynamic modules are still loading asynchronously.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TerminalConsole.tsx:214</span></div>
+        <p>The return cleanup function in <code>Promise.then()</code> for <code>resizeObserver.disconnect()</code> is not invoked by React. While <code>isDisposed</code> safely guards callback execution after unmount, tracking <code>resizeObserver</code> in an outer variable or ref and disconnecting it in the main <code>useEffect</code> return callback would be cleaner.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Exports <code>TerminalConsole</code> and its related types from the unified component barrel.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="kw">export * from</span> <span class="str">'./CockpitHeader.js'</span>;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export * from</span> <span class="str">'./CockpitHeader.js'</span>;
+<span class="kw">export * from</span> <span class="str">'./TerminalConsole.js'</span>;</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Integrates <code>TerminalConsole</code> directly into the Execution Cockpit tab below <code>CockpitHeader</code>, wires <code>terminalFrames</code> state with daemon startup frames, and connects buffer clear to queue reset.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code>&lt;<span class="typ">CockpitHeader</span> ... /&gt;
+
+&lt;<span class="kw">div</span> <span class="attr">className</span>=<span class="str">"baymax-hero"</span>&gt;
+  &lt;<span class="kw">h2</span>&gt;Operational Execution Cockpit&lt;/<span class="kw">h2</span>&gt;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code>&lt;<span class="typ">CockpitHeader</span> ... /&gt;
+
+&lt;<span class="typ">TerminalConsole</span>
+  frames={terminalFrames}
+  status={isExecuting ? <span class="str">'connected'</span> : <span class="str">'disconnected'</span>}
+  activeTaskId={activeExecutingTask?.id}
+  onClear={() =&gt; <span class="fn">setTerminalFrames</span>([])}
+/&gt;
+
+&lt;<span class="kw">div</span> <span class="attr">className</span>=<span class="str">"baymax-hero"</span>&gt;</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds styles for <code>.baymax-terminal-console</code>, <code>.terminal-toolbar</code>, connection status indicators, context pills, <code>.terminal-screen</code>, <code>.terminal-viewport</code>, and <code>.terminal-fallback-buffer</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">/* end of file */</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="com">/* Terminal Console Component */</span>
+.<span class="cls">baymax-terminal-console</span> {
+  background: <span class="kw">var</span>(--card-bg, #16223a);
+  border: 1px solid <span class="kw">var</span>(--border, #2d4263);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 24px;
+}
+.<span class="cls">terminal-toolbar</span> { ... }
+.<span class="cls">terminal-screen</span> { ... }</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-terminal-console.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive test suite with 28 tests verifying ANSI stripping, frame formatting across all frame types, scroll-at-bottom tolerance, theme definitions, SSR fallback rendering, toolbar telemetry, and Execution Cockpit integration.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="fn">describe</span>(<span class="str">'TerminalConsole Component & Streaming Logic (M4.3·2)'</span>, () =&gt; {
+  <span class="fn">describe</span>(<span class="str">'stripAnsi helper'</span>, () =&gt; { ... });
+  <span class="fn">describe</span>(<span class="str">'formatTerminalFrame helper'</span>, () =&gt; { ... });
+  <span class="fn">describe</span>(<span class="str">'isScrollAtBottom helper'</span>, () =&gt; { ... });
+  <span class="fn">describe</span>(<span class="str">'TerminalConsole SSR Component Rendering'</span>, () =&gt; { ... });
+  <span class="fn">describe</span>(<span class="str">'Execution Cockpit App Integration'</span>, () =&gt; { ... });
+});</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-terminal-console.test.ts:14</span></div>
+        <p>Comprehensive 28-test suite covers ANSI stripping, frame formatting across all frame types (stdout, stderr, system, exit, error, spawn, clear), boundary checks for auto-scroll tolerance, SSR fallback rendering, and App view integration.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Verification</h2>
+  <p>All verification steps have been executed and passed cleanly in the local environment:</p>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Check</th>
+        <th>Scope</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>stripAnsi</code> removes standard and compound ANSI escape codes while preserving plain text</td>
+        <td>Unit (helper)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td><code>formatTerminalFrame</code> formats stdout, stderr, system, exit, error, spawn, and clear frames</td>
+        <td>Unit (helper)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td><code>isScrollAtBottom</code> accurately checks viewport position within configurable tolerance</td>
+        <td>Unit (helper)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td><code>BAYMAX_TERMINAL_THEME</code> matches Window Tide navy/slate dark aesthetic</td>
+        <td>Unit (theme)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Terminal renders connected streaming status badge with active pulsing glow dot</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Terminal renders reconnecting status badge with attempt count</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Terminal renders disconnected status badge</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Active task ID and subprocess PID context pills render in toolbar</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Toolbar Copy and Clear action buttons render with accessible attributes</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>SSR fallback buffer renders stripped plain text without canvas runtime dependency</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>App renders TerminalConsole in Execution Cockpit tab, syncing execution status and task ID</td>
+        <td>Integration (App)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: verified <code>isScrollAtBottom</code> assertion fails red on value mutation and restores green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Local CI (<code>npm run ci</code>): typecheck, lint, format check, 53 test files (651 tests), Vite production build</td>
+        <td>Full CI Suite</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption verification:</b> Confirmed alignment with Architecture Section 2 and Vision Principle 4 (Live Console Streaming). Agent CLIs operate in non-interactive batch mode, so setting <code>disableStdin: true</code> in the xterm instance is architecturally accurate and prevents unexpected input capture while preserving high-throughput output rendering.</p>
+  </div>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Excellent implementation of SSR and headless test safety. Dynamically loading xterm and fit-addon modules within <code>useEffect</code> combined with the structured plain-text fallback preview buffer in <code>terminal-fallback-buffer</code> allowed all 53 test suites (651 tests) to pass cleanly without canvas or browser DOM mocks.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

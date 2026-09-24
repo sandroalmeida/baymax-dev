@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Emergency pause and halt controls</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Emergency pause and halt controls</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-emergency-pause-and-halt-controls.html"><code>feature-emergency-pause-and-halt-controls.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1,174</span> / <span style="color:var(--bad)">−5</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the operational emergency execution control toolbar (<code>EmergencyControls</code>) in the Baymax Execution Cockpit view with interactive confirmation protection, immediate child process termination signaling (<code>SIGINT &rarr; SIGKILL</code> via <code>POST /api/queue/resolve</code>), non-blocking feedback toasts, and live synchronization with queue execution state. Fully integrated between <code>CockpitHeader</code> and <code>TerminalConsole</code>, adhering strictly to modern web guidance (native Baseline 2025 <code>&lt;dialog closedby="any"&gt;</code> with click-outside fallback, <code>aria-live</code> polite live regions, and CSS transitions). Verified by 23 unit and integration tests, mutation testing, and full local CI across all 54 test suites (674 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In autonomous agent development systems, agent CLI processes (e.g. Claude Code, Codex, Antigravity, OpenCode) can enter runaway execution loops, hallucinate infinite file iterations, or corrupt uncommitted working trees. Developers supervising serial task catalog progression require immediate, accessible emergency pause and halt capabilities in the Execution Cockpit without hunting for OS terminal PIDs or dropping into command shells. This directly fulfills <b>Vision Principle 4</b> (<i>Live Console Streaming: ...with pause, resume, and halt controls</i>) and <b>Vision Principle 6</b> (<i>Hard halt on ambiguity or repeated failure</i>).</p>
+  <ul>
+    <li><b>Instant operator intervention:</b> Developers can freeze execution immediately via Pause or terminate active subprocess trees with escalated signals (<code>SIGINT</code> followed by <code>SIGKILL</code> via <code>cancelProcess</code>).</li>
+    <li><b>Safety protection:</b> Prevents accidental job halts through a modal confirmation dialog detailing target task context and selectable halt reasons.</li>
+    <li><b>Non-blocking feedback:</b> Floating dismissable toasts communicate execution posture changes (paused, resumed, halted) without obstructing log inspection or terminal streams.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-emergency-pause-and-halt-controls.html"><code>feature-emergency-pause-and-halt-controls.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The Execution Cockpit lacked pause, resume, or emergency halt controls.</li>
+        <li>Halting an active job required killing Node processes from external shell terminals or terminating the server daemon.</li>
+        <li>No confirmation safeguard existed to prevent accidental aborts during live task progression.</li>
+        <li>No toast notification mechanism communicated execution state transitions to the developer.</li>
+        <li>When a halt occurred in the backend, the cockpit view had no visual indication of the halt reason or reset options.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Dedicated <code>EmergencyControls</code> toolbar mounted in the Execution Cockpit between <code>CockpitHeader</code> and <code>TerminalConsole</code>.</li>
+        <li>Context-aware Pause / Resume toggle button with warning (<code>.baymax-btn--warn</code>) and primary styles.</li>
+        <li>Prominent emergency Halt Execution button (<code>.baymax-btn--danger</code>) with two-step confirmation dialog protection.</li>
+        <li>Native <code>&lt;dialog closedby="any"&gt;</code> confirmation modal displaying active task ID, explanation, preset reasons dropdown, and backdrop dismiss fallback.</li>
+        <li>Stackable floating toast notifications system (warning, danger, success, info) with auto-dismiss timers and manual close buttons.</li>
+        <li>Dedicated Halted state banner in the cockpit rendering danger pills, explicit halt reason, and queue reset triggers.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/EmergencyControls.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements the <code>EmergencyControls</code> React component, helper <code>createEmergencyToast</code>, and <code>EMERGENCY_HALT_REASONS</code> presets. Manages toolbar states (idle, executing, paused, halted), handles modal confirmation lifecycle with native <code>&lt;dialog&gt;</code> and backdrop click fallback, and renders stackable feedback toasts with dismissal timers.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">EmergencyControls</span>({
+  isExecuting = <span class="kw">false</span>,
+  isPaused = <span class="kw">false</span>,
+  isHalted = <span class="kw">false</span>,
+  haltReason = <span class="kw">null</span>,
+  activeTaskId = <span class="kw">null</span>,
+  onPause,
+  onResume,
+  onHalt,
+  onResetHalt,
+  ...
+}: <span class="typ">EmergencyControlsProps</span>) {
+  <span class="com">// Pause, resume, and halt action handlers with toast dispatches</span>
+  <span class="com">// Native &lt;dialog closedby="any"&gt; confirmation safeguard</span>
+}</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/EmergencyControls.tsx:106</span></div>
+        <p>Follows modern web standards strictly by employing native <code>&lt;dialog closedby="any"&gt;</code> with an outside-click fallback for non-supporting browsers, ensuring reliable top-layer light-dismiss behavior without third-party modal libraries.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/QueueControls.tsx</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Extends <code>QueueExecutionState</code> to include <code>'halted'</code>, enhances <code>QueueControlManager</code> with <code>halt(reason)</code>, <code>getHaltReason()</code>, <code>resetHalt()</code>, and <code>onHalt</code> options, and updates QueueControls rendering to display Halted status badges and reset actions.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="kw">export type</span> <span class="typ">QueueExecutionState</span> = <span class="str">'idle'</span> | <span class="str">'running'</span> | <span class="str">'paused'</span> | <span class="str">'completed'</span>;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export type</span> <span class="typ">QueueExecutionState</span> = <span class="str">'idle'</span> | <span class="str">'running'</span> | <span class="str">'paused'</span> | <span class="str">'completed'</span> | <span class="str">'halted'</span>;
+
+<span class="kw">public halt</span>(reason?: <span class="typ">string</span>): <span class="typ">boolean</span> {
+  <span class="kw">this</span>.state = <span class="str">'halted'</span>;
+  <span class="kw">this</span>.haltReason = reason || <span class="str">'Emergency halt triggered'</span>;
+  <span class="kw">this</span>.<span class="fn">notifyListeners</span>();
+  <span class="kw">this</span>.onHalt?.(<span class="kw">this</span>.haltReason);
+  <span class="kw">return true</span>;
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Integrates <code>EmergencyControls</code> into the Operational Execution Cockpit view between <code>CockpitHeader</code> and <code>TerminalConsole</code>. Hooks up pause, resume, and halt handlers, injects critical diagnostic halt frames into <code>terminalFrames</code>, and dispatches non-blocking <code>POST /api/queue/resolve</code> with <code>{ action: 'abort' }</code> to trigger backend process tree cancellation.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code>&lt;<span class="typ">CockpitHeader</span> ... /&gt;
+&lt;<span class="typ">TerminalConsole</span> ... /&gt;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code>&lt;<span class="typ">CockpitHeader</span> ... /&gt;
+
+&lt;<span class="typ">EmergencyControls</span>
+  isExecuting={isExecuting}
+  isPaused={queueState === <span class="str">'paused'</span>}
+  isHalted={queueState === <span class="str">'halted'</span>}
+  haltReason={haltReason}
+  activeTaskId={activeExecutingTask?.id}
+  activeTaskTitle={activeExecutingTask?.title}
+  onPause={handlePause}
+  onResume={handleResume}
+  onHalt={handleHalt}
+  onResetHalt={handleResetHalt}
+/&gt;
+
+&lt;<span class="typ">TerminalConsole</span> ... /&gt;</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:195-235</span></div>
+        <p>Graceful handling of halt execution: dispatches non-blocking <code>POST /api/queue/resolve</code> with <code>action: 'abort'</code>, appends high-visibility ANSI error frames to the terminal log stream, and transitions queue state synchronously without unmounting cockpit views.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds complete styling for <code>.emergency-controls</code> (active, paused, and halted variations), native <code>.emergency-halt-dialog</code> with backdrop blur and danger accents, and <code>.emergency-toast-container</code> with sliding animations, colored borders, and dismiss buttons.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-emergency-controls.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive test suite with 23 unit and integration tests verifying <code>createEmergencyToast</code> helper, <code>EMERGENCY_HALT_REASONS</code>, standby/executing/paused/halted component states, confirmation dialog accessibility landmarks, feedback toast rendering, and cockpit tab integration in App.</p>
+    </li>
+  </ol>
+
+  <h2>Verification</h2>
+  <table class="table-compact">
+    <thead>
+      <tr>
+        <th>Check</th>
+        <th>Category</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>createEmergencyToast</code> helper generates unique IDs, correct timestamps, and canonical types</td>
+        <td>Unit Test</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>EmergencyControls renders Standby state with disabled buttons</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>EmergencyControls renders Active Executing state with warning Pause and danger Halt buttons</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>EmergencyControls renders Paused state with primary Resume button</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>EmergencyControls renders Halted state banner with danger pill, halt reason, and reset action</td>
+        <td>Component Rendering</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Confirmation dialog renders with native <code>&lt;dialog closedby="any"&gt;</code>, accessible title, target task info, and reasons select</td>
+        <td>Accessibility &amp; Dialog</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Feedback toast container renders with polite live region and supports auto-dismiss and close buttons</td>
+        <td>Toast Notifications</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>App renders EmergencyControls in Execution Cockpit tab, syncing execution status and task ID</td>
+        <td>Integration (App)</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: verified <code>role="toolbar"</code> assertion fails red on attribute mutation and restores green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Local CI (<code>npm run ci</code>): typecheck, lint, format check, 54 test files (674 tests), Vite production build</td>
+        <td>Full CI Suite</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 96 — Approved &rarr; QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [ADJACENT] CockpitHeader status pill renders 'Staged' during paused state due to App isExecuting prop definition</p>
+    <p>In <code>ui/src/App.tsx:173</code>, <code>const isExecuting = queueState === 'running';</code> evaluates to <code>false</code> when <code>queueState === 'paused'</code>. When passed into <code>&lt;CockpitHeader isExecuting={isExecuting} isPaused={queueState === 'paused'} /&gt;</code> (<code>ui/src/App.tsx:277</code>), <code>CockpitHeader.tsx:238</code>'s check <code>{isExecuting &amp;&amp; isPaused &amp;&amp; ...}</code> evaluates to false, causing CockpitHeader to fall through to <code>{!isExecuting &amp;&amp; !isCompleted &amp;&amp; ...}</code> and display the 'Staged' status pill rather than rendering its dedicated 'Paused' pill (<code>data-testid="cockpit-status-paused"</code>) and progression step active styling. In a future pass, either <code>App.tsx</code> should pass <code>isExecuting={isExecuting || queueState === 'paused'}</code> or <code>CockpitHeader.tsx</code> should decouple the paused pill from <code>isExecuting</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

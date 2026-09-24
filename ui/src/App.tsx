@@ -9,6 +9,8 @@ import {
   QueueExecutionState,
 } from './components/QueueControls.js';
 import { CockpitHeader, CockpitLifecyclePhase } from './components/CockpitHeader.js';
+import { TerminalConsole } from './components/TerminalConsole.js';
+import type { TerminalFrame } from './types/websocket.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -19,6 +21,7 @@ export interface AppProps {
   initialExecuting?: boolean;
   initialPhase?: CockpitLifecyclePhase;
   initialReworkRound?: number;
+  initialTerminalFrames?: TerminalFrame[];
 }
 
 export function App({
@@ -30,6 +33,7 @@ export function App({
   initialExecuting = false,
   initialPhase = 'refine',
   initialReworkRound = 0,
+  initialTerminalFrames,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
@@ -56,6 +60,26 @@ export function App({
   const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
   const [currentPhase, setCurrentPhase] = useState<CockpitLifecyclePhase>(initialPhase);
   const [reworkRound, setReworkRound] = useState<number>(initialReworkRound);
+  const [terminalFrames, setTerminalFrames] = useState<TerminalFrame[]>(() => {
+    if (initialTerminalFrames) {
+      return initialTerminalFrames;
+    }
+    if (initialExecuting) {
+      return [
+        {
+          type: 'system',
+          data: 'Baymax daemon supervisor initialized. WebSocket multiplexer listening.',
+          timestamp: new Date().toISOString(),
+        },
+        {
+          type: 'stdout',
+          chunk: '\x1b[36m[baymax]\x1b[0m Dispatching task execution stream...\r\n',
+          timestamp: new Date().toISOString(),
+        },
+      ];
+    }
+    return [];
+  });
 
   const queueControlManager = React.useMemo(
     () =>
@@ -89,6 +113,7 @@ export function App({
         setStagedTasks([]);
         setCurrentPhase('refine');
         setReworkRound(0);
+        setTerminalFrames([]);
       },
       onComplete: () => {
         setQueueState('completed');
@@ -187,6 +212,13 @@ export function App({
             isExecuting={isExecuting}
             isPaused={queueState === 'paused'}
             onSwitchToQueue={() => setActiveTab('queue')}
+          />
+
+          <TerminalConsole
+            frames={terminalFrames}
+            status={isExecuting ? 'connected' : 'disconnected'}
+            activeTaskId={activeExecutingTask?.id}
+            onClear={() => setTerminalFrames([])}
           />
 
           <div className="baymax-hero">

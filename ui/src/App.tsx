@@ -10,6 +10,7 @@ import {
 } from './components/QueueControls.js';
 import { CockpitHeader, CockpitLifecyclePhase } from './components/CockpitHeader.js';
 import { TerminalConsole } from './components/TerminalConsole.js';
+import { EmergencyControls } from './components/EmergencyControls.js';
 import type { TerminalFrame } from './types/websocket.js';
 
 export interface AppProps {
@@ -19,6 +20,9 @@ export interface AppProps {
   projects?: ProjectOption[];
   initialQueueCount?: number;
   initialExecuting?: boolean;
+  initialPaused?: boolean;
+  initialHalted?: boolean;
+  initialHaltReason?: string;
   initialPhase?: CockpitLifecyclePhase;
   initialReworkRound?: number;
   initialTerminalFrames?: TerminalFrame[];
@@ -31,6 +35,9 @@ export function App({
   projects = DEFAULT_PROJECTS,
   initialQueueCount = 0,
   initialExecuting = false,
+  initialPaused = false,
+  initialHalted = false,
+  initialHaltReason,
   initialPhase = 'refine',
   initialReworkRound = 0,
   initialTerminalFrames,
@@ -55,7 +62,10 @@ export function App({
   const queueCount = stagedTasks.length;
 
   const [queueState, setQueueState] = useState<QueueExecutionState>(
-    initialExecuting ? 'running' : 'idle',
+    initialHalted ? 'halted' : initialPaused ? 'paused' : initialExecuting ? 'running' : 'idle',
+  );
+  const [haltReason, setHaltReason] = useState<string | null>(
+    initialHaltReason || (initialHalted ? 'Initial halt state' : null),
   );
   const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
   const [currentPhase, setCurrentPhase] = useState<CockpitLifecyclePhase>(initialPhase);
@@ -84,7 +94,13 @@ export function App({
   const queueControlManager = React.useMemo(
     () =>
       new QueueControlManager({
-        state: initialExecuting ? 'running' : 'idle',
+        state: initialHalted
+          ? 'halted'
+          : initialPaused
+            ? 'paused'
+            : initialExecuting
+              ? 'running'
+              : 'idle',
         totalTasks: stagedTasks.length,
         currentTaskIndex: 0,
         activeTask: stagedTasks[0] || null,
@@ -118,6 +134,10 @@ export function App({
       onComplete: () => {
         setQueueState('completed');
         setCurrentPhase('qa');
+      },
+      onHalt: (reason) => {
+        setQueueState('halted');
+        setHaltReason(reason || 'Execution halted');
       },
     });
   }, [stagedTasks, activeTaskIndex, queueControlManager]);
@@ -183,6 +203,59 @@ export function App({
     setStagedTasks((prev) => prev.filter((t) => t.id !== taskId));
   };
 
+  const handlePause = () => {
+    setQueueState('paused');
+    queueControlManager.pause();
+  };
+
+  const handleResume = () => {
+    setQueueState('running');
+    queueControlManager.resume();
+  };
+
+  const handleHalt = async (reason?: string) => {
+    const haltMsg = reason || 'Emergency halt executed by user';
+    setQueueState('halted');
+    setHaltReason(haltMsg);
+    queueControlManager.halt(haltMsg);
+
+    setTerminalFrames((prev) => [
+      ...prev,
+      {
+        type: 'error',
+        chunk: `\x1b[31;1m[HALT]\x1b[0m ${haltMsg}\r\n`,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        type: 'system',
+        data: 'Process cancellation signal dispatched (SIGINT -> SIGKILL). Queue frozen.',
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+
+    try {
+      if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
+        await fetch('/api/queue/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'abort',
+            note: haltMsg,
+            force: true,
+          }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  };
+
+  const handleResetHalt = () => {
+    setHaltReason(null);
+    setQueueState('idle');
+    queueControlManager.resetHalt();
+  };
+
   return (
     <Layout
       title={initialTitle}
@@ -209,9 +282,22 @@ export function App({
             }
             currentPhase={currentPhase}
             reworkRound={reworkRound}
-            isExecuting={isExecuting}
+            isExecuting={isExecuting || queueState === 'paused'}
             isPaused={queueState === 'paused'}
             onSwitchToQueue={() => setActiveTab('queue')}
+          />
+
+          <EmergencyControls
+            isExecuting={isExecuting || queueState === 'paused'}
+            isPaused={queueState === 'paused'}
+            isHalted={queueState === 'halted'}
+            haltReason={haltReason}
+            activeTaskId={activeExecutingTask?.id}
+            activeTaskTitle={activeExecutingTask?.title}
+            onPause={handlePause}
+            onResume={handleResume}
+            onHalt={handleHalt}
+            onResetHalt={handleResetHalt}
           />
 
           <TerminalConsole

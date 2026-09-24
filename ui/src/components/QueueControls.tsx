@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import type { QueuedTaskItem } from './QueueTable.js';
 
-export type QueueExecutionState = 'idle' | 'running' | 'paused' | 'completed';
+export type QueueExecutionState = 'idle' | 'running' | 'paused' | 'completed' | 'halted';
 
 export interface QueueControlManagerOptions {
   state?: QueueExecutionState;
@@ -13,6 +13,7 @@ export interface QueueControlManagerOptions {
   onResume?: () => void;
   onClear?: () => void;
   onComplete?: () => void;
+  onHalt?: (reason?: string) => void;
 }
 
 /**
@@ -26,11 +27,13 @@ export class QueueControlManager {
   private totalTasks = 0;
   private activeTask: QueuedTaskItem | null = null;
   private isClearConfirmOpen = false;
+  private haltReason: string | null = null;
   private onStart?: () => void;
   private onPause?: () => void;
   private onResume?: () => void;
   private onClear?: () => void;
   private onComplete?: () => void;
+  private onHalt?: (reason?: string) => void;
   private listeners = new Set<() => void>();
 
   constructor(options: QueueControlManagerOptions = {}) {
@@ -51,6 +54,7 @@ export class QueueControlManager {
     this.onResume = options.onResume;
     this.onClear = options.onClear;
     this.onComplete = options.onComplete;
+    this.onHalt = options.onHalt;
   }
 
   public getState(): QueueExecutionState {
@@ -81,6 +85,7 @@ export class QueueControlManager {
     if (options.onResume !== undefined) this.onResume = options.onResume;
     if (options.onClear !== undefined) this.onClear = options.onClear;
     if (options.onComplete !== undefined) this.onComplete = options.onComplete;
+    if (options.onHalt !== undefined) this.onHalt = options.onHalt;
 
     if (typeof options.totalTasks === 'number' && options.totalTasks !== this.totalTasks) {
       this.totalTasks = options.totalTasks;
@@ -171,10 +176,29 @@ export class QueueControlManager {
     this.onComplete?.();
   }
 
+  public halt(reason?: string): boolean {
+    this.state = 'halted';
+    this.haltReason = reason || 'Emergency halt triggered';
+    this.notifyListeners();
+    this.onHalt?.(this.haltReason);
+    return true;
+  }
+
+  public getHaltReason(): string | null {
+    return this.haltReason;
+  }
+
+  public resetHalt(): void {
+    this.haltReason = null;
+    this.state = 'idle';
+    this.notifyListeners();
+  }
+
   public reset(): void {
     this.state = 'idle';
     this.currentTaskIndex = 0;
     this.activeTask = null;
+    this.haltReason = null;
     this.isClearConfirmOpen = false;
     this.notifyListeners();
   }
@@ -296,6 +320,7 @@ export function QueueControls(props: QueueControlsProps) {
   const isRunning = state === 'running';
   const isPaused = state === 'paused';
   const isCompleted = state === 'completed';
+  const isHalted = state === 'halted';
   const isEmpty = totalTasks === 0;
 
   const currentTaskNum = totalTasks > 0 ? Math.min(currentIndex + 1, totalTasks) : 0;
@@ -337,6 +362,11 @@ export function QueueControls(props: QueueControlsProps) {
           {isCompleted && (
             <span className="badge badge--good" data-testid="queue-status-badge">
               Completed
+            </span>
+          )}
+          {isHalted && (
+            <span className="badge badge--bad" data-testid="queue-status-badge">
+              Halted
             </span>
           )}
         </div>
@@ -464,6 +494,15 @@ export function QueueControls(props: QueueControlsProps) {
                 onClick={() => manager.resume()}
               >
                 ▶ Resume Queue
+              </button>
+            ) : isHalted ? (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--secondary"
+                data-testid="queue-reset-halt-btn"
+                onClick={() => manager.reset()}
+              >
+                ↺ Reset Queue
               </button>
             ) : isCompleted ? (
               <button

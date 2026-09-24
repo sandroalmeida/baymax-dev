@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Layout } from './components/Layout.js';
 import { NavigationTab, ProjectOption, DEFAULT_PROJECTS } from './components/Header.js';
+import { CatalogStagingDrawer, CatalogDrawerTask } from './components/CatalogStagingDrawer.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -19,7 +20,17 @@ export function App({
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
-  const [queueCount, setQueueCount] = useState<number>(initialQueueCount);
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
+  const [stagedTasks, setStagedTasks] = useState<CatalogDrawerTask[]>([]);
+  const queueCount = stagedTasks.length + initialQueueCount;
+
+  const handleStageTasks = (newTasks: CatalogDrawerTask[]) => {
+    setStagedTasks((prev) => {
+      const existingIds = new Set(prev.map((t) => t.id));
+      const fresh = newTasks.filter((t) => !existingIds.has(t.id));
+      return [...prev, ...fresh];
+    });
+  };
 
   return (
     <Layout
@@ -61,7 +72,7 @@ export function App({
                   type="button"
                   className="baymax-btn baymax-btn--sm"
                   data-testid="stage-demo-task-btn"
-                  onClick={() => setQueueCount((prev) => prev + 1)}
+                  onClick={() => setIsDrawerOpen(true)}
                 >
                   + Stage Task
                 </button>
@@ -116,7 +127,7 @@ export function App({
                 type="button"
                 className="baymax-btn baymax-btn--primary"
                 data-testid="queue-add-btn"
-                onClick={() => setQueueCount((c) => c + 1)}
+                onClick={() => setIsDrawerOpen(true)}
               >
                 Stage Task
               </button>
@@ -125,7 +136,7 @@ export function App({
                   type="button"
                   className="baymax-btn baymax-btn--secondary"
                   data-testid="queue-clear-btn"
-                  onClick={() => setQueueCount(0)}
+                  onClick={() => setStagedTasks([])}
                 >
                   Clear Queue
                 </button>
@@ -208,6 +219,14 @@ export function App({
           </div>
         </section>
       )}
+
+      <CatalogStagingDrawer
+        isOpen={isDrawerOpen}
+        onClose={() => setIsDrawerOpen(false)}
+        projectId={activeProjectId}
+        stagedTaskIds={stagedTasks.map((t) => t.id)}
+        onStageTasks={handleStageTasks}
+      />
     </Layout>
   );
 }

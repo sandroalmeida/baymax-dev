@@ -15,40 +15,76 @@
     <p style="color:var(--muted); margin: 8px 0 0;">New feature or enhancement.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M4.2·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Priority</b> <span class="badge badge--warn">Med</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Priority</b> <span class="badge badge--bad">High</span></span>
       <span><b>Target</b> — M4</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>feature</code>, <code>m4</code></span>
+      <span><b>Labels</b> — <code>feature</code>, <code>m4</code>, <code>ui</code>, <code>queue</code>, <code>execution</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Queue control bar with Start, Pause, and Clear actions bound to backend APIs.</p>
+  <p>Dedicated queue execution control bar component (<code>ui/src/components/QueueControls.tsx</code>) providing interactive execution dispatch controls (Start Queue Run, Pause After Current Task, Resume Queue, and Clear Staged Queue with confirmation safeguard), execution state visual indicators (Idle, Running / Draining with pulse animation, Paused, and Complete), progress counters (e.g. "Task 1 of 3: M4.2·1"), and a decoupled execution state machine (<code>QueueControlManager</code>). Traces directly to the core vision principles <em>Strictly serial execution on main</em>, <em>Statuses on disk are the only state machine</em>, and <em>Local-first autonomous development orchestrator with real-time browser cockpit</em>.</p>
 
   <h2>User story</h2>
   <div class="callout callout--tldr">
-    <p>As a <b>developer using Baymax</b>, I want <b>queue control bar execution actions</b> so that <b>I can efficiently manage and observe multi-agent task execution</b>.</p>
+    <p>As a <b>developer orchestrating multi-agent pipelines in the Baymax web dashboard</b>, I want <b>an interactive queue control bar with Start, Pause, Resume, and Clear actions alongside live progress indicators and execution status badges</b> so that <b>I can dispatch serial task runs, safely pause in-flight execution between tasks, clear staged backlogs with confirmation safeguards, and monitor queue progression in real time without command-line intervention</b>.</p>
   </div>
+
+  <h2>Background</h2>
+  <p>In the Baymax architecture (Feature 3 in <code>specs-mockup.html</code> and Section 4 Flow 1 in <code>architecture.html</code>), the visual queue staging manager culminates in the execution control bar. With #M4.2·1 delivering task discovery from catalogs and #M4.2·2 delivering drag-and-drop prioritization and pipeline preset selection, #M4.2·3 introduces the interactive execution control surface. When developers trigger "Start Queue Run", the dashboard initiates serial task execution against the backend. During execution, developers can inspect active task progression or request a graceful pause after the active task finishes its cycle. Furthermore, developers can clear un-started queued tasks with an explicit confirmation step, preventing accidental queue wipes.</p>
 
   <h2>Requirements</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">ui/src/components/QueueControls.tsx.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Buttons to Start Queue execution, Pause after current task, or Clear staged queue.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Show active running indicator when queue is draining.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement <code>ui/src/components/QueueControls.tsx</code> rendering an accessible toolbar anchored above the queue table, containing execution triggers, status badges, progress counters, and queue management actions.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Provide primary execution trigger buttons: "Start Queue Run" (prominent primary action when idle/stopped), "Pause After Current Task" (warning amber action when actively running), "Resume Queue" (primary action when paused), and "Clear Staged Queue" (secondary action).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement an inline confirmation safeguard for "Clear Staged Queue" displaying "Confirm clear queue?" with "Confirm Clear" and "Cancel" buttons to prevent accidental queue sequence loss.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Render a real-time execution status badge reflecting <code>Idle</code> (slate), <code>Running</code> (good/emerald with pulse indicator), <code>Paused</code> (warn/amber), or <code>Completed</code> (good).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Display reactive queue progress telemetry including current task index, total count, active task ID/title, and completed ratio (e.g. "Task 1 of 3: Catalog staging drawer").</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement <code>QueueControlManager</code> pure TypeScript state manager to encapsulate execution states (<code>idle</code>, <code>running</code>, <code>paused</code>, <code>completed</code>), active task indexing, pause toggles, clear confirmation states, and listener subscriptions independent of the React DOM.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Implement strict boundary safeguards: disable Start when queue is empty (0 tasks) or already running; disable Pause when not running; disable Clear when queue is empty or actively running; provide accessible ARIA semantics (<code>role="toolbar"</code>, <code>aria-label="Queue execution controls"</code>, <code>aria-live="polite"</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Integrate <code>QueueControls</code> into <code>ui/src/App.tsx</code>, connecting execution triggers to queue state, progression simulation/handlers, and the global Header execution badge.</span></label></li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Clicking Start begins serial drain loop.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Clicking Pause stops queue after current task completes.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Clear queue removes pending items with confirmation prompt.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a non-empty queue (1 or more tasks) in <code>idle</code> state, <b>When</b> rendered, <b>Then</b> "Start Queue Run" is enabled, "Clear Queue" is enabled, Pause is hidden, and the status badge displays <code>Idle</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> an empty queue (0 tasks), <b>When</b> rendered, <b>Then</b> "Start Queue Run" and "Clear Queue" are strictly disabled with appropriate tooltip or explanatory helper text.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> an idle queue with tasks, <b>When</b> the user clicks "Start Queue Run", <b>Then</b> the state transitions to <code>running</code>, the button updates to "Pause After Current Task", status badge shows <code>Running</code> with a pulsing indicator, and <code>onStart</code> callback is invoked.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> an actively running queue, <b>When</b> the user clicks "Pause After Current Task", <b>Then</b> the state transitions to <code>paused</code>, status badge updates to <code>Paused</code>, button swaps to "Resume Queue", and <code>onPause</code> callback is fired.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a paused queue, <b>When</b> the user clicks "Resume Queue", <b>Then</b> the state transitions back to <code>running</code> and <code>onResume</code> callback is fired.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> staged tasks in the queue, <b>When</b> the user clicks "Clear Queue", <b>Then</b> an inline confirmation prompt appears ("Confirm clear queue?" with "Confirm Clear" and "Cancel" buttons) without immediately modifying the queue.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> the clear confirmation prompt is visible, <b>When</b> clicking "Cancel", <b>Then</b> the prompt dismisses and queue is preserved; <b>When</b> clicking "Confirm Clear", <b>Then</b> all staged tasks are removed and <code>onClear</code> callback is fired.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> an actively executing queue, <b>When</b> tasks advance, <b>Then</b> the progress indicator displays <code>Task X of Y: &lt;title&gt;</code> with live progress bar or ratio.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Given</b> a mutation test on control button test IDs or state transitions, <b>When</b> mutating state logic, <b>Then</b> unit tests fail red, confirming strict verification.</span></label></li>
+  </ul>
+
+  <h2>States &amp; edge cases</h2>
+  <div class="states">
+    <div class="state"><b>Empty Queue</b><p>0 tasks staged; Start and Clear controls disabled; displays prompt to stage tasks from catalog.</p></div>
+    <div class="state"><b>Idle / Staged</b><p>1+ tasks staged; Start Queue Run primary button enabled; Clear Queue enabled.</p></div>
+    <div class="state"><b>Running / Draining</b><p>Serial execution in flight; status badge pulsing green; Pause button enabled; Clear disabled; queue order locked.</p></div>
+    <div class="state"><b>Paused</b><p>Execution paused between tasks; status badge amber; Resume button enabled; Clear remaining pending tasks enabled.</p></div>
+    <div class="state"><b>Completed</b><p>All queued tasks executed; status badge shows Complete; option to clear or stage new tasks.</p></div>
+    <div class="state"><b>Clear Confirmation</b><p>Two-step confirmation prompt prevents accidental queue sequence clearing.</p></div>
+  </div>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Multiplexed terminal stream rendering via xterm.js (handled in #M4.3·2).</li>
+    <li>Interactive clarification modal popups during agent halt (handled in #M4.3·4).</li>
+    <li>Direct WebSocket telemetry hook plumbing (handled in #M4.1·3).</li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M4.2·2, M3.2·1.</li>
+    <li>#M4.2·1 (Catalog staging drawer — <code>ui/src/components/CatalogStagingDrawer.tsx</code>).</li>
+    <li>#M4.2·2 (Drag and drop queue table — <code>ui/src/components/QueueTable.tsx</code>).</li>
+    <li>#M3.2·1 (Deterministic drain state machine — <code>src/orchestrator/stateMachine.ts</code>).</li>
   </ul>
+
+  <h2>Success signal</h2>
+  <p>Developers can start, pause, resume, and safely clear the execution queue with instantaneous visual feedback in under 50ms and complete keyboard/ARIA accessibility.</p>
 
   <h2>Definition of done</h2>
   <div class="callout callout--good">
@@ -62,7 +98,7 @@
 
   <footer class="doc-footer">
     <span>Feature report · Window Tide</span>
-    <span>Filed 2026-09-22</span>
+    <span>Filed 2026-09-22 · Refined 2026-09-24</span>
   </footer>
 </main>
 </body>

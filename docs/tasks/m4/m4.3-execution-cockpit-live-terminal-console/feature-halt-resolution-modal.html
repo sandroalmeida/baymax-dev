@@ -15,40 +15,60 @@
     <p style="color:var(--muted); margin: 8px 0 0;">New feature or enhancement.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M4.3·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
-      <span><b>Priority</b> <span class="badge badge--warn">Med</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Priority</b> <span class="badge badge--bad">High</span></span>
       <span><b>Target</b> — M4</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>feature</code>, <code>m4</code></span>
+      <span><b>Labels</b> — <code>feature</code>, <code>m4</code>, <code>ui</code>, <code>cockpit</code>, <code>halt</code>, <code>modal</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Halt resolution modal displaying failure context and action buttons (Retry, Skip, Abort).</p>
+  <p>Interactive halt resolution modal dialog (<code>HaltModal.tsx</code>) that opens automatically when execution halts due to rework cap exhaustion (3 failed review rounds), agent CLI crash/non-zero exit code, uncommitted git conflicts, clarification needed (<code>&lt;!-- CLARIFY --&gt;</code>), or emergency manual halt. Surfaces full failure telemetry (halt reason, error stack/message, failed rework rounds count, clarification questions, and foreign files), with accessible one-click resolution dispatch buttons (Retry, Skip, Abort) wired to <code>POST /api/queue/resolve</code>. Traces directly to Vision Principle 6 (<i>Hard halt on ambiguity or repeated failure</i>) and Architecture Section 4 Flow 3 (<i>Queue Execution &amp; Halt Resolution</i>).</p>
 
   <h2>User story</h2>
   <div class="callout callout--tldr">
-    <p>As a <b>developer using Baymax</b>, I want <b>halt resolution modal</b> so that <b>I can efficiently manage and observe multi-agent task execution</b>.</p>
+    <p>As a <b>developer supervising autonomous multi-agent coding loops in Baymax</b>, I want <b>an interactive halt resolution modal in the Execution Cockpit that surfaces complete failure context when execution stops and lets me resolve the block with one click (Retry, Skip, Abort)</b> so that <b>I can unblock the serial queue immediately without dropping to raw terminal shells or manually crafting JSON API payloads</b>.</p>
   </div>
+
+  <h2>Background</h2>
+  <p>In Milestone M3.3 (#M3.3·1, #M3.3·2, #M3.3·3), Baymax developed the backend <code>HaltSupervisor</code>, failure detector, and REST endpoints <code>GET /api/queue/halt-status</code> and <code>POST /api/queue/resolve</code> accepting <code>{ action: 'retry' | 'skip' | 'abort', taskId, note, force }</code>. In WebSocket multiplexer telemetry (#M1.3·4), halts broadcast canonical <code>task:halt</code> and <code>task:halted</code> frames carrying <code>TerminalHaltPayload</code>. Now, #M4.3·4 delivers the client-side user interface (<code>HaltModal.tsx</code>), seamlessly presenting rich failure diagnostics and one-click resolution actions to the operator.</p>
 
   <h2>Requirements</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">ui/src/components/HaltModal.tsx.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Modal dialog appearing when execution halts due to 3rd failed review, CLI error, or manual halt.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Provides clear explanation and one-click action buttons.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Dedicated React component <code>ui/src/components/HaltModal.tsx</code> exported from <code>ui/src/components/index.ts</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Native <code>&lt;dialog closedby="any"&gt;</code> implementation adhering to modern web guidelines with outside-click fallback, focus trapping, and <code>aria-labelledby</code>/<code>aria-describedby</code> accessibility landmarks.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Rich failure context presentation: renders halt category badge, task ID, failure reason code, detailed diagnostic message, rework round counter, clarification questions list (if any), and foreign file paths (if any).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Interactive resolution action buttons: "Retry Phase / Task", "Skip Task", and "Abort Run" with distinct primary, secondary, and danger styles.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Optional developer note/input: allows providing an explanatory note or resolution hint passed with the resolution request.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Automated API integration &amp; WebSocket responsiveness: dispatches <code>POST /api/queue/resolve</code> upon action selection, triggers feedback toast, unhalts queue on successful resolution, and binds to live <code>task:halt</code> / <code>task:halted</code> events in the cockpit.</span></label></li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Modal opens automatically when task:halted event is received.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Displays failure summary and error details.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Action buttons dispatch to POST /api/queue/resolve.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a task halting due to rework limit exhaustion, when the cockpit receives the halt event, then the <code>HaltModal</code> dialog opens automatically displaying the rework round count (e.g. 3/3) and review feedback.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a halt caused by an unhandled CLI crash, when inspecting the modal, then the exit code, stderr diagnostics, and command context are rendered in a code inspection card.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given clarification questions detected in a task spec or writeup, when the modal renders, then each clarification question is listed in a structured callout.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given the developer selects "Retry", then <code>POST /api/queue/resolve</code> is dispatched with <code>{ action: 'retry' }</code>, the modal closes, and execution resumes on the active task.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given the developer selects "Skip", then <code>POST /api/queue/resolve</code> is dispatched with <code>{ action: 'skip' }</code>, the modal closes, and the queue advances to the next staged task.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given the developer selects "Abort", then <code>POST /api/queue/resolve</code> is dispatched with <code>{ action: 'abort' }</code>, the modal closes, and the queue transitions to idle/standby with all subprocesses terminated.</span></label></li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" checked disabled /> <span class="label-text">Backend <code>HaltSupervisor</code> state machine logic and route handlers (completed in #M3.3·2 and #M3.3·3).</span></label></li>
+    <li><label><input type="checkbox" checked disabled /> <span class="label-text">In-flight terminal stream buffer inspection (completed in #M4.3·2).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M4.3·3, M3.3·3.</li>
+    <li>M4.3·3 (Emergency pause and halt controls).</li>
+    <li>M3.3·3 (Halt resolution API controls).</li>
+    <li>M3.3·2 (Halt supervisor failure detection).</li>
   </ul>
+
+  <h2>Success signal</h2>
+  <p>100% of halting conditions present structured failure context and permit single-click resolution without page reloads or terminal CLI interventions.</p>
 
   <h2>Definition of done</h2>
   <div class="callout callout--good">

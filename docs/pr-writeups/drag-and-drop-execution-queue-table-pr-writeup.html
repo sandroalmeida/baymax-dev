@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Drag and drop execution queue table</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Drag and drop execution queue table</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.2-visual-execution-queue-staging-manager/feature-drag-and-drop-execution-queue-table.html"><code>feature-drag-and-drop-execution-queue-table.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1161</span> / <span style="color:var(--bad)">−1</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the interactive execution queue table component (<code>QueueTable</code>) and decoupled state machine (<code>QueueTableManager</code>) enabling developers to curate, reorder via HTML5 drag-and-drop and accessible move buttons, assign per-task execution pipeline presets, and remove tasks before dispatching multi-agent runs. Includes visual dragging/drop target states, boundary-aware move controls, locked execution safeguards, empty queue state with catalog staging drawer trigger, and full App integration. Verified by 20 unit and mutation tests, with clean passage across all 50 test suites (581 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the Baymax architecture (Feature 3 in <code>specs-mockup.html</code> and Section 4 in <code>architecture.html</code>), the visual execution queue is the central cockpit surface where developers sequence staged tasks for autonomous execution. Following #M4.2·1 (which delivered the slide-over Catalog Staging Drawer), #M4.2·2 delivers the sequencing and configuration engine: it visualizes tasks in 1-indexed priority order, allows reordering via direct drag-and-drop or accessible button controls, permits per-task pipeline preset customization (seeded in M3.1), and unstages tasks on demand. This directly unblocks #M4.2·3 (Queue control bar execution actions).</p>
+  <ul>
+    <li>Fulfills core vision principles: <em>Strictly serial execution on main</em>, <em>Statuses on disk are the only state machine</em>, and <em>Specialized harnesses per phase</em>.</li>
+    <li>Gives developers fine-grained control over execution order and multi-agent pipeline selection per task without manual DB queries or config edits.</li>
+    <li>Guarantees accessible reordering across mouse, keyboard, and screen readers.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.2-visual-execution-queue-staging-manager/feature-drag-and-drop-execution-queue-table.html"><code>feature-drag-and-drop-execution-queue-table.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The Queue view in <code>App.tsx</code> rendered a static placeholder text with a badge and no interactive table.</li>
+        <li>No drag-and-drop or accessible controls existed to reorder queued tasks.</li>
+        <li>No per-task pipeline dropdown selector existed to assign execution presets.</li>
+        <li>No row removal mechanism existed to unstage tasks from the execution queue.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>QueueTable</code> component rendering 1-indexed priority rows with drag handles, task metadata, status badges, pipeline selectors, and action controls.</li>
+        <li><code>QueueTableManager</code> pure TypeScript state machine managing reordering, boundary checks, pipeline assignment, and listener dispatch.</li>
+        <li>HTML5 drag-and-drop with visual ghosting, drop targets, and accessible Move Up / Move Down buttons disabled on boundary rows.</li>
+        <li>Per-task pipeline preset selector dropdown populated with seeded presets.</li>
+        <li>Empty queue state displaying guidance and a "Stage Tasks from Catalog" trigger button.</li>
+        <li>Fully integrated into <code>App.tsx</code> stateful queue flow.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/QueueTable.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements the <code>QueueTable</code> React component and <code>QueueTableManager</code> state machine. Features HTML5 drag-and-drop event handlers, accessible Move Up/Down buttons, pipeline preset selector dropdowns, task document links, status badges, row removal, and empty state rendering.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export class QueueTableManager {</span>
+<span class="add">  reorder(fromIndex: number, toIndex: number): boolean { ... }</span>
+<span class="add">  moveUp(index: number): boolean { ... }</span>
+<span class="add">  moveDown(index: number): boolean { ... }</span>
+<span class="add">  setPipeline(taskId: string, pipelineId: string): boolean { ... }</span>
+<span class="add">  removeTask(taskId: string): boolean { ... }</span>
+<span class="add">}</span>
+<span class="add"></span>
+<span class="add">export function QueueTable(props: QueueTableProps) {</span>
+<span class="add">  ...</span>
+<span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span></h3>
+      <p>Exports <code>QueueTable</code>, <code>QueueTableManager</code>, <code>QueuedTaskItem</code>, and <code>PipelineOption</code> from the components barrel.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Adds comprehensive styling for <code>.queue-table-container</code>, table grid, dragging and drag-over indicators, drag handles, pipeline dropdown selectors, move action buttons, removal buttons, and empty queue state card.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Replaces static Queue placeholder with <code>QueueTable</code>, connecting active queue items, reordering callbacks, pipeline selection updates, task removal, and catalog drawer open triggers.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-queue-table.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>20 unit and integration tests covering component rendering (priority sequence, drag attributes, accessible move buttons, pipeline dropdowns, removal, empty state), <code>QueueTableManager</code> state transitions, boundary limits, and mutation tests.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">docs/tasks/m4/m4.2-visual-execution-queue-staging-manager/feature-drag-and-drop-execution-queue-table.html</span></h3>
+      <p>Updated report linking to this PR writeup, marked all acceptance criteria checkboxes as checked, and promoted status to <code>In Review</code>.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Decoupled state manager &amp; testability</h3>
+      <p><code>QueueTableManager</code> encapsulates all queue reordering, boundary checks, pipeline changes, and removals in pure TypeScript, decoupled from the DOM for fast, deterministic unit testing.</p>
+    </div>
+    <div class="card">
+      <h3>② Dual reordering mechanisms</h3>
+      <p>Supports both pointer drag-and-drop with visual drag-over indicators and accessible Move Up / Move Down buttons, ensuring complete keyboard and assistive technology compatibility.</p>
+    </div>
+    <div class="card">
+      <h3>③ Boundary &amp; locked row safeguards</h3>
+      <p>Boundary rows strictly disable upward/downward movement. Actively executing tasks (<code>isExecuting=true</code>) are locked against dragging and removal to prevent race conditions.</p>
+    </div>
+    <div class="card">
+      <h3>④ Per-task pipeline configuration</h3>
+      <p>Each row renders a dedicated pipeline dropdown selector populated with seeded presets, emitting reactive updates when modified.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Queue table rendering</td><td>Renders table headers, priority order, task IDs, titles, badges, and controls</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Drag attribute verification</td><td>Renders <code>draggable="true"</code> and drag handles on unlocked rows</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Boundary move button states</td><td>First row disables Move Up; last row disables Move Down</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Middle row move buttons</td><td>Middle rows have both Move Up and Move Down enabled</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Pipeline dropdown rendering</td><td>Renders select input with default options and selected value</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Remove button rendering</td><td>Renders remove action button with descriptive aria-label</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Empty queue state</td><td>Renders empty state card with guidance and "Stage Tasks from Catalog" button</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Locked executing task</td><td>Disables drag, move buttons, and remove button when <code>isExecuting=true</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>App integration</td><td>Integrates into App component in Queue view without layout errors</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager initialization</td><td>Correctly initializes queue items and listeners</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager reorder operation</td><td>Swaps items between positions and invokes change listeners</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager invalid reorder bounds</td><td>Rejects out-of-bounds reorder indices gracefully</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager moveUp operation</td><td>Moves item up one slot; rejects on first index</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager moveDown operation</td><td>Moves item down one slot; rejects on last index</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager pipeline update</td><td>Updates assigned pipeline for target task and triggers callbacks</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager remove task</td><td>Removes task, recalculates order, and dispatches callbacks</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager setItems</td><td>Updates items collection and emits change event</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Manager listener unsubscribe</td><td>Unsubscribes listener cleanly without subsequent callbacks</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: draggable attribute</td><td>Verifies presence of <code>draggable="true"</code> on task rows</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Full local CI validation suite</td><td><code>npm run ci</code> passes all 50 test suites, 581 tests, linter, and build</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Committed to <code>main</code> 2026-09-24 after QA (manual QA waived by loop policy).</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -2,6 +2,7 @@ import type { HarnessExecuteOptions } from '../../supervisor/types.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
+import { requireRepositoryDirectory } from '../repository.js';
 import type { ReworkPhaseOptions, ReworkPhaseResult } from '../types.js';
 
 /**
@@ -16,7 +17,7 @@ export function buildReworkPrompt(taskFilePath: string): string {
  * streaming output, verifying on-main uncommitted invariants, and asserting transitions back to In Review.
  */
 export async function runReworkPhase(options: ReworkPhaseOptions): Promise<ReworkPhaseResult> {
-  const workingDirectory = options.workingDirectory ?? process.cwd();
+  const workingDirectory = requireRepositoryDirectory(options.workingDirectory);
   const stateMachine =
     options.stateMachine ??
     new DrainStateMachine({

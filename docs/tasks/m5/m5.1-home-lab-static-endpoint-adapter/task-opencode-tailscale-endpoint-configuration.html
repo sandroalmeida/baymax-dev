@@ -15,30 +15,55 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.1·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>supervisor</code>, <code>homelab</code>, <code>tailscale</code>, <code>opencode</code>, <code>adapters</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>OpenCode adapter configuration targeting private Tailscale URLs (http://llm-server:8080/v1, http://tesla-server:8080/v1).</p>
+  <p>Dedicated home-lab static endpoint adapter configuration (<code>src/supervisor/adapters/homelab.ts</code>) targeting private Tailscale URLs (<code>http://llm-server:8080/v1</code>, <code>http://tesla-server:8080/v1</code>) for OpenAI-compatible inference via OpenCode. Enforces deterministic static pipeline routing binding Gemma 4 26B to <code>llm-server</code> and Qwen 3.8 27B to <code>tesla-server</code> without dynamic load-balancing or round-robin dispatch, ensuring predictable VRAM allocation and seamless offline fallback. Fulfills Architecture Subsystem 01 and Decision 10 (<i>Static Explicit Endpoint Selection for Home-Lab Inference</i>).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/supervisor/adapters/homelab.ts.</li>
-    <li>Configure custom OpenAI-compatible endpoints with Tailscale hostnames.</li>
-    <li>Bind Gemma 4 26B to llm-server and Qwen 3.8 27B to tesla-server via static pipeline routing.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/supervisor/adapters/homelab.ts</code> — Home-lab adapter and static route definitions.</li>
+        <li><code>src/supervisor/types.ts</code> — Type interfaces for home-lab endpoint configuration and options.</li>
+        <li><code>src/supervisor/index.ts</code> — Public barrel export for home-lab adapter components.</li>
+        <li><code>src/orchestrator/phases/refine.ts</code> — Harness resolution support for home-lab routing presets.</li>
+        <li><code>test/homelab-adapter.test.ts</code> — Comprehensive test suite covering URL resolution, header and env injection, static binding constraints, and mutation checks.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>HOMELAB_ENDPOINTS</code> constants mapping <code>llm-server</code> (<code>http://llm-server:8080/v1</code>, Gemma 4 26B) and <code>tesla-server</code> (<code>http://tesla-server:8080/v1</code>, Qwen 3.8 27B).</li>
+        <li>Implement <code>HomeLabAdapter</code> extending/wrapping <code>OpenCodeAdapter</code> to inject OpenAI-compatible base URLs (<code>OPENAI_BASE_URL</code>, <code>OPENCODE_BASE_URL</code>) and static model definitions into child execution environments.</li>
+        <li>Enforce strict static binding: reject dynamic round-robin or cluster balancing to respect private hardware VRAM limits.</li>
+        <li>Allow explicit endpoint parameter overrides when provided in pipeline stage configurations.</li>
+        <li>Export adapter and factory helpers from <code>src/supervisor/index.ts</code>.</li>
+        <li>Verify with full unit test coverage and mutation safeguards.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Strict adherence to Architecture Decision 10: static mapping only, no dynamic load balancing or automatic fallback across different GPU nodes.</li>
+        <li>Preserve backwards compatibility with existing <code>OpenCodeAdapter</code> contracts and options.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Adapter communicates with home-lab servers over Tailscale.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Correct endpoint and model name passed in request header.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Static endpoint selection enforced without dynamic load balancing.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a stage configured with <code>gemma-4-26b</code>, when resolving the home-lab endpoint, then the adapter statically binds to <code>http://llm-server:8080/v1</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a stage configured with <code>qwen-3.8-27b</code>, when resolving the home-lab endpoint, then the adapter statically binds to <code>http://tesla-server:8080/v1</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given execution options for a home-lab model, when building the child process environment, then <code>OPENAI_BASE_URL</code> and <code>OPENCODE_BASE_URL</code> are accurately set to the target Tailscale endpoint URL.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given execution options for a home-lab model, when building command line arguments, then <code>--model</code> is passed with the exact designated model identifier.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an unmapped model or ambiguous cluster routing request, when evaluated, then static routing strictly enforces explicit endpoint configuration without dynamic failover.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a custom endpoint parameter override in stage configuration, when initialized, then the adapter uses the explicit static endpoint definition.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

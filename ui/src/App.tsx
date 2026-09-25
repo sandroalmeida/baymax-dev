@@ -19,6 +19,8 @@ import {
   HarnessProbeResult,
   HomeLabServerHealth,
 } from './components/HarnessRegistryView.js';
+import { CostBreakdownView } from './components/CostBreakdownView.js';
+import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
 
 export interface AppProps {
@@ -42,6 +44,7 @@ export interface AppProps {
   initialReviewHistory?: ReviewHistory | null;
   initialCliHarnesses?: HarnessProbeResult[];
   initialHomelabServers?: HomeLabServerHealth[];
+  initialCostData?: CombinedCostSummaryResponse | null;
 }
 
 export function App({
@@ -65,6 +68,7 @@ export function App({
   initialReviewHistory = null,
   initialCliHarnesses,
   initialHomelabServers,
+  initialCostData = null,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
@@ -585,26 +589,7 @@ export function App({
       )}
 
       {activeTab === 'costs' && (
-        <section
-          className="baymax-view baymax-view--costs"
-          id="view-costs"
-          role="tabpanel"
-          aria-labelledby="tab-costs"
-          data-testid="view-costs"
-        >
-          <div className="baymax-hero">
-            <h2>Cost Attribution Ledger</h2>
-            <p>Real-time token analytics, invocation expenditures, and model telemetry.</p>
-          </div>
-
-          <div className="cockpit-grid">
-            <div className="cockpit-card" data-testid="costs-summary-card">
-              <h3>Session Spend</h3>
-              <p>USD \$0.00 across 0 agent turns on project {activeProjectId}.</p>
-              <span className="status-pill status-pill--ready">Local Tracking</span>
-            </div>
-          </div>
-        </section>
+        <CostBreakdownView projectId={activeProjectId} initialData={initialCostData} />
       )}
 
       {activeTab === 'settings' && (

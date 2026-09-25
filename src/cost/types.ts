@@ -68,3 +68,47 @@ export interface TaskCostUpdatedPayload {
   totalCostUsd: number;
   recordedAt: string;
 }
+
+export type AmortizationWindow = 'monthly' | 'sprint' | 'custom';
+export type AmortizationBasis = 'duration' | 'task_count';
+
+export interface AmortizationOptions {
+  window?: AmortizationWindow;
+  workingHoursPerMonth?: number;
+  sprintWorkingHours?: number;
+  customWorkingHours?: number;
+  basis?: AmortizationBasis;
+  totalTasksInWindow?: number;
+}
+
+export interface SubscriptionRateBreakdown {
+  subscriptionId: string;
+  subscriptionName: string;
+  monthlyFeeCents: number;
+  monthlyFeeUsd: number;
+  workingHours: number;
+  ratePerHourCents: number;
+  ratePerHourUsd: number;
+  ratePerMinuteUsd: number;
+  ratePerSecondUsd: number;
+}
+
+export interface AmortizationCalculationResult {
+  subscriptionId: string;
+  subscriptionName: string;
+  monthlyFeeCents: number;
+  amortizedCents: number;
+  amortizedUsd: number;
+  basis: AmortizationBasis;
+  effectiveDurationSeconds?: number;
+  ratePerHourUsd: number;
+}
+
+export interface TaskAmortizationSummary {
+  taskFile: string;
+  harness?: string;
+  durationSeconds: number;
+  totalAmortizedCents: number;
+  totalAmortizedUsd: number;
+  breakdown: AmortizationCalculationResult[];
+}

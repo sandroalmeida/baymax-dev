@@ -8,6 +8,7 @@ import { tasksRoutes } from './routes/tasks.js';
 import { pipelinesRoutes } from './routes/pipelines.js';
 import { haltResolutionRoutes } from './routes/haltResolution.js';
 import { costsRoutes } from './routes/costs.js';
+import { projectsRoutes } from './routes/projects.js';
 import { uiRoutes } from './routes/ui.js';
 import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
@@ -103,6 +104,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
 
   // Register route plugins
   app.register(healthRoutes);
+  app.register(projectsRoutes);
   app.register(harnessesRoutes);
   app.register(terminalWsRoutes);
   app.register(staticDocsRoutes, { docsRoot: options?.docsRoot });

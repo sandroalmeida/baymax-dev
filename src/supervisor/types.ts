@@ -130,6 +130,23 @@ export interface OpenCodeExecuteOptions extends HarnessExecuteOptions {
   extraArgs?: string[];
 }
 
+export interface HomeLabEndpointConfig {
+  name: string;
+  url: string;
+  defaultModel: string;
+  description?: string;
+}
+
+export interface HomeLabAdapterOptions extends OpenCodeAdapterOptions {
+  server?: string;
+  endpointUrl?: string;
+}
+
+export interface HomeLabExecuteOptions extends OpenCodeExecuteOptions {
+  server?: string;
+  endpointUrl?: string;
+}
+
 export interface HarnessProbeResult {
   kind: HarnessKind;
   name: string;

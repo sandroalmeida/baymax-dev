@@ -22,7 +22,11 @@ describe('project configuration on a fresh daemon', () => {
       await fs.mkdir(path.join(repository, 'docs', 'tasks'), { recursive: true });
       await fs.writeFile(
         path.join(repository, 'docs', 'tasks', 'index.html'),
-        `<html><head><title>${name} catalog</title></head><body><h1>${name} catalog</h1></body></html>`,
+        `<html><head><title>${name} catalog</title></head><body><h1>${name} catalog</h1><section class="ms" id="m1"><h2>M1</h2><div class="group"><h3 id="m1.1">M1.1</h3><a class="task" href="task-example.html"><span class="tid">M1.1·1</span><span class="ttitle">${name} task</span></a></div></section></body></html>`,
+      );
+      await fs.writeFile(
+        path.join(repository, 'docs', 'tasks', 'task-example.html'),
+        `<html><body><div class="eyebrow">Issue · Task</div><h1>${name} task</h1><div class="meta-row"><span><b>ID</b> — #M1.1·1</span><span><b>Status</b> <span class="badge">Open</span></span></div></body></html>`,
       );
       return repository;
     };
@@ -33,6 +37,8 @@ describe('project configuration on a fresh daemon', () => {
     await daemon.start();
     let pipelineId = '';
     let pipelineCount: number;
+    let firstId: string;
+    let secondId: string;
     try {
       const emptyProjects = await daemon.app.inject({ method: 'GET', url: '/api/projects' });
       expect(emptyProjects.statusCode).toBe(200);
@@ -52,6 +58,9 @@ describe('project configuration on a fresh daemon', () => {
         (await daemon.app.inject({ method: 'GET', url: '/api/projects/active/catalogs' }))
           .statusCode,
       ).toBe(404);
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/api/tasks/task-example' })).statusCode,
+      ).toBe(404);
 
       const first = await daemon.app.inject({
         method: 'POST',
@@ -59,11 +68,19 @@ describe('project configuration on a fresh daemon', () => {
         payload: { path: firstPath },
       });
       expect(first.statusCode).toBe(201);
+      firstId = first.json().data.id as string;
       expect(first.json().data.isActive).toBe(true);
       expect(first.json().data.path).toBe(await fs.realpath(firstPath));
       expect(
         (await daemon.app.inject({ method: 'GET', url: '/docs/tasks/index.html' })).body,
       ).toContain('first catalog');
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/api/tasks/task-example' })).json().data
+          .title,
+      ).toBe('first task');
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/docs/tasks/task-example.html' })).body,
+      ).toContain('first task');
 
       const second = await daemon.app.inject({
         method: 'POST',
@@ -71,7 +88,7 @@ describe('project configuration on a fresh daemon', () => {
         payload: { path: secondPath, name: 'Second repository' },
       });
       expect(second.statusCode).toBe(201);
-      const secondId = second.json().data.id as string;
+      secondId = second.json().data.id as string;
       expect(second.json().data.isActive).toBe(false);
 
       const activation = await daemon.app.inject({
@@ -83,6 +100,13 @@ describe('project configuration on a fresh daemon', () => {
       expect(
         (await daemon.app.inject({ method: 'GET', url: '/docs/tasks/index.html' })).body,
       ).toContain('second catalog');
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/api/tasks/task-example' })).json().data
+          .title,
+      ).toBe('second task');
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/docs/tasks/task-example.html' })).body,
+      ).toContain('second task');
       expect(
         (await daemon.app.inject({ method: 'GET', url: '/api/projects/active/catalogs' })).json()
           .data.project.path,
@@ -111,9 +135,17 @@ describe('project configuration on a fresh daemon', () => {
       const projects = await restarted.app.inject({ method: 'GET', url: '/api/projects' });
       expect(projects.statusCode).toBe(200);
       expect(projects.json().data.projects).toHaveLength(2);
+      expect(projects.json().data.activeProjectId).toBe(secondId);
+      expect(
+        new Set(projects.json().data.projects.map((project: { id: string }) => project.id)),
+      ).toEqual(new Set([firstId, secondId]));
       expect(
         (await restarted.app.inject({ method: 'GET', url: '/docs/tasks/index.html' })).body,
       ).toContain('second catalog');
+      expect(
+        (await restarted.app.inject({ method: 'GET', url: '/api/tasks/task-example' })).json().data
+          .title,
+      ).toBe('second task');
       const pipelines = (
         await restarted.app.inject({ method: 'GET', url: '/api/pipelines' })
       ).json().data;
@@ -124,6 +156,21 @@ describe('project configuration on a fresh daemon', () => {
         name: 'My saved pipeline',
         implement: { model: 'model-implement' },
       });
+
+      await fs.rm(path.join(firstPath, 'docs', 'tasks', 'index.html'));
+      const unavailable = await restarted.app.inject({
+        method: 'POST',
+        url: `/api/projects/${firstId}/activate`,
+      });
+      expect(unavailable.statusCode).toBe(409);
+      expect(
+        (await restarted.app.inject({ method: 'GET', url: '/api/projects' })).json().data
+          .activeProjectId,
+      ).toBe(secondId);
+      expect(
+        (await restarted.app.inject({ method: 'GET', url: '/api/tasks/task-example' })).json().data
+          .title,
+      ).toBe('second task');
     } finally {
       await restarted.stop();
     }
@@ -131,18 +178,44 @@ describe('project configuration on a fresh daemon', () => {
 
   it('rejects relative paths and repositories without a task catalog', async () => {
     temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-project-config-'));
+    const activeRepository = path.join(temporaryDirectory, 'active');
+    await fs.mkdir(path.join(activeRepository, 'docs', 'tasks'), { recursive: true });
+    execFileSync('git', ['init', '-q', activeRepository]);
+    await fs.writeFile(
+      path.join(activeRepository, 'docs', 'tasks', 'index.html'),
+      '<html>active catalog</html>',
+    );
+    await fs.writeFile(
+      path.join(activeRepository, 'docs', 'tasks', 'task-example.html'),
+      '<html><h1>active task</h1></html>',
+    );
     const repository = path.join(temporaryDirectory, 'incomplete');
     await fs.mkdir(repository, { recursive: true });
     execFileSync('git', ['init', '-q', repository]);
     const daemon = createDaemonServer({ dbPath: ':memory:', port: 0 });
     await daemon.start();
     try {
+      const active = await daemon.app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { path: activeRepository },
+      });
+      expect(active.statusCode).toBe(201);
+      const activeId = active.json().data.id as string;
       const relative = await daemon.app.inject({
         method: 'POST',
         url: '/api/projects',
         payload: { path: './incomplete' },
       });
       expect(relative.statusCode).toBe(400);
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/api/projects' })).json().data
+          .activeProjectId,
+      ).toBe(activeId);
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/api/tasks/task-example' })).json().data
+          .title,
+      ).toBe('active task');
       const missingCatalog = await daemon.app.inject({
         method: 'POST',
         url: '/api/projects',
@@ -150,6 +223,14 @@ describe('project configuration on a fresh daemon', () => {
       });
       expect(missingCatalog.statusCode).toBe(400);
       expect(missingCatalog.json().error.message).toContain('Task catalog not found');
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/api/projects' })).json().data
+          .activeProjectId,
+      ).toBe(activeId);
+      expect(
+        (await daemon.app.inject({ method: 'GET', url: '/api/tasks/task-example' })).json().data
+          .title,
+      ).toBe('active task');
     } finally {
       await daemon.stop();
     }

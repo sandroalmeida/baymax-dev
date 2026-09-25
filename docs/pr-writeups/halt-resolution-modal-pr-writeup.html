@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Halt resolution modal</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Halt resolution modal</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-halt-resolution-modal.html"><code>feature-halt-resolution-modal.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1,200</span> / <span style="color:var(--bad)">−18</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the interactive halt resolution modal dialog (<code>HaltModal</code>) for the Baymax Execution Cockpit view. When serial queue execution halts due to rework exhaustion (3 failed rounds), CLI subprocess crashes, safety checks, or manual stops, the modal automatically surfaces full failure telemetry (halt reason code badge, active task ID, process ID, exit code, rework round counter, detailed diagnostic stderr trace, clarification questions callout, and foreign file paths). Operators can unblock the pipeline with a single click using dedicated action buttons (<strong>Retry Task</strong>, <strong>Skip Task</strong>, or <strong>Abort Run</strong>) wired directly to <code>POST /api/queue/resolve</code>. Built with native Baseline 2025 <code>&lt;dialog closedby="any"&gt;</code>, accessible ARIA labeling, backdrop light-dismiss fallback, and complete unit/integration test coverage across 19 test cases.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Autonomous coding agents frequently encounter friction points: test regressions during rework rounds, ambiguous specifications requesting human clarification, unexpected CLI crashes, or working tree conflicts. Dropping out of the UI to inspect terminal buffers or manually craft JSON payloads for backend endpoints breaks developer flow and introduces operational risk. This component completes Milestone M4.3 and establishes a seamless operator-in-the-loop recovery workflow directly satisfying <b>Vision Principle 6</b> (<i>Hard halt on ambiguity or repeated failure: execution freezes cleanly, surfacing diagnostics and requiring explicit operator intervention</i>) and <b>Architecture Section 4 Flow 3</b> (<i>Queue Execution &amp; Halt Resolution</i>).</p>
+  <ul>
+    <li><b>Instant diagnostics:</b> Surfaces the root cause immediately—including CLI exit codes, stderr traces, rework round counts (e.g. <code>3 / 3</code>), and ambiguous questions—without manual terminal searching.</li>
+    <li><b>One-click resolution:</b> Operators can retry the active step, skip the failing task and advance the queue, or abort the entire run with automatic child process termination.</li>
+    <li><b>Optional guidance:</b> Operators can attach an explanatory note or hint directly into the resolution dispatch for audit logging.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.3-execution-cockpit-live-terminal-console/feature-halt-resolution-modal.html"><code>feature-halt-resolution-modal.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>When a task halted due to rework limit or crash, the Execution Cockpit showed only a static emergency banner with the raw halt reason.</li>
+        <li>No diagnostic inspection dialog existed to view detailed subprocess stderr or reviewer verdict traces.</li>
+        <li>No interface surfaced clarification questions (<code>&lt;!-- CLARIFY --&gt;</code>) or foreign modified files detected in the working tree.</li>
+        <li>Resolving a halt required either resetting the entire queue state or manually issuing curl requests to <code>POST /api/queue/resolve</code>.</li>
+        <li>There was no way to retry a specific task or skip directly to the next task in the staged execution queue from the UI.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Dedicated <code>HaltModal</code> dialog automatically renders in the Execution Cockpit whenever execution halts.</li>
+        <li>Formatted badge labels (e.g., "Rework Cap Exceeded", "CLI Subprocess Crash", "Clarification Required") communicate failure severity instantly.</li>
+        <li>Detailed diagnostic trace inspection card displays formatted stderr or stack traces in a dark code block.</li>
+        <li>Structured callouts cleanly present detected clarification questions and foreign modified file lists.</li>
+        <li>Three distinct one-click resolution buttons: <strong>Retry Task</strong> (primary), <strong>Skip Task</strong> (secondary), and <strong>Abort Run</strong> (danger) dispatching to <code>/api/queue/resolve</code>.</li>
+        <li>Optional resolution note input field passes developer instructions or parameter adjustments directly to the supervisor.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/HaltModal.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements the <code>HaltModal</code> React component and <code>formatHaltReasonLabel</code> helper. Adheres to modern web guidance using native <code>&lt;dialog closedby="any"&gt;</code> with click-outside fallback, <code>aria-labelledby</code>/<code>aria-describedby</code> landmarks, and responsive CSS styling. Renders failure diagnostics (task ID, reason code, rework round counter, exit code, process ID), code block trace, clarification list, foreign files list, and resolution action controls.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">HaltModal</span>({
+  isOpen,
+  haltData,
+  isResolving = <span class="kw">false</span>,
+  onResolve,
+  onClose,
+  className = <span class="str">''</span>,
+}: <span class="typ">HaltModalProps</span>) {
+  <span class="com">// Sync native &lt;dialog&gt; showModal/close and light dismiss</span>
+  <span class="com">// Action handlers for Retry, Skip, and Abort</span>
+  <span class="com">// Diagnostics cards: trace, questions, foreign files</span>
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/EmergencyControls.tsx</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds optional <code>onOpenHaltModal</code> prop and renders a prominent <strong>Resolve Halt &rarr;</strong> button in the halted emergency banner when halted, allowing operators to reopen the modal dialog at any point during inspection.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="kw">&lt;div</span> <span class="at">className</span>=<span class="str">"emergency-controls-halted-actions"</span><span class="kw">&gt;</span>
+  {onResetHalt &amp;&amp; (
+    <span class="kw">&lt;button</span> <span class="at">className</span>=<span class="str">"baymax-btn baymax-btn--sm baymax-btn--secondary"</span><span class="kw">&gt;</span>
+      ↺ Reset Queue State
+    <span class="kw">&lt;/button&gt;</span>
+  )}
+<span class="kw">&lt;/div&gt;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">&lt;div</span> <span class="at">className</span>=<span class="str">"emergency-controls-halted-actions"</span><span class="kw">&gt;</span>
+  {onOpenHaltModal &amp;&amp; (
+    <span class="kw">&lt;button</span>
+      <span class="at">type</span>=<span class="str">"button"</span>
+      <span class="at">className</span>=<span class="str">"baymax-btn baymax-btn--sm baymax-btn--primary"</span>
+      <span class="at">data-testid</span>=<span class="str">"emergency-open-resolve-modal-btn"</span>
+      <span class="at">onClick</span>={onOpenHaltModal}
+    <span class="kw">&gt;</span>
+      Resolve Halt &amp;rarr;
+    <span class="kw">&lt;/button&gt;</span>
+  )}
+  {onResetHalt &amp;&amp; ( ... )}
+<span class="kw">&lt;/div&gt;</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Integrates <code>HaltModal</code> into the Execution Cockpit view. Maintains <code>isHaltModalOpen</code>, <code>haltModalData</code>, and <code>isResolvingHalt</code> state. Implements <code>handleResolveHalt(action, note)</code> which dispatches <code>POST /api/queue/resolve</code>, handles queue state transitions (retry resumes, skip advances, abort resets), appends telemetry frames to <code>TerminalConsole</code>, and supports test fixtures via <code>initialHaltModalOpen</code> and <code>initialHaltData</code> props.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="kw">const</span> <span class="fn">handleResetHalt</span> = () =&gt; {
+  <span class="fn">setHaltReason</span>(<span class="kw">null</span>);
+  <span class="fn">setQueueState</span>(<span class="str">'idle'</span>);
+  queueControlManager.<span class="fn">resetHalt</span>();
+};</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">const</span> <span class="fn">handleResolveHalt</span> = <span class="kw">async</span> (action: <span class="typ">HaltResolutionAction</span>, note?: <span class="typ">string</span>) =&gt; {
+  <span class="fn">setIsResolvingHalt</span>(<span class="kw">true</span>);
+  <span class="com">// Dispatches POST /api/queue/resolve</span>
+  <span class="com">// Updates queueState &amp; queueControlManager per action</span>
+  <span class="com">// Emits [RESOLVE] terminal telemetry frame</span>
+};</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds styles for <code>.halt-modal-dialog</code>, backdrop blur filter, <code>.halt-modal-container</code>, <code>.halt-modal-meta-grid</code>, dark diagnostic trace card <code>.halt-modal-error-trace</code>, amber clarification list, red foreign files warning block, resolution note input, action buttons, and responsive mobile adaptations.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-halt-modal.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive test suite covering 19 test cases across reason label formatting, modal accessibility landmarks, rework cap presentation (AC 1), CLI exit code &amp; trace card (AC 2), clarification questions (AC 3), foreign files, resolution action buttons, Cockpit/App integration, and mutation sensitivity safeguards.</p>
+    </li>
+  </ol>
+
+  <h2>Verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Check</th>
+        <th>Category</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>formatHaltReasonLabel</code> formats all standard reason codes into human-readable labels</td>
+        <td>Unit Test</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>HaltModal renders native <code>&lt;dialog closedby="any"&gt;</code> with accessibility landmarks</td>
+        <td>Accessibility</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>HaltModal renders rework round cap information (e.g. 3 / 3) for rework limit exhaustion (AC 1)</td>
+        <td>Acceptance Criteria 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>HaltModal renders exit code, diagnostic trace, and process metadata for CLI crashes (AC 2)</td>
+        <td>Acceptance Criteria 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>HaltModal renders structured clarification question callout when detected (AC 3)</td>
+        <td>Acceptance Criteria 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>HaltModal renders Foreign Modified Files Detected list for working tree conflicts</td>
+        <td>Safety Checks</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Interactive action controls: Retry Task, Skip Task, and Abort Run render with appropriate styles</td>
+        <td>Action Buttons</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>App renders HaltModal in Execution Cockpit tab and connects EmergencyControls "Resolve Halt" button</td>
+        <td>Cockpit Integration</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: verified button text mutation fails red and restores green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Local CI (<code>npm run ci</code>): typecheck, lint, format check, 55 test files (694 tests), Vite production build</td>
+        <td>Full CI Suite</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 96 — Approved &rarr; QA</b>
+    <p>No blocking findings. Committed to <code>main</code> 2026-09-24 after QA.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [COSMETIC] Backdrop click listener attaches alongside closedby="any" light dismiss</p>
+    <p>In <code>ui/src/components/HaltModal.tsx</code>, the component sets <code>closedby="any"</code> on <code>&lt;dialog&gt;</code> while also attaching a fallback click listener for outside-bounding-rect clicks. Because <code>onClose</code> in <code>App.tsx</code> is an idempotent state setter (<code>setIsHaltModalOpen(false)</code>), dual firing in browsers that support <code>closedby</code> causes no behavioral defect. Excellent modern web standards conformance and error handling across all 6 acceptance criteria.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — concludes Milestone M4.3!</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

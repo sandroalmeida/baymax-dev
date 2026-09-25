@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — OpenCode Tailscale endpoint configuration</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>OpenCode Tailscale endpoint configuration</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.1-home-lab-static-endpoint-adapter/task-opencode-tailscale-endpoint-configuration.html"><code>task-opencode-tailscale-endpoint-configuration.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+552</span> / <span style="color:var(--bad)">−3</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the HomeLab static endpoint adapter configuration (<code>src/supervisor/adapters/homelab.ts</code>) targeting private Tailscale URLs (<code>http://llm-server:8080/v1</code>, <code>http://tesla-server:8080/v1</code>) with OpenCode CLI compatibility. Enforces deterministic static pipeline routing binding Gemma 4 26B to <code>llm-server</code> and Qwen 3.8 27B to <code>tesla-server</code> without dynamic cluster load-balancing or round-robin dispatch. Automatically injects OpenAI-compatible environment variables (<code>OPENAI_BASE_URL</code>, <code>OPENCODE_BASE_URL</code>, <code>HOMELAB_SERVER</code>) and CLI arguments. Integrated with <code>resolveHarnessAdapter</code> across all pipeline lifecycle stages, and verified with 23 unit/integration tests, mutation safeguards, and the full CI suite passing across 58 test files (766 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Fulfills <b>Architecture Subsystem 01</b> and <b>Decision 10</b> (<i>Static Explicit Endpoint Selection for Home-Lab Inference</i>). Private home-lab inference hardware has fixed VRAM ceilings (e.g., dual RTX 3090 on tesla-server vs RTX 4090 on llm-server). Static mapping guarantees predictable memory allocation, prevents VRAM OOM faults from model thrashing, and allows zero-cost execution over secure Tailscale mesh connections.</p>
+  <ul>
+    <li><b>Predictable GPU allocation:</b> Models are pinned to the hardware nodes configured to serve them (Gemma 4 26B on llm-server, Qwen 3.8 27B on tesla-server).</li>
+    <li><b>Tailscale mesh integration:</b> Transparently passes private Tailscale URLs into subprocess environments for OpenCode.</li>
+    <li><b>No dynamic dispatch:</b> Rejects ambiguous or unmapped models to prevent uncontrolled cluster routing.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.1-home-lab-static-endpoint-adapter/task-opencode-tailscale-endpoint-configuration.html"><code>task-opencode-tailscale-endpoint-configuration.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>OpenCode adapter only supported manual baseUrl/apiKey without Tailscale host presets.</li>
+        <li>No static routing binding local models (Gemma 4 26B, Qwen 3.8 27B) to specific home-lab GPU nodes.</li>
+        <li>Orchestrator phase runner lacked automatic resolution of home-lab inference endpoints from pipeline presets.</li>
+        <li>No safeguards enforcing explicit static mapping over dynamic dispatch.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Dedicated <code>HomeLabAdapter</code> and <code>HOMELAB_SERVERS</code> constants mapping <code>llm-server:8080/v1</code> and <code>tesla-server:8080/v1</code>.</li>
+        <li>Strict static model binding: <code>gemma-4-26b</code> routes to <code>llm-server</code>, <code>qwen-3.8-27b</code> routes to <code>tesla-server</code>.</li>
+        <li>Automatically injects OpenAI-compatible environment variables (<code>OPENAI_BASE_URL</code>, <code>OPENCODE_BASE_URL</code>, <code>HOMELAB_SERVER</code>).</li>
+        <li>Dynamic cluster load-balancing on unmapped models is strictly rejected with explicit errors.</li>
+        <li>Orchestrator <code>resolveHarnessAdapter</code> resolves home-lab models and parameters transparently.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/supervisor/adapters/homelab.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>HOMELAB_SERVERS</code>, <code>STATIC_MODEL_ROUTING</code>, URL normalization, static endpoint resolution, and <code>HomeLabAdapter</code> class subclassing <code>OpenCodeAdapter</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export const</span> <span class="typ">HOMELAB_SERVERS</span> = {
+  <span class="str">'llm-server'</span>: {
+    <span class="at">name</span>: <span class="str">'llm-server'</span>,
+    <span class="at">url</span>: <span class="str">'http://llm-server:8080/v1'</span>,
+    <span class="at">defaultModel</span>: <span class="str">'gemma-4-26b'</span>,
+  },
+  <span class="str">'tesla-server'</span>: {
+    <span class="at">name</span>: <span class="str">'tesla-server'</span>,
+    <span class="at">url</span>: <span class="str">'http://tesla-server:8080/v1'</span>,
+    <span class="at">defaultModel</span>: <span class="str">'qwen-3.8-27b'</span>,
+  },
+};</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds <code>HomeLabEndpointConfig</code>, <code>HomeLabAdapterOptions</code>, and <code>HomeLabExecuteOptions</code> interfaces.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Exports homelab adapter classes, constants, and factory helpers from the supervisor public barrel.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/adapters/opencode.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Refines <code>readonly name: string</code> property signature to allow clean subclass overriding in <code>HomeLabAdapter</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Enriches <code>resolveHarnessAdapter</code> to detect home-lab models and parameters, automatically returning configured <code>HomeLabAdapter</code> instances for pipeline presets.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/homelab-adapter.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive unit and integration test suite covering 23 test cases: fixed Tailscale endpoints, URL normalization, static model routing, subprocess execution with mock CLI script, orchestrator integration, and mutation check.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Architecture Decision 10 Enforcement:</b> Verify that dynamic cluster failover or round-robin dispatch is strictly prevented, and that unmapped models fail fast when no explicit endpoint is provided.</li>
+    <li><b>URL Normalization:</b> Verify that <code>ensureV1Endpoint</code>/<code>normalizeEndpointUrl</code> consistently formats paths with the required <code>/v1</code> OpenAI-compatible suffix.</li>
+  </ul>
+
+  <h2>Self-checks &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Verification Item</th>
+        <th>Requirement / Target</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Gemma 4 26B statically binds to <code>http://llm-server:8080/v1</code></td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Qwen 3.8 27B statically binds to <code>http://tesla-server:8080/v1</code></td>
+        <td>Requirement 1 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Environment variables <code>OPENAI_BASE_URL</code> &amp; <code>OPENCODE_BASE_URL</code> set to Tailscale URL</td>
+        <td>Requirement 2 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Command line arguments receive exact model name via <code>--model</code></td>
+        <td>Requirement 2 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Dynamic load balancing rejected for unmapped models (Decision 10)</td>
+        <td>Requirement 3 &amp; AC 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Explicit custom endpoint parameter override supported</td>
+        <td>AC 6</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Subprocess execution verified with mock OpenCode binary</td>
+        <td>Integration</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Orchestrator <code>resolveHarnessAdapter</code> resolves HomeLabAdapter for presets</td>
+        <td>Orchestrator</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: verified mutating <code>llm-server</code> port 8080 &rarr; 9999 fails 8 tests red and restores green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 58 test files (766 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 96 — Approved &rarr; QA</b>
+    <p>All requirements and acceptance criteria verified against implementation. Static Tailscale endpoint binding and OpenCode environment variables verified. Promoted to QA.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [COSMETIC] Explicit server alias lookup could support case-insensitive normalization</p>
+    <p>In <code>src/supervisor/adapters/homelab.ts</code>, <code>HOMELAB_SERVERS</code> uses lowercase keys ('llm-server', 'tesla-server'). <code>resolveHomeLabEndpoint</code> normalizes incoming server arguments with <code>.toLowerCase()</code>, ensuring robust lookups. Clean architecture, excellent test coverage, and strict mutation safeguards.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct atomic commits on <code>main</code> with conventional prefixes and <code>Task-ID: #M5.1·1</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

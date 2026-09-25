@@ -7,6 +7,12 @@ import type {
 } from '../types/cost.js';
 import type { TerminalFrame } from '../types/websocket.js';
 import type { UseTerminalSocketResult, TerminalSocketManager } from '../hooks/useTerminalSocket.js';
+import {
+  CostToggle,
+  type CostViewMode,
+  getStoredCostViewMode,
+  setStoredCostViewMode,
+} from './CostToggle.js';
 
 export interface CostBreakdownViewProps {
   projectId?: string;
@@ -18,6 +24,8 @@ export interface CostBreakdownViewProps {
   manager?: TerminalSocketManager;
   onRefresh?: () => Promise<void> | void;
   className?: string;
+  initialMode?: CostViewMode;
+  onModeChange?: (mode: CostViewMode) => void;
 }
 
 export const EMPTY_COST_TOTALS: CombinedCostTotals = {
@@ -118,12 +126,28 @@ export function CostBreakdownView({
   manager,
   onRefresh,
   className = '',
+  initialMode,
+  onModeChange,
 }: CostBreakdownViewProps): React.JSX.Element {
   const [data, setData] = useState<CombinedCostSummaryResponse>(initialData ?? EMPTY_COST_SUMMARY);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedMilestone, setSelectedMilestone] = useState<string>('all');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<CostViewMode>(
+    initialMode ?? getStoredCostViewMode('amortized'),
+  );
+
+  const handleModeChange = useCallback(
+    (newMode: CostViewMode) => {
+      setViewMode(newMode);
+      setStoredCostViewMode(newMode);
+      if (onModeChange) {
+        onModeChange(newMode);
+      }
+    },
+    [onModeChange],
+  );
 
   const fetchData = useCallback(async () => {
     if (fetchFn === undefined && typeof fetch === 'undefined') {
@@ -237,6 +261,7 @@ export function CostBreakdownView({
             </p>
           </div>
           <div className="cost-hero-actions">
+            <CostToggle mode={viewMode} onChange={handleModeChange} />
             <button
               type="button"
               onClick={() => void handleRefresh()}
@@ -267,13 +292,18 @@ export function CostBreakdownView({
         {/* Total Spend */}
         <div className="cockpit-card cost-metric-card" data-testid="costs-summary-card">
           <div className="cost-card-header">
-            <h3>Total Spend</h3>
-            <span className="status-pill status-pill--ready" data-testid="metric-total-pill">
-              Aggregated
+            <h3>{viewMode === 'direct' ? 'Direct API Spend' : 'Total Spend'}</h3>
+            <span
+              className={`status-pill ${viewMode === 'direct' ? 'status-pill--idle' : 'status-pill--ready'}`}
+              data-testid="metric-total-pill"
+            >
+              {viewMode === 'direct' ? 'Direct Only' : 'Aggregated'}
             </span>
           </div>
           <div className="cost-metric-value" data-testid="metric-total-spend">
-            {formatCurrencyUsd(totals.totalCostUsd)}
+            {formatCurrencyUsd(
+              viewMode === 'direct' ? totals.totalApiCostUsd : totals.totalCostUsd,
+            )}
           </div>
           <p className="cost-metric-subtext">
             {`${formatTokens(totals.totalTokens)} tokens across ${totals.totalTasks} recorded tasks.`}
@@ -313,7 +343,13 @@ export function CostBreakdownView({
             <span className="status-pill status-pill--idle">Efficiency</span>
           </div>
           <div className="cost-metric-value" data-testid="metric-avg-task-cost">
-            {formatCurrencyUsd(totals.averageCostPerTaskUsd)}
+            {formatCurrencyUsd(
+              viewMode === 'direct'
+                ? totals.totalTasks > 0
+                  ? totals.totalApiCostUsd / totals.totalTasks
+                  : 0
+                : totals.averageCostPerTaskUsd,
+            )}
           </div>
           <p className="cost-metric-subtext">
             {`Mean across ${totals.totalTasks} tasks in ${totals.totalMilestones} milestones.`}
@@ -364,10 +400,16 @@ export function CostBreakdownView({
                           className="cost-milestone-total"
                           data-testid={`milestone-total-${m.milestone}`}
                         >
-                          {formatCurrencyUsd(m.totalCostUsd)}
+                          {formatCurrencyUsd(viewMode === 'direct' ? m.apiCostUsd : m.totalCostUsd)}
                         </span>
                         <span className="cost-milestone-avg">
-                          {`${formatCurrencyUsd(m.averageCostPerTaskUsd)} / task`}
+                          {`${formatCurrencyUsd(
+                            viewMode === 'direct'
+                              ? m.taskCount > 0
+                                ? m.apiCostUsd / m.taskCount
+                                : 0
+                              : m.averageCostPerTaskUsd,
+                          )} / task`}
                         </span>
                       </div>
                     </div>
@@ -530,7 +572,9 @@ export function CostBreakdownView({
                     <th className="cost-th-num">Review</th>
                     <th className="cost-th-num">Direct API</th>
                     <th className="cost-th-num">Sub Split</th>
-                    <th className="cost-th-num">Total Cost</th>
+                    <th className="cost-th-num">
+                      {viewMode === 'direct' ? 'Direct Total' : 'Total Cost'}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -542,7 +586,14 @@ export function CostBreakdownView({
                     </tr>
                   ) : (
                     filteredTasks.map((t: TaskCostRollup) => {
-                      const highCost = isTaskHighCost(t.totalCostUsd, totals.averageCostPerTaskUsd);
+                      const displayCost = viewMode === 'direct' ? t.apiCostUsd : t.totalCostUsd;
+                      const avgCost =
+                        viewMode === 'direct'
+                          ? totals.totalTasks > 0
+                            ? totals.totalApiCostUsd / totals.totalTasks
+                            : 0
+                          : totals.averageCostPerTaskUsd;
+                      const highCost = isTaskHighCost(displayCost, avgCost);
                       return (
                         <tr
                           key={t.taskFile}
@@ -579,7 +630,9 @@ export function CostBreakdownView({
                           <td className="cost-cell-num">{formatCurrencyUsd(t.apiCostUsd)}</td>
                           <td className="cost-cell-num">{formatCurrencyUsd(t.subSplitUsd)}</td>
                           <td className="cost-cell-num cost-cell-total">
-                            <strong>{formatCurrencyUsd(t.totalCostUsd)}</strong>
+                            <strong data-testid={`task-total-cost-${t.taskFile}`}>
+                              {formatCurrencyUsd(displayCost)}
+                            </strong>
                           </td>
                         </tr>
                       );

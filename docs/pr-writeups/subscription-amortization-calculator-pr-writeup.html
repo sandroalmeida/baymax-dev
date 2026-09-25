@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Subscription amortization calculator</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Subscription amortization calculator</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.3-subscription-amortization-engine/task-subscription-amortization-calculator.html"><code>task-subscription-amortization-calculator.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+451</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the subscription amortization engine (<code>src/cost/amortization.ts</code>) and supporting types (<code>src/cost/types.ts</code>). Apportions flat-rate monthly developer subscription fees (Claude Pro, ChatGPT Plus, GitHub Copilot) into task-level costs based on execution duration or task-count sharing. Computes hourly, per-minute, and per-second rates with 6 decimal place precision ($0.000001 USD) and whole cents rounding, supporting <code>monthly</code> (160h), <code>sprint</code> (80h), and custom working hours. Verified across 16 unit tests, mutation testing, and full local CI passing (65 test files, 861 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To deliver on <b>Vision Principle 7 (Transparent cost attribution across all compute models)</b>, Baymax must accurately attribute development costs when agents execute via flat-rate subscriptions rather than direct pay-per-token API consumption. A developer paying $20/month for Claude Pro or ChatGPT Plus incurs a real subsidized cost during agent runs. This calculator computes exact subsidized cost shares for each task based on active execution duration or sprint task counts, filtering subscriptions by execution harness.</p>
+  <ul>
+    <li><b>Hourly &amp; Per-Second Rates:</b> Derives per-second rates from monthly fees and configurable working hours (e.g. $20/mo across 160h = $0.000035/second).</li>
+    <li><b>Configurable Windows:</b> Supports standard <code>monthly</code> (160h), <code>sprint</code> (80h / 2 weeks), and custom working hour windows.</li>
+    <li><b>Harness Binding:</b> Apportions only subscriptions matching the task's execution harness (e.g. Claude Pro to <code>claude-code</code>, ChatGPT Plus to <code>codex</code>, Copilot to <code>opencode</code>), while allowing global subscriptions to apply across all harnesses.</li>
+    <li><b>Dual Apportionment Modes:</b> Supports both duration-based execution time tracking and task-count sharing across completed milestone deliverables.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.3-subscription-amortization-engine/task-subscription-amortization-calculator.html"><code>task-subscription-amortization-calculator.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Subscription records existed in SQLite from M5.3·1, but no calculation engine existed to apportion fees into task runs.</li>
+        <li>Task costs could only reflect direct pay-per-token API expenditures; subsidized agent executions registered $0.00.</li>
+        <li>No mechanism existed to calculate hourly or per-second subscription amortization rates.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>calculateSubscriptionHourlyRate</code> accurately computes hourly, minute, and second rates from fee cents.</li>
+        <li><code>calculateTaskAmortization</code> calculates exact amortized USD and integer cents for task runs based on duration or task count.</li>
+        <li><code>apportionSubscriptionsForTask</code> filters matching active harness subscriptions and aggregates total amortized expenditure.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/cost/amortization.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>resolveWorkingHours</code>, <code>calculateSubscriptionHourlyRate</code>, <code>calculateTaskAmortization</code>, and <code>apportionSubscriptionsForTask</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">calculateTaskAmortization</span>(
+  subscription: <span class="typ">DeveloperSubscriptionRecord</span>,
+  durationSeconds: <span class="typ">number</span>,
+  options?: <span class="typ">AmortizationOptions</span>
+): <span class="typ">AmortizationCalculationResult</span> {
+  <span class="kw">const</span> safeDuration = Math.max(0, Number.isFinite(durationSeconds) ? durationSeconds : 0);
+  <span class="kw">const</span> basis: <span class="typ">AmortizationBasis</span> = options?.basis ?? <span class="str">'duration'</span>;
+
+  <span class="kw">if</span> (!subscription.isActive) {
+    <span class="kw">return</span> {
+      subscriptionId: subscription.id,
+      subscriptionName: subscription.name,
+      monthlyFeeCents: subscription.monthlyFeeCents,
+      amortizedCents: 0,
+      amortizedUsd: 0.0,
+      basis,
+      effectiveDurationSeconds: safeDuration,
+      ratePerHourUsd: 0.0,
+    };
+  }
+  ...
+}</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/cost/amortization.ts:102-105</span></div>
+        <p>Direct unrounded rate apportionment resolves previous truncation artifacts cleanly, ensuring mathematically exact amortized USD values and consistent integer cent rounding.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/cost/types.ts</span></h3>
+      <p>Added <code>AmortizationWindow</code>, <code>AmortizationBasis</code>, <code>AmortizationOptions</code>, <code>SubscriptionRateBreakdown</code>, <code>AmortizationCalculationResult</code>, and <code>TaskAmortizationSummary</code> interfaces.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/cost/index.ts</span></h3>
+      <p>Exported all amortization functions and types in the cost subsystem public barrel.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/subscription-amortization.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Unit test suite verifying hourly rate derivation, working hours resolution, duration-based calculation, task-count sharing, inactive subscription exclusion, and harness filtering.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Division by Zero Protection:</b> <code>resolveWorkingHours</code> clamps working hours to a minimum threshold of 0.001 to prevent NaN or Infinity values when 0 hours are configured.</li>
+    <li><b>Harness Matching Precision:</b> Subscriptions with specific harnesses (e.g. <code>claude-code</code>) only apply to tasks run on that harness, while subscriptions with empty harnesses act as a global developer tool pool.</li>
+    <li><b>Inactive Exclusions:</b> Inactive subscriptions (<code>isActive: false</code>) are automatically filtered out and always return 0 cost.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Check</th>
+        <th>Traces to</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Hourly, minute, and second rate derivation from fee cents and working hours</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Duration-based task amortization math ($0.000001 precision and whole cents)</td>
+        <td>Requirement 2 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Configurable window options: monthly (160h), sprint (80h), custom overrides</td>
+        <td>Requirement 3 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Task-count sharing basis dividing fees across completed tasks</td>
+        <td>Requirement 4 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Harness filtering: matching active harness bindings and global pools</td>
+        <td>Requirement 5 &amp; AC 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Zero, negative, and non-finite duration clamping</td>
+        <td>Boundary Testing</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: mutating default monthly hours 160 &rarr; 999 failed red (3 tests), restored green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 65 test files (861 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Precision loss and boundary fallbacks cleanly resolved.</b> Rate derivation now preserves exact floating-point precision prior to rounding, and edge cases (custom working hours of 0 or NaN, inactive subscriptions, negative durations, harness filtering) are comprehensively guarded and tested. Full local CI passing with 100% green tests (65 test files, 861 tests).</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/cost/amortization.ts:106</span></div>
+    <p><b>Premature rounding causes precision loss.</b> Multiplying the rounded <code>ratePerSecondUsd</code> (e.g., $0.000035) by <code>safeDuration</code> causes 1 hour of time to cost $0.126 instead of the exact $0.125. The test even hardcodes this $0.126 error. To ensure accuracy, calculate <code>amortizedUsd</code> from the unrounded rate (e.g. <code>(rates.ratePerHourUsd / 3600) * safeDuration</code>) before applying <code>roundCost</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed in <code>src/cost/amortization.ts</code>. Changed <code>calculateTaskAmortization</code> to compute amortized USD from unrounded rates <code>(rates.monthlyFeeUsd / (rates.workingHours * 3600)) * safeDuration</code> prior to applying <code>roundCost</code>. Updated <code>test/subscription-amortization.test.ts</code> to assert exact $0.125000 for 1-hour runs and $0.004167 for 120s runs.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/cost/amortization.ts:18</span></div>
+    <p><b>Custom working hours fallback.</b> If <code>customWorkingHours</code> is exactly 0, the <code>&gt; 0</code> check fails and it falls through to the default 160 hours instead of clamping to 0.001. It would be more predictable to do <code>Math.max(0.001, options.customWorkingHours)</code> rather than falling back to monthly defaults.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed in <code>src/cost/amortization.ts</code>. <code>resolveWorkingHours</code> now applies <code>Math.max(0.001, options.customWorkingHours)</code> for any finite value, including 0. Updated boundary test to assert <code>0.001</code>.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -10,5 +10,6 @@ export * from './adapters/opencode.js';
 export * from './adapters/homelab.js';
 export * from './cancellation.js';
 export * from './detector.js';
+export * from './homelabProbe.js';
 
 export const SUPERVISOR_SUBSYSTEM = 'supervisor';

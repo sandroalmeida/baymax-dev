@@ -291,12 +291,23 @@ describe('PR Writeup & Task Review History Parser', () => {
     });
 
     it('gracefully returns empty history for open unreviewed task document', async () => {
-      const openTaskPath = path.resolve(
-        process.cwd(),
-        'docs/tasks/m5/m5.4-cost-management-dashboard-ui/feature-cost-view-toggle-direct-vs-amortized.html',
-      );
+      const openTaskHtml = `
+        <!doctype html>
+        <html>
+          <head><title>Task — Unreviewed Task</title></head>
+          <body>
+            <header class="doc-header">
+              <h1>Unreviewed Task</h1>
+              <div class="meta-row">
+                <span><b>ID</b> — #OPEN-01</span>
+                <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+              </div>
+            </header>
+          </body>
+        </html>
+      `;
 
-      const history = await parseTaskReviewHistory(openTaskPath);
+      const history = await parseTaskReviewHistory(openTaskHtml);
       expect(history.totalRounds).toBe(0);
       expect(history.failedRounds).toBe(0);
       expect(history.comments).toHaveLength(0);

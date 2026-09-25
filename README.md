@@ -178,6 +178,14 @@ You can also interact with and script the daemon directly using `curl` or any HT
     -H 'Content-Type: application/json' \
     -d '{"path":"/absolute/path/to/repository"}' | jq .
   ```
+- **Saved Planning Queue** (use a registered project ID from `/api/projects`):
+  ```bash
+  curl -s 'http://127.0.0.1:4000/api/queue?projectId=PROJECT_ID' | jq .
+  curl -s -X POST http://127.0.0.1:4000/api/queue/stage \
+    -H 'Content-Type: application/json' \
+    -d '{"projectId":"PROJECT_ID","tasks":[{"id":"M1.1·1","href":"m1/task-example.html","milestoneId":"m1","milestoneTitle":"M1"}]}' | jq .
+  ```
+  The queue is stored per project in SQLite. `GET /api/queue` reads each task's current status from its HTML report. `PUT /api/queue/reorder` accepts every queued `queueId` exactly once; `PUT /api/queue/:queueId/pipeline` changes an assignment, `DELETE /api/queue/:queueId?projectId=…` removes an item, and `DELETE /api/queue?projectId=…` clears the project's queue.
 - **WebSocket Terminal Stream**:
   Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.
 

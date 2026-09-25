@@ -141,8 +141,8 @@
   <table>
     <thead><tr><th style="width: 22%">Kind</th><th>Constraint</th></tr></thead>
     <tbody>
-      <tr><td>Platform</td><td>macOS / Darwin (arm64) workstation running Node.js v20+ with native git CLI.</td></tr>
-      <tr><td>Network &amp; Security</td><td>Localhost-only network binding (<code>127.0.0.1:4000</code>). Access to home-lab inference nodes strictly over private Tailscale mesh.</td></tr>
+      <tr><td>Platform</td><td>Standalone macOS or Linux host running Node.js and a native git CLI. The intended production host is a home-lab server; Baymax does not run inside a managed repository.</td></tr>
+      <tr><td>Network &amp; Security</td><td>The daemon binds to loopback by default. Browser access from another device requires a separately designed authenticated private tunnel or gateway before exposure. Home-lab inference nodes remain on the private network.</td></tr>
       <tr><td>Harness Ecosystem</td><td>Installed CLI binaries (`claude`, `codex`, `agy`, `opencode`) must support headless/scripted execution mode.</td></tr>
       <tr><td>Storage</td><td>Zero external database servers; all app state, pipelines, and cost ledgers persist in local SQLite (<code>~/.baymax/baymax.db</code>).</td></tr>
       <tr><td>State Truth</td><td>Task lifecycle progression is strictly read from HTML status badges on disk; memory state is purely ephemeral.</td></tr>
@@ -182,7 +182,7 @@
   <!-- ========================= 1 — OVERVIEW ========================= -->
   <section class="arch-section" id="s1">
     <h2><span class="arch-num">01</span>System overview</h2>
-    <p>Baymax is composed of a lightweight Node.js/TypeScript backend daemon and a modern React/Tailwind web cockpit. The backend exposes a REST API for project/pipeline configuration and an async WebSocket server that streams subprocess stdout/stderr in real-time. External agent CLIs are spawned as non-interactive child processes, reading from and writing to local repository task files and source trees.</p>
+    <p>Baymax is composed of a standalone Node.js/TypeScript backend daemon and a React web cockpit. The backend exposes a REST API for project/pipeline configuration and an async WebSocket server that streams subprocess stdout/stderr in real-time. Managed Git repositories are separate directories on the daemon host, registered through configuration. External agent CLIs are spawned as non-interactive child processes with the selected repository as their explicit working directory.</p>
 
     <h3>Context diagram</h3>
     <div class="card" style="padding: 22px;">
@@ -420,13 +420,14 @@
     <div class="layer">
       <h4>Application &amp; Queue State <span class="tag">SQLite</span></h4>
       <p>Registered repositories, discovered milestone catalogs, saved pipeline profiles, user queue ordering, and the cost ledger are persisted in <code>~/.baymax/baymax.db</code> via ACID SQLite transactions.</p>
+      <p>For a containerized home-lab installation, the entire Baymax data directory must be a persistent volume or bind mount on local disk. The database runs in WAL mode, so its companion files belong on that same persistent mount. Container recreation must reuse the mount; <code>:memory:</code> is reserved for tests. Managed repositories require their own durable server paths.</p>
     </div>
   </section>
 
   <!-- ========================= 7 — AUTH ========================= -->
   <section class="arch-section" id="s7">
     <h2><span class="arch-num">07</span>Authentication &amp; authorization</h2>
-    <p>Baymax binds strictly to <code>127.0.0.1</code> for local workstation use. No external network traffic is accepted. Subprocesses execute under the local user's terminal privileges, inheriting authorized local credential stores for Anthropic, OpenAI, GitHub, and Tailscale.</p>
+    <p>Baymax defaults to <code>127.0.0.1</code> on its host. Remote browser access in the home lab must pass through a private authenticated access layer designed before deployment; the current API has no user authentication. Subprocesses execute under the daemon service account and use only repositories accessible to that account.</p>
   </section>
 
   <!-- ========================= 8 — CONFIG ========================= -->
@@ -436,6 +437,7 @@
       <thead><tr><th style="width: 20%">Config Key</th><th>Location</th><th>Purpose</th></tr></thead>
       <tbody>
         <tr><td>Database</td><td><code>~/.baymax/baymax.db</code></td><td>SQLite database file holding projects, pipelines, and ledger.</td></tr>
+        <tr><td>Managed Repositories</td><td>SQLite <code>projects</code> table</td><td>Absolute paths on the daemon host, registered in Settings. The active project is selected explicitly; the daemon launch directory is never a project default.</td></tr>
         <tr><td>CLI Binaries</td><td>SQLite <code>harnesses</code> table</td><td>Executable paths (<code>/Users/.../.local/bin/claude</code>, etc.).</td></tr>
         <tr><td>Home-Lab URLs</td><td>SQLite <code>harnesses</code> table</td><td>Endpoints: <code>http://llm-server:8080/v1</code>, <code>http://tesla-server:8080/v1</code>.</td></tr>
       </tbody>
@@ -476,7 +478,7 @@
     <h2><span class="arch-num">11</span>Security</h2>
     <ul>
       <li><b>Localhost-Only Interface:</b> The daemon will refuse non-loopback connections, preventing remote unauthorized execution.</li>
-      <li><b>Subprocess Sandboxing:</b> Harnesses are launched with the current repository set as their explicit working directory (CWD).</li>
+      <li><b>Explicit Repository Context:</b> A queue run resolves a registered project ID to an absolute repository path before dispatch. Every phase, git operation, and harness subprocess receives that path explicitly and fails closed if it is missing. The selected path remains fixed for that run.</li>
       <li><b>Credential Isolation:</b> API keys and OAuth tokens are managed natively by each respective CLI tool; Baymax never stores plain-text provider API secrets.</li>
     </ul>
   </section>
@@ -504,8 +506,9 @@
   <section class="arch-section" id="s14">
     <h2><span class="arch-num">14</span>Build, deploy &amp; release</h2>
     <ul>
-      <li><b>Toolchain:</b> Node.js v20+, TypeScript 5+, <code>pnpm</code> workspace.</li>
-      <li><b>Packaging:</b> Single executable CLI package (<code>baymax start</code>) or local dev daemon (<code>pnpm dev</code>).</li>
+      <li><b>Toolchain:</b> Node.js v22+, TypeScript 5+, npm, and git on macOS or Linux.</li>
+      <li><b>Runtime layout:</b> The Baymax installation contains the compiled server and web assets. Application data lives under <code>~/.baymax/</code> or an explicitly configured data path. Managed repositories live in separate server directories and are registered after startup.</li>
+      <li><b>Entry point:</b> The compiled server can start from any working directory using its absolute file path. Service packaging, authenticated remote access, and deployment automation are future release work.</li>
     </ul>
   </section>
 

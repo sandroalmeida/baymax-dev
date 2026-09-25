@@ -1,0 +1,194 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import type { FastifyPluginAsync, FastifyReply } from 'fastify';
+import { z } from 'zod';
+import { parseTaskDocument } from '../../catalog/parser.js';
+import { PipelineStore } from '../../db/pipelines.js';
+import { ProjectStore } from '../../db/projects.js';
+import { QueueStore, type QueueItemRecord, type StageQueueItemInput } from '../../db/queue.js';
+
+const stageTaskSchema = z.object({
+  id: z.string().trim().min(1),
+  href: z.string().trim().min(1),
+  milestoneId: z.string().trim().min(1),
+  milestoneTitle: z.string().trim().min(1),
+  type: z.string().trim().optional(),
+  pipelineId: z.string().trim().optional(),
+});
+const stageSchema = z.object({
+  projectId: z.string().trim().min(1),
+  tasks: z.array(stageTaskSchema).min(1),
+});
+const reorderSchema = z.object({
+  projectId: z.string().trim().min(1),
+  queueIds: z.array(z.string()).min(1),
+});
+const assignSchema = z.object({
+  projectId: z.string().trim().min(1),
+  pipelineId: z.string().trim().min(1),
+});
+
+function error(reply: FastifyReply, statusCode: number, message: string) {
+  return reply.status(statusCode).send({
+    error: {
+      code: statusCode === 404 ? 'NOT_FOUND' : statusCode === 409 ? 'CONFLICT' : 'BAD_REQUEST',
+      message,
+      statusCode,
+    },
+  });
+}
+
+function projectFor(app: Parameters<FastifyPluginAsync>[0], id?: string) {
+  if (!app.db) return null;
+  const projects = new ProjectStore(app.db.getDatabase());
+  return id ? projects.getProject(id) : projects.getActiveProject();
+}
+
+async function taskFile(
+  projectPath: string,
+  href: string,
+): Promise<{ file: string; href: string; title: string; id: string }> {
+  if (path.isAbsolute(href) || href.includes('\\') || href.split('/').includes('..')) {
+    throw new Error(`Invalid task path: ${href}`);
+  }
+  const root = await fs.realpath(path.join(projectPath, 'docs', 'tasks'));
+  const file = await fs.realpath(path.resolve(root, href));
+  const relative = path.relative(root, file);
+  if (
+    !relative ||
+    relative.startsWith('..') ||
+    path.isAbsolute(relative) ||
+    path.extname(file) !== '.html' ||
+    path.basename(file) === 'index.html'
+  ) {
+    throw new Error(`Invalid task path: ${href}`);
+  }
+  const document = parseTaskDocument(await fs.readFile(file, 'utf8'), file);
+  if (!document.id || !document.title) throw new Error(`Invalid task document: ${href}`);
+  return { file, href: relative, title: document.title, id: document.id.replace(/^#/, '') };
+}
+
+async function withDiskStatus(projectPath: string, items: QueueItemRecord[]) {
+  return Promise.all(
+    items.map(async (item) => {
+      try {
+        const { file } = await taskFile(projectPath, item.href);
+        const doc = parseTaskDocument(await fs.readFile(file, 'utf8'), file);
+        return { ...item, status: doc.status };
+      } catch {
+        return { ...item, status: 'Unavailable' };
+      }
+    }),
+  );
+}
+
+export const queueRoutes: FastifyPluginAsync = async (app) => {
+  app.get<{ Querystring: { projectId?: string } }>('/api/queue', async (request, reply) => {
+    const project = projectFor(app, request.query.projectId);
+    if (!project) return error(reply, 404, 'Project not found or no active project');
+    const items = new QueueStore(app.db!.getDatabase()).list(project.id);
+    return reply.send({
+      data: { projectId: project.id, items: await withDiskStatus(project.path, items) },
+    });
+  });
+
+  app.delete<{ Querystring: { projectId?: string } }>('/api/queue', async (request, reply) => {
+    const project = projectFor(app, request.query.projectId);
+    if (!project) return error(reply, 404, 'Project not found or no active project');
+    const items = new QueueStore(app.db!.getDatabase()).clear(project.id);
+    return reply.send({ data: { projectId: project.id, items } });
+  });
+
+  app.post('/api/queue/stage', async (request, reply) => {
+    const parsed = stageSchema.safeParse(request.body);
+    if (!parsed.success) return error(reply, 400, parsed.error.message);
+    const project = projectFor(app, parsed.data.projectId);
+    if (!project) return error(reply, 404, `Unknown project ID: ${parsed.data.projectId}`);
+    try {
+      const db = app.db!.getDatabase();
+      const defaultPipeline = new PipelineStore(db).getDefaultPipeline();
+      const inputs: StageQueueItemInput[] = [];
+      for (const task of parsed.data.tasks) {
+        const document = await taskFile(project.path, task.href);
+        if (document.id.toLowerCase() !== task.id.replace(/^#/, '').toLowerCase()) {
+          throw new Error(`Task ID does not match document: ${task.href}`);
+        }
+        const pipelineId = task.pipelineId || defaultPipeline?.id;
+        if (!pipelineId) throw new Error('No default pipeline is configured');
+        inputs.push({
+          href: document.href,
+          id: document.id,
+          title: document.title,
+          milestoneId: task.milestoneId,
+          milestoneTitle: task.milestoneTitle,
+          type: task.type || 'task',
+          pipelineId,
+        });
+      }
+      const items = new QueueStore(db).stage(project.id, inputs);
+      return reply.status(201).send({
+        data: { projectId: project.id, items: await withDiskStatus(project.path, items) },
+      });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      return error(reply, message.includes('UNIQUE constraint failed') ? 409 : 400, message);
+    }
+  });
+
+  app.put('/api/queue/reorder', async (request, reply) => {
+    const parsed = reorderSchema.safeParse(request.body);
+    if (!parsed.success) return error(reply, 400, parsed.error.message);
+    const project = projectFor(app, parsed.data.projectId);
+    if (!project) return error(reply, 404, `Unknown project ID: ${parsed.data.projectId}`);
+    try {
+      const items = new QueueStore(app.db!.getDatabase()).reorder(project.id, parsed.data.queueIds);
+      return reply.send({
+        data: { projectId: project.id, items: await withDiskStatus(project.path, items) },
+      });
+    } catch (cause) {
+      return error(reply, 400, cause instanceof Error ? cause.message : String(cause));
+    }
+  });
+
+  app.put<{ Params: { queueId: string } }>(
+    '/api/queue/:queueId/pipeline',
+    async (request, reply) => {
+      const parsed = assignSchema.safeParse(request.body);
+      if (!parsed.success) return error(reply, 400, parsed.error.message);
+      const project = projectFor(app, parsed.data.projectId);
+      if (!project) return error(reply, 404, `Unknown project ID: ${parsed.data.projectId}`);
+      try {
+        const items = new QueueStore(app.db!.getDatabase()).assignPipeline(
+          project.id,
+          request.params.queueId,
+          parsed.data.pipelineId,
+        );
+        return reply.send({
+          data: { projectId: project.id, items: await withDiskStatus(project.path, items) },
+        });
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        return error(reply, message.startsWith('Unknown queue item') ? 404 : 400, message);
+      }
+    },
+  );
+
+  app.delete<{ Params: { queueId: string }; Querystring: { projectId?: string } }>(
+    '/api/queue/:queueId',
+    async (request, reply) => {
+      const project = projectFor(app, request.query.projectId);
+      if (!project) return error(reply, 404, 'Project not found or no active project');
+      try {
+        const items = new QueueStore(app.db!.getDatabase()).remove(
+          project.id,
+          request.params.queueId,
+        );
+        return reply.send({
+          data: { projectId: project.id, items: await withDiskStatus(project.path, items) },
+        });
+      } catch (cause) {
+        return error(reply, 404, cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+  );
+};

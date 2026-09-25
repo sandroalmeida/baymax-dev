@@ -28,9 +28,12 @@ describe('Fastify Static Docs Route Handler', () => {
       expect(resolveDocsRoot(explicit)).toBe(path.resolve(explicit));
     });
 
-    it('falls back to process.cwd()/docs when unconfigured', () => {
-      const resolved = resolveDocsRoot();
-      expect(resolved).toContain('docs');
+    it('does not serve the daemon checkout when no project is configured', async () => {
+      const app = buildApp();
+      const response = await app.inject({ method: 'GET', url: '/docs/tasks/index.html' });
+      expect(response.statusCode).toBe(404);
+      expect(response.json().error.message).toBe('No active project is configured');
+      await app.close();
     });
   });
 
@@ -38,7 +41,7 @@ describe('Fastify Static Docs Route Handler', () => {
     let app: FastifyInstance;
 
     beforeEach(() => {
-      app = buildApp();
+      app = buildApp({ docsRoot: path.resolve(process.cwd(), 'docs') });
     });
 
     afterEach(async () => {

@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { findGitRoot } from './git.js';
 import type {
   CatalogHubMetadata,
   CatalogParser,
@@ -283,26 +282,16 @@ export function parseCatalogHub(
 
 /**
  * Discovers and parses the task catalog from disk.
- * Returns default empty metadata gracefully if the file is missing or unreadable.
+ * The caller supplies the catalog path for the configured repository.
+ * Returns empty metadata gracefully if the file is missing or unreadable.
  */
-export async function discoverMilestones(catalogPath?: string): Promise<CatalogHubMetadata> {
-  let targetPath = catalogPath;
-
-  if (!targetPath) {
-    try {
-      const gitRoot = await findGitRoot();
-      targetPath = path.join(gitRoot, 'docs', 'tasks', 'index.html');
-    } catch {
-      targetPath = path.resolve(process.cwd(), 'docs', 'tasks', 'index.html');
-    }
-  }
-
+export async function discoverMilestones(catalogPath: string): Promise<CatalogHubMetadata> {
   try {
-    const content = await fs.readFile(targetPath, 'utf-8');
-    return parseCatalogHub(content, targetPath);
+    const content = await fs.readFile(catalogPath, 'utf-8');
+    return parseCatalogHub(content, catalogPath);
   } catch {
     return {
-      filePath: targetPath,
+      filePath: catalogPath,
       title: '',
       companions: [],
       milestones: [],

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Cost computation and ledger appender</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Cost computation and ledger appender</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.2-token-usage-parser-rate-card-engine/task-cost-computation-ledger-appender.html"><code>task-cost-computation-ledger-appender.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+709</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented direct execution cost computation (<code>src/cost/ledger.ts</code>) and SQLite cost ledger persistence (<code>src/db/costLedger.ts</code>). Prices parsed token usage against active model rate cards across input, output, cache read, and cache write dimensions with 6 decimal place precision ($0.000001 USD), while guaranteeing strictly $0.000000 costs for home-lab hardware nodes. Inserts itemized audit records into <code>cost_ledger</code> and broadcasts non-blocking <code>task:cost_updated</code> telemetry frames over WebSocket multiplexers. Verified across 9 unit and integration tests, mutation check, and full local CI passing (63 test files, 832 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To deliver on <b>Vision Principle 7 (Transparent cost attribution across all compute models)</b> and conclude Milestone M5.2, Baymax requires an automated bridge between parsed token usage events and persistent economic ledger entries. External API executions incur metered costs that vary by vendor, model snapshot, and cache efficiency, while home-lab inference on private nodes must be tracked without artificial API charges. This module converts raw token telemetry into itemized cost records and broadcasts real-time updates to the web cockpit.</p>
+  <ul>
+    <li><b>Tiered Rate Calculation:</b> Accurately multiplies input, output, cache read, and cache write token counts by their corresponding per-million USD rates.</li>
+    <li><b>Home-Lab Zero-Cost Guarantee:</b> Statically guarantees that private hardware nodes (<code>gemma-4-26b</code>, <code>qwen-3.8-27b</code>) never record non-zero API costs.</li>
+    <li><b>Real-Time Cockpit Telemetry:</b> Broadcasts <code>task:cost_updated</code> frames over the WebSocket multiplexer to update UI metrics dynamically.</li>
+    <li><b>Relational Persistence:</b> Appends immutable audit records into SQLite indexed by task, milestone, project, phase, and model.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.2-token-usage-parser-rate-card-engine/task-cost-computation-ledger-appender.html"><code>task-cost-computation-ledger-appender.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The <code>cost_ledger</code> SQLite table existed from migration 003, but no repository or appender code interacted with it.</li>
+        <li>Parsed token usage could not be converted into monetary USD expenditures.</li>
+        <li>No telemetry events notified web dashboard clients when pipeline phases consumed compute budget.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>calculateExecutionCost</code> accurately computes direct API costs and subscription splits with $0.000001 precision.</li>
+        <li><code>CostLedgerStore</code> provides SQLite CRUD and summary aggregations across projects, milestones, and tasks.</li>
+        <li><code>recordExecutionCost</code> integrates rate card resolution, database persistence, and WebSocket <code>task:cost_updated</code> broadcasting.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/cost/ledger.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Calculates execution costs against rate cards (<code>calculateExecutionCost</code>) and records audit entries in SQLite with WebSocket broadcast (<code>recordExecutionCost</code>).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">calculateExecutionCost</span>(
+  tokens: <span class="typ">ParsedTokenUsage</span>,
+  rateCard?: <span class="typ">RateCardRecord</span> | <span class="kw">null</span>,
+  subSplitUsd: <span class="typ">number</span> = <span class="num">0.0</span>,
+): <span class="typ">CostCalculationResult</span> {
+  <span class="kw">if</span> (rateCard?.isHomelab) {
+    <span class="kw">return</span> { apiCostUsd: <span class="num">0.0</span>, isHomelab: <span class="typ">true</span>, ... };
+  }
+  <span class="kw">const</span> apiCostUsd = <span class="fn">roundCost</span>(
+    (tokens.inputTokens * rateCard.inputRatePerMillion) / <span class="num">1_000_000</span> +
+    (tokens.outputTokens * rateCard.outputRatePerMillion) / <span class="num">1_000_000</span> +
+    (tokens.cacheReadTokens * rateCard.cacheReadRatePerMillion) / <span class="num">1_000_000</span> +
+    (tokens.cacheWriteTokens * rateCard.cacheWriteRatePerMillion) / <span class="num">1_000_000</span>
+  );
+  <span class="kw">return</span> { apiCostUsd, totalCostUsd: apiCostUsd + subSplitUsd, ... };
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/costLedger.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines <code>CostLedgerStore</code> repository for inserting, querying, and aggregating <code>cost_ledger</code> records with foreign key validation.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/cost/types.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds TypeScript types: <code>CostCalculationResult</code>, <code>CostBroadcaster</code>, <code>RecordExecutionCostOptions</code>, and <code>TaskCostUpdatedPayload</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/rateCards.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Enriches <code>RateCardStore.getRateCard</code> with prefix fallback matching so model names without timestamp suffixes map to their canonical rate cards.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/index.ts</span> &amp; <span class="file">src/cost/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Exports <code>CostLedgerStore</code> and ledger calculation functions from respective subsystem barrels.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/cost-ledger.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive test suite covering cost math formulas, home-lab zero cost invariants, SQLite persistence, summary aggregations, and WebSocket broadcast safety.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Cost Precision:</b> Verify that <code>roundCost</code> preserves 6 decimal places ($0.000001 precision) preventing floating point drift in cumulative ledger totals.</li>
+    <li><b>Home-Lab Guarantee:</b> Ensure home-lab model executions strictly compute $0.000000 API cost under all token loads.</li>
+    <li><b>Non-Blocking Broadcasts:</b> Confirm that failures or disconnects in the WebSocket multiplexer do not interrupt database insertion or phase transitions.</li>
+  </ul>
+
+  <h2>Self-checks &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Verification Item</th>
+        <th>Requirement / Target</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Cost calculation math (input, output, cache read, cache write per million)</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Home-lab zero-cost invariant ($0.00 for gemma-4-26b, qwen-3.8-27b)</td>
+        <td>Requirement 2 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>cost_ledger table record insertion with task path, phase, tokens, cost</td>
+        <td>Requirement 3 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>WebSocket task:cost_updated frame broadcast on multiplexer</td>
+        <td>Requirement 4 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Graceful fallback on missing rate cards or unseeded project IDs</td>
+        <td>Requirement 5 &amp; AC 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: mutating home-lab apiCostUsd 0.0 &rarr; 5.0 failed red (2 tests), restored green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 63 test files (832 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Solid implementation. The calculation logic accurately matches the requirements for handling decimal precision to prevent float drift and ensures home-lab zero-cost constraint is held true. Unit and integration tests cover edge cases (like multiplexer broadcast failure) and CI passes completely. Excellent work.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

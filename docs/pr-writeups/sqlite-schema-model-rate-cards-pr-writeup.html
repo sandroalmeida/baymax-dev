@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — SQLite schema for model rate cards</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>SQLite schema for model rate cards</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.2-token-usage-parser-rate-card-engine/task-sqlite-schema-model-rate-cards.html"><code>task-sqlite-schema-model-rate-cards.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+735</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented SQLite schema migration 003 (<code>src/db/migrations/003_cost_ledger.ts</code>) creating the <code>rate_cards</code> and <code>cost_ledger</code> tables, paired with the <code>RateCardStore</code> repository (<code>src/db/rateCards.ts</code>) and default pricing seeds (<code>src/db/seeds/rateCards.ts</code>). Provides standardized token rate cards (in USD per million tokens) for Claude 3.5/3.7 Sonnet, Claude 3 Opus, GPT-5 Codex, GPT-4o, and DeepSeek, alongside strictly zero-cost ($0.00) rates for private home-lab models (<code>gemma-4-26b</code>, <code>qwen-3.8-27b</code>). Verified with 14 unit and integration tests and full CI passing across 61 test files (804 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To deliver on <b>Vision Principle 7 (Transparent cost attribution across all compute models)</b> and prepare for token usage parsing in Milestone M5.2, Baymax requires a persistent schema for model rate cards and itemized cost ledger entries. Having official rate cards in SQLite allows dynamic cost computation across multi-harness pipeline stages without hardcoded constants, while guaranteeing that self-hosted home-lab inference remains accounted for at zero token cost.</p>
+  <ul>
+    <li><b>Standardized Currency Unit:</b> Stores rates in USD per 1,000,000 tokens (input, output, cache read, cache write).</li>
+    <li><b>Fast Relational Queries:</b> Indexed by model, provider, project, task file, milestone, and phase.</li>
+    <li><b>Home-Lab Distinction:</b> Explicit <code>is_homelab</code> column differentiates zero-cost private hardware nodes from metered commercial APIs.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.2-token-usage-parser-rate-card-engine/task-sqlite-schema-model-rate-cards.html"><code>task-sqlite-schema-model-rate-cards.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The SQLite database only maintained <code>projects</code>, <code>pipelines</code>, and <code>harness_registry</code> tables.</li>
+        <li>No database tables existed for storing model token rate cards or recording stage-by-stage token expenditures.</li>
+        <li>No repository existed to query pricing by model or verify zero-cost home-lab compute.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Migration 003 creates <code>rate_cards</code> and <code>cost_ledger</code> tables with proper foreign keys and indices.</li>
+        <li><code>RateCardStore</code> provides exact and case-insensitive model lookups, listing, filtering, and upserting.</li>
+        <li><code>seedDefaultRateCards</code> seeds published vendor prices for Anthropic, OpenAI, DeepSeek, and $0.00 home-lab nodes.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/migrations/003_cost_ledger.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines migration 003 creating <code>rate_cards</code> and <code>cost_ledger</code> tables with performance indexes on provider, homelab status, task file, project, and milestone.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export const</span> <span class="typ">migration003</span> = {
+  <span class="atn">id</span>: <span class="num">3</span>,
+  <span class="atn">name</span>: <span class="str">'003_cost_ledger'</span>,
+  <span class="fn">up</span>(db: <span class="typ">SqliteDatabase</span>): <span class="typ">void</span> {
+    <span class="com">// CREATE TABLE rate_cards ...</span>
+    <span class="com">// CREATE TABLE cost_ledger ...</span>
+  },
+  <span class="fn">down</span>(db: <span class="typ">SqliteDatabase</span>): <span class="typ">void</span> {
+    <span class="com">// DROP TABLE cost_ledger; DROP TABLE rate_cards;</span>
+  }
+};</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Registers <code>migration003</code> in <code>DEFAULT_MIGRATIONS</code> list and exports it.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/types.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds TypeScript types: <code>RateCardRow</code>, <code>RateCardRecord</code>, <code>CreateRateCardInput</code>, <code>CostLedgerRow</code>, <code>CostLedgerRecord</code>, and <code>CreateCostLedgerInput</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/rateCards.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>RateCardStore</code> with <code>getRateCard</code> (with case-insensitive fallback), <code>getAllRateCards</code>, <code>getHomeLabRateCards</code>, <code>upsertRateCard</code>, and <code>deleteRateCard</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/seeds/rateCards.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines <code>DEFAULT_RATE_CARD_SEEDS</code> with vendor pricing for Claude, OpenAI, DeepSeek, and $0.00 home-lab nodes, and <code>seedDefaultRateCards</code> helper.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/seeds/index.ts</span> &amp; <span class="file">src/db/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Re-exports rate card repository, seeds, and types from the database public barrel.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/rate-cards-schema.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive test suite covering 14 test cases: migration up/down, table columns/keys, RateCardStore CRUD, case-insensitive lookups, seed validation, vendor rates, and zero-cost home-lab constraints.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Migration Reversibility:</b> Verify that <code>migration003.down(db)</code> drops both tables without touching existing <code>projects</code> or <code>pipelines</code> tables.</li>
+    <li><b>Pricing Alignment:</b> Confirm that all seed rates accurately represent vendor published prices per million tokens.</li>
+    <li><b>Zero-Cost Home-Lab Invariant:</b> Ensure home-lab entries (<code>gemma-4-26b</code>, <code>qwen-3.8-27b</code>) explicitly carry <code>0.00</code> rates and <code>isHomelab: true</code>.</li>
+  </ul>
+
+  <h2>Self-checks &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Verification Item</th>
+        <th>Requirement / Target</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Migration creates rate_cards and cost_ledger tables</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>RateCardStore provides getRateCard, getAllRateCards, upsertRateCard</td>
+        <td>Requirement 2 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Rate card seed values match vendor published pricing</td>
+        <td>Requirement 3 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Home-lab models have rate 0.00 and isHomelab flag</td>
+        <td>Requirement 3 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Migration down cleanly drops cost_ledger and rate_cards</td>
+        <td>AC 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: mutating gemma-4-26b rate 0.0 &rarr; 1.5 failed red, restored green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 61 test files (804 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 96 — Approved &rarr; QA</b>
+    <p>All requirements and acceptance criteria verified with comprehensive unit and integration tests (14/14 passing), clean migration reversibility, accurate vendor published rate cards, and verified $0.00 home-lab pricing. Promoted to QA.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [COSMETIC] Rate card case-insensitive query fallback</p>
+    <p>In <code>src/db/rateCards.ts</code>, <code>getRateCard</code> performs an exact query followed by a <code>LOWER(model) = LOWER(?)</code> fallback, preventing model naming discrepancies (e.g. <code>GPT-5-Codex</code> vs <code>gpt-5-codex</code>) from failing price lookups during ledger execution. Clean and robust.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct atomic commits on <code>main</code> with conventional prefixes and <code>Task-ID: #M5.2·1</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -43,6 +43,7 @@ export interface EmergencyControlsProps {
   onResume?: () => void;
   onHalt?: (reason?: string) => void | Promise<void>;
   onResetHalt?: () => void;
+  onOpenHaltModal?: () => void;
   initialToasts?: EmergencyToast[];
   autoDismissMs?: number;
   onToast?: (toast: EmergencyToast) => void;
@@ -64,6 +65,7 @@ export function EmergencyControls({
   onResume,
   onHalt,
   onResetHalt,
+  onOpenHaltModal,
   initialToasts,
   autoDismissMs = 4000,
   onToast,
@@ -188,8 +190,18 @@ export function EmergencyControls({
               <strong>Reason:</strong> {haltReason || 'Emergency halt dispatched by user.'}
             </span>
           </div>
-          {onResetHalt && (
-            <div className="emergency-controls-halted-actions">
+          <div className="emergency-controls-halted-actions">
+            {onOpenHaltModal && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--sm baymax-btn--primary"
+                data-testid="emergency-open-resolve-modal-btn"
+                onClick={onOpenHaltModal}
+              >
+                Resolve Halt &rarr;
+              </button>
+            )}
+            {onResetHalt && (
               <button
                 type="button"
                 className="baymax-btn baymax-btn--sm baymax-btn--secondary"
@@ -198,8 +210,8 @@ export function EmergencyControls({
               >
                 ↺ Reset Queue State
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       ) : (
         <div

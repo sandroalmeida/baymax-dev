@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.1·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -24,30 +24,30 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Queue items currently live only in React state. Store staged tasks, order, and per-task pipeline assignment so a reload cannot discard the plan.</p>
+  <p>Persist each registered project's staged task list, order, and selected pipeline in SQLite, then have the cockpit load and update that list through the daemon. A browser reload or daemon restart must restore the same plan while task lifecycle status still comes from the HTML report on disk.</p>
 
 
   <h2>Details</h2>
-  <p>Queue items currently live only in React state. Store staged tasks, order, and per-task pipeline assignment so a reload cannot discard the plan.</p>
+  <p><code>ui/src/App.tsx</code> currently keeps staged tasks in React state; <code>QueueTableManager</code> reorders them only in memory. No <code>queue_items</code> table or queue planning routes exist yet. The architecture names SQLite queue persistence and <code>GET /api/queue</code>, <code>POST /api/queue/stage</code>, and <code>PUT /api/queue/reorder</code>.</p>
   <ul>
-    <li><b>Area touched —</b> src/db/migrations/; src/server/routes/; ui/src/components/QueueTable.tsx.</li>
-    <li><b>Approach —</b> Add transactional queue storage and stage, remove, reorder, and assign APIs.</li>
-    <li><b>Constraint —</b> Read task lifecycle badges from HTML on disk.</li>
+    <li><b>Area touched —</b> <code>src/db/migrations/index.ts</code>, new <code>src/db/migrations/005_queue_items.ts</code>, new <code>src/db/queue.ts</code>, <code>src/db/index.ts</code>, new <code>src/server/routes/queue.ts</code>, <code>src/server/app.ts</code>, <code>ui/src/App.tsx</code>, <code>ui/src/components/QueueTable.tsx</code>, and queue API/UI integration tests under <code>test/</code>.</li>
+    <li><b>Approach —</b> Migrate a project-scoped queue table with unique task files and ordered positions, foreign keys to projects and pipelines. Add transactional stage, remove, exact-permutation reorder, and pipeline-assignment operations and expose them through queue planning routes. On project selection, load the saved queue and real pipeline IDs into the UI; send each planning edit to the daemon and surface failures.</li>
+    <li><b>Constraint —</b> Resolve queued task files inside the registered repository's <code>docs/tasks/</code> tree. Read each task's lifecycle badge from its HTML file on queue reads; do not store a second lifecycle badge in SQLite. Keep queues separate by project and do not infer a project from the daemon working directory.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Queue contents, order, and assignments survive browser and daemon restarts.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Duplicate tasks and unknown project or pipeline IDs are rejected.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Reading a queued task reflects a badge changed externally on disk.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Staging, removing, reordering, and assigning a pipeline through the queue API update one project's saved queue; the same contents, order, and assignments appear after browser reload and daemon restart.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Duplicate task files, unknown project or pipeline IDs, invalid task paths, and reorder requests that omit or repeat an item are rejected without a partial queue change.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A queue read returns the current status from each task's HTML document after its badge changes externally, without modifying the stored order or assignment.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The cockpit loads the selected project's saved queue and real pipeline options; switching projects shows that project's queue and a browser reload restores it.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.1·1</li>
-    <li>#M6.1·2</li>
+    <li>#M6.1·1 and #M6.1·2 are Done. M2 task HTML parser and M3 pipeline store are available.</li>
   </ul>
 
 

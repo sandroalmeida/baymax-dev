@@ -87,3 +87,90 @@ export interface UpdatePipelineInput {
   stageOverrides?: Record<string, Record<string, unknown>>;
   isDefault?: boolean;
 }
+
+export interface RateCardRow {
+  model: string;
+  provider: string;
+  display_name: string;
+  input_rate_per_million: number;
+  output_rate_per_million: number;
+  cache_read_rate_per_million: number;
+  cache_write_rate_per_million: number;
+  is_homelab: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RateCardRecord {
+  model: string;
+  provider: string;
+  displayName: string;
+  inputRatePerMillion: number;
+  outputRatePerMillion: number;
+  cacheReadRatePerMillion: number;
+  cacheWriteRatePerMillion: number;
+  isHomelab: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateRateCardInput {
+  model: string;
+  provider: string;
+  displayName: string;
+  inputRatePerMillion: number;
+  outputRatePerMillion: number;
+  cacheReadRatePerMillion?: number;
+  cacheWriteRatePerMillion?: number;
+  isHomelab?: boolean;
+}
+
+export interface CostLedgerRow {
+  id: string;
+  task_file: string;
+  milestone: string | null;
+  project_id: string | null;
+  phase: string;
+  harness: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_tokens: number;
+  api_cost_usd: number;
+  sub_split_usd: number;
+  total_cost_usd: number;
+  recorded_at: string;
+}
+
+export interface CostLedgerRecord {
+  id: string;
+  taskFile: string;
+  milestone?: string | null;
+  projectId?: string | null;
+  phase: string;
+  harness: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheTokens: number;
+  apiCostUsd: number;
+  subSplitUsd: number;
+  totalCostUsd: number;
+  recordedAt: string;
+}
+
+export interface CreateCostLedgerInput {
+  id?: string;
+  taskFile: string;
+  milestone?: string | null;
+  projectId?: string | null;
+  phase: string;
+  harness: string;
+  model: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheTokens?: number;
+  apiCostUsd?: number;
+  subSplitUsd?: number;
+  totalCostUsd?: number;
+}

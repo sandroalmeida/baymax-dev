@@ -3,6 +3,7 @@ import { checkWorkingTreeCleanliness } from '../catalog/cleanliness.js';
 import type { WorkingTreeCleanlinessOptions } from '../catalog/types.js';
 import type { TerminalFrame, TerminalHaltPayload } from '../server/types.js';
 import { DEFAULT_MAX_REWORK_ROUNDS } from './stateMachine.js';
+import { requireRepositoryDirectory } from './repository.js';
 import type {
   HaltEvent,
   HaltEventPayload,
@@ -26,7 +27,7 @@ export class HaltSupervisor extends EventEmitter {
   private _isHalted: boolean = false;
   private _currentHalt?: HaltEvent;
   private _haltHistory: HaltEvent[] = [];
-  private _workingDirectory: string;
+  private _workingDirectory?: string;
   private _maxReworkRounds: number;
   private _multiplexer?: {
     broadcast: <T = unknown>(frame: TerminalFrame<T>) => number;
@@ -34,7 +35,7 @@ export class HaltSupervisor extends EventEmitter {
 
   constructor(options?: HaltSupervisorOptions) {
     super();
-    this._workingDirectory = options?.workingDirectory ?? process.cwd();
+    this._workingDirectory = options?.workingDirectory;
     this._maxReworkRounds = options?.maxReworkRounds ?? DEFAULT_MAX_REWORK_ROUNDS;
     this._multiplexer = options?.multiplexer;
   }
@@ -51,7 +52,7 @@ export class HaltSupervisor extends EventEmitter {
     return [...this._haltHistory];
   }
 
-  get workingDirectory(): string {
+  get workingDirectory(): string | undefined {
     return this._workingDirectory;
   }
 
@@ -192,13 +193,15 @@ export class HaltSupervisor extends EventEmitter {
     options?: WorkingTreeCleanlinessOptions,
     context?: { taskId?: string; processId?: string },
   ): Promise<HaltEvent | null> {
-    const cleanlinessOptions: WorkingTreeCleanlinessOptions = {
-      repoRoot: options?.repoRoot ?? this._workingDirectory,
-      allowedPatterns: options?.allowedPatterns,
-      cwd: options?.cwd ?? this._workingDirectory,
-    };
-
     try {
+      const repoRoot = requireRepositoryDirectory(
+        options?.repoRoot ?? options?.cwd ?? this._workingDirectory,
+      );
+      const cleanlinessOptions: WorkingTreeCleanlinessOptions = {
+        repoRoot,
+        allowedPatterns: options?.allowedPatterns,
+        cwd: repoRoot,
+      };
       const res = await checkWorkingTreeCleanliness(cleanlinessOptions);
       if (!res.clean) {
         const foreignPaths = res.foreignFiles.map((f) => f.path);

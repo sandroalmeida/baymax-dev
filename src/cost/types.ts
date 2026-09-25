@@ -21,3 +21,50 @@ export interface TokenEstimationOptions {
   prompt?: string;
   charsPerToken?: number;
 }
+
+export interface CostCalculationResult {
+  inputCostUsd: number;
+  outputCostUsd: number;
+  cacheReadCostUsd: number;
+  cacheWriteCostUsd: number;
+  apiCostUsd: number;
+  subSplitUsd: number;
+  totalCostUsd: number;
+  isEstimated: boolean;
+  isHomelab: boolean;
+  rateCardModel: string;
+}
+
+export interface CostBroadcaster {
+  broadcast: <T = unknown>(frame: import('../server/types.js').TerminalFrame<T>) => number;
+}
+
+export interface RecordExecutionCostOptions {
+  taskFile: string;
+  milestone?: string | null;
+  projectId?: string | null;
+  phase: string;
+  harness: HarnessKind;
+  model: string;
+  tokens: ParsedTokenUsage;
+  subSplitUsd?: number;
+  db?: import('better-sqlite3').Database;
+  multiplexer?: CostBroadcaster;
+  emitEvent?: (type: string, payload: unknown) => void;
+}
+
+export interface TaskCostUpdatedPayload {
+  taskFile: string;
+  milestone?: string | null;
+  projectId?: string | null;
+  phase: string;
+  harness: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheTokens: number;
+  apiCostUsd: number;
+  subSplitUsd: number;
+  totalCostUsd: number;
+  recordedAt: string;
+}

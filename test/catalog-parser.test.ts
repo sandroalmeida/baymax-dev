@@ -64,19 +64,19 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
 
       expect(hub.filePath).toBe(catalogPath);
       expect(hub.title).toBe('Implementation tasks — Baymax');
-      expect(hub.lastUpdated).toBe('2026-09-22');
+      expect(hub.lastUpdated).toBe('2026-09-25');
       expect(hub.owner).toBe('Sandro Almeida');
-      expect(hub.reportCountSummary).toContain('69 total');
+      expect(hub.reportCountSummary).toContain('82 total');
       expect(hub.status).toBe('Active');
       expect(hub.companions).toEqual(['../implementation-plan.html', '../index.html']);
     });
 
-    it('extracts all 5 milestones with IDs, titles, weeks, goals, and statuses', () => {
+    it('extracts all 6 milestones with IDs, titles, weeks, goals, and statuses', () => {
       const hub = parseCatalogHub(catalogHtml, catalogPath);
 
-      expect(hub.milestones).toHaveLength(5);
+      expect(hub.milestones).toHaveLength(6);
 
-      const [m1, m2, m3, m4, m5] = hub.milestones;
+      const [m1, m2, m3, m4, m5, m6] = hub.milestones;
 
       expect(m1.id).toBe('m1');
       expect(m1.title).toContain('M1 — Foundation & Process Supervisor');
@@ -104,6 +104,13 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(m5.title).toContain('M5 — Home-Lab Integration & Cost Attribution Ledger');
       expect(m5.weeks).toBe('weeks 11–12');
       expect(['Open', 'In progress', 'Done']).toContain(m5.status);
+
+      expect(m6.id).toBe('m6');
+      expect(m6.title).toContain('M6 — Production Polishing');
+      expect(m6.weeks).toBe('after M5');
+      expect(m6.status).toBe('Open');
+      expect(m6.groups).toHaveLength(4);
+      expect(m6.groups.flatMap((group) => group.tasks)).toHaveLength(13);
     });
 
     it('extracts all task groups and task rows with accurate properties', () => {
@@ -154,7 +161,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
         (sum, m) => sum + m.groups.reduce((gSum, g) => gSum + g.tasks.length, 0),
         0,
       );
-      expect(totalTasks).toBe(69);
+      expect(totalTasks).toBe(82);
     });
   });
 
@@ -253,9 +260,11 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
   });
 
   describe('Filesystem Milestone Discovery (discoverMilestones)', () => {
-    it('discovers and parses catalog at the default repository path', async () => {
-      const hub = await discoverMilestones();
-      expect(hub.milestones.length).toBe(5);
+    it('discovers and parses a catalog at an explicit repository path', async () => {
+      const hub = await discoverMilestones(
+        path.join(await findGitRoot(), 'docs', 'tasks', 'index.html'),
+      );
+      expect(hub.milestones.length).toBe(6);
       expect(hub.title).toBe('Implementation tasks — Baymax');
       expect(hub.filePath).toContain(path.join('docs', 'tasks', 'index.html'));
     });

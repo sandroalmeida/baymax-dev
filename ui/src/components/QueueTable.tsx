@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import type { CatalogDrawerTask } from './CatalogStagingDrawer.js';
+import { resolveTaskDocUrl } from './TaskIframeViewer.js';
 
 export interface QueuedTaskItem extends CatalogDrawerTask {
+  queueId?: string;
   assignedPipeline?: string;
   order?: number;
   locked?: boolean;
@@ -369,7 +371,7 @@ export function QueueTable({
                       <span className="queue-task-id">{task.id}</span>
                       {task.href ? (
                         <a
-                          href={task.href}
+                          href={resolveTaskDocUrl(task.href)}
                           className="queue-task-title-link"
                           target="_blank"
                           rel="noreferrer"

@@ -23,6 +23,7 @@ export interface TaskIframeViewerProps {
   reloadKey?: string | number;
   onReload?: () => void;
   onClose?: () => void;
+  onOpenReviewHistory?: () => void;
   className?: string;
   initialExpanded?: boolean;
 }
@@ -101,6 +102,7 @@ export function TaskIframeViewer({
   reloadKey,
   onReload,
   onClose,
+  onOpenReviewHistory,
   className = '',
   initialExpanded = false,
 }: TaskIframeViewerProps): React.JSX.Element {
@@ -204,6 +206,19 @@ export function TaskIframeViewer({
                 ↗ Open in Tab
               </a>
             </>
+          )}
+
+          {onOpenReviewHistory && (
+            <button
+              type="button"
+              className="baymax-btn baymax-btn--sm baymax-btn--secondary task-iframe-btn"
+              onClick={onOpenReviewHistory}
+              data-testid="task-iframe-history-btn"
+              title="Inspect past review rounds and audit trail"
+              aria-label="Open review history"
+            >
+              📋 Review History
+            </button>
           )}
 
           <button

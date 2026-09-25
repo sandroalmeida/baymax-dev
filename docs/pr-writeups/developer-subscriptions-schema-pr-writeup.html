@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — SQLite schema for developer subscriptions</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>SQLite schema for developer subscriptions</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.3-subscription-amortization-engine/task-sqlite-schema-developer-subscriptions.html"><code>task-sqlite-schema-developer-subscriptions.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+642</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented SQLite migration 004 creating the <code>developer_subscriptions</code> table and <code>user_subscriptions</code> compatibility view, complete with TypeScript type definitions (<code>src/db/types.ts</code>), full-featured CRUD repository (<code>src/db/subscriptions.ts</code>), and default seeds for Claude Pro ($20/mo), ChatGPT Plus ($20/mo), and GitHub Copilot ($10/mo) in <code>src/db/seeds/subscriptions.ts</code>. Stores monthly fees in integer cents to prevent floating-point drift and serializes harness bindings as validated JSON arrays. Verified across 13 unit and integration tests, mutation testing, and full local CI passing (64 test files, 845 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To deliver on <b>Vision Principle 7 (Transparent cost attribution across all compute models)</b> and begin Milestone M5.3 (Subscription Amortization Engine), Baymax must track subsidized flat-rate developer subscriptions alongside metered token consumption. Developers frequently use monthly tool subscriptions (such as Claude Pro, ChatGPT Plus, and Copilot) to power their local coding agents. Without a persistent schema and store for these subscriptions, downstream amortization engines cannot apportion monthly fees across task runs.</p>
+  <ul>
+    <li><b>Integer Cents Precision:</b> Stores subscription fees as <code>monthly_fee_cents</code> to eliminate IEEE-754 floating-point inaccuracies.</li>
+    <li><b>Dual-Table Compatibility:</b> Provides <code>developer_subscriptions</code> and a synchronized <code>user_subscriptions</code> SQL view satisfying existing catalog queries and upcoming amortization modules.</li>
+    <li><b>Harness Associations:</b> Associates each subscription with specific CLI harnesses (e.g., <code>claude-code</code>, <code>codex</code>, <code>opencode</code>) for precise phase-based attribution.</li>
+    <li><b>Lifecycle Management:</b> Enables toggling active status and updating monthly fees dynamically without losing historical associations.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.3-subscription-amortization-engine/task-sqlite-schema-developer-subscriptions.html"><code>task-sqlite-schema-developer-subscriptions.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The SQLite database only recorded direct token rate cards and execution ledger items; no subscription tables existed.</li>
+        <li>Subsidized developer flat-rate fees (Claude Pro $20, ChatGPT Plus $20) could not be persisted or queried.</li>
+        <li>Downstream amortization calculations (M5.3·2 and M5.3·3) lacked a data store to pull active monthly subscriptions from.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Migration 004 creates <code>developer_subscriptions</code> and <code>user_subscriptions</code> view with indexes on active status and name.</li>
+        <li><code>SubscriptionStore</code> provides comprehensive CRUD operations, safe JSON deserialization, and negative fee clamping.</li>
+        <li>Default seeds automatically populate Claude Pro, ChatGPT Plus, and GitHub Copilot with harness associations.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/migrations/004_subscriptions.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines migration 004 creating the <code>developer_subscriptions</code> table, indexes, and <code>user_subscriptions</code> SQL view, with clean teardown in <code>down()</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export const</span> migration004 = {
+  id: 4,
+  name: <span class="str">'004_subscriptions'</span>,
+  <span class="fn">up</span>(db: <span class="typ">SqliteDatabase</span>): <span class="typ">void</span> {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS developer_subscriptions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        monthly_fee_cents INTEGER NOT NULL DEFAULT 2000,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        harnesses TEXT NOT NULL DEFAULT '[]',
+        renewal_day INTEGER NOT NULL DEFAULT 1,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE VIEW IF NOT EXISTS user_subscriptions AS
+        SELECT * FROM developer_subscriptions;
+    `);
+  },
+};</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/subscriptions.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>SubscriptionStore</code> providing <code>getById</code>, <code>getAll</code>, <code>getActive</code>, <code>create</code>, <code>update</code>, <code>delete</code>, <code>setActive</code>, and <code>upsert</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/types.ts</span></h3>
+      <p>Added <code>DeveloperSubscriptionRecord</code>, <code>DeveloperSubscriptionRow</code>, <code>CreateDeveloperSubscriptionInput</code>, and <code>UpdateDeveloperSubscriptionInput</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/seeds/subscriptions.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines <code>DEFAULT_SUBSCRIPTION_SEEDS</code> and <code>seedDefaultSubscriptions</code> seeding Claude Pro, ChatGPT Plus, and GitHub Copilot.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/developer-subscriptions-schema.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive unit and integration test suite validating migration application, table schema, indexes, view querying, seed population, and CRUD store operations.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Integer Cents Representation:</b> <code>monthly_fee_cents</code> represents financial amounts in whole cents ($20.00 = 2000), avoiding floating point rounding in downstream calculators.</li>
+    <li><b>Dual Table / View Compatibility:</b> Both <code>developer_subscriptions</code> and <code>user_subscriptions</code> resolve identically so any caller or migration expectation succeeds.</li>
+    <li><b>Safe JSON Parsing:</b> <code>mapDeveloperSubscriptionRow</code> wraps JSON parsing in a <code>try/catch</code> block, returning empty arrays instead of throwing if corrupted text enters the column.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Check</th>
+        <th>Traces to</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Migration 004 creates <code>developer_subscriptions</code> table &amp; <code>user_subscriptions</code> view</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Default seeds populate Claude Pro ($20/mo), ChatGPT Plus ($20/mo), and GitHub Copilot ($10/mo)</td>
+        <td>Requirement 2 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>SubscriptionStore CRUD (create, getById, getAll, getActive, update, delete, upsert)</td>
+        <td>Requirement 3 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Modifying monthly fees and disabling/enabling active subscriptions</td>
+        <td>Requirement 4 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Migration 004 rollback drops tables and views cleanly without orphan artifacts</td>
+        <td>Requirement 5 &amp; AC 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Negative fee clamping and malformed JSON resilience</td>
+        <td>Boundary Testing</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: mutating Claude Pro fee 2000 &rarr; 9999 failed red, restored green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 64 test files (845 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

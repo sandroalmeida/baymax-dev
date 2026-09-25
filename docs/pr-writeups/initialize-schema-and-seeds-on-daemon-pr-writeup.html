@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Initialize schema and seeds on daemon startup</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Initialize schema and seeds on daemon startup</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.1-runtime-foundations/task-initialize-schema-and-seeds-on-daemon.html"><code>task-initialize-schema-and-seeds-on-daemon.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+165</span> / <span style="color:var(--bad)">−11</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Daemon startup now fills missing built-in rate cards and subscriptions as well as pipelines after migrations, before listening. Seeders leave existing records untouched, and startup runs all seed inserts in one transaction. Review preservation of user pricing and the failure path.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The <a href="../tasks/m6/m6.1-runtime-foundations/task-initialize-schema-and-seeds-on-daemon.html">M6.1·1 report</a> requires a fresh database to be usable when the daemon begins serving. The prior startup path did not seed subscriptions, and its rate-card count check skipped missing defaults when any rate card existed.</p>
+  <ul>
+    <li>Existing pipeline seeds already ran before the listener opened.</li>
+    <li>The default rate-card and subscription seeders previously overwrote edited records when called directly.</li>
+    <li>The change completes the startup set while retaining user-edited defaults.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.1-runtime-foundations/task-initialize-schema-and-seeds-on-daemon.html"><code>task-initialize-schema-and-seeds-on-daemon.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3 style="color:var(--bad)">Before</h3><ul>
+      <li>Startup migrated the schema and seeded pipelines.</li>
+      <li>It seeded rate cards only when the table was empty and never seeded subscriptions.</li>
+      <li>Calling the rate-card or subscription seeder again replaced user edits.</li>
+    </ul></div>
+    <div class="card"><h3 style="color:var(--good)">After</h3><ul>
+      <li>Startup applies registered migrations, then inserts missing defaults across all three sets before listening.</li>
+      <li>Existing rows and edited values remain intact; missing defaults are restored by stable key.</li>
+      <li>A seed failure rolls back seed inserts, closes SQLite, and prevents the listener from opening.</li>
+    </ul></div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">The excerpts below come from the working-tree diff against <code>HEAD</code>.</p>
+  <ol class="steps">
+    <li><h3><span class="file">src/server/index.ts</span></h3>
+      <p>Runs pipeline, rate-card, and subscription seeding after migrations, in one transaction before listening.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">75</span>  <span class="del">      try {</span>
+<span class="ln">76</span>  <span class="del">        const connection = db.initialize();</span>
+<span class="ln">77</span>  <span class="del">        new MigrationRunner(connection).runPendingMigrations();</span>
+<span class="ln">78</span>  <span class="del">        seedDefaultPipelines(connection);</span>
+<span class="ln">79</span>  <span class="del">        const rateCardCount = connection</span>
+<span class="ln">80</span>  <span class="del">          .prepare(&#x27;SELECT COUNT(*) AS count FROM rate_cards&#x27;)</span>
+<span class="ln">81</span>  <span class="del">          .get() as {</span>
+<span class="ln">82</span>  <span class="del">          count: number;</span>
+<span class="ln">83</span>  <span class="del">        };</span>
+<span class="ln">84</span>  <span class="del">        if (rateCardCount.count === 0) seedDefaultRateCards(connection);</span>
+<span class="ln">85</span>  <span class="del">      } catch (error) {</span>
+<span class="ln">86</span>  <span class="del">        db.close();</span>
+<span class="ln">87</span>  <span class="del">        throw error;</span>
+<span class="ln">88</span>  <span class="del">      }</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">79</span>  <span class="add">      try {</span>
+<span class="ln">80</span>  <span class="add">        const connection = db.initialize();</span>
+<span class="ln">81</span>  <span class="add">        new MigrationRunner(connection).runPendingMigrations();</span>
+<span class="ln">82</span>  <span class="add">        connection.transaction(() =&gt; {</span>
+<span class="ln">83</span>  <span class="add">          seedDefaultPipelines(connection);</span>
+<span class="ln">84</span>  <span class="add">          seedDefaultRateCards(connection);</span>
+<span class="ln">85</span>  <span class="add">          seedDefaultSubscriptions(connection);</span>
+<span class="ln">86</span>  <span class="add">        })();</span>
+<span class="ln">87</span>  <span class="add">      } catch (error) {</span>
+<span class="ln">88</span>  <span class="add">        db.close();</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/index.ts:83</span></div>
+        <p><b>[SAME-CLASS] Preserve the selected pipeline when restoring a missing built-in.</b> With a user-created pipeline selected as default and only <code>Triple-Check</code> missing, this startup call makes <code>seedDefaultPipelines</code> create <code>Triple-Check</code> with <code>isDefault: true</code>. <code>PipelineStore.createPipeline</code> then clears <code>is_default</code> on every existing pipeline, changing the user's selection. I reproduced this through <code>daemon.start()</code>: the default changed from <code>User Default</code> to <code>Triple-Check</code>. Keep the existing selection when filling this missing default and cover it in the restart test.</p>
+        <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed in <code>src/db/seeds/pipelines.ts</code>: a missing built-in is inserted with <code>isDefault: false</code> when another pipeline is already selected. <code>test/server-daemon.test.ts</code> now deletes Triple-Check after selecting a user-created default, restarts the daemon, and verifies that the selection remains on the user pipeline while Triple-Check returns.</p></div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/db/seeds/pipelines.ts</span></h3>
+      <p>When restoring a missing built-in, preserves the already selected pipeline.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">96</span>  <span class="del">  for (const seed of DEFAULT_PIPELINE_SEEDS) {</span>
+<span class="ln">97</span>  <span class="del">    const existing = store.getPipelineByName(seed.name);</span>
+<span class="ln">98</span>  <span class="del">    if (existing) {</span>
+<span class="ln">99</span>  <span class="del">      results.push(existing);</span>
+<span class="ln">100</span>  <span class="del">    } else {</span>
+<span class="ln">101</span>  <span class="del">      results.push(store.createPipeline(seed));</span>
+<span class="ln">102</span>  <span class="del">    }</span>
+<span class="ln">103</span>  <span class="del">  }</span>
+<span class="ln">104</span>  <span class="del"></span>
+<span class="ln">105</span>  <span class="del">  return results;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">96</span>  <span class="add">  for (const seed of DEFAULT_PIPELINE_SEEDS) {</span>
+<span class="ln">97</span>  <span class="add">    const existing = store.getPipelineByName(seed.name);</span>
+<span class="ln">98</span>  <span class="add">    if (existing) {</span>
+<span class="ln">99</span>  <span class="add">      results.push(existing);</span>
+<span class="ln">100</span>  <span class="add">    } else {</span>
+<span class="ln">101</span>  <span class="add">      results.push(</span>
+<span class="ln">102</span>  <span class="add">        store.createPipeline({</span>
+<span class="ln">103</span>  <span class="add">          ...seed,</span>
+<span class="ln">104</span>  <span class="add">          isDefault: seed.isDefault &amp;&amp; store.getDefaultPipeline() === null,</span>
+<span class="ln">105</span>  <span class="add">        }),</span>
+<span class="ln">106</span>  <span class="add">      );</span>
+<span class="ln">107</span>  <span class="add">    }</span>
+<span class="ln">108</span>  <span class="add">  }</span></code></pre></div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/db/seeds/rateCards.ts</span></h3>
+      <p>Uses exact model keys to retain existing rate cards while inserting absent defaults.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">125</span>  <span class="del">export function seedDefaultRateCards(storeOrDb: RateCardStore | SqliteDatabase): RateCardRecord[] {</span>
+<span class="ln">126</span>  <span class="del">  const store = storeOrDb instanceof RateCardStore ? storeOrDb : new RateCardStore(storeOrDb);</span>
+<span class="ln">127</span>  <span class="del">  const results: RateCardRecord[] = [];</span>
+<span class="ln">128</span>  <span class="del"></span>
+<span class="ln">129</span>  <span class="del">  for (const seed of DEFAULT_RATE_CARD_SEEDS) {</span>
+<span class="ln">130</span>  <span class="del">    results.push(store.upsertRateCard(seed));</span>
+<span class="ln">131</span>  <span class="del">  }</span>
+<span class="ln">132</span>  <span class="del"></span>
+<span class="ln">133</span>  <span class="del">  return results;</span>
+<span class="ln">134</span>  <span class="del">}</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">125</span>  <span class="add">export function seedDefaultRateCards(storeOrDb: RateCardStore | SqliteDatabase): RateCardRecord[] {</span>
+<span class="ln">126</span>  <span class="add">  const store = storeOrDb instanceof RateCardStore ? storeOrDb : new RateCardStore(storeOrDb);</span>
+<span class="ln">127</span>  <span class="add">  const results: RateCardRecord[] = [];</span>
+<span class="ln">128</span>  <span class="add">  const existingByModel = new Map(store.getAllRateCards().map((card) =&gt; [card.model, card]));</span>
+<span class="ln">129</span>  <span class="add"></span>
+<span class="ln">130</span>  <span class="add">  for (const seed of DEFAULT_RATE_CARD_SEEDS) {</span>
+<span class="ln">131</span>  <span class="add">    results.push(existingByModel.get(seed.model) ?? store.upsertRateCard(seed));</span>
+<span class="ln">132</span>  <span class="add">  }</span>
+<span class="ln">133</span>  <span class="add"></span>
+<span class="ln">134</span>  <span class="add">  return results;</span>
+<span class="ln">135</span>  <span class="add">}</span></code></pre></div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/db/seeds/subscriptions.ts</span></h3>
+      <p>Uses stable subscription IDs to retain existing subscription settings and create absent defaults.</p></li>
+    <li><h3><span class="file">test/server-daemon.test.ts</span></h3>
+      <p>Covers fresh startup, restart with edited and missing defaults, migration failure, and transactional seed failure.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3>① Preserve edited defaults</h3><p>Pipelines retain an existing selected default; rate cards are matched by exact model and subscriptions by ID. Check that seeders never update those existing rows.</p></div>
+    <div class="card"><h3>② Failure boundary</h3><p>Migrations run before the seed transaction; every seed insertion is atomic, and an exception closes SQLite before <code>app.listen</code>.</p></div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>Fresh startup</td><td>All migrations and built-in pipelines, rate cards, and subscriptions exist before requests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Restart with partial defaults</td><td>Missing pipeline, rate-card, and subscription defaults return; the selected pipeline and other existing edits persist without duplicate rows.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Migration failure</td><td>Error propagates; listener stays closed and database closes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Seed failure</td><td>Inserted defaults roll back; listener stays closed and database closes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code>: typecheck, lint, format, 924 tests, and build pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-25 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>$commit-push-task</code>.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-25 after independent review; manual QA waived by the drain-task-catalog loop policy.</p>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[SAME-CLASS] One remaining preservation case.</b> I interpret the report's requirement to preserve user-created records as including the selected pipeline's <code>is_default</code> setting; <code>PipelineStore.setDefaultPipeline</code> makes that setting user-controlled. I counted by tracing the startup path through all three seeders and checking whether each missing-record branch writes existing rows. One branch, insertion of a missing default <code>Triple-Check</code>, changes another row. A small guard in pipeline seeding can cover this complete identified set without materially growing the implementation. Local CI passed: typecheck, lint, format, 924 tests, and build; the new partial-default test deletes rate-card and subscription seeds but does not exercise this pipeline case.</p>
+    <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed the identified pipeline preservation case in <code>src/db/seeds/pipelines.ts</code> and extended the daemon restart test to exercise it. Local CI passed again: typecheck, lint, format, 924 tests, and build.</p></div>
+  </div>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[SAME-CLASS] Previous default-selection blocker resolved.</b> Assumption: a pipeline's selected-default setting is user-controlled, including when the selected row is user-created. I counted by tracing both existing-key and missing-key branches across the three pipeline seeds, 11 rate cards, and three subscription seeds, including <code>PipelineStore.createPipeline</code>'s cross-row update. The prior review identified one instance of this preservation defect; the guard prevents it, and this pass found zero remaining instances. The small seeder change covers that identified set without meaningful scope growth. The restart test now exercises the case. <code>npm run ci</code> passed: typecheck, lint, format, 924 tests, and build.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit after review and QA. Restarting the daemon applies the missing defaults; an existing database keeps its edited values.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-25</span>
+  </footer>
+</main>
+</body>
+</html>

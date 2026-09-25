@@ -147,6 +147,31 @@ export interface HomeLabExecuteOptions extends OpenCodeExecuteOptions {
   endpointUrl?: string;
 }
 
+export interface HomeLabServerHealth {
+  server: string;
+  url: string;
+  online: boolean;
+  latencyMs: number;
+  models: string[];
+  defaultModel: string;
+  error?: string;
+  checkedAt: string;
+}
+
+export interface HomeLabProbeOptions {
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+  servers?: Record<string, { name: string; url: string; defaultModel: string }>;
+}
+
+export interface HomeLabProbeSummary {
+  servers: HomeLabServerHealth[];
+  allOnline: boolean;
+  onlineCount: number;
+  totalCount: number;
+  checkedAt: string;
+}
+
 export interface HarnessProbeResult {
   kind: HarnessKind;
   name: string;

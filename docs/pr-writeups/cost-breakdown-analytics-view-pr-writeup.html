@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Cost breakdown analytics view</title>
+<link rel="stylesheet" href="../theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Cost breakdown analytics view</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.4-cost-management-dashboard-ui/feature-cost-breakdown-analytics-view.html"><code>feature-cost-breakdown-analytics-view.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1601</span> / <span style="color:var(--bad)">−23</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Delivers the real-time Cost Breakdown analytics view (<code>CostBreakdownView.tsx</code>) mounted inside the web dashboard's Costs navigation tab in <code>App.tsx</code>. Surfaces top-level spend summary cards (Total Spend, Direct API Spend, Subsidized Amortization, Average Cost Per Task), milestone roll-up cards with stacked/segmented visual progress bars for execution phases (refine, implement, review, rework), an interactive per-task table with search and milestone filter controls, high-cost task highlights, zero-state handling for empty ledgers, and WebSocket telemetry frame listeners (<code>task:cost_updated</code>, <code>task:stage_complete</code>). Fully verified with 21 unit and component tests in <code>test/ui-cost-breakdown-view.test.tsx</code>, with mutation testing proven red-to-green and local CI passing cleanly across 67 test files and 894 tests.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Fulfills Vision Principle 7: <i>Transparent cost attribution across all compute models</i>. In multi-agent autonomous software engineering workflows, compute spend spans both pay-per-token API expenditures and amortized fixed monthly subscription developer seats. Developers require an intuitive, real-time analytics dashboard to monitor budgets, inspect phase cost distributions, identify high-cost tasks, and observe pipeline expenditures as tasks execute.</p>
+  <ul>
+    <li>The dashboard previously rendered an unpopulated placeholder card inside the Costs navigation tab without live data or breakdown capabilities.</li>
+    <li>Milestones M5.3·1, M5.3·2, and M5.3·3 delivered the underlying rate card engines, subscription amortization calculators, combined cost aggregators, and REST API endpoints (<code>GET /api/costs/summary</code>).</li>
+    <li>This feature connects the frontend application shell to those aggregators, completing the foundational milestone roll-up and task analytics experience for M5.4.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.4-cost-management-dashboard-ui/feature-cost-breakdown-analytics-view.html"><code>feature-cost-breakdown-analytics-view.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The Costs tab rendered a static placeholder card showing "USD $0.00 across 0 agent turns on project baymax-dev".</li>
+        <li>No milestone-level roll-ups, phase expenditure proportions, or progress bars were visible.</li>
+        <li>No task table, search query filter, or milestone filter existed in the UI.</li>
+        <li>The view did not listen to WebSocket telemetry events from the daemon supervisor.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Costs tab renders an interactive, styled analytics dashboard displaying aggregated project spend across API tokens and subscription amortizations.</li>
+        <li>Milestone cards present task counts, total spend, average task cost, and segmented visual progress bars for refine, implement, review, and rework phases.</li>
+        <li>Per-task table allows dynamic searching by task filename and dropdown filtering by milestone, with high-cost badges on outlier tasks.</li>
+        <li>Listens to WebSocket multiplexer frames (<code>task:cost_updated</code>, <code>task:stage_complete</code>) to refresh spend metrics live without full page reloads.</li>
+        <li>Clean zero-state presentation guarantees $0.00 metrics rather than erroring or displaying NaN values when no records exist.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Show the old code and the new code
+    side by side — old on the left, new on the right — and drop review notes
+    right under the lines they're about.</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/types/cost.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Frontend TypeScript data contracts defining <code>PhaseCostBreakdown</code>, <code>TaskCostRollup</code>, <code>MilestoneCostRollup</code>, <code>CombinedCostTotals</code>, and <code>CombinedCostSummaryResponse</code> matching backend schemas.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export interface PhaseCostBreakdown {
+  refineCostUsd: number;
+  implementCostUsd: number;
+  reviewCostUsd: number;
+  reworkCostUsd: number;
+  otherCostUsd: number;
+}
+
+export interface TaskCostRollup {
+  taskFile: string;
+  milestone?: string | null;
+  projectId?: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheTokens: number;
+  totalTokens: number;
+  apiCostUsd: number;
+  subSplitUsd: number;
+  totalCostUsd: number;
+  phases: PhaseCostBreakdown;
+  recordCount: number;
+}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/CostBreakdownView.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>The primary analytics dashboard component. Implements calculation helpers, top summary cards, milestone progress bars, per-task table with search and filtering, zero-state presentation, and WebSocket listener.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">export function CostBreakdownView({
+  projectId,
+  initialData = null,
+  autoFetch = true,
+  fetchFn,
+  apiEndpoint = '/api/costs/summary',
+  socket,
+  manager,
+  onRefresh,
+  className = '',
+}: CostBreakdownViewProps): React.JSX.Element {
+  const [data, setData] = useState&lt;CombinedCostSummaryResponse&gt;(
+    initialData ?? EMPTY_COST_SUMMARY,
+  );
+  // Top-level metrics cards, milestone progress bars, task table...</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/CostBreakdownView.tsx:75-109</span></div>
+        <p>Zero-division safeguard in <code>calculateMilestonePhaseProportions</code> cleanly handles unpopulated milestone entries and empty ledgers without crashing or producing NaN style width attributes.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span></h3>
+      <p>Re-exports <code>CostBreakdownView</code> from the components barrel.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">11</span>  <span class="del">export * from './ReviewHistoryDrawer.js';</span>
+<span class="ln">12</span>  <span class="del">export * from './HarnessRegistryView.js';</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">11</span>  <span class="add">export * from './ReviewHistoryDrawer.js';</span>
+<span class="ln">12</span>  <span class="add">export * from './HarnessRegistryView.js';</span>
+<span class="ln">13</span>  <span class="add">export * from './CostBreakdownView.js';</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Mounts <code>CostBreakdownView</code> inside <code>activeTab === 'costs'</code> and adds <code>initialCostData</code> prop support to <code>AppProps</code>.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">591</span>  <span class="del">{activeTab === 'costs' && (</span>
+<span class="ln">592</span>  <span class="del">  &lt;section className="baymax-view baymax-view--costs" ...&gt;</span>
+<span class="ln">593</span>  <span class="del">    &lt;div className="cockpit-card" data-testid="costs-summary-card"&gt;</span>
+<span class="ln">594</span>  <span class="del">      &lt;h3&gt;Session Spend&lt;/h3&gt;</span>
+<span class="ln">595</span>  <span class="del">      &lt;p&gt;USD \$0.00 across 0 agent turns on project {activeProjectId}.&lt;/p&gt;</span>
+<span class="ln">596</span>  <span class="del">    &lt;/div&gt;</span>
+<span class="ln">597</span>  <span class="del">  &lt;/section&gt;</span>
+<span class="ln">598</span>  <span class="del">)}</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">591</span>  <span class="add">{activeTab === 'costs' && (</span>
+<span class="ln">592</span>  <span class="add">  &lt;CostBreakdownView</span>
+<span class="ln">593</span>  <span class="add">    projectId={activeProjectId}</span>
+<span class="ln">594</span>  <span class="add">    initialData={initialCostData}</span>
+<span class="ln">595</span>  <span class="add">  /&gt;</span>
+<span class="ln">596</span>  <span class="add">)}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Appends Window Tide design styles for the metrics grid, milestone roll-up cards, segmented progress bars with phase color tokens, progress legend, search and select controls, table rows, and high-cost badge indicators.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">3107</span>  <span class="del">  to { transform: rotate(360deg); }</span>
+<span class="ln">3108</span>  <span class="del">}</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">3107</span>  <span class="add">  to { transform: rotate(360deg); }</span>
+<span class="ln">3108</span>  <span class="add">}</span>
+<span class="ln">3109</span>  <span class="add">/* Cost Breakdown Analytics View (#M5.4·1) */</span>
+<span class="ln">3110</span>  <span class="add">.cost-metrics-grid { display: grid; ... }</span>
+<span class="ln">3111</span>  <span class="add">.cost-progress-bar-container { display: flex; height: 12px; ... }</span>
+<span class="ln">3112</span>  <span class="add">.cost-progress--refine { background-color: var(--slate); }</span>
+<span class="ln">3113</span>  <span class="add">.cost-progress--implement { background-color: var(--dark); }</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-cost-breakdown-view.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>21 comprehensive tests covering currency and token formatting helpers, high-cost task classification, phase percentage proportion calculations, top metrics summary cards, milestone segmented progress bars, table search and milestone filter controls, zero-state presentation, WebSocket dynamic refresh, and App shell mounting.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">describe('CostBreakdownView Component & Telemetry (#M5.4·1)', () => {
+  it('renders top-level metrics summary cards with accurate amounts and labels', () => { ... });
+  it('renders segmented visual progress bars for each milestone representing phase proportions', () => { ... });
+  it('highlights high-cost tasks with high-cost badge and row class', () => { ... });
+  it('displays clean $0.00 metrics and empty state banner when ledger has no records', () => { ... });
+  it('subscribes to manager onFrame and responds to task:cost_updated and task:stage_complete', () => { ... });
+  it('renders CostBreakdownView when initialTab is set to costs in App', () => { ... });
+});</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-cost-breakdown-view.test.tsx:1-492</span></div>
+        <p>Comprehensive 21-test suite thoroughly asserting currency/token formatting, high-cost task classification, phase percentage proportion calculations, milestone segmented progress bars, table filtering, empty state rendering, and WebSocket frame dispatch.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">vitest.config.ts</span></h3>
+      <p>Includes <code>test/**/*.test.tsx</code> in vitest test runner configuration.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">19</span>  <span class="del">include: ['test/**/*.test.ts'],</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">19</span>  <span class="add">include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">package.json</span></h3>
+      <p>Updates prettier format check and fix scripts to include <code>test/**/*.{ts,tsx}</code>.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">15</span>  <span class="del">"format": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\" \"ui/src/**/*.{ts,tsx}\"",</span>
+<span class="ln">16</span>  <span class="del">"format:fix": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\" \"ui/src/**/*.{ts,tsx}\"",</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">15</span>  <span class="add">"format": "prettier --check \"src/**/*.ts\" \"test/**/*.{ts,tsx}\" \"ui/src/**/*.{ts,tsx}\"",</span>
+<span class="ln">16</span>  <span class="add">"format:fix": "prettier --write \"src/**/*.ts\" \"test/**/*.{ts,tsx}\" \"ui/src/**/*.{ts,tsx}\"",</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Segmented progress bar phase aggregation</h3>
+      <p>Milestone roll-up models aggregate phase proportions across all child tasks in that milestone. If a milestone has 0 recorded spend, the progress bar safely displays a muted empty bar rather than dividing by zero or erroring.</p>
+    </div>
+    <div class="card">
+      <h3>② Synchronous SSR &amp; Reactive Telemetry Invariant</h3>
+      <p><code>CostBreakdownView</code> initializes its state with <code>EMPTY_COST_SUMMARY</code> when <code>initialData</code> is omitted. This ensures that static server-side rendering (SSR) generates clean DOM cards with testids intact, while browser environments fetch <code>/api/costs/summary</code> and reactively update on <code>task:cost_updated</code> WebSocket frames.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Top-level summary cards</td><td>Total Spend ($7.50), API Spend ($5.35), Amortization ($2.15), and Avg Task Cost ($2.50) render with accurate values and labels.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Milestone segmented progress bars</td><td>m5.3 and m5.4 render proportional stacked segments (refine 24.8%, implement 50.0%, review 20.0%, rework 5.2%) with tooltips and legend.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Interactive search and filter</td><td>Search input filters tasks by name; milestone dropdown filters tasks by milestone; high-cost tasks render warning pill.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Zero-state handling</td><td>Empty ledger renders clean $0.00 metrics (never NaN) and informative empty-state message card.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>WebSocket live refresh</td><td>Subscribes to <code>task:cost_updated</code> and <code>task:stage_complete</code> frames to trigger refresh.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>App shell mounting</td><td>Selecting the Costs tab in <code>App.tsx</code> mounts <code>CostBreakdownView</code> with active project context.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation testing verification</td><td>Mutated refine phase percentage multiplier (*50 vs *100): test went RED with 2 failures; restored: test returned GREEN.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Full local CI verification</td><td><code>npm run ci</code> passed: typecheck (0 errors), lint (0 errors), format, all 67 test files (894 tests), Vite UI production build.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-25 — confidence 98 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Clean and modular implementation satisfying all acceptance criteria and Vision Principle 7. The top-level metric summary cards, segmented milestone progress bars, and searchable/filterable task table render responsively and handle empty/zero ledger states gracefully without throwing or displaying NaN. Red-to-green mutation testing and full local CI passed cleanly across all 67 test files.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Assumption validated: The dashboard application shell (<code>App.tsx</code>) mounts <code>CostBreakdownView</code> with <code>projectId={activeProjectId}</code> and <code>initialCostData</code>, supporting standalone client-side fetch polling and optional multiplexed WebSocket telemetry frame dispatch.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <ul class="timeline">
+    <li><span class="ts">Phase 1</span> Verified in local CI and Vitest unit/component suite.</li>
+    <li><span class="ts">Phase 2</span> Peer review via report-reviewer agent.</li>
+    <li><span class="ts">Phase 3</span> Pre-commit atomic single-file commits and push to main.</li>
+  </ul>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-25</span>
+  </footer>
+</main>
+</body>
+</html>

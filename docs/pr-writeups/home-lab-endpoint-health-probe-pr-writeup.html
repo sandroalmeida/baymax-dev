@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Home-lab endpoint health probe</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Home-lab endpoint health probe</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.1-home-lab-static-endpoint-adapter/task-home-lab-endpoint-health-probe.html"><code>task-home-lab-endpoint-health-probe.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+397</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the home-lab endpoint health check probe subsystem (<code>src/supervisor/homelabProbe.ts</code>) and REST endpoint <code>GET /api/homelab/health</code>. Enables proactive health monitoring of private home-lab inference nodes (<code>llm-server</code> for Gemma 4 26B and <code>tesla-server</code> for Qwen 3.8 27B) over Tailscale with a strict 2-second timeout, latency measurement in milliseconds, and model list discovery. Unreachable servers degrade gracefully with descriptive diagnostic errors rather than unhandled exceptions. Fully verified with 11 unit/integration tests and local CI passing cleanly across 59 test files (777 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Private home-lab inference nodes operate on home networks and Tailscale meshes where network drops, server sleep states, or VRAM pressure can cause inference calls to hang or fail. Prior to dispatching tasks to home-lab models, operators and automated pipeline pre-flight checks require an instantaneous, non-blocking health probe. This component fulfills <b>Architecture Subsystem 01</b> and pairs with <b>Decision 10</b>.</p>
+  <ul>
+    <li><b>Fast timeout enforcement:</b> Strict 2-second timeout prevents task dispatch from stalling on offline nodes.</li>
+    <li><b>Accurate telemetry:</b> Reports roundtrip network latency in milliseconds and the list of currently loaded model IDs from <code>/v1/models</code>.</li>
+    <li><b>Non-blocking degradation:</b> Connection errors and HTTP status failures return structured offline diagnostics without throwing runtime exceptions.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.1-home-lab-static-endpoint-adapter/task-home-lab-endpoint-health-probe.html"><code>task-home-lab-endpoint-health-probe.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No dedicated health check probe existed for remote home-lab servers.</li>
+        <li>Task execution targeting an offline home-lab node would hang until the CLI process timed out (potentially minutes).</li>
+        <li>No API endpoint surfaced real-time server latency, online status, or model availability to the UI.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>probeHomeLabServer</code> and <code>probeAllHomeLabServers</code> perform concurrent health checks with an exact 2-second timeout.</li>
+        <li>Structured health summaries report <code>online</code>, <code>latencyMs</code>, <code>models</code>, <code>defaultModel</code>, and error diagnostics.</li>
+        <li>REST route <code>GET /api/homelab/health</code> (and alias <code>/homelab/health</code>) provides instant status reporting for dashboards and dispatch supervisors.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/supervisor/homelabProbe.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>probeHomeLabServer</code> and <code>probeAllHomeLabServers</code> using <code>fetch</code> with <code>AbortController</code> timeout, roundtrip latency calculation, and model list parser.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export const</span> <span class="typ">DEFAULT_HOMELAB_PROBE_TIMEOUT_MS</span> = <span class="num">2000</span>;
+
+<span class="kw">export async function</span> <span class="fn">probeHomeLabServer</span>(
+  serverKey: <span class="typ">string</span>,
+  serverUrl?: <span class="typ">string</span>,
+  options?: <span class="typ">HomeLabProbeOptions</span>,
+): <span class="typ">Promise</span>&lt;<span class="typ">HomeLabServerHealth</span>&gt; {
+  <span class="com">// Strict 2000ms abort controller</span>
+  <span class="com">// Performance.now latency tracking</span>
+  <span class="com">// /v1/models JSON parsing</span>
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds <code>HomeLabServerHealth</code>, <code>HomeLabProbeOptions</code>, and <code>HomeLabProbeSummary</code> interfaces.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Re-exports probe functions, types, and constants from supervisor public barrel.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/harnesses.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Registers <code>GET /api/homelab/health</code> and <code>GET /homelab/health</code> to serve live probe summaries.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/homelab-probe.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive unit and integration test suite covering 11 test cases: loopback server latency, model parsing, timeout enforcement (2s), offline node error handling, multi-server aggregation, REST API injection, and mutation check.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Timeout Enforcement:</b> Confirm that requests exceeding 2000ms abort cleanly and report descriptive timeout errors.</li>
+    <li><b>Degradation Path:</b> Verify that connection errors (e.g. <code>ECONNREFUSED</code>) return <code>online: false</code> without throwing unhandled exceptions.</li>
+  </ul>
+
+  <h2>Self-checks &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Verification Item</th>
+        <th>Requirement / Target</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Probe checks llm-server and tesla-server health</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Returns latency in milliseconds and model loading status</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>2000ms timeout aborts slow responses and flags offline status</td>
+        <td>Requirement 2 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unreachable or connection-refused servers return offline diagnostics</td>
+        <td>Requirement 3 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td><code>GET /api/homelab/health</code> responds with HTTP 200 and JSON summary</td>
+        <td>Requirement 4 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: verified mutating timeout from 2000 &rarr; 5000 fails red and restores green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 59 test files (777 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 96 — Approved &rarr; QA</b>
+    <p>All requirements and acceptance criteria verified with comprehensive unit and integration tests (11/11 passing), 2-second timeout enforcement, and REST endpoint integration. Promoted to QA.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [COSMETIC] Probe latency calculation clamped to positive integer</p>
+    <p>In <code>src/supervisor/homelabProbe.ts</code>, network roundtrip latency is calculated via <code>Math.max(1, Math.round(performance.now() - startTime))</code>, ensuring sub-millisecond local loopbacks do not produce confusing zero latency readings in telemetry. Clean and predictable.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct atomic commits on <code>main</code> with conventional prefixes and <code>Task-ID: #M5.1·2</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

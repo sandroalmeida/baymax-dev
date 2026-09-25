@@ -2,6 +2,7 @@ import type { HarnessExecuteOptions } from '../../supervisor/types.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
+import { requireRepositoryDirectory } from '../repository.js';
 import type { ReviewPhaseOptions, ReviewPhaseResult } from '../types.js';
 
 /**
@@ -16,7 +17,7 @@ export function buildReviewPrompt(taskFilePath: string): string {
  * streaming output, and inspecting on-disk review history, confidence score, and status transitions.
  */
 export async function runReviewPhase(options: ReviewPhaseOptions): Promise<ReviewPhaseResult> {
-  const workingDirectory = options.workingDirectory ?? process.cwd();
+  const workingDirectory = requireRepositoryDirectory(options.workingDirectory);
   const stateMachine =
     options.stateMachine ?? new DrainStateMachine({ repoRoot: workingDirectory });
 

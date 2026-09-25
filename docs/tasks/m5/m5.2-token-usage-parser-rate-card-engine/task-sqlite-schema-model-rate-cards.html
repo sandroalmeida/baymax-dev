@@ -15,35 +15,60 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.2·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>db</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>SQLite schema and seed rate cards for Claude 3.5 Sonnet, Codex, GPT-5, DeepSeek, and home-lab models ($0.00).</p>
+  <p>SQLite schema migration adding <code>rate_cards</code> and <code>cost_ledger</code> tables, accompanied by <code>RateCardStore</code> database repository and seed rate cards for Claude, Codex/GPT-5, DeepSeek, and $0.00 home-lab models. (Traces to Vision Principle: <i>Transparent cost attribution across all compute models</i>).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/db/migrations/003_cost_ledger.sql, src/db/rateCards.ts.</li>
-    <li>Create rate_cards and cost_ledger tables with input_rate_per_million and output_rate_per_million.</li>
-    <li>Seed default pricing for common cloud models and set home-lab models to $0.00.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/db/migrations/003_cost_ledger.ts</code> — Migration 003 defining <code>rate_cards</code> and <code>cost_ledger</code> tables with indexes.</li>
+        <li><code>src/db/migrations/index.ts</code> — Register migration 003 in <code>DEFAULT_MIGRATIONS</code>.</li>
+        <li><code>src/db/types.ts</code> — Type interfaces for <code>RateCardRecord</code>, <code>CreateRateCardInput</code>, and <code>CostLedgerRecord</code>.</li>
+        <li><code>src/db/rateCards.ts</code> — <code>RateCardStore</code> repository with <code>getRateCard</code>, <code>getAllRateCards</code>, and <code>upsertRateCard</code>.</li>
+        <li><code>src/db/seeds/rateCards.ts</code> — Default vendor pricing seeds and <code>seedDefaultRateCards</code> helper.</li>
+        <li><code>src/db/seeds/index.ts</code> &amp; <code>src/db/index.ts</code> — Re-exports in database public barrels.</li>
+        <li><code>test/rate-cards-schema.test.ts</code> — Unit and integration tests for migration lifecycle and rate card operations.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Create migration <code>003_cost_ledger.ts</code> defining schema for <code>rate_cards</code> and <code>cost_ledger</code>.</li>
+        <li>Add type definitions and helper classes in <code>src/db/types.ts</code> and <code>src/db/rateCards.ts</code>.</li>
+        <li>Populate vendor published rates in <code>src/db/seeds/rateCards.ts</code>, setting home-lab models (<code>gemma-4-26b</code>, <code>qwen-3.8-27b</code>) to $0.00.</li>
+        <li>Implement migration down reversal and verify with automated tests.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Rates stored in USD per 1,000,000 tokens (e.g. <code>3.00</code> for \$3.00/M tokens).</li>
+        <li>Home-lab models must have exactly <code>0.00</code> input and output rates and <code>is_homelab = 1</code>.</li>
+        <li>Migration must be fully reversible without affecting <code>projects</code>, <code>pipelines</code>, or <code>app_config</code> tables.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Migration creates rate_cards and cost_ledger tables.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Rate card seed values match vendor published pricing.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Home-lab models have rate 0.00.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Migration 003 creates <code>rate_cards</code> and <code>cost_ledger</code> tables with expected columns, defaults, and foreign keys.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>RateCardStore</code> provides <code>getRateCard</code> (with case-insensitive fallback), <code>getAllRateCards</code>, and <code>upsertRateCard</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Rate card seed values match vendor published pricing for Claude, Codex, GPT-5, and DeepSeek models.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Home-lab models (<code>gemma-4-26b</code>, <code>qwen-3.8-27b</code>) have input and output rates of 0.00 and <code>is_homelab = 1</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Migration 003 down drops <code>cost_ledger</code> and <code>rate_cards</code> cleanly.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M1.1·2.</li>
+    <li>M1.1·2 (Embedded SQLite configuration engine).</li>
   </ul>
 
   <h2>Definition of done</h2>

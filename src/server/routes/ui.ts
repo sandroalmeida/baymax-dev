@@ -1,6 +1,8 @@
 import { createReadStream } from 'node:fs';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { getMimeType } from './staticDocs.js';
 
@@ -15,7 +17,12 @@ export function resolveUiDistRoot(configuredRoot?: string): string {
   if (configuredRoot) {
     return path.resolve(configuredRoot);
   }
-  return path.resolve(process.cwd(), 'ui/dist');
+  const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(moduleDirectory, '../../../ui/dist'),
+    path.resolve(moduleDirectory, '../../../../ui/dist'),
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
 }
 
 /**

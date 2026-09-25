@@ -1,0 +1,234 @@
+import { describe, it, expect, vi } from 'vitest';
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import { HaltModal, formatHaltReasonLabel, HaltModalData } from '../ui/src/components/HaltModal.js';
+import { App } from '../ui/src/App.js';
+
+describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
+  describe('formatHaltReasonLabel helper', () => {
+    it('returns default label when reason is undefined or empty', () => {
+      expect(formatHaltReasonLabel()).toBe('System Halt');
+      expect(formatHaltReasonLabel('')).toBe('System Halt');
+    });
+
+    it('formats canonical halt reason codes into user-friendly badge labels', () => {
+      expect(formatHaltReasonLabel('REWORK_LIMIT_EXCEEDED')).toBe('Rework Cap Exceeded');
+      expect(formatHaltReasonLabel('PROCESS_CRASH')).toBe('CLI Subprocess Crash');
+      expect(formatHaltReasonLabel('NON_ZERO_EXIT')).toBe('Non-Zero Exit Code');
+      expect(formatHaltReasonLabel('UNCAUGHT_EXCEPTION')).toBe('Uncaught Exception');
+      expect(formatHaltReasonLabel('FOREIGN_MODIFICATIONS_DETECTED')).toBe('Working Tree Conflict');
+      expect(formatHaltReasonLabel('SAFETY_CHECK_FAILED')).toBe('Safety Check Failed');
+      expect(formatHaltReasonLabel('MANUAL_HALT')).toBe('Manual Emergency Stop');
+      expect(formatHaltReasonLabel('CLARIFICATION_NEEDED')).toBe('Clarification Required');
+    });
+
+    it('replaces underscores for unrecognized custom reasons', () => {
+      expect(formatHaltReasonLabel('CUSTOM_TIMEOUT_ERROR')).toBe('CUSTOM TIMEOUT ERROR');
+    });
+  });
+
+  describe('Modal Rendering and Accessibility Landmarks', () => {
+    it('renders native dialog element with closedby="any" and accessibility attributes', () => {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
+      expect(html).toContain('<dialog');
+      expect(html).toContain('closedby="any"');
+      expect(html).toContain('class="halt-modal-dialog"');
+      expect(html).toContain('aria-labelledby="halt-modal-title"');
+      expect(html).toContain('aria-describedby="halt-modal-desc"');
+      expect(html).toContain('data-testid="halt-modal-dialog"');
+    });
+
+    it('renders modal header with danger icon and title', () => {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
+      expect(html).toContain('Execution Halted');
+      expect(html).toContain('🛑');
+      expect(html).toContain('data-testid="halt-modal-title"');
+    });
+
+    it('renders default fallback message when haltData is missing', () => {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
+      expect(html).toContain('Execution was halted by the supervisor due to a failure condition.');
+    });
+
+    it('renders close button when onClose prop is provided', () => {
+      const onClose = vi.fn();
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, onClose }));
+      expect(html).toContain('data-testid="halt-modal-close-btn"');
+      expect(html).toContain('aria-label="Close dialog"');
+    });
+  });
+
+  describe('Rich Failure Diagnostics Presentation', () => {
+    it('renders rework round cap information when failedRounds is provided (AC 1)', () => {
+      const haltData: HaltModalData = {
+        taskId: 'M3.2·4',
+        reason: 'REWORK_LIMIT_EXCEEDED',
+        message: 'Rework limit exceeded after multiple failed review rounds.',
+        failedRounds: 3,
+        maxReworkRounds: 3,
+      };
+
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).toContain('data-testid="halt-modal-rounds-meta"');
+      expect(html).toContain('Rework Rounds');
+      expect(html).toContain('3 / 3');
+      expect(html).toContain('Rework Cap Exceeded');
+      expect(html).toContain('M3.2·4');
+    });
+
+    it('renders exit code, diagnostic trace, and process metadata for CLI crashes (AC 2)', () => {
+      const haltData: HaltModalData = {
+        taskId: 'M4.1·2',
+        reason: 'PROCESS_CRASH',
+        message: 'Agent subprocess terminated unexpectedly.',
+        exitCode: 137,
+        processId: 'proc-8921',
+        error: 'FATAL: SIGKILL received during git rebase. Memory limit exceeded.',
+      };
+
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).toContain('data-testid="halt-modal-exit-meta"');
+      expect(html).toContain('Exit Code');
+      expect(html).toContain('137');
+      expect(html).toContain('data-testid="halt-modal-process-meta"');
+      expect(html).toContain('proc-8921');
+      expect(html).toContain('data-testid="halt-modal-error-card"');
+      expect(html).toContain('Diagnostic Trace');
+      expect(html).toContain('FATAL: SIGKILL received during git rebase. Memory limit exceeded.');
+    });
+
+    it('renders structured clarification question callout when present (AC 3)', () => {
+      const haltData: HaltModalData = {
+        taskId: 'M2.1·3',
+        reason: 'CLARIFICATION_NEEDED',
+        message: 'Review blocked by ambiguous acceptance criteria.',
+        clarificationQuestions: [
+          'Should websocket reconnect use exponential backoff or linear polling?',
+          'Is the fallback storage sessionStorage or in-memory state?',
+        ],
+      };
+
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).toContain('data-testid="halt-modal-clarifications"');
+      expect(html).toContain('Clarification Needed');
+      expect(html).toContain(
+        'Should websocket reconnect use exponential backoff or linear polling?',
+      );
+      expect(html).toContain('Is the fallback storage sessionStorage or in-memory state?');
+    });
+
+    it('renders foreign modified files detected in working tree', () => {
+      const haltData: HaltModalData = {
+        taskId: 'M3.3·1',
+        reason: 'FOREIGN_MODIFICATIONS_DETECTED',
+        message: 'Modified files outside report boundary detected in working directory.',
+        foreignFiles: ['server/src/unrelated-service.ts', 'package.json'],
+      };
+
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).toContain('data-testid="halt-modal-foreign-files"');
+      expect(html).toContain('Foreign Modified Files Detected');
+      expect(html).toContain('server/src/unrelated-service.ts');
+      expect(html).toContain('package.json');
+    });
+  });
+
+  describe('Interactive Resolution Action Controls', () => {
+    it('renders all three resolution actions: Retry Task, Skip Task, and Abort Run', () => {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
+      expect(html).toContain('data-testid="halt-resolve-retry-btn"');
+      expect(html).toContain('data-testid="halt-resolve-skip-btn"');
+      expect(html).toContain('data-testid="halt-resolve-abort-btn"');
+      expect(html).toContain('Retry Task');
+      expect(html).toContain('Skip Task');
+      expect(html).toContain('Abort Run');
+    });
+
+    it('renders optional resolution note input with placeholder', () => {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
+      expect(html).toContain('data-testid="halt-modal-note-input"');
+      expect(html).toContain('Resolution Note or Instruction (Optional):');
+      expect(html).toContain(
+        'placeholder="e.g. Fixed syntax error in spec, rerun with higher retry cap..."',
+      );
+    });
+
+    it('disables action buttons and shows resolving state when isResolving is true', () => {
+      const html = renderToString(
+        React.createElement(HaltModal, { isOpen: true, isResolving: true }),
+      );
+      expect(html).toContain('disabled=""');
+      expect(html).toContain('Resolving...');
+    });
+  });
+
+  describe('Execution Cockpit & App Integration', () => {
+    it('renders HaltModal in Cockpit view when initialHalted is true', () => {
+      const html = renderToString(
+        React.createElement(App, {
+          initialHalted: true,
+          initialHaltReason: 'Subprocess error code 1',
+          initialQueueCount: 2,
+        }),
+      );
+
+      expect(html).toContain('data-testid="emergency-controls-halted"');
+      expect(html).toContain('data-testid="emergency-open-resolve-modal-btn"');
+      expect(html).toContain('data-testid="halt-modal-dialog"');
+      expect(html).toContain('Subprocess error code 1');
+    });
+
+    it('renders rich halt context when initialHaltData is passed to App', () => {
+      const haltData: HaltModalData = {
+        taskId: 'M4.3·4',
+        reason: 'REWORK_LIMIT_EXCEEDED',
+        message: 'Max rework threshold of 3 rounds reached in review.',
+        failedRounds: 3,
+        maxReworkRounds: 3,
+        error: 'Reviewer verdict: confidence 78 below gate threshold 90',
+        clarificationQuestions: ['Is retry cap configurable via environment variable?'],
+      };
+
+      const html = renderToString(
+        React.createElement(App, {
+          initialHalted: true,
+          initialHaltModalOpen: true,
+          initialHaltData: haltData,
+        }),
+      );
+
+      expect(html).toContain('data-testid="halt-modal-dialog"');
+      expect(html).toContain('data-testid="halt-modal-rounds-meta"');
+      expect(html).toContain('3 / 3');
+      expect(html).toContain('data-testid="halt-modal-error-card"');
+      expect(html).toContain('Reviewer verdict: confidence 78 below gate threshold 90');
+      expect(html).toContain('Is retry cap configurable via environment variable?');
+    });
+
+    it('provides Resolve Halt button in EmergencyControls toolbar when halted', () => {
+      const html = renderToString(
+        React.createElement(App, {
+          initialHalted: true,
+          initialHaltReason: 'Uncaught error in worker thread',
+        }),
+      );
+
+      expect(html).toContain('data-testid="emergency-open-resolve-modal-btn"');
+      expect(html).toContain('Resolve Halt');
+    });
+  });
+
+  describe('Mutation & Regression Safeguards', () => {
+    it('guarantees closedby="any" attribute is present on native dialog', () => {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
+      expect(html).toMatch(/<dialog[^>]*closedby="any"/);
+    });
+
+    it('ensures distinct button class names for primary, secondary, and danger styles', () => {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
+      expect(html).toContain('baymax-btn baymax-btn--primary');
+      expect(html).toContain('baymax-btn baymax-btn--secondary');
+      expect(html).toContain('baymax-btn baymax-btn--danger');
+    });
+  });
+});

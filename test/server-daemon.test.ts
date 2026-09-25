@@ -1,5 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createDatabaseManager } from '../src/db/connection.js';
+import { MigrationRunner } from '../src/db/migrator.js';
+import { DEFAULT_MIGRATIONS } from '../src/db/migrations/index.js';
+import { PipelineStore } from '../src/db/pipelines.js';
+import {
+  DEFAULT_PIPELINE_SEEDS,
+  DEFAULT_RATE_CARD_SEEDS,
+  DEFAULT_SUBSCRIPTION_SEEDS,
+} from '../src/db/seeds/index.js';
 import {
   buildApp,
   createDaemonServer,
@@ -192,6 +203,141 @@ describe('Server Daemon & Gateway (M1.3·1)', () => {
   });
 
   describe('Daemon lifecycle and graceful shutdown', () => {
+    it('migrates and seeds a fresh database before listening, then preserves edits on restart', async () => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-startup-'));
+      const dbPath = path.join(directory, 'baymax.db');
+      const daemon = createDaemonServer({ dbPath, port: 0 });
+
+      try {
+        await daemon.start();
+        const db = daemon.db.getDatabase();
+        const count = (table: string) =>
+          (db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count;
+        expect(count('_migrations')).toBe(DEFAULT_MIGRATIONS.length);
+        expect(count('pipelines')).toBe(DEFAULT_PIPELINE_SEEDS.length);
+        expect(count('rate_cards')).toBe(DEFAULT_RATE_CARD_SEEDS.length);
+        expect(count('developer_subscriptions')).toBe(DEFAULT_SUBSCRIPTION_SEEDS.length);
+
+        const userDefault = new PipelineStore(db).createPipeline({
+          ...DEFAULT_PIPELINE_SEEDS[0],
+          name: 'User Default',
+          isBuiltin: false,
+        });
+        db.prepare('DELETE FROM pipelines WHERE name = ?').run(DEFAULT_PIPELINE_SEEDS[0].name);
+
+        db.prepare('UPDATE rate_cards SET input_rate_per_million = 99 WHERE model = ?').run(
+          DEFAULT_RATE_CARD_SEEDS[0].model,
+        );
+        db.prepare('UPDATE developer_subscriptions SET monthly_fee_cents = 4321 WHERE id = ?').run(
+          DEFAULT_SUBSCRIPTION_SEEDS[0].id,
+        );
+        db.prepare('DELETE FROM rate_cards WHERE model = ?').run(DEFAULT_RATE_CARD_SEEDS[1].model);
+        db.prepare('DELETE FROM developer_subscriptions WHERE id = ?').run(
+          DEFAULT_SUBSCRIPTION_SEEDS[1].id,
+        );
+        await daemon.stop();
+
+        const restarted = createDaemonServer({ dbPath, port: 0 });
+        try {
+          await restarted.start();
+          const persisted = restarted.db.getDatabase();
+          const pipelines = new PipelineStore(persisted);
+          const value = (sql: string, key: string) =>
+            (persisted.prepare(sql).get(key) as { value: number }).value;
+          expect(pipelines.getDefaultPipeline()?.id).toBe(userDefault.id);
+          expect(pipelines.getPipelineByName(DEFAULT_PIPELINE_SEEDS[0].name)?.isDefault).toBe(
+            false,
+          );
+          expect(pipelines.listPipelines()).toHaveLength(DEFAULT_PIPELINE_SEEDS.length + 1);
+          expect(
+            value('SELECT COUNT(*) AS value FROM _migrations WHERE name = ?', '001_initial_schema'),
+          ).toBe(1);
+          expect(
+            value(
+              'SELECT input_rate_per_million AS value FROM rate_cards WHERE model = ?',
+              DEFAULT_RATE_CARD_SEEDS[0].model,
+            ),
+          ).toBe(99);
+          expect(
+            value(
+              'SELECT monthly_fee_cents AS value FROM developer_subscriptions WHERE id = ?',
+              DEFAULT_SUBSCRIPTION_SEEDS[0].id,
+            ),
+          ).toBe(4321);
+          expect(
+            value(
+              'SELECT COUNT(*) AS value FROM rate_cards WHERE model = ?',
+              DEFAULT_RATE_CARD_SEEDS[1].model,
+            ),
+          ).toBe(1);
+          expect(
+            value(
+              'SELECT COUNT(*) AS value FROM developer_subscriptions WHERE id = ?',
+              DEFAULT_SUBSCRIPTION_SEEDS[1].id,
+            ),
+          ).toBe(1);
+          expect(
+            (
+              persisted.prepare('SELECT COUNT(*) AS count FROM rate_cards').get() as {
+                count: number;
+              }
+            ).count,
+          ).toBe(DEFAULT_RATE_CARD_SEEDS.length);
+          expect(
+            (
+              persisted.prepare('SELECT COUNT(*) AS count FROM developer_subscriptions').get() as {
+                count: number;
+              }
+            ).count,
+          ).toBe(DEFAULT_SUBSCRIPTION_SEEDS.length);
+        } finally {
+          await restarted.stop();
+        }
+      } finally {
+        await daemon.stop();
+        await fs.rm(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('does not listen and closes SQLite when migration metadata is invalid', async () => {
+      const db = createDatabaseManager({ dbPath: ':memory:' });
+      db.initialize().exec('CREATE TABLE _migrations (id INTEGER PRIMARY KEY)');
+      const daemon = createDaemonServer({ db, port: 0 });
+
+      await expect(daemon.start()).rejects.toThrow('no such column: name');
+      expect(daemon.isRunning).toBe(false);
+      expect(daemon.app.server.listening).toBe(false);
+      expect(db.isInitialized).toBe(false);
+      await daemon.app.close();
+    });
+
+    it('rolls back default inserts and does not listen when a seed fails', async () => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-seed-failure-'));
+      const db = createDatabaseManager({ dbPath: path.join(directory, 'baymax.db') });
+      const connection = db.initialize();
+      new MigrationRunner(connection).runPendingMigrations();
+      connection.exec(`
+        CREATE TRIGGER reject_subscriptions BEFORE INSERT ON developer_subscriptions
+        BEGIN SELECT RAISE(ABORT, 'forced seed failure'); END;
+      `);
+      const daemon = createDaemonServer({ db, port: 0 });
+
+      await expect(daemon.start()).rejects.toThrow('forced seed failure');
+      expect(daemon.isRunning).toBe(false);
+      expect(daemon.app.server.listening).toBe(false);
+      expect(db.isInitialized).toBe(false);
+      await daemon.app.close();
+      const persisted = db.initialize();
+      for (const table of ['pipelines', 'rate_cards', 'developer_subscriptions']) {
+        expect(
+          (persisted.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number })
+            .count,
+        ).toBe(0);
+      }
+      db.close();
+      await fs.rm(directory, { recursive: true, force: true });
+    });
+
     it('creates and starts daemon on ephemeral port, then stops cleanly', async () => {
       const db = createDatabaseManager({ dbPath: ':memory:' });
       const daemon = createDaemonServer({

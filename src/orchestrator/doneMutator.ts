@@ -5,6 +5,7 @@ import { mutateCatalogTaskBadgeOnDisk, mutateTaskDocumentBadgeOnDisk } from '../
 import { parseTaskDocument } from '../catalog/parser.js';
 import { executeAtomicCommitAndPush } from './gitCommit.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
+import { requireRepositoryDirectory } from './repository.js';
 import type {
   PostPushDoneOptions,
   PostPushDoneResult,
@@ -55,7 +56,9 @@ export async function mutatePostPushDone(
   // 1. Locate repository root
   let repoRoot: string;
   try {
-    repoRoot = await findGitRoot(options.workingDirectory ?? options.repoRoot);
+    repoRoot = await findGitRoot(
+      requireRepositoryDirectory(options.workingDirectory ?? options.repoRoot),
+    );
   } catch (err) {
     const durationMs = Date.now() - startTime;
     return {

@@ -54,11 +54,129 @@ cd baymax-dev
 # On macOS, prepend DEVELOPER_DIR if Xcode license is pending:
 DEVELOPER_DIR=/Library/Developer/CommandLineTools npm install
 
-# 3. Verify all checks pass
+# 3. Verify all checks pass (typecheck, lint, format, tests, build)
 npm run ci
 
-# 4. Build TypeScript bundle
-npm run build
+# 4. Start the Baymax daemon and web cockpit
+npm start
+```
+
+Once started, open your browser to **[http://127.0.0.1:4000](http://127.0.0.1:4000)**.
+
+---
+
+## Running the Application
+
+### 1. Production Daemon & Web Cockpit (Default)
+
+Baymax starts a local Fastify daemon on `127.0.0.1:4000` that serves the compiled React SPA dashboard from `ui/dist/`, provides REST endpoints, and hosts the live WebSocket terminal stream:
+
+```bash
+# Using npm script:
+npm start
+
+# Or directly via Node.js:
+node -e "import('./dist/src/server/index.js').then(async m => {
+  const daemon = await m.startServer();
+  console.log('🚀 Baymax daemon listening at http://' + daemon.config.host + ':' + daemon.config.port);
+})"
+```
+
+#### Environment Configuration
+
+The daemon supports configurable runtime variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `BAYMAX_PORT` | `4000` | Port for the HTTP daemon and WebSocket gateway. |
+| `BAYMAX_HOST` | `127.0.0.1` | Loopback bind interface. |
+| `BAYMAX_DB_PATH` | `~/.baymax/baymax.db` | Path to persistent SQLite database. |
+
+### 2. Frontend Hot-Reload Development Mode (Optional)
+
+If you are developing or modifying UI React components in `ui/src/` with Vite Hot Module Replacement (HMR):
+
+1. Keep the Baymax daemon running on port 4000 (`npm start`).
+2. In a second terminal window, launch the Vite dev server:
+   ```bash
+   npm run --prefix ui dev
+   ```
+3. Open **[http://localhost:5173](http://localhost:5173)**. The Vite dev server proxies `/api`, `/docs`, and `/ws` requests directly to `http://127.0.0.1:4000`.
+
+---
+
+## Exploring the Web Cockpit
+
+When you navigate to **`http://127.0.0.1:4000`**, you have access to the complete multi-agent management cockpit:
+
+1. **Cockpit Header & Lifecycle Controls**:
+   - Live state badges: `Idle`, `Running`, `Paused`, `Halted`.
+   - Visual phase progression bar (`Refining` → `Implementing` → `Reviewing` → `Finalizing`).
+   - Global emergency actions: **Pause**, **Resume**, and **Emergency Halt**.
+2. **Visual Planning Execution Queue**:
+   - **Catalog Staging Drawer**: Browse and stage pending tasks from the project's Window Tide task catalogs (`docs/tasks/`).
+   - **Drag-and-Drop Reordering**: Intuitively prioritize task execution order.
+   - **Pipeline Presets**: Assign execution profiles (`strict-tdd`, `fast-prototype`, etc.) per task or across the queue.
+3. **Live Integrated Terminal Console**:
+   - High-performance terminal emulator built with Xterm.js and the Fit addon.
+   - Multiplexes bidirectional child process stdout, stderr, and user input over `ws://127.0.0.1:4000/ws/terminal`.
+4. **Cost Attribution & Analytics**:
+   - Real-time token consumption parsed across all agent CLI runs.
+   - Dual-mode visualization toggle:
+     - **Direct API Spend**: Raw provider token costs based on model rate cards.
+     - **Total Effective Cost (Amortized)**: Incorporates monthly developer subscription seats (ChatGPT Plus, Claude Pro, etc.) amortized across active coding sessions.
+5. **Halt Resolution Modal**:
+   - Triggers when an agent run encounters a blocking defect, branch conflict, or review confidence below 90%.
+   - Interactive options to **Retry** with guidance, **Abort** run, or **Skip** with documented reviewer rationale.
+
+---
+
+## Interacting via REST & WebSocket APIs
+
+You can also interact with and script the daemon directly using `curl` or any HTTP/WebSocket client:
+
+- **Health Check & DB Connection**:
+  ```bash
+  curl -s http://127.0.0.1:4000/health | jq .
+  ```
+- **Detected Coding Agent Harnesses**:
+  ```bash
+  curl -s http://127.0.0.1:4000/api/harnesses | jq .
+  ```
+- **Active Projects & Catalogs**:
+  ```bash
+  curl -s http://127.0.0.1:4000/api/projects/active/catalogs | jq .
+  ```
+- **Cost Attribution Summary**:
+  ```bash
+  curl -s http://127.0.0.1:4000/api/costs/summary | jq .
+  ```
+- **Window Tide Companion Docs**:
+  ```bash
+  curl -I http://127.0.0.1:4000/docs/index.html
+  ```
+- **WebSocket Terminal Stream**:
+  Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.
+
+---
+
+## Testing Guide
+
+Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
+
+```bash
+# Run all tests (68 test files, 912 tests)
+npm test
+
+# Run tests in interactive watch mode
+npx vitest
+
+# Run targeted test suites
+npx vitest test/http-websocket-integration.test.ts   # Gateway & WebSocket integration
+npx vitest test/ui-app.test.ts                       # UI Application Shell & routing
+npx vitest test/drain-state-machine.test.ts          # Queue state machine
+npx vitest test/cost-ledger.test.ts                  # Cost attribution engine
+npx vitest test/subscription-amortization.test.ts    # Developer seat amortization
 ```
 
 ---
@@ -67,13 +185,15 @@ npm run build
 
 | Command | Purpose |
 |---|---|
-| `npm run ci` | **Local CI pipeline** — runs typecheck, lint, format check, tests, and build. |
-| `npm run build` | Compiles TypeScript source from `src/` to `dist/`. |
+| `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
+| `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
+| `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, all 912 tests, and build. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/` and `test/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |
 | `npm run format:fix` | Automatically formats TypeScript files in place using Prettier. |
-| `npm test` | Runs the test suite via Vitest. |
+| `npm test` | Runs the Vitest test suite. |
 
 ---
 
@@ -83,11 +203,14 @@ npm run build
 - **WebSocket Gateway**: Live telemetry and child process output streaming at `ws://127.0.0.1:4000/ws/terminal`.
 - **Configuration & Storage**: Embedded SQLite database located at `~/.baymax/baymax.db` with automated migrations and WAL mode enabled.
 - **Source Layout**:
-  - `src/server/` — Core Fastify daemon, REST endpoints, and WebSocket terminal multiplexer.
-  - `src/supervisor/` — Subprocess manager, lifecycle traps, and CLI harness adapters.
+  - `src/server/` — Core Fastify daemon, REST endpoints, UI static server, and WebSocket terminal multiplexer.
+  - `src/supervisor/` — Subprocess manager, lifecycle traps, and CLI harness adapters (`claude`, `codex`, `opencode`, `agy`).
+  - `src/orchestrator/` — Drain state engine, confidence evaluator, halt supervisor, and git commit executor.
   - `src/catalog/` — Window Tide document parser, milestone scanner, and disk badge mutator.
+  - `src/cost/` — Token usage parser, rate card calculator, subscription amortizer, and cost ledger.
   - `src/db/` — SQLite storage manager, migrations runner, and repository queries.
   - `src/types/` — Core domain types, harness types, task statuses, and configuration interfaces.
+  - `ui/` — Single-page dashboard application built with React 19, Xterm.js, and Vite.
 
 ---
 

@@ -10,3 +10,4 @@ export * as server from './server/index.js';
 export * as supervisor from './supervisor/index.js';
 export * as catalog from './catalog/index.js';
 export * as db from './db/index.js';
+export * as cost from './cost/index.js';

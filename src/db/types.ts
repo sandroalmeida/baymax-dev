@@ -174,3 +174,48 @@ export interface CreateCostLedgerInput {
   subSplitUsd?: number;
   totalCostUsd?: number;
 }
+
+export interface DeveloperSubscriptionRow {
+  id: string;
+  name: string;
+  monthly_fee_cents: number;
+  currency: string;
+  harnesses: string;
+  renewal_day: number;
+  is_active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeveloperSubscriptionRecord {
+  id: string;
+  name: string;
+  monthlyFeeCents: number;
+  currency: string;
+  harnesses: string[];
+  renewalDay: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type UserSubscriptionRecord = DeveloperSubscriptionRecord;
+
+export interface CreateDeveloperSubscriptionInput {
+  id: string;
+  name: string;
+  monthlyFeeCents: number;
+  currency?: string;
+  harnesses?: string[];
+  renewalDay?: number;
+  isActive?: boolean;
+}
+
+export interface UpdateDeveloperSubscriptionInput {
+  name?: string;
+  monthlyFeeCents?: number;
+  currency?: string;
+  harnesses?: string[];
+  renewalDay?: number;
+  isActive?: boolean;
+}

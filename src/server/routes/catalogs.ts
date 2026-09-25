@@ -49,10 +49,8 @@ export const catalogsRoutes: FastifyPluginAsync<CatalogsRouteOptions> = async (
 
       if (project) {
         targetDocsDir = path.join(project.path, 'docs');
-      } else if (id === 'active' || id === 'current' || id === 'default') {
-        const root = options?.docsRoot
-          ? path.resolve(options.docsRoot)
-          : path.resolve(process.cwd(), 'docs');
+      } else if (options?.docsRoot && (id === 'active' || id === 'current' || id === 'default')) {
+        const root = path.resolve(options.docsRoot);
         targetDocsDir = root;
         project = {
           id,
@@ -64,7 +62,8 @@ export const catalogsRoutes: FastifyPluginAsync<CatalogsRouteOptions> = async (
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
-            message: `Project "${id}" not found`,
+            message:
+              id === 'active' ? 'No active project is configured' : `Project "${id}" not found`,
             statusCode: 404,
           },
         });

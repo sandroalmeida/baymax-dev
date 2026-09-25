@@ -13,6 +13,7 @@ import { TerminalConsole } from './components/TerminalConsole.js';
 import { EmergencyControls } from './components/EmergencyControls.js';
 import { HaltModal, HaltModalData, HaltResolutionAction } from './components/HaltModal.js';
 import { TaskIframeViewer, TaskIframeViewerTarget } from './components/TaskIframeViewer.js';
+import { ReviewHistoryDrawer, ReviewHistory } from './components/ReviewHistoryDrawer.js';
 import type { TerminalFrame } from './types/websocket.js';
 
 export interface AppProps {
@@ -32,6 +33,8 @@ export interface AppProps {
   initialTerminalFrames?: TerminalFrame[];
   initialSelectedTask?: TaskIframeViewerTarget | CatalogDrawerTask | QueuedTaskItem | null;
   initialTaskViewerExpanded?: boolean;
+  initialReviewHistoryOpen?: boolean;
+  initialReviewHistory?: ReviewHistory | null;
 }
 
 export function App({
@@ -51,6 +54,8 @@ export function App({
   initialTerminalFrames,
   initialSelectedTask = null,
   initialTaskViewerExpanded = false,
+  initialReviewHistoryOpen = false,
+  initialReviewHistory = null,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
@@ -96,6 +101,7 @@ export function App({
   const [selectedTask, setSelectedTask] = useState<
     TaskIframeViewerTarget | CatalogDrawerTask | QueuedTaskItem | null
   >(initialSelectedTask);
+  const [isReviewHistoryOpen, setIsReviewHistoryOpen] = useState<boolean>(initialReviewHistoryOpen);
   const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
   const [currentPhase, setCurrentPhase] = useState<CockpitLifecyclePhase>(initialPhase);
   const [reworkRound, setReworkRound] = useState<number>(initialReworkRound);
@@ -437,6 +443,7 @@ export function App({
             task={activeOrSelectedTask}
             reloadKey={`${currentPhase}-${reworkRound}-${activeOrSelectedTask?.id || ''}-${activeOrSelectedTask?.status || ''}`}
             initialExpanded={initialTaskViewerExpanded}
+            onOpenReviewHistory={() => setIsReviewHistoryOpen(true)}
             onClose={selectedTask ? () => setSelectedTask(null) : undefined}
           />
 
@@ -610,6 +617,14 @@ export function App({
         projectId={activeProjectId}
         stagedTaskIds={stagedTasks.map((t) => t.id)}
         onStageTasks={handleStageTasks}
+      />
+
+      <ReviewHistoryDrawer
+        isOpen={isReviewHistoryOpen}
+        onClose={() => setIsReviewHistoryOpen(false)}
+        task={activeOrSelectedTask}
+        history={initialReviewHistory}
+        projectId={activeProjectId}
       />
     </Layout>
   );

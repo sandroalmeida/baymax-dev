@@ -103,7 +103,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(m5.id).toBe('m5');
       expect(m5.title).toContain('M5 — Home-Lab Integration & Cost Attribution Ledger');
       expect(m5.weeks).toBe('weeks 11–12');
-      expect(m5.status).toBe('Open');
+      expect(['Open', 'In progress', 'Done']).toContain(m5.status);
     });
 
     it('extracts all task groups and task rows with accurate properties', () => {

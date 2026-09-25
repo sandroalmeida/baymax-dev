@@ -32,145 +32,6 @@ export interface CatalogStagingDrawerProps {
   manager?: CatalogStagingManager;
 }
 
-export const DEFAULT_CATALOG_MILESTONES: CatalogDrawerMilestone[] = [
-  {
-    id: 'm4.1',
-    title: 'M4.1 — Web dashboard application shell',
-    deps: 'M1.3',
-    tasks: [
-      {
-        id: 'M4.1·1',
-        title: 'Vite React SPA shell setup',
-        status: 'Done',
-        type: 'feature',
-        href: 'm4/m4.1-web-dashboard-application-shell/feature-vite-react-spa-shell-setup.html',
-        milestoneId: 'm4.1',
-        milestoneTitle: 'M4.1 — Web dashboard application shell',
-      },
-      {
-        id: 'M4.1·2',
-        title: 'Navigation header and layout',
-        status: 'Done',
-        type: 'feature',
-        href: 'm4/m4.1-web-dashboard-application-shell/feature-navigation-header-and-layout.html',
-        milestoneId: 'm4.1',
-        milestoneTitle: 'M4.1 — Web dashboard application shell',
-      },
-      {
-        id: 'M4.1·3',
-        title: 'WebSocket client hook subscriptions',
-        status: 'Done',
-        type: 'task',
-        href: 'm4/m4.1-web-dashboard-application-shell/task-websocket-client-hook-subscriptions.html',
-        milestoneId: 'm4.1',
-        milestoneTitle: 'M4.1 — Web dashboard application shell',
-      },
-    ],
-  },
-  {
-    id: 'm4.2',
-    title: 'M4.2 — Visual execution queue & staging manager',
-    deps: 'M4.1, M3.1',
-    tasks: [
-      {
-        id: 'M4.2·1',
-        title: 'Catalog staging drawer',
-        status: 'Ready',
-        type: 'feature',
-        href: 'm4/m4.2-visual-execution-queue-staging-manager/feature-catalog-staging-drawer.html',
-        milestoneId: 'm4.2',
-        milestoneTitle: 'M4.2 — Visual execution queue & staging manager',
-      },
-      {
-        id: 'M4.2·2',
-        title: 'Drag and drop execution queue table',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.2-visual-execution-queue-staging-manager/feature-drag-and-drop-execution-queue-table.html',
-        milestoneId: 'm4.2',
-        milestoneTitle: 'M4.2 — Visual execution queue & staging manager',
-      },
-      {
-        id: 'M4.2·3',
-        title: 'Queue control bar execution actions',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.2-visual-execution-queue-staging-manager/feature-queue-control-bar-execution-actions.html',
-        milestoneId: 'm4.2',
-        milestoneTitle: 'M4.2 — Visual execution queue & staging manager',
-      },
-    ],
-  },
-  {
-    id: 'm4.3',
-    title: 'M4.3 — Execution cockpit & live terminal console',
-    deps: 'M4.1, M3.2',
-    tasks: [
-      {
-        id: 'M4.3·1',
-        title: 'Active task progression header',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.3-execution-cockpit-live-terminal-console/feature-active-task-progression-header.html',
-        milestoneId: 'm4.3',
-        milestoneTitle: 'M4.3 — Execution cockpit & live terminal console',
-      },
-      {
-        id: 'M4.3·2',
-        title: 'Integrated xterm terminal emulator',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.3-execution-cockpit-live-terminal-console/feature-integrated-xterm-terminal-emulator.html',
-        milestoneId: 'm4.3',
-        milestoneTitle: 'M4.3 — Execution cockpit & live terminal console',
-      },
-      {
-        id: 'M4.3·3',
-        title: 'Emergency pause and halt controls',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.3-execution-cockpit-live-terminal-console/feature-emergency-pause-and-halt-controls.html',
-        milestoneId: 'm4.3',
-        milestoneTitle: 'M4.3 — Execution cockpit & live terminal console',
-      },
-      {
-        id: 'M4.3·4',
-        title: 'Halt resolution modal',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.3-execution-cockpit-live-terminal-console/feature-halt-resolution-modal.html',
-        milestoneId: 'm4.3',
-        milestoneTitle: 'M4.3 — Execution cockpit & live terminal console',
-      },
-    ],
-  },
-  {
-    id: 'm4.4',
-    title: 'M4.4 — Native task iframe viewer & inspection drawer',
-    deps: 'M4.1, M2.3',
-    tasks: [
-      {
-        id: 'M4.4·1',
-        title: 'Isolated task preview iframe',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.4-native-task-iframe-viewer-inspection-drawer/feature-isolated-task-preview-iframe.html',
-        milestoneId: 'm4.4',
-        milestoneTitle: 'M4.4 — Native task iframe viewer & inspection drawer',
-      },
-      {
-        id: 'M4.4·2',
-        title: 'Slide-over review history drawer',
-        status: 'Open',
-        type: 'feature',
-        href: 'm4/m4.4-native-task-iframe-viewer-inspection-drawer/feature-slide-over-review-history-drawer.html',
-        milestoneId: 'm4.4',
-        milestoneTitle: 'M4.4 — Native task iframe viewer & inspection drawer',
-      },
-    ],
-  },
-];
-
 function getStatusBadgeClass(status: string): string {
   switch (status.toLowerCase()) {
     case 'done':
@@ -205,7 +66,7 @@ export class CatalogStagingManager {
   private listeners = new Set<() => void>();
 
   constructor(options: CatalogStagingManagerOptions = {}) {
-    this.milestones = options.milestones || DEFAULT_CATALOG_MILESTONES;
+    this.milestones = options.milestones ?? [];
     this.stagedSet =
       options.stagedTaskIds instanceof Set
         ? new Set(options.stagedTaskIds)
@@ -349,8 +210,8 @@ export class CatalogStagingManager {
 export function CatalogStagingDrawer({
   isOpen,
   onClose,
-  projectId = 'baymax-dev',
-  milestones = DEFAULT_CATALOG_MILESTONES,
+  projectId = '',
+  milestones = [],
   stagedTaskIds,
   onStageTasks,
   title = 'Stage Tasks into Execution Queue',

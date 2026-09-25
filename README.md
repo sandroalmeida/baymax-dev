@@ -12,7 +12,7 @@ The project architecture and design are maintained in the companion documentatio
 
 - [**Product Vision**](docs/vision.html) (`docs/vision.html`) — Product tenets, problems solved, and non-goals.
 - [**System Architecture**](docs/architecture.html) (`docs/architecture.html`) — Component boundaries, data model, and home-lab endpoint topologies.
-- [**Implementation Plan**](docs/implementation-plan.html) (`docs/implementation-plan.html`) — 5 milestones spanning 69 PR-sized delivery steps.
+- [**Implementation Plan**](docs/implementation-plan.html) (`docs/implementation-plan.html`) — 6 milestones spanning 82 PR-sized delivery steps.
 - [**Task Catalog**](docs/tasks/index.html) (`docs/tasks/index.html`) — The authoritative disk-backed state machine tracking all active and completed tasks.
 
 ---
@@ -63,6 +63,13 @@ npm start
 
 Once started, open your browser to **[http://127.0.0.1:4000](http://127.0.0.1:4000)**.
 
+Open **Settings → Managed repositories** and add the absolute path to a Git repository on the
+Baymax host containing `docs/tasks/index.html`. Baymax stores the repository list and active
+selection in `~/.baymax/baymax.db`; it does not automatically register the directory from which
+the daemon was started. Select a repository in the header to browse its catalog and task documents.
+The path is resolved on the server, so a repository on another machine must first be made available
+to the Baymax host.
+
 ---
 
 ## Running the Application
@@ -75,11 +82,8 @@ Baymax starts a local Fastify daemon on `127.0.0.1:4000` that serves the compile
 # Using npm script:
 npm start
 
-# Or directly via Node.js:
-node -e "import('./dist/src/server/index.js').then(async m => {
-  const daemon = await m.startServer();
-  console.log('🚀 Baymax daemon listening at http://' + daemon.config.host + ':' + daemon.config.port);
-})"
+# Or from any working directory, using the compiled entry point's absolute path:
+node /absolute/path/to/baymax/dist/src/start.js
 ```
 
 #### Environment Configuration
@@ -90,7 +94,19 @@ The daemon supports configurable runtime variables:
 |---|---|---|
 | `BAYMAX_PORT` | `4000` | Port for the HTTP daemon and WebSocket gateway. |
 | `BAYMAX_HOST` | `127.0.0.1` | Loopback bind interface. |
-| `BAYMAX_DB_PATH` | `~/.baymax/baymax.db` | Path to persistent SQLite database. |
+| `BAYMAX_HOME` | `~/.baymax` | Directory for persistent application data. |
+| `BAYMAX_DB_PATH` | `$BAYMAX_HOME/baymax.db` | Optional full path override for the SQLite database. |
+
+Baymax's server files, data directory, and managed repositories are separate locations. The
+runtime does not infer a project from its current working directory. Remote browser access for a
+home-lab installation still needs an authenticated private gateway or tunnel; the current API has
+no user authentication.
+
+The default SQLite database is a file on disk, and daemon restarts reopen that file. For a future
+Docker installation, mount the entire data directory (for example, set `BAYMAX_HOME=/var/lib/baymax`
+and mount `/var/lib/baymax` as a persistent volume). Reuse that volume when a container is replaced.
+SQLite uses WAL mode, so the database and its `-wal`/`-shm` companion files must stay together on
+the same mount. `:memory:` is available for tests and does not persist.
 
 ### 2. Frontend Hot-Reload Development Mode (Optional)
 
@@ -151,9 +167,16 @@ You can also interact with and script the daemon directly using `curl` or any HT
   ```bash
   curl -s http://127.0.0.1:4000/api/costs/summary | jq .
   ```
-- **Window Tide Companion Docs**:
+- **Active Repository Docs** (available after a repository is configured):
   ```bash
-  curl -I http://127.0.0.1:4000/docs/index.html
+  curl -I http://127.0.0.1:4000/docs/tasks/index.html
+  ```
+- **Registered Repositories**:
+  ```bash
+  curl -s http://127.0.0.1:4000/api/projects | jq .
+  curl -s -X POST http://127.0.0.1:4000/api/projects \
+    -H 'Content-Type: application/json' \
+    -d '{"path":"/absolute/path/to/repository"}' | jq .
   ```
 - **WebSocket Terminal Stream**:
   Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.

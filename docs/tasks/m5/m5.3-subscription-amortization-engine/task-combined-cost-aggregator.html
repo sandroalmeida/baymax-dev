@@ -15,35 +15,62 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>cost</code>, <code>aggregator</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Aggregator computing combined cost (amortized subscription share + direct token fees).</p>
+  <p>Combined cost aggregator (<code>src/cost/aggregator.ts</code>) that joins pay-per-token API expenditures from the cost ledger with amortized subscription allocations, rolling up totals across tasks, milestones, and projects, and exposing a REST endpoint <code>GET /api/costs/summary</code> for analytics dashboards. (Traces to Vision Principle 7: <i>Transparent cost attribution across all compute models</i>).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/cost/aggregator.ts.</li>
-    <li>Aggregate direct token fees and amortized subscription allocations per task, milestone, and project.</li>
-    <li>Return structured breakdown for analytics API.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/cost/types.ts</code> — Data contracts for <code>TaskCostRollup</code>, <code>MilestoneCostRollup</code>, <code>ProjectCostRollup</code>, <code>PhaseCostBreakdown</code>, <code>CostSummaryFilter</code>, and <code>CombinedCostSummaryResponse</code>.</li>
+        <li><code>src/cost/aggregator.ts</code> — Aggregation engine computing task rollups, milestone rollups, project rollups, and total effective combined costs with 6-decimal USD precision.</li>
+        <li><code>src/cost/index.ts</code> — Export aggregation engine functions and interfaces in the cost barrel.</li>
+        <li><code>src/server/routes/costs.ts</code> — Fastify route plugin handling <code>GET /api/costs/summary</code> and <code>GET /api/analytics/costs</code> with query parameters (<code>projectId</code>, <code>milestone</code>, <code>taskFile</code>).</li>
+        <li><code>src/server/app.ts</code> — Register <code>costsRoutes</code> plugin.</li>
+        <li><code>test/combined-cost-aggregator.test.ts</code> — Unit and HTTP integration tests validating combined cost math, rollups, phase breakdowns, and REST endpoint responses.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define data contracts in <code>src/cost/types.ts</code> capturing direct API token costs, amortized subscription costs (<code>subSplitUsd</code>), combined total cost, token totals, phase breakdowns (refine, implement, review, rework), and task averages.</li>
+        <li>Implement <code>CombinedCostAggregator</code> in <code>src/cost/aggregator.ts</code> (backed by SQLite <code>CostLedgerStore</code> or database connection) providing methods: <code>aggregateTaskCosts(filter?)</code>, <code>aggregateMilestoneCosts(filter?)</code>, <code>aggregateProjectCosts(filter?)</code>, and <code>getCombinedSummary(filter?)</code>.</li>
+        <li>Ensure calculations accurately maintain 6 decimal places ($0.000001 precision) via <code>roundCost</code> for USD amounts and integer token totals, correctly computing average spend per closed task report without NaN errors.</li>
+        <li>Implement Fastify route plugin in <code>src/server/routes/costs.ts</code> serving <code>GET /api/costs/summary</code> (with alias <code>GET /api/analytics/costs</code>), supporting query parameters <code>projectId</code>, <code>milestone</code>, and <code>taskFile</code>.</li>
+        <li>Register <code>costsRoutes</code> in <code>src/server/app.ts</code>.</li>
+        <li>Add unit and integration tests in <code>test/combined-cost-aggregator.test.ts</code> testing multi-phase task rollups, multi-task milestone rollups, empty database states, and Fastify HTTP injection.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Zero/empty cost records must return structured empty rollups rather than throwing errors.</li>
+        <li>When calculating averages across tasks, division by zero must return 0.0 rather than NaN.</li>
+        <li>Zero-cost home-lab executions must register $0.00 API spend while preserving amortized subscription allocations.</li>
+        <li>All currency calculations must be rounded using <code>roundCost</code> ($0.000001 precision).</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Combines direct and amortized costs into total effective cost.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Aggregates across tasks and milestones.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Exposes GET /api/costs/summary endpoint.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>CombinedCostAggregator.getCombinedSummary</code> combines direct API token costs (<code>apiCostUsd</code>) and amortized subscription allocations (<code>subSplitUsd</code>) into total effective cost (<code>totalCostUsd</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Aggregates and groups expenditure breakdowns across individual tasks, milestones, and projects, including phase-level breakdown (refine, implement, review).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Computes average task cost per milestone and project without NaN errors on empty collections.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Exposes <code>GET /api/costs/summary</code> (and <code>GET /api/analytics/costs</code>) REST endpoint with filtering by <code>projectId</code>, <code>milestone</code>, and <code>taskFile</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit and integration tests verify combined arithmetic, rollup hierarchy, edge cases (empty ledger, 0-division), and HTTP responses, verified by mutation testing.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M5.3·2, M5.2·3.</li>
+    <li>M5.3·2 (Subscription amortization calculator), M5.2·3 (Cost computation and ledger appender).</li>
   </ul>
 
   <h2>Definition of done</h2>

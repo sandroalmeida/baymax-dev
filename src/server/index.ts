@@ -19,6 +19,7 @@ export * from './types.js';
 export * from './app.js';
 export * from './routes/health.js';
 export * from './routes/projects.js';
+export * from './routes/queue.js';
 export * from './routes/harnesses.js';
 export * from './routes/staticDocs.js';
 export * from './routes/catalogs.js';

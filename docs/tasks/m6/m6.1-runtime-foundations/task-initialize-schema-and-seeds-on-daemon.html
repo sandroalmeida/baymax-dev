@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.1·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -24,28 +24,30 @@
   </header>
 
   <h2>Summary</h2>
-  <p>Startup opens SQLite without applying migrations or default seeds. Make a fresh database usable before HTTP requests are accepted.</p>
+  <p>Complete the daemon startup path so a fresh SQLite database has every registered migration and the built-in pipeline, rate-card, and subscription records before HTTP requests are accepted.</p>
 
 
   <h2>Details</h2>
-  <p>Startup opens SQLite without applying migrations or default seeds. Make a fresh database usable before HTTP requests are accepted.</p>
+  <p><code>createDaemonServer().start()</code> already runs migrations and seeds pipelines and rate cards. The startup path does not seed developer subscriptions, and its rate-card count check leaves a partially populated database without missing defaults.</p>
   <ul>
-    <li><b>Area touched —</b> src/server/index.ts; src/db/migrator.ts; src/db/seeds/.</li>
-    <li><b>Approach —</b> Run pending migrations and idempotent seeds before listening.</li>
-    <li><b>Constraint —</b> Preserve existing user records.</li>
+    <li><b>Area touched —</b> <code>src/server/index.ts</code>, <code>src/db/migrator.ts</code>, <code>src/db/seeds/pipelines.ts</code>, <code>src/db/seeds/rateCards.ts</code>, <code>src/db/seeds/subscriptions.ts</code>, and daemon startup tests in <code>test/server-daemon.test.ts</code>.</li>
+    <li><b>Approach —</b> Keep migration execution before seeding and listening. Seed missing built-in pipeline, rate-card, and subscription rows by their stable keys; verify startup against a fresh database, a restarted database, and a database with only some defaults.</li>
+    <li><b>Constraint —</b> Preserve user-created records and edits to existing default records, including pricing and subscription settings. A migration or seed error must prevent listening and close the database connection.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Fresh startup creates all required tables and default records.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Restart adds no duplicate migrations or seed records.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Migration failure prevents listening and reports the cause.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Starting a daemon with a fresh database applies all registered migrations and creates the built-in pipelines, rate cards, and developer subscriptions before the first HTTP request.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Restarting the daemon adds no duplicate migration or seed records and leaves edits to existing records unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Starting with only some default records inserts missing defaults without replacing existing records or user-created records.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A failing migration or seed prevents the listener from opening, closes the database connection, and propagates the underlying error.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
+    <li>M1.1 schema migration runner, M3.1 pipeline seeds, M5.1 rate-card seeds, and M5.3 subscription seeds are implemented.</li>
   </ul>
 
 

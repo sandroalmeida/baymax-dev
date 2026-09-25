@@ -124,6 +124,7 @@ describe('Queue Table Component & Manager (M4.2·2)', () => {
       // Milestone pills
       expect(html).toContain('queue-milestone-badge');
       expect(html).toContain('M4.2 — Visual execution queue &amp; staging manager');
+      expect(html).toContain('/docs/tasks/');
     });
 
     it('renders pipeline dropdown selector with configured options and selection', () => {

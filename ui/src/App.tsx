@@ -20,6 +20,7 @@ import {
   HomeLabServerHealth,
 } from './components/HarnessRegistryView.js';
 import { CostBreakdownView } from './components/CostBreakdownView.js';
+import type { CostViewMode } from './components/CostToggle.js';
 import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
 
@@ -45,6 +46,7 @@ export interface AppProps {
   initialCliHarnesses?: HarnessProbeResult[];
   initialHomelabServers?: HomeLabServerHealth[];
   initialCostData?: CombinedCostSummaryResponse | null;
+  initialCostViewMode?: CostViewMode;
 }
 
 export function App({
@@ -69,6 +71,7 @@ export function App({
   initialCliHarnesses,
   initialHomelabServers,
   initialCostData = null,
+  initialCostViewMode,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
@@ -589,7 +592,11 @@ export function App({
       )}
 
       {activeTab === 'costs' && (
-        <CostBreakdownView projectId={activeProjectId} initialData={initialCostData} />
+        <CostBreakdownView
+          projectId={activeProjectId}
+          initialData={initialCostData}
+          initialMode={initialCostViewMode}
+        />
       )}
 
       {activeTab === 'settings' && (

@@ -2,6 +2,7 @@ import type { HarnessExecuteOptions } from '../../supervisor/types.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
+import { requireRepositoryDirectory } from '../repository.js';
 import type { ImplementationPhaseOptions, ImplementationPhaseResult } from '../types.js';
 
 /**
@@ -18,7 +19,7 @@ export function buildImplementationPrompt(taskFilePath: string): string {
 export async function runImplementationPhase(
   options: ImplementationPhaseOptions,
 ): Promise<ImplementationPhaseResult> {
-  const workingDirectory = options.workingDirectory ?? process.cwd();
+  const workingDirectory = requireRepositoryDirectory(options.workingDirectory);
   const stateMachine =
     options.stateMachine ?? new DrainStateMachine({ repoRoot: workingDirectory });
 

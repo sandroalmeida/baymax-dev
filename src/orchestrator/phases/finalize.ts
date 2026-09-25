@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { matchPathPattern, parsePorcelainStatus } from '../../catalog/cleanliness.js';
 import { execGit, findGitRoot } from '../../catalog/git.js';
+import { requireRepositoryDirectory } from '../repository.js';
 import type {
   FinalizeTestExecutionOutput,
   FinalizeVerificationOptions,
@@ -159,7 +160,7 @@ export async function runFinalizeVerification(
   options: FinalizeVerificationOptions,
 ): Promise<FinalizeVerificationResult> {
   const startTime = Date.now();
-  const workingDirectory = options.workingDirectory ?? process.cwd();
+  const workingDirectory = requireRepositoryDirectory(options.workingDirectory ?? options.repoRoot);
 
   // 1. Locate repository root
   let repoRoot = options.repoRoot;

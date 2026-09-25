@@ -4,6 +4,8 @@
 
 import type { FastifyInstance } from 'fastify';
 import { createDatabaseManager, type DatabaseManager } from '../db/connection.js';
+import { MigrationRunner } from '../db/migrator.js';
+import { seedDefaultPipelines, seedDefaultRateCards } from '../db/seeds/index.js';
 import { resolveDbPath } from '../db/paths.js';
 import type { DaemonConfig } from '../types/index.js';
 import { buildApp } from './app.js';
@@ -12,6 +14,7 @@ import type { DaemonServerInstance, ServerOptions } from './types.js';
 export * from './types.js';
 export * from './app.js';
 export * from './routes/health.js';
+export * from './routes/projects.js';
 export * from './routes/harnesses.js';
 export * from './routes/staticDocs.js';
 export * from './routes/catalogs.js';
@@ -69,7 +72,20 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
       if (instance.isRunning && boundAddress) {
         return boundAddress;
       }
-      db.initialize();
+      try {
+        const connection = db.initialize();
+        new MigrationRunner(connection).runPendingMigrations();
+        seedDefaultPipelines(connection);
+        const rateCardCount = connection
+          .prepare('SELECT COUNT(*) AS count FROM rate_cards')
+          .get() as {
+          count: number;
+        };
+        if (rateCardCount.count === 0) seedDefaultRateCards(connection);
+      } catch (error) {
+        db.close();
+        throw error;
+      }
       const address = await app.listen({ host: instance.config.host, port: instance.config.port });
       boundAddress = address;
       const serverAddress = app.server?.address();

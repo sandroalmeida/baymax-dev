@@ -15,35 +15,61 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>cost</code>, <code>amortization</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Subscription amortization calculator apportioning monthly subscription fees across active task run hours.</p>
+  <p>Subscription amortization calculator (<code>src/cost/amortization.ts</code>) apportioning flat monthly developer subscription fees (Claude Pro, ChatGPT Plus, GitHub Copilot) across active task run hours or task counts, matching harness bindings to compute exact per-task subsidized cost shares. (Traces to Vision Principle: <i>Transparent cost attribution across all compute models</i>).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/cost/amortization.ts.</li>
-    <li>Calculate hourly subsidized cost based on 160 developer hours/month or active execution time.</li>
-    <li>Apportion flat-rate share to each completed task.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/cost/types.ts</code> — Type interfaces for <code>AmortizationWindow</code>, <code>AmortizationOptions</code>, <code>AmortizationCalculationResult</code>, and <code>TaskAmortizationSummary</code>.</li>
+        <li><code>src/cost/amortization.ts</code> — Core amortization engine implementing hourly rate derivations, duration-based apportionment, task-count apportionment, and harness matching.</li>
+        <li><code>src/cost/index.ts</code> — Export amortization functions and types in cost barrel.</li>
+        <li><code>test/subscription-amortization.test.ts</code> — Comprehensive unit tests validating mathematical precision, window configurations, harness associations, and zero/negative boundary guards.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>AmortizationOptions</code> supporting window modes (<code>monthly</code> = 160 hours, <code>sprint</code> = 80 hours, or explicit custom hours) and apportionment basis (<code>duration</code> or <code>task_count</code>).</li>
+        <li>Implement <code>calculateSubscriptionHourlyRate(feeCents, workingHours)</code> returning hourly, per-minute, and per-second rates in both USD and cents.</li>
+        <li>Implement <code>calculateTaskAmortization(subscription, durationSeconds, options)</code> computing task-level subsidized expenditure with 6 decimal place USD precision and whole cents rounding.</li>
+        <li>Implement <code>apportionSubscriptionsForTask(subscriptions, params)</code> filtering active subscriptions matching the execution harness and returning aggregated <code>TaskAmortizationSummary</code>.</li>
+        <li>Export amortization utilities through <code>src/cost/index.ts</code>.</li>
+        <li>Add comprehensive test coverage in <code>test/subscription-amortization.test.ts</code> verified with mutation testing.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Default working hours: 160 hours per month for <code>monthly</code>, 80 hours for <code>sprint</code> (2 weeks). Working hours must never be 0 (prevent division by zero).</li>
+        <li>Inactive subscriptions (<code>isActive: false</code>) must never be apportioned into task costs.</li>
+        <li>Only subscriptions that include the task's execution harness (or subscriptions with empty harness list acting as global pool) should apply to that task.</li>
+        <li>Non-finite or negative durations must be clamped to 0 to prevent negative amortization charges.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Amortization formula divides flat fee accurately across tasks or working hours.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Returns amortized subscription cents for each task run.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Configurable amortization window (monthly / sprint).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>calculateSubscriptionHourlyRate</code> accurately computes hourly, minute, and second rates from monthly subscription fee cents and configurable working hours.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>calculateTaskAmortization</code> accurately calculates amortized USD and integer cents for task runs based on duration.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Configurable amortization window supports <code>monthly</code> (160h default), <code>sprint</code> (80h default), and custom working hour overrides.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Supports task-count sharing basis dividing subscription fees equally across completed task counts in a window.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Filters active subscriptions by execution harness (e.g. Claude Pro applies to <code>claude-code</code>, ChatGPT Plus to <code>codex</code>, Copilot to <code>opencode</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests verify mathematical precision, harness filtering, boundary clamps, and edge cases, verified with mutation testing.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M5.3·1.</li>
+    <li>M5.3·1 (SQLite schema for developer subscriptions).</li>
   </ul>
 
   <h2>Definition of done</h2>

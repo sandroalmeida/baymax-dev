@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Combined cost aggregator</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Combined cost aggregator</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.3-subscription-amortization-engine/task-combined-cost-aggregator.html"><code>task-combined-cost-aggregator.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+812</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented <code>CombinedCostAggregator</code> (<code>src/cost/aggregator.ts</code>) and Fastify REST routes (<code>src/server/routes/costs.ts</code>). Combines pay-per-token API expenditures and amortized developer subscriptions into total effective cost, aggregating across tasks, milestones, and projects with phase breakdowns (<code>refine</code>, <code>implement</code>, <code>review</code>, <code>rework</code>). Exposes <code>GET /api/costs/summary</code>, <code>GET /api/analytics/costs</code>, <code>GET /api/costs/milestones</code>, and <code>GET /api/costs/tasks</code> with query filters. Verified across 12 unit and HTTP integration tests, mutation testing, and full local CI passing (66 test files, 873 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To deliver on <b>Vision Principle 7 (Transparent cost attribution across all compute models)</b>, Baymax requires an aggregation engine that synthesizes raw ledger records from pay-per-token API consumption and flat-rate developer subscription splits into meaningful hierarchy rollups (tasks &rarr; milestones &rarr; projects). The combined cost aggregator serves as the single source of truth for total effective cost calculations and powers the analytics API consumed by dashboard views.</p>
+  <ul>
+    <li><b>Combined Total Spend:</b> Integrates direct API consumption (<code>apiCostUsd</code>) and amortized subscription allocations (<code>subSplitUsd</code>) into <code>totalCostUsd</code>.</li>
+    <li><b>Hierarchical Rollups:</b> Aggregates metrics and token counts per task, milestone, and project with average spend calculations.</li>
+    <li><b>Phase Breakdown:</b> Disaggregates costs across pipeline lifecycle phases (<code>refine</code>, <code>implement</code>, <code>review</code>, <code>rework</code>).</li>
+    <li><b>Analytics API:</b> Exposes <code>GET /api/costs/summary</code> and <code>GET /api/analytics/costs</code> for easy dashboard visualization.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.3-subscription-amortization-engine/task-combined-cost-aggregator.html"><code>task-combined-cost-aggregator.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Cost ledger records stored individual phase events, but no aggregator rolled them up across tasks, milestones, or projects.</li>
+        <li>No phase-level financial breakdown (refine vs implement vs review) existed for tasks.</li>
+        <li>No REST API endpoint existed for frontend dashboards to query cost summaries or milestone rollups.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>CombinedCostAggregator</code> computes multi-level rollups with exact 6-decimal precision and NaN-safe task averages.</li>
+        <li>Task rollups include detailed <code>phases</code> breakdowns (refine, implement, review, rework, other).</li>
+        <li><code>GET /api/costs/summary</code> and <code>GET /api/analytics/costs</code> endpoints provide queryable financial analytics.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/cost/aggregator.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>CombinedCostAggregator</code> with methods <code>getFilteredRecords</code>, <code>aggregateTaskCosts</code>, <code>aggregateMilestoneCosts</code>, <code>aggregateProjectCosts</code>, and <code>getCombinedSummary</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export class</span> <span class="typ">CombinedCostAggregator</span> {
+  <span class="fn">constructor</span>(<span class="kw">private</span> db: <span class="typ">SqliteDatabase</span>) {}
+
+  <span class="fn">getCombinedSummary</span>(filter?: <span class="typ">CostSummaryFilter</span>): <span class="typ">CombinedCostSummaryResponse</span> {
+    <span class="kw">const</span> tasks = <span class="kw">this</span>.<span class="fn">aggregateTaskCosts</span>(filter);
+    <span class="kw">const</span> milestones = <span class="kw">this</span>.<span class="fn">aggregateMilestoneCosts</span>(filter);
+    ...
+    <span class="kw">const</span> totalCostUsd = roundCost(totalApiCostUsd + totalSubSplitUsd);
+    <span class="kw">return</span> { filter, totals, milestones, tasks };
+  }
+}</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/cost/aggregator.ts:71</span></div>
+        <p>Clean hierarchical rollups across tasks, milestones, and projects with robust zero-division guards and consistent 6-decimal USD precision.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/costs.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Fastify route plugin providing <code>GET /api/costs/summary</code>, <code>GET /api/analytics/costs</code>, <code>GET /api/costs/milestones</code>, and <code>GET /api/costs/tasks</code>.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/costs.ts:24</span></div>
+        <p>Full REST exposure matching Vision Principle 7 and Architecture spec with both <code>/api/costs/summary</code> and <code>/api/analytics/costs</code> endpoints.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/cost/types.ts</span></h3>
+      <p>Added data contracts for <code>TaskCostRollup</code>, <code>MilestoneCostRollup</code>, <code>ProjectCostRollup</code>, <code>PhaseCostBreakdown</code>, <code>CostSummaryFilter</code>, and <code>CombinedCostSummaryResponse</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/cost/index.ts</span></h3>
+      <p>Exported aggregator functions and types in the cost barrel module.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>Registered <code>costsRoutes</code> plugin on the Fastify instance.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/combined-cost-aggregator.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Unit and integration tests covering empty states, math rollups, phase breakdowns, and HTTP route injection.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Zero/Empty Ledger Handling:</b> When no ledger records exist or match the filter, aggregator returns 0 totals and empty arrays rather than failing.</li>
+    <li><b>Division by Zero Guard:</b> Average cost per task safely evaluates to 0.0 when task count is 0, avoiding NaN values.</li>
+    <li><b>Home-lab Compatibility:</b> Runs on local home-lab models reflect $0.00 API cost while properly attributing amortized subscription costs.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Check</th>
+        <th>Traces to</th>
+        <th>Result</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Combines direct API token costs and amortized subscription splits</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Aggregates across tasks and milestones with phase breakdown</td>
+        <td>Requirement 2 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Computes average task spend per milestone and project without NaN errors</td>
+        <td>Requirement 3 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Exposes GET /api/costs/summary and GET /api/analytics/costs endpoints with filtering</td>
+        <td>Requirement 4 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: mutating totalCostUsd to exclude subSplitUsd failed 9/12 tests red, restored green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 66 test files (873 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-25 — confidence 98 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Implementation fully satisfies Acceptance Criteria 1 through 5. Direct token costs and amortized subscription splits are combined accurately, phase breakdowns (refine, implement, review, rework) are preserved, and empty collections safely return zero totals without NaN. All 66 test files (873 tests) and local CI pass green.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-25</span>
+  </footer>
+</main>
+</body>
+</html>

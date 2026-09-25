@@ -7,3 +7,4 @@ export * from './CockpitHeader.js';
 export * from './TerminalConsole.js';
 export * from './EmergencyControls.js';
 export * from './HaltModal.js';
+export * from './TaskIframeViewer.js';

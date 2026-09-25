@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — CLI token usage output parser</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>CLI token usage output parser</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.2-token-usage-parser-rate-card-engine/task-cli-token-usage-output-parser.html"><code>task-cli-token-usage-output-parser.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+624</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented <code>src/cost/tokenParser.ts</code> providing robust token usage telemetry extraction across Claude Code (cumulative totals, inline token usage, key-value summaries, cache read/write breakdowns), OpenAI/Codex (exec summaries, reasoning tokens, JSON streaming responses), and OpenCode (JSON usage payloads, line-based summaries). Includes ANSI escape sequence stripping (<code>stripAnsi</code>) and a configurable character-heuristic fallback estimator (<code>estimateTokensFromText</code>) marking <code>isEstimated: true</code> when stdout lacks explicit telemetry. Verified across 19 unit test cases and full CI passing (62 test files, 823 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>To fulfill <b>Vision Principle 7 (Transparent cost attribution across all compute models)</b> and feed Milestone M5.2's cost calculation engine (<code>task-cost-computation-ledger-appender.html</code>), Baymax must extract exact token usage metrics from the stdout of spawned CLI processes without requiring custom wrappers for every external binary. External CLIs print token telemetry in varied styles (ANSI-colored summaries, JSON payloads, or multi-line blocks), or occasionally omit them entirely when aborted. A resilient parser guarantees consistent token accounting regardless of harness.</p>
+  <ul>
+    <li><b>Multi-Harness Extraction:</b> Normalizes diverse output formats from Claude Code, Codex, OpenCode, and AGY into unified <code>ParsedTokenUsage</code> records.</li>
+    <li><b>Cache &amp; Reasoning Fidelity:</b> Captures prompt tokens, completion tokens, reasoning tokens, and cache read/creation tokens to enable exact pricing against tiered rate cards.</li>
+    <li><b>Fallback Continuity:</b> Ensures executions missing explicit metrics still receive proportional, flagged estimates rather than corrupting ledger sums with zero costs.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.2-token-usage-parser-rate-card-engine/task-cli-token-usage-output-parser.html"><code>task-cli-token-usage-output-parser.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No token parsing module existed in the codebase; stdout streams from external CLI subprocesses passed uninspected.</li>
+        <li>Token counts could not be extracted from Claude Code summaries, Codex exec outputs, or OpenCode JSON logs.</li>
+        <li>Downstream cost computation had no mechanism to convert CLI execution text into token metrics.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>parseTokenUsage</code> extracts prompt, completion, cache read/write, and reasoning tokens across all supported harnesses.</li>
+        <li><code>stripAnsi</code> strips terminal formatting codes before regex and JSON parsing to eliminate parsing failures on styled outputs.</li>
+        <li><code>estimateTokensFromText</code> provides deterministic fallback token estimates when stdout lacks explicit metrics, setting <code>isEstimated: true</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/cost/types.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines TypeScript interfaces for <code>ParsedTokenUsage</code>, <code>TokenParserOptions</code>, and <code>TokenEstimationOptions</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export interface</span> <span class="typ">ParsedTokenUsage</span> {
+  <span class="atn">harness</span>: <span class="typ">HarnessKind</span>;
+  <span class="atn">inputTokens</span>: <span class="typ">number</span>;
+  <span class="atn">outputTokens</span>: <span class="typ">number</span>;
+  <span class="atn">cacheReadTokens</span>: <span class="typ">number</span>;
+  <span class="atn">cacheWriteTokens</span>: <span class="typ">number</span>;
+  <span class="atn">reasoningTokens</span>?: <span class="typ">number</span>;
+  <span class="atn">totalTokens</span>: <span class="typ">number</span>;
+  <span class="atn">isEstimated</span>: <span class="typ">boolean</span>;
+  <span class="atn">rawSnippet</span>?: <span class="typ">string</span>;
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/cost/tokenParser.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Core parser implementing <code>stripAnsi</code>, harness-specific extractors for Claude Code, Codex, and OpenCode, and heuristic fallback estimation.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">parseTokenUsage</span>(
+  stdout: <span class="typ">string</span>,
+  harness: <span class="typ">HarnessKind</span>,
+  options?: <span class="typ">TokenParserOptions</span>,
+): <span class="typ">ParsedTokenUsage</span> {
+  <span class="kw">const</span> cleaned = <span class="fn">stripAnsi</span>(stdout ?? <span class="str">''</span>);
+  <span class="kw">const</span> extracted = <span class="fn">extractByHarness</span>(cleaned, harness);
+  <span class="kw">if</span> (extracted &amp;&amp; (extracted.inputTokens! &gt; 0 || extracted.outputTokens! &gt; 0)) {
+    <span class="kw">return</span> { ...extracted, harness, isEstimated: <span class="typ">false</span> };
+  }
+  <span class="kw">const</span> estimation = <span class="fn">estimateTokensFromText</span>(cleaned, options);
+  <span class="kw">return</span> { ...estimation, harness, isEstimated: <span class="typ">true</span> };
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/cost/index.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Public barrel export for the cost subsystem exposing types and parser functions.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Exports <code>cost</code> module namespace from Baymax package root.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/token-parser.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>19 test cases covering ANSI cleaning, Claude Code summary/key-value formats, Codex exec summaries and reasoning tokens, OpenCode JSON payloads, and fallback heuristics.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>ANSI Sequence Handling:</b> Verify that <code>stripAnsi</code> reliably cleans terminal formatting without stripping digits or punctuation from token counts.</li>
+    <li><b>Multi-Report Precedence:</b> Ensure the parser selects the final cumulative token summary rather than intermediate tool-call counts when multiple reports appear in long stdout logs.</li>
+    <li><b>Fallback Estimation Transparency:</b> Verify that <code>isEstimated: true</code> is explicitly set whenever heuristics are used, preventing downstream ambiguity.</li>
+  </ul>
+
+  <h2>Self-checks &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Verification Item</th>
+        <th>Requirement / Target</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Claude Code token extraction (summary, inline, key-value, cache read/write)</td>
+        <td>Requirement 1 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Codex CLI token extraction (exec tokens used, reasoning tokens, JSON usage)</td>
+        <td>Requirement 2 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>OpenCode CLI token extraction (JSON payload, summary line, prompt/completion lines)</td>
+        <td>Requirement 3 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Heuristic fallback estimation (character length based, marks isEstimated: true)</td>
+        <td>Requirement 4 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>ANSI code stripping without corrupting numbers</td>
+        <td>Requirement 5 &amp; AC 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: mutating charsPerToken default 4 &rarr; 10 failed red (2 tests), restored green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 62 test files (823 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 100 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Solid extraction logic across multiple formats, and the ANSI stripping regex handles terminal noise well. The fallback token estimator handles edge cases nicely.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

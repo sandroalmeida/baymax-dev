@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { ProjectStore } from '../../db/projects.js';
 
 export interface StaticDocsPluginOptions {
   docsRoot?: string;
@@ -38,11 +39,8 @@ export function getMimeType(filePath: string): string {
 /**
  * Resolves the root directory for documentation files.
  */
-export function resolveDocsRoot(configuredRoot?: string): string {
-  if (configuredRoot) {
-    return path.resolve(configuredRoot);
-  }
-  return path.resolve(process.cwd(), 'docs');
+export function resolveDocsRoot(configuredRoot: string): string {
+  return path.resolve(configuredRoot);
 }
 
 /**
@@ -53,12 +51,25 @@ export async function staticDocsRoutes(
   app: FastifyInstance,
   options?: StaticDocsPluginOptions,
 ): Promise<void> {
-  const docsRoot = resolveDocsRoot(options?.docsRoot);
-
   const handleStaticDoc = async (
     request: FastifyRequest<{ Params: { '*'?: string } }>,
     reply: FastifyReply,
   ) => {
+    const activeProject = app.db ? new ProjectStore(app.db.getDatabase()).getActiveProject() : null;
+    const docsRoot = activeProject
+      ? path.join(activeProject.path, 'docs')
+      : options?.docsRoot
+        ? resolveDocsRoot(options.docsRoot)
+        : null;
+    if (!docsRoot) {
+      return reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'No active project is configured',
+          statusCode: 404,
+        },
+      });
+    }
     const rawSubpath = request.params['*'] ?? '';
 
     let decodedSubpath: string;

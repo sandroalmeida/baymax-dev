@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Harness Registry management UI</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Harness Registry management UI</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m5/m5.1-home-lab-static-endpoint-adapter/feature-harness-registry-management-ui.html"><code>feature-harness-registry-management-ui.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 5 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1109</span> / <span style="color:var(--bad)">−1</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the Harness &amp; Inference Registry management UI (<code>ui/src/components/HarnessRegistryView.tsx</code>) and integrated it into the Baymax web dashboard Settings view and Cockpit navigation. Displays responsive status cards for all local CLI agent harnesses (Claude Code, OpenAI Codex, OpenCode Interpreter, Antigravity CLI) and remote Tailscale home-lab inference nodes (<code>llm-server</code>, <code>tesla-server</code>), surfacing executable binary paths, versions, online/offline status badges, live ping latencies in milliseconds, and loaded models. Features an interactive Refresh Probes button that concurrently polls <code>GET /api/harnesses</code> and <code>GET /api/homelab/health</code> with graceful error degradation. Verified with 13 unit/integration tests and full CI passing across 60 test files (790 tests).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Autonomous task execution across heterogeneous agent pipelines requires verified access to local CLI binaries and remote inference nodes. Milestone M5 introduces home-lab server routing over Tailscale with static model pinning (Architecture Decision 10). The Harness Registry management UI provides developers with a dedicated, transparent control panel to verify local harness installation paths, test remote node connectivity, observe latency in milliseconds, and inspect loaded model weights before launching task catalog drains.</p>
+  <ul>
+    <li><b>Unified Fleet Visibility:</b> Consolidates local CLI detection and remote home-lab node telemetry in a single view.</li>
+    <li><b>Instant Health Telemetry:</b> Shows live ping latency badges and error diagnostics when nodes are unreachable or slow.</li>
+    <li><b>One-Click Re-probing:</b> Provides an interactive Refresh button to query both probe endpoints simultaneously with loading states.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m5/m5.1-home-lab-static-endpoint-adapter/feature-harness-registry-management-ui.html"><code>feature-harness-registry-management-ui.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The Settings view only rendered a placeholder card displaying workspace ID with no harness configuration controls.</li>
+        <li>No frontend component surfaced detected CLI binary paths, versions, or installation hints.</li>
+        <li>Home-lab server health endpoints (<code>/api/homelab/health</code>) had no visual representation in the browser.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>HarnessRegistryView</code> renders responsive status cards for Claude Code, Codex, OpenCode, Antigravity, and Tailscale home-lab servers.</li>
+        <li>Local harness cards show binary paths, CLI versions, availability badges, and install hints when missing.</li>
+        <li>Home-lab cards show live ping latency badges, endpoint URLs, and loaded models with static hardware pinning context.</li>
+        <li>Interactive Refresh Probes button triggers concurrent probe updates with last probed timestamp indicators.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/HarnessRegistryView.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements <code>HarnessRegistryView</code> component with status card grids for local CLI harnesses and remote home-lab servers, live ping latency badges, model pills, and refresh handling.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">HarnessRegistryView</span>({
+  initialCliHarnesses,
+  initialHomelabServers,
+  autoFetch = <span class="num">true</span>,
+  fetchFn,
+  onRefresh,
+}: <span class="typ">HarnessRegistryViewProps</span>): <span class="typ">React.JSX.Element</span> {
+  <span class="com">// Probes /api/harnesses and /api/homelab/health</span>
+  <span class="com">// Renders local CLI &amp; Home-lab server status cards</span>
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Exports <code>HarnessRegistryView</code> and related types from the UI components barrel.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Mounts <code>HarnessRegistryView</code> in the Settings view and adds a "Manage Registry" shortcut button to the Cockpit harness card.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before (lines 503, 627)</div>
+<pre><code><span class="tag">&lt;span</span> <span class="atn">className</span>=<span class="atv">"status-pill status-pill--ready"</span><span class="tag">&gt;</span>Supervised<span class="tag">&lt;/span&gt;</span>
+<span class="tag">&lt;/div&gt;</span>
+<span class="tag">&lt;/section&gt;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After (lines 503–513, 630–634)</div>
+<pre><code><span class="tag">&lt;div</span> <span class="atn">className</span>=<span class="atv">"cockpit-card-actions"</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;span</span> <span class="atn">className</span>=<span class="atv">"status-pill status-pill--ready"</span><span class="tag">&gt;</span>Supervised<span class="tag">&lt;/span&gt;</span>
+  <span class="tag">&lt;button</span> <span class="atn">onClick</span>={() =&gt; <span class="fn">setActiveTab</span>(<span class="str">'settings'</span>)}<span class="tag">&gt;</span>Manage Registry<span class="tag">&lt;/button&gt;</span>
+<span class="tag">&lt;/div&gt;</span>
+<span class="tag">&lt;HarnessRegistryView /&gt;</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds styles for the Harness Registry header, card grids, availability borders, latency pills, install hints, and inline probe spinners.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-harness-registry-view.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive unit and integration test suite covering 13 test cases: latency badge class categorization, default static shell, local CLI card attributes, home-lab card latency and model discovery, refresh re-probing, offline error handling, and App integration.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <ul>
+    <li><b>Graceful Degradation:</b> Ensure offline or unreachable home-lab nodes render error diagnostics without blocking or crashing the registry.</li>
+    <li><b>Latency Thresholds:</b> Verify that <code>getLatencyBadgeClass</code> accurately categorizes response times into good (&le;50ms), slate (51–150ms), warn (151–500ms), and bad (&gt;500ms or offline).</li>
+    <li><b>Architecture Decision 10 Compliance:</b> Confirm that home-lab cards explicitly indicate static model pinning and disabled dynamic cluster balancing.</li>
+  </ul>
+
+  <h2>Self-checks &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Verification Item</th>
+        <th>Requirement / Target</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>ui/src/components/HarnessRegistryView.tsx</code> implemented</td>
+        <td>Requirement 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Cards display binary path and status badge for each harness</td>
+        <td>Requirement 2 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Home-lab cards show live ping latency, active model, and loaded models</td>
+        <td>Requirement 3 &amp; AC 2</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Refresh button triggers re-probing of endpoints</td>
+        <td>Requirement 4 &amp; AC 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Unreachable endpoints display offline badge and diagnostic details</td>
+        <td>AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Integrated into Cockpit Settings view and Cockpit navigation</td>
+        <td>Requirement 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: mutating latency threshold 50ms &rarr; 10ms failed red, restored green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 60 test files (790 tests), Vite build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 96 — Approved &rarr; QA</b>
+    <p>All requirements and acceptance criteria verified with comprehensive unit and integration tests (13/13 passing), responsive card design adhering to Window Tide tokens, non-blocking error degradation, and seamless Cockpit/Settings integration. Promoted to QA.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [COSMETIC] React SSR string template formatting</p>
+    <p>In <code>ui/src/components/HarnessRegistryView.tsx</code>, interpolated text nodes inside badge elements were formatted using single template literals (e.g. <code>{`${server.latencyMs} ms`}</code>) to ensure consistent server-side rendering without intermediate HTML comment nodes. Clean and robust.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct atomic commits on <code>main</code> with conventional prefixes and <code>Task-ID: #M5.1·3</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

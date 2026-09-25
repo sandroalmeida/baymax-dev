@@ -15,35 +15,65 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.3·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>cost</code>, <code>db</code>, <code>subscriptions</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>SQLite schema for subsidized developer subscriptions (Claude Pro, ChatGPT Plus, GitHub Copilot).</p>
+  <p>SQLite schema migration (<code>004_subscriptions.ts</code>), TypeScript type definitions, and repository store (<code>src/db/subscriptions.ts</code>) for subsidized developer subscriptions (Claude Pro, ChatGPT Plus, GitHub Copilot). Stores flat monthly subscription fees, renewal cadence, and associated CLI harnesses, enabling downstream amortization calculations per task run. (Traces to Vision Principle: <i>Transparent cost attribution across all compute models</i>).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/db/migrations/004_subscriptions.sql, src/db/subscriptions.ts.</li>
-    <li>Store flat monthly subscription fees, renewal dates, and associated harnesses.</li>
-    <li>CRUD methods to manage developer subscriptions.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/db/migrations/004_subscriptions.ts</code> — Migration 004 creating the <code>developer_subscriptions</code> table (with <code>user_subscriptions</code> compatibility view) and indexes.</li>
+        <li><code>src/db/migrations/index.ts</code> — Register <code>migration004</code> into <code>DEFAULT_MIGRATIONS</code>.</li>
+        <li><code>src/db/types.ts</code> — Type interfaces for <code>DeveloperSubscriptionRecord</code>, <code>DeveloperSubscriptionRow</code>, <code>CreateDeveloperSubscriptionInput</code>, and <code>UpdateDeveloperSubscriptionInput</code>.</li>
+        <li><code>src/db/subscriptions.ts</code> — <code>SubscriptionStore</code> repository for CRUD operations, status toggling, and query lookups.</li>
+        <li><code>src/db/seeds/subscriptions.ts</code> — Default seeds for Claude Pro ($20/mo), ChatGPT Plus ($20/mo), and GitHub Copilot ($10/mo).</li>
+        <li><code>src/db/seeds/index.ts</code> — Re-export subscription seeds.</li>
+        <li><code>src/db/index.ts</code> — Export <code>SubscriptionStore</code> and subscription seeds in public db barrel.</li>
+        <li><code>test/developer-subscriptions-schema.test.ts</code> — Unit and integration tests covering migration lifecycle, CRUD methods, seed defaults, and validation constraints.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Create migration <code>004_subscriptions.ts</code> creating <code>developer_subscriptions</code> with columns: <code>id</code> (PRIMARY KEY), <code>name</code>, <code>monthly_fee_cents</code>, <code>currency</code>, <code>harnesses</code> (JSON text), <code>renewal_day</code>, <code>is_active</code>, <code>created_at</code>, and <code>updated_at</code>. Also create compatibility view <code>user_subscriptions</code>.</li>
+        <li>Define <code>DeveloperSubscriptionRecord</code> and input interfaces in <code>src/db/types.ts</code>.</li>
+        <li>Implement <code>SubscriptionStore</code> in <code>src/db/subscriptions.ts</code> with <code>getAll</code>, <code>getActive</code>, <code>getById</code>, <code>create</code>, <code>update</code>, <code>delete</code>, <code>setActive</code>, and <code>upsert</code>.</li>
+        <li>Create <code>DEFAULT_SUBSCRIPTION_SEEDS</code> in <code>src/db/seeds/subscriptions.ts</code> seeding Claude Pro (2000 cents, claude-code), ChatGPT Plus (2000 cents, codex), and GitHub Copilot (1000 cents, opencode).</li>
+        <li>Ensure migration rollback (down) drops the table and view cleanly.</li>
+        <li>Write comprehensive tests verifying table schema, indexes, CRUD operations, seed insertion, and fee mutation.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Monthly fees must be stored as integer cents (<code>monthly_fee_cents</code>) to eliminate floating-point rounding issues.</li>
+        <li>Harnesses must be stored as serialized JSON array strings and returned as parsed <code>string[]</code> arrays in records.</li>
+        <li>Both <code>developer_subscriptions</code> and <code>user_subscriptions</code> names must resolve queries to satisfy requirements and callers.</li>
+        <li>Disabling or modifying monthly fee must not drop audit history or corrupt existing ledger relations.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Table user_subscriptions stores name, monthly_fee_cents, and active status.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Default seeds: Claude Pro ($20/mo), ChatGPT Plus ($20/mo).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Support disabling or modifying monthly fees.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Migration 004 creates <code>developer_subscriptions</code> table and <code>user_subscriptions</code> view storing <code>id</code>, <code>name</code>, <code>monthly_fee_cents</code>, <code>currency</code>, <code>harnesses</code>, and <code>is_active</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Default seeds accurately populate Claude Pro ($20/mo, 2000 cents), ChatGPT Plus ($20/mo, 2000 cents), and GitHub Copilot ($10/mo, 1000 cents) bound to their respective CLI harnesses.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>SubscriptionStore</code> provides complete CRUD operations including <code>create</code>, <code>getById</code>, <code>getAll</code>, <code>getActive</code>, <code>update</code>, <code>setActive</code>, and <code>delete</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Supports disabling/enabling subscriptions (updating <code>is_active</code>) and modifying monthly fee amounts (updating <code>monthly_fee_cents</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Down migration cleanly rolls back the tables and indexes without orphan artifacts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit and integration tests verify migration execution, repository queries, and seed populating, verified with mutation testing.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M5.2·1.</li>
+    <li>M5.2·1 (SQLite schema for model rate cards).</li>
   </ul>
 
   <h2>Definition of done</h2>

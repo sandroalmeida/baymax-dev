@@ -5,7 +5,6 @@ import {
   CatalogStagingDrawer,
   CatalogStagingManager,
   CatalogDrawerMilestone,
-  DEFAULT_CATALOG_MILESTONES,
 } from '../ui/src/components/CatalogStagingDrawer.js';
 import { App } from '../ui/src/App.js';
 
@@ -156,7 +155,7 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
       expect(html).toContain('No tasks match your search');
     });
 
-    it('renders default catalog milestones when milestones prop is omitted', () => {
+    it('does not show sample milestones when none are provided', () => {
       const html = renderToString(
         React.createElement(CatalogStagingDrawer, {
           isOpen: true,
@@ -164,15 +163,8 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
         }),
       );
 
-      for (const m of DEFAULT_CATALOG_MILESTONES) {
-        expect(html).toContain(m.id);
-        const encodedTitle = m.title.replace(/&/g, '&amp;');
-        expect(html).toContain(encodedTitle);
-        for (const t of m.tasks) {
-          expect(html).toContain(t.id);
-          expect(html).toContain(t.title);
-        }
-      }
+      expect(html).toContain('data-testid="drawer-empty-msg"');
+      expect(html).not.toContain('M4.1·1');
     });
 
     it('integrates seamlessly in App component without breaking layout', () => {

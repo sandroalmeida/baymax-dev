@@ -12,6 +12,7 @@ import { CockpitHeader, CockpitLifecyclePhase } from './components/CockpitHeader
 import { TerminalConsole } from './components/TerminalConsole.js';
 import { EmergencyControls } from './components/EmergencyControls.js';
 import { HaltModal, HaltModalData, HaltResolutionAction } from './components/HaltModal.js';
+import { TaskIframeViewer, TaskIframeViewerTarget } from './components/TaskIframeViewer.js';
 import type { TerminalFrame } from './types/websocket.js';
 
 export interface AppProps {
@@ -29,6 +30,8 @@ export interface AppProps {
   initialPhase?: CockpitLifecyclePhase;
   initialReworkRound?: number;
   initialTerminalFrames?: TerminalFrame[];
+  initialSelectedTask?: TaskIframeViewerTarget | CatalogDrawerTask | QueuedTaskItem | null;
+  initialTaskViewerExpanded?: boolean;
 }
 
 export function App({
@@ -46,6 +49,8 @@ export function App({
   initialPhase = 'refine',
   initialReworkRound = 0,
   initialTerminalFrames,
+  initialSelectedTask = null,
+  initialTaskViewerExpanded = false,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
@@ -88,6 +93,9 @@ export function App({
     return null;
   });
   const [isResolvingHalt, setIsResolvingHalt] = useState<boolean>(false);
+  const [selectedTask, setSelectedTask] = useState<
+    TaskIframeViewerTarget | CatalogDrawerTask | QueuedTaskItem | null
+  >(initialSelectedTask);
   const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
   const [currentPhase, setCurrentPhase] = useState<CockpitLifecyclePhase>(initialPhase);
   const [reworkRound, setReworkRound] = useState<number>(initialReworkRound);
@@ -209,6 +217,7 @@ export function App({
 
   const isExecuting = queueState === 'running';
   const activeExecutingTask = stagedTasks[activeTaskIndex] || null;
+  const activeOrSelectedTask = selectedTask || activeExecutingTask;
 
   const handleStageTasks = (newTasks: CatalogDrawerTask[]) => {
     setStagedTasks((prev) => {
@@ -422,6 +431,13 @@ export function App({
             status={isExecuting ? 'connected' : 'disconnected'}
             activeTaskId={activeExecutingTask?.id}
             onClear={() => setTerminalFrames([])}
+          />
+
+          <TaskIframeViewer
+            task={activeOrSelectedTask}
+            reloadKey={`${currentPhase}-${reworkRound}-${activeOrSelectedTask?.id || ''}-${activeOrSelectedTask?.status || ''}`}
+            initialExpanded={initialTaskViewerExpanded}
+            onClose={selectedTask ? () => setSelectedTask(null) : undefined}
           />
 
           <div className="baymax-hero">

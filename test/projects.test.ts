@@ -77,6 +77,10 @@ describe('ProjectStore & Git Repository Validation', () => {
         /directory is not a git repository \(missing \.git\)/,
       );
     });
+
+    it('does not resolve relative project paths against the daemon checkout', () => {
+      expect(() => validateGitRepository('./repo-a')).toThrowError(/Project path must be absolute/);
+    });
   });
 
   describe('ProjectStore CRUD', () => {

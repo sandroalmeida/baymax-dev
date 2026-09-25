@@ -15,7 +15,6 @@ interface TaskRouteParams {
 
 interface TaskRouteQuery {
   projectId?: string;
-  docsRoot?: string;
 }
 
 /**
@@ -126,13 +125,10 @@ export const tasksRoutes: FastifyPluginAsync<TasksRouteOptions> = async (
 ) => {
   // Resolve tasks directory helper
   const resolveTasksDir = (query: TaskRouteQuery): string | null => {
-    if (query.docsRoot) {
-      return path.resolve(query.docsRoot, 'tasks');
-    }
-
     if (query.projectId && app.db) {
       const store = new ProjectStore(app.db.getDatabase());
-      const project = store.getProject(query.projectId);
+      const project =
+        query.projectId === 'active' ? store.getActiveProject() : store.getProject(query.projectId);
       if (!project) return null;
       return path.join(project.path, 'docs', 'tasks');
     }
@@ -149,10 +145,7 @@ export const tasksRoutes: FastifyPluginAsync<TasksRouteOptions> = async (
       }
     }
 
-    const baseDocs = options?.docsRoot
-      ? path.resolve(options.docsRoot)
-      : path.resolve(process.cwd(), 'docs');
-    return path.join(baseDocs, 'tasks');
+    return options?.docsRoot ? path.join(path.resolve(options.docsRoot), 'tasks') : null;
   };
 
   /**
@@ -174,7 +167,9 @@ export const tasksRoutes: FastifyPluginAsync<TasksRouteOptions> = async (
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
-            message: `Project "${request.query.projectId}" not found`,
+            message: request.query.projectId
+              ? `Project "${request.query.projectId}" not found`
+              : 'No active project is configured',
             statusCode: 404,
           },
         });
@@ -234,7 +229,9 @@ export const tasksRoutes: FastifyPluginAsync<TasksRouteOptions> = async (
         return reply.status(404).send({
           error: {
             code: 'NOT_FOUND',
-            message: `Project "${request.query.projectId}" not found`,
+            message: request.query.projectId
+              ? `Project "${request.query.projectId}" not found`
+              : 'No active project is configured',
             statusCode: 404,
           },
         });

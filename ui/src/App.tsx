@@ -14,6 +14,11 @@ import { EmergencyControls } from './components/EmergencyControls.js';
 import { HaltModal, HaltModalData, HaltResolutionAction } from './components/HaltModal.js';
 import { TaskIframeViewer, TaskIframeViewerTarget } from './components/TaskIframeViewer.js';
 import { ReviewHistoryDrawer, ReviewHistory } from './components/ReviewHistoryDrawer.js';
+import {
+  HarnessRegistryView,
+  HarnessProbeResult,
+  HomeLabServerHealth,
+} from './components/HarnessRegistryView.js';
 import type { TerminalFrame } from './types/websocket.js';
 
 export interface AppProps {
@@ -35,6 +40,8 @@ export interface AppProps {
   initialTaskViewerExpanded?: boolean;
   initialReviewHistoryOpen?: boolean;
   initialReviewHistory?: ReviewHistory | null;
+  initialCliHarnesses?: HarnessProbeResult[];
+  initialHomelabServers?: HomeLabServerHealth[];
 }
 
 export function App({
@@ -56,6 +63,8 @@ export function App({
   initialTaskViewerExpanded = false,
   initialReviewHistoryOpen = false,
   initialReviewHistory = null,
+  initialCliHarnesses,
+  initialHomelabServers,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
@@ -491,7 +500,17 @@ export function App({
                 Local adapter supervision for Claude Code, Antigravity, OpenAI Codex, and OpenCode
                 CLIs.
               </p>
-              <span className="status-pill status-pill--ready">Supervised</span>
+              <div className="cockpit-card-actions">
+                <span className="status-pill status-pill--ready">Supervised</span>
+                <button
+                  type="button"
+                  className="baymax-btn baymax-btn--sm"
+                  data-testid="open-harness-registry-btn"
+                  onClick={() => setActiveTab('settings')}
+                >
+                  Manage Registry
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -608,6 +627,11 @@ export function App({
             </p>
             <span className="status-pill status-pill--ready">Configured</span>
           </div>
+
+          <HarnessRegistryView
+            initialCliHarnesses={initialCliHarnesses}
+            initialHomelabServers={initialHomelabServers}
+          />
         </section>
       )}
 

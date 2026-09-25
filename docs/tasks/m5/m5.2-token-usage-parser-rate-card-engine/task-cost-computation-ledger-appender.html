@@ -15,35 +15,62 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.2·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>cost</code>, <code>db</code>, <code>ledger</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Direct cost computation appending calculated execution cost to cost_ledger table.</p>
+  <p>Direct cost computation and persistence module (<code>src/cost/ledger.ts</code>) that computes exact USD execution expenditure using active rate cards against parsed token usage (input, output, cache read/write), appends itemized audit records to the <code>cost_ledger</code> table, and broadcasts <code>task:cost_updated</code> telemetry frames over the WebSocket multiplexer. (Traces to Vision Principle: <i>Transparent cost attribution across all compute models</i>).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/cost/ledger.ts.</li>
-    <li>Calculate cost = (input_tokens * input_rate) + (output_tokens * output_rate).</li>
-    <li>Record entry with task_id, phase, harness, model, tokens, and cost_cents.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/cost/types.ts</code> — Type interfaces for <code>CostCalculationResult</code>, <code>RecordExecutionCostOptions</code>, and <code>TaskCostUpdatedPayload</code>.</li>
+        <li><code>src/cost/ledger.ts</code> — Core cost calculation engine (<code>calculateExecutionCost</code>) and ledger recorder (<code>recordExecutionCost</code>).</li>
+        <li><code>src/cost/index.ts</code> — Public barrel export for cost calculation functions.</li>
+        <li><code>src/db/costLedger.ts</code> — <code>CostLedgerStore</code> repository for SQLite queries, inserts, and milestone aggregations.</li>
+        <li><code>src/db/index.ts</code> — Re-export <code>CostLedgerStore</code> in database public barrel.</li>
+        <li><code>test/cost-ledger.test.ts</code> — Comprehensive unit and integration tests verifying cost math, rate card lookups, database persistence, and WebSocket event emissions.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>CostCalculationResult</code> and <code>RecordExecutionCostOptions</code> interfaces in <code>src/cost/types.ts</code>.</li>
+        <li>Implement <code>calculateExecutionCost(tokens: ParsedTokenUsage, rateCard: RateCardRecord): CostCalculationResult</code> computing costs per million tokens with 6 decimal place precision.</li>
+        <li>Implement <code>CostLedgerStore</code> in <code>src/db/costLedger.ts</code> providing <code>insert</code>, <code>getByTaskFile</code>, <code>getByProject</code>, and <code>getAggregatedCosts</code>.</li>
+        <li>Implement <code>recordExecutionCost(options: RecordExecutionCostOptions)</code> resolving the model's rate card via <code>RateCardStore</code>, inserting the record into <code>cost_ledger</code>, and broadcasting <code>task:cost_updated</code> if a multiplexer is provided.</li>
+        <li>Ensure home-lab models always resolve to $0.00 and unrecognized models fall back gracefully.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Cost rates stored in USD per million tokens must be multiplied accurately by token counts.</li>
+        <li>Cache read and cache write tokens must be priced using specific rate card rates when available.</li>
+        <li>Home-lab models (<code>isHomelab: true</code> or 0.00 rates) must always calculate exactly 0.00 USD.</li>
+        <li>WebSocket broadcast failures must be non-blocking.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Calculates exact cost per phase execution.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Inserts audit record into cost_ledger table.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Emits task:cost_updated event over WebSocket.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>calculateExecutionCost</code> accurately computes API cost in USD based on input, output, cache read, and cache write tokens against model rate cards.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Home-lab models (<code>gemma-4-26b</code>, <code>qwen-3.8-27b</code>) calculate exactly $0.00 cost regardless of token volume.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>recordExecutionCost</code> inserts an itemized audit record into the <code>cost_ledger</code> table with task path, milestone, project ID, phase, harness, model, tokens, and computed cost.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Broadcasts a <code>task:cost_updated</code> frame over the WebSocket multiplexer with task path and cost summary.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Handles missing rate cards gracefully with conservative fallback rates or warning status.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit and integration tests verify cost math, database persistence, and WebSocket broadcasting, verified with mutation testing.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M5.2·2.</li>
+    <li>M5.2·1 (SQLite schema for model rate cards), M5.2·2 (CLI token usage output parser).</li>
   </ul>
 
   <h2>Definition of done</h2>

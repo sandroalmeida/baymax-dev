@@ -98,7 +98,12 @@ export function seedDefaultPipelines(storeOrDb: PipelineStore | SqliteDatabase):
     if (existing) {
       results.push(existing);
     } else {
-      results.push(store.createPipeline(seed));
+      results.push(
+        store.createPipeline({
+          ...seed,
+          isDefault: seed.isDefault && store.getDefaultPipeline() === null,
+        }),
+      );
     }
   }
 

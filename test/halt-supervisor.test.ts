@@ -122,6 +122,14 @@ describe('Halt Supervisor Failure Detection (M3.3·2)', () => {
   });
 
   describe('Working Tree Cleanliness and Foreign Git Conflict Detection', () => {
+    it('halts without inspecting the daemon checkout when no repository was selected', async () => {
+      const supervisor = new HaltSupervisor();
+      const haltEvent = await supervisor.checkWorkingTreeCleanliness();
+
+      expect(haltEvent?.reason).toBe('FOREIGN_GIT_CONFLICT');
+      expect(haltEvent?.message).toContain('configured absolute repository path');
+    });
+
     it('does not halt when git working tree has only permitted modifications', async () => {
       // Initialize temporary git repo
       await execFileAsync('git', ['init', '-b', 'main', tmpDir]);

@@ -125,9 +125,10 @@ export const DEFAULT_RATE_CARD_SEEDS: CreateRateCardInput[] = [
 export function seedDefaultRateCards(storeOrDb: RateCardStore | SqliteDatabase): RateCardRecord[] {
   const store = storeOrDb instanceof RateCardStore ? storeOrDb : new RateCardStore(storeOrDb);
   const results: RateCardRecord[] = [];
+  const existingByModel = new Map(store.getAllRateCards().map((card) => [card.model, card]));
 
   for (const seed of DEFAULT_RATE_CARD_SEEDS) {
-    results.push(store.upsertRateCard(seed));
+    results.push(existingByModel.get(seed.model) ?? store.upsertRateCard(seed));
   }
 
   return results;

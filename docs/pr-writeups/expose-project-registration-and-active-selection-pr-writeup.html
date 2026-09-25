@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Verify project registration and active selection</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header"><div class="eyebrow">Pull request writeup</div><h1>Verify project registration and active selection</h1><div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.1-runtime-foundations/task-expose-project-registration-and-active-selection.html"><code>task-expose-project-registration-and-active-selection.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 2 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+90</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div></header>
+
+  <div class="callout callout--tldr"><h3>TL;DR</h3><p>The registration API and UI already implement the requested path. This change adds a daemon integration check that reads distinct task documents from two registered repositories, verifies the saved selection after restart, and checks that failed activation keeps the current project. No production code changed.</p></div>
+
+  <h2>Why</h2><p>The <a href="../tasks/m6/m6.1-runtime-foundations/task-expose-project-registration-and-active-selection.html">M6.1·2 report</a> was filed before the registration and selector code landed. The existing integration test covered registration, catalog reads, and restart, but did not observe task API or static task document reads after a switch or a failed activation.</p><p><b>Implements:</b> <a href="../tasks/m6/m6.1-runtime-foundations/task-expose-project-registration-and-active-selection.html"><code>task-expose-project-registration-and-active-selection.html</code></a></p>
+
+  <h2>Before &amp; after</h2><div class="grid grid-2"><div class="card"><h3 style="color:var(--bad)">Before</h3><ul><li>Two temporary repositories had only catalog indexes.</li><li>Tests did not prove task reads followed the selected project.</li><li>Tests did not cover failed activation preserving the selected project.</li></ul></div><div class="card"><h3 style="color:var(--good)">After</h3><ul><li>Each temporary repository has a distinct task document.</li><li>API and static document reads are checked after selection and restart.</li><li>Deleting a catalog causes activation to fail while the previous selection remains active.</li></ul></div></div>
+
+  <h2>File-by-file tour</h2><p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">The excerpts come from the working-tree diff against <code>HEAD</code>.</p><ol class="steps"><li><h3><span class="file">test/project-configuration-integration.test.ts</span></h3><p>Adds distinct task fixtures and assertions across registration, selection, restart, and rejected activation.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">22</span>  <span class="del">      await fs.mkdir(path.join(repository, &#x27;docs&#x27;, &#x27;tasks&#x27;), { recursive: true });</span>
+<span class="ln">23</span>  <span class="del">      await fs.writeFile(</span>
+<span class="ln">24</span>  <span class="del">        path.join(repository, &#x27;docs&#x27;, &#x27;tasks&#x27;, &#x27;index.html&#x27;),</span>
+<span class="ln">25</span>  <span class="del">        `&lt;html&gt;&lt;head&gt;&lt;title&gt;${name} catalog&lt;/title&gt;&lt;/head&gt;&lt;body&gt;&lt;h1&gt;${name} catalog&lt;/h1&gt;&lt;/body&gt;&lt;/html&gt;`,</span>
+<span class="ln">26</span>  <span class="del">      );</span>
+<span class="ln">27</span>  <span class="del">      return repository;</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">22</span>  <span class="add">      await fs.mkdir(path.join(repository, &#x27;docs&#x27;, &#x27;tasks&#x27;), { recursive: true });</span>
+<span class="ln">23</span>  <span class="add">      await fs.writeFile(</span>
+<span class="ln">24</span>  <span class="add">        path.join(repository, &#x27;docs&#x27;, &#x27;tasks&#x27;, &#x27;index.html&#x27;),</span>
+<span class="ln">25</span>  <span class="add">        `&lt;html&gt;&lt;head&gt;&lt;title&gt;${name} catalog&lt;/title&gt;&lt;/head&gt;&lt;body&gt;&lt;h1&gt;${name} catalog&lt;/h1&gt;&lt;section class=&quot;ms&quot; id=&quot;m1&quot;&gt;&lt;h2&gt;M1&lt;/h2&gt;&lt;div class=&quot;group&quot;&gt;&lt;h3 id=&quot;m1.1&quot;&gt;M1.1&lt;/h3&gt;&lt;a class=&quot;task&quot; href=&quot;task-example.html&quot;&gt;&lt;span class=&quot;tid&quot;&gt;M1.1·1&lt;/span&gt;&lt;span class=&quot;ttitle&quot;&gt;${name} task&lt;/span&gt;&lt;/a&gt;&lt;/div&gt;&lt;/section&gt;&lt;/body&gt;&lt;/html&gt;`,</span>
+<span class="ln">26</span>  <span class="add">      );</span>
+<span class="ln">27</span>  <span class="add">      await fs.writeFile(</span>
+<span class="ln">28</span>  <span class="add">        path.join(repository, &#x27;docs&#x27;, &#x27;tasks&#x27;, &#x27;task-example.html&#x27;),</span>
+<span class="ln">29</span>  <span class="add">        `&lt;html&gt;&lt;body&gt;&lt;div class=&quot;eyebrow&quot;&gt;Issue · Task&lt;/div&gt;&lt;h1&gt;${name} task&lt;/h1&gt;&lt;div class=&quot;meta-row&quot;&gt;&lt;span&gt;&lt;b&gt;ID&lt;/b&gt; — #M1.1·1&lt;/span&gt;&lt;span&gt;&lt;b&gt;Status&lt;/b&gt; &lt;span class=&quot;badge&quot;&gt;Open&lt;/span&gt;&lt;/span&gt;&lt;/div&gt;&lt;/body&gt;&lt;/html&gt;`,</span>
+<span class="ln">30</span>  <span class="add">      );</span>
+<span class="ln">31</span>  <span class="add">      return repository;</span></code></pre></div></div>
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/project-configuration-integration.test.ts:183</span></div>
+  <p><b>[SAME-CLASS] Rejected registrations do not prove the active selection is preserved.</b> Two cases remain, counted from the relative-path and missing-catalog requests at lines 183–195. Both run on an empty daemon, so the test cannot show that either rejection leaves a previously active project intact. Run both cases after selecting a valid repository and assert the active ID and task read stay the same. The whole two-case set fits in the existing integration test without meaningful growth.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Both rejected-registration requests now run after a valid repository is selected. The test checks the active ID and task document after each rejection in <code>test/project-configuration-integration.test.ts</code>.</p></div>
+
+</div>
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/project-configuration-integration.test.ts:135</span></div>
+  <p><b>[SAME-CLASS] Restarted project identities and selection are unverified.</b> One case remains, counted from the sole post-restart <code>GET /api/projects</code> at lines 135–137: it checks only that two projects exist. Assert both registered IDs or paths and <code>activeProjectId === secondId</code>, since the UI restores its selector from this response. A few assertions cover the whole case without meaningful growth.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>The restart check now asserts both registered project IDs and <code>activeProjectId === secondId</code> in <code>test/project-configuration-integration.test.ts</code>.</p></div>
+
+</div></li><li><h3><span class="file">test/ui-project-registry-view.test.tsx</span></h3><p>Checks the cockpit setup state when no repository is registered, alongside the existing empty settings and selector check.</p></li></ol>
+
+  <h2>Focus areas for review</h2><div class="grid grid-2"><div class="card"><h3>① Selection routing</h3><p>Confirm the task API and static document assertions distinguish the first and second repository rather than merely checking a 200 status.</p></div><div class="card"><h3>② Rejected activation</h3><p>Confirm a missing catalog rejects activation without changing the active ID or subsequent task reads.</p></div></div>
+
+  <h2>Test plan</h2><table><thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead><tbody><tr><td>Registration and restart</td><td>Registered projects and active selection persist.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Switch repository</td><td>Catalog, task API, and static document reads use the selected repository.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Invalid registration and activation</td><td>Invalid path or missing catalog returns error; active project remains selected.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>No project setup</td><td>UI shows setup state and project document routes return 404.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Local CI</td><td><code>npm run ci</code>: typecheck, lint, format, 925 tests, and build pass.</td><td><span class="badge badge--good">Pass</span></td></tr></tbody></table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-25 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. The two previous inline findings are resolved; local CI passed with 925 tests. Awaiting manual QA before <code>$commit-push-task</code>.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-25 after independent review; manual QA waived by the drain-task-catalog loop policy.</p>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-25</b><p>Fixes applied in the working tree and accepted in the second review; replies remain inline above.</p></div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[COSMETIC] Scope wording assumption.</b> The report summary and the existing route and UI commits establish that this task completes verification of already implemented project selection. A test-only code diff is appropriate if it covers the report's remaining verification cases.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Agreed. The report and writeup describe this as verification of existing production behavior; the implementation remains focused on integration coverage.</p></div>
+
+  </div>
+
+  <h2>Rollout</h2><p>Direct commit after review and QA; test coverage has no runtime rollout step.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-25</span>
+  </footer>
+</main>
+</body>
+</html>

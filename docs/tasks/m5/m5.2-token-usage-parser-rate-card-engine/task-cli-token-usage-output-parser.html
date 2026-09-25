@@ -15,35 +15,66 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.2·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>cost</code>, <code>parser</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Output parser extracting token counts and context sizes from CLI stdout logs.</p>
+  <p>Standardized output parser (<code>src/cost/tokenParser.ts</code>) extracting input/prompt, output/completion, reasoning, and cache read/creation token counts from raw stdout logs of Claude Code, Codex, and OpenCode CLI harnesses, with heuristic fallback estimation when output logs lack explicit telemetry. (Traces to Vision Principle: <i>Transparent cost attribution across all compute models</i>).</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/cost/tokenParser.ts.</li>
-    <li>Regex pattern extractors for Claude Code token summaries, Codex token reports, and OpenCode usage blocks.</li>
-    <li>Extract prompt tokens, completion tokens, and cache read/creation tokens.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/cost/types.ts</code> — TypeScript interfaces for <code>ParsedTokenUsage</code>, <code>TokenParserOptions</code>, and <code>TokenEstimationOptions</code>.</li>
+        <li><code>src/cost/tokenParser.ts</code> — Core token parser with regex and JSON extractors for Claude Code, Codex, and OpenCode, ANSI escape cleaner, and character-heuristic fallback estimator.</li>
+        <li><code>src/cost/index.ts</code> — Public barrel export for the cost and accounting subsystem.</li>
+        <li><code>src/index.ts</code> — Root export re-exporting the cost subsystem.</li>
+        <li><code>test/token-parser.test.ts</code> — Unit and integration tests validating parser extraction against recorded multi-harness stdout logs and fallback heuristics.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>ParsedTokenUsage</code> interface containing <code>inputTokens</code>, <code>outputTokens</code>, <code>cacheReadTokens</code>, <code>cacheWriteTokens</code>, <code>totalTokens</code>, <code>isEstimated</code>, and <code>harness</code>.</li>
+        <li>Implement ANSI escape code stripping utility so colored terminal outputs do not break regex matching.</li>
+        <li>Implement harness-specific extractors:
+          <ul>
+            <li><b>Claude Code:</b> matches summary lines (e.g. <code>Total tokens: ... (input: ..., output: ...)</code> and cache read/write breakdowns).</li>
+            <li><b>Codex:</b> matches execution summary lines (e.g. <code>tokens used: ... input, ... output, ... reasoning</code>).</li>
+            <li><b>OpenCode:</b> matches JSON usage blocks (<code>{"prompt_tokens": ..., "completion_tokens": ...}</code>) and key-value lines.</li>
+          </ul>
+        </li>
+        <li>Implement fallback heuristic estimator calculating token approximations (~4 characters per token) with <code>isEstimated: true</code> when no explicit token patterns match.</li>
+        <li>Provide unified <code>parseTokenUsage(stdout: string, harness: HarnessKind, options?: TokenParserOptions): ParsedTokenUsage</code> function.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>All extracted token counts must be non-negative integers (clamped to 0, no NaN or negative numbers).</li>
+        <li>Cache read/write tokens and reasoning tokens must be captured whenever provided to feed downstream rate card computation.</li>
+        <li>Fallback estimation must explicitly set <code>isEstimated: true</code> so callers can distinguish verified telemetry from approximations.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Parser extracts input and output tokens accurately across all 3 CLI formats.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Handles missing token blocks gracefully with fallback estimate.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Unit tests verify token parsing against recorded CLI logs.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>parseTokenUsage</code> accurately extracts input, output, and cache read/creation tokens from Claude Code CLI stdout summaries.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>parseTokenUsage</code> accurately extracts input, output, and reasoning tokens from Codex CLI stdout reports.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>parseTokenUsage</code> accurately extracts prompt, completion, and total tokens from OpenCode CLI stdout lines and JSON blocks.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Handles missing token blocks gracefully with heuristic fallback estimation based on text length, marking <code>isEstimated: true</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Strips ANSI terminal formatting codes prior to pattern matching without corrupting numeric extraction.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests verify token parsing against recorded multi-harness CLI stdout logs, verified with mutation testing.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M5.2·1, M1.2·6.</li>
+    <li>M5.2·1 (SQLite schema for model rate cards).</li>
   </ul>
 
   <h2>Definition of done</h2>

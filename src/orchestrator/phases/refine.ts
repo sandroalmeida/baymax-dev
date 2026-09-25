@@ -2,6 +2,7 @@ import type { HarnessAdapter, HarnessExecuteOptions } from '../../supervisor/typ
 import { ClaudeCodeAdapter } from '../../supervisor/adapters/claude.js';
 import { CodexAdapter } from '../../supervisor/adapters/codex.js';
 import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
+import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import type {
   PipelineStageConfig,
@@ -28,10 +29,27 @@ export function resolveHarnessAdapter(
     });
   }
 
-  if (harness === 'opencode') {
+  if (harness === 'opencode' || harness === 'homelab') {
+    const params = (stageConfig?.parameters as Record<string, unknown>) ?? {};
+    const endpoint = (params.endpoint ?? params.endpointUrl ?? params.baseUrl) as
+      string | undefined;
+    const isHomeLab =
+      harness === 'homelab' ||
+      Boolean(params.server) ||
+      (model && (model.toLowerCase().includes('gemma') || model.toLowerCase().includes('qwen'))) ||
+      (endpoint && (endpoint.includes('llm-server') || endpoint.includes('tesla-server')));
+
+    if (isHomeLab) {
+      return new HomeLabAdapter({
+        model,
+        endpointUrl: endpoint,
+        ...params,
+      });
+    }
+
     return new OpenCodeAdapter({
       model,
-      ...(stageConfig?.parameters as Record<string, unknown>),
+      ...params,
     });
   }
 

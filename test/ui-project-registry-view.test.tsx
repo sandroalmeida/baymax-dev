@@ -30,4 +30,11 @@ describe('project registry settings', () => {
     expect(html).not.toContain('baymax-core');
     expect(html).not.toContain('baymax-sandbox');
   });
+
+  it('shows a setup state in the cockpit when no project is registered', () => {
+    const html = renderToString(React.createElement(App, { initialTab: 'cockpit' }));
+    expect(html).toContain('No repository selected');
+    expect(html).toContain('Add a repository in Settings to browse its task catalog.');
+    expect(html).toContain('Open Settings');
+  });
 });

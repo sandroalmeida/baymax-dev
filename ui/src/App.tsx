@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { Layout } from './components/Layout.js';
-import { NavigationTab, ProjectOption, DEFAULT_PROJECTS } from './components/Header.js';
-import { CatalogStagingDrawer, CatalogDrawerTask } from './components/CatalogStagingDrawer.js';
+import { NavigationTab, ProjectOption } from './components/Header.js';
+import {
+  CatalogStagingDrawer,
+  CatalogDrawerTask,
+  CatalogDrawerMilestone,
+} from './components/CatalogStagingDrawer.js';
+import { ProjectRegistryView, RegisteredProject } from './components/ProjectRegistryView.js';
 import { QueueTable, QueuedTaskItem } from './components/QueueTable.js';
 import {
   QueueControls,
@@ -49,11 +54,20 @@ export interface AppProps {
   initialCostViewMode?: CostViewMode;
 }
 
+async function responseError(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { error?: { message?: string } };
+    return body.error?.message ?? `Request failed (${response.status})`;
+  } catch {
+    return `Request failed (${response.status})`;
+  }
+}
+
 export function App({
   initialTitle = 'Baymax',
   initialTab = 'cockpit',
-  initialProject = 'baymax-dev',
-  projects = DEFAULT_PROJECTS,
+  initialProject = '',
+  projects,
   initialQueueCount = 0,
   initialExecuting = false,
   initialPaused = false,
@@ -75,6 +89,17 @@ export function App({
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
+  const [registeredProjects, setRegisteredProjects] = useState<RegisteredProject[]>(() =>
+    (projects ?? []).map((project) => ({
+      ...project,
+      path: '',
+      isActive: project.id === initialProject,
+    })),
+  );
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [catalogMilestones, setCatalogMilestones] = useState<CatalogDrawerMilestone[]>([]);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [stagedTasks, setStagedTasks] = useState<QueuedTaskItem[]>(() => {
     if (initialQueueCount > 0) {
@@ -91,6 +116,94 @@ export function App({
     return [];
   });
   const queueCount = stagedTasks.length;
+
+  React.useEffect(() => {
+    if (projects !== undefined) return;
+    const controller = new AbortController();
+    setProjectBusy(true);
+    void (async () => {
+      try {
+        const response = await fetch('/api/projects', { signal: controller.signal });
+        if (!response.ok) throw new Error(await responseError(response));
+        const body = (await response.json()) as {
+          data: { projects: RegisteredProject[]; activeProjectId: string | null };
+        };
+        setRegisteredProjects(body.data.projects);
+        setActiveProjectId(body.data.activeProjectId ?? '');
+        setProjectError(null);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setProjectError(error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        if (!controller.signal.aborted) setProjectBusy(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [projects]);
+
+  React.useEffect(() => {
+    if (!activeProjectId) {
+      setCatalogMilestones([]);
+      return;
+    }
+    const controller = new AbortController();
+    setCatalogMilestones([]);
+    setCatalogError(null);
+    void (async () => {
+      try {
+        const response = await fetch(
+          `/api/projects/${encodeURIComponent(activeProjectId)}/catalogs`,
+          {
+            signal: controller.signal,
+          },
+        );
+        if (!response.ok) throw new Error(await responseError(response));
+        const body = (await response.json()) as {
+          data: {
+            catalog: {
+              milestones: Array<{
+                groups: Array<{
+                  id: string;
+                  title: string;
+                  deps?: string;
+                  tasks: Array<{
+                    id: string;
+                    title: string;
+                    status: string;
+                    type: string;
+                    href: string;
+                  }>;
+                }>;
+              }>;
+            };
+          };
+        };
+        const milestones = body.data.catalog.milestones.flatMap((milestone) =>
+          milestone.groups.map((group) => ({
+            id: group.id,
+            title: group.title,
+            deps: group.deps,
+            tasks: group.tasks.map((task) => ({
+              ...task,
+              milestoneId: group.id,
+              milestoneTitle: group.title,
+              groupId: group.id,
+              groupTitle: group.title,
+            })),
+          })),
+        );
+        setCatalogMilestones(milestones);
+        setCatalogError(null);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setCatalogMilestones([]);
+          setCatalogError(error instanceof Error ? error.message : String(error));
+        }
+      }
+    })();
+    return () => controller.abort();
+  }, [activeProjectId]);
 
   const [queueState, setQueueState] = useState<QueueExecutionState>(
     initialHalted ? 'halted' : initialPaused ? 'paused' : initialExecuting ? 'running' : 'idle',
@@ -240,6 +353,78 @@ export function App({
   const isExecuting = queueState === 'running';
   const activeExecutingTask = stagedTasks[activeTaskIndex] || null;
   const activeOrSelectedTask = selectedTask || activeExecutingTask;
+
+  const activateProject = async (projectId: string): Promise<void> => {
+    if (!projectId || projectId === activeProjectId) return;
+    if (queueState === 'running' || queueState === 'paused') {
+      setProjectError('Stop the current queue before switching repositories.');
+      setActiveTab('settings');
+      return;
+    }
+    setProjectBusy(true);
+    setProjectError(null);
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/activate`, {
+        method: 'POST',
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setRegisteredProjects((current) =>
+        current.map((project) => ({ ...project, isActive: project.id === projectId })),
+      );
+      setActiveProjectId(projectId);
+      setStagedTasks([]);
+      setSelectedTask(null);
+      setActiveTaskIndex(0);
+      setIsDrawerOpen(false);
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : String(error));
+      setActiveTab('settings');
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
+  const addProject = async (repositoryPath: string, name?: string): Promise<boolean> => {
+    if (queueState === 'running' || queueState === 'paused') {
+      setProjectError('Stop the current queue before adding and selecting a repository.');
+      return false;
+    }
+    setProjectBusy(true);
+    setProjectError(null);
+    try {
+      const response = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: repositoryPath, name }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      const body = (await response.json()) as { data: RegisteredProject };
+      setRegisteredProjects((current) => [body.data, ...current]);
+      if (body.data.isActive) {
+        setActiveProjectId(body.data.id);
+      } else {
+        const activation = await fetch(
+          `/api/projects/${encodeURIComponent(body.data.id)}/activate`,
+          {
+            method: 'POST',
+          },
+        );
+        if (!activation.ok) throw new Error(await responseError(activation));
+        setRegisteredProjects((current) =>
+          current.map((project) => ({ ...project, isActive: project.id === body.data.id })),
+        );
+        setActiveProjectId(body.data.id);
+        setStagedTasks([]);
+        setSelectedTask(null);
+      }
+      return true;
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setProjectBusy(false);
+    }
+  };
 
   const handleStageTasks = (newTasks: CatalogDrawerTask[]) => {
     setStagedTasks((prev) => {
@@ -398,9 +583,9 @@ export function App({
   return (
     <Layout
       title={initialTitle}
-      projects={projects}
+      projects={registeredProjects}
       activeProjectId={activeProjectId}
-      onProjectChange={setActiveProjectId}
+      onProjectChange={(projectId) => void activateProject(projectId)}
       queueCount={queueCount}
       activeTab={activeTab}
       onTabChange={setActiveTab}
@@ -457,7 +642,7 @@ export function App({
 
           <TaskIframeViewer
             task={activeOrSelectedTask}
-            reloadKey={`${currentPhase}-${reworkRound}-${activeOrSelectedTask?.id || ''}-${activeOrSelectedTask?.status || ''}`}
+            reloadKey={`${activeProjectId}-${currentPhase}-${reworkRound}-${activeOrSelectedTask?.id || ''}-${activeOrSelectedTask?.status || ''}`}
             initialExpanded={initialTaskViewerExpanded}
             onOpenReviewHistory={() => setIsReviewHistoryOpen(true)}
             onClose={selectedTask ? () => setSelectedTask(null) : undefined}
@@ -471,6 +656,16 @@ export function App({
               deterministic task catalog drains.
             </p>
           </div>
+
+          {!activeProjectId && (
+            <div className="cockpit-card" role="status">
+              <h3>No repository selected</h3>
+              <p>Add a repository in Settings to browse its task catalog.</p>
+              <button type="button" className="baymax-btn" onClick={() => setActiveTab('settings')}>
+                Open Settings
+              </button>
+            </div>
+          )}
 
           <div className="cockpit-grid">
             <div className="cockpit-card" data-testid="cockpit-card-queue">
@@ -560,6 +755,7 @@ export function App({
             onRemoveTask={handleRemoveQueueTask}
             onOpenCatalogDrawer={() => setIsDrawerOpen(true)}
           />
+          {catalogError && <p role="alert">Catalog: {catalogError}</p>}
         </section>
       )}
 
@@ -615,10 +811,23 @@ export function App({
           <div className="cockpit-card" data-testid="settings-card">
             <h3>Active Project Context</h3>
             <p>
-              Current Workspace ID: <code>{activeProjectId}</code>
+              Current Workspace ID: <code>{activeProjectId || 'None selected'}</code>
             </p>
-            <span className="status-pill status-pill--ready">Configured</span>
+            <span
+              className={`status-pill ${activeProjectId ? 'status-pill--ready' : 'status-pill--idle'}`}
+            >
+              {activeProjectId ? 'Configured' : 'Add a repository'}
+            </span>
           </div>
+
+          <ProjectRegistryView
+            projects={registeredProjects}
+            activeProjectId={activeProjectId}
+            busy={projectBusy}
+            error={projectError}
+            onAdd={addProject}
+            onActivate={activateProject}
+          />
 
           <HarnessRegistryView
             initialCliHarnesses={initialCliHarnesses}
@@ -631,6 +840,7 @@ export function App({
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
         projectId={activeProjectId}
+        milestones={catalogMilestones}
         stagedTaskIds={stagedTasks.map((t) => t.id)}
         onStageTasks={handleStageTasks}
       />

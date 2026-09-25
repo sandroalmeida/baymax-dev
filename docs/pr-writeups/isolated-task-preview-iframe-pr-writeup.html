@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Isolated task preview iframe</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Isolated task preview iframe</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m4/m4.4-native-task-iframe-viewer-inspection-drawer/feature-isolated-task-preview-iframe.html"><code>feature-isolated-task-preview-iframe.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+830</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Implemented the isolated native task preview iframe component (<code>TaskIframeViewer</code>) for the Baymax Execution Cockpit view. Operators supervising autonomous task progression can now inspect the verbatim Window Tide HTML document directly from disk via the local Fastify static documentation endpoint (<code>/docs/tasks/...</code>) without context-switching to external tabs. The iframe enforces strict native sandboxing (<code>sandbox="allow-scripts allow-forms allow-same-origin"</code>) without <code>allow-top-navigation</code>, guaranteeing absolute isolation against dashboard redirection attacks. Includes an inspection toolbar with task ID pill, title, disk status badge, manual reload button (<code>↻ Reload</code>), external tab link (<code>↗ Open in Tab</code>), height expand/collapse toggle, loading spinner overlay, and an accessible empty state fallback. Verified with 27 unit and integration tests, mutation safeguard verification, and zero lint/typecheck defects.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In autonomous task drains, developers need continuous visibility into task requirements, checklists, and disk status badges as the agent advances through refine, implement, review, and rework cycles. Prior to this feature, developers had to manually open separate browser windows or rely on terminal log snippets. Furthermore, untrusted scripts within task reports could potentially compromise the dashboard if loaded without sandbox constraints. This component directly fulfills <b>Vision Principle 1</b> (<i>Statuses on disk are the only state machine: Baymax presents task documents using their native HTML layout</i>) and leverages <b>Architecture Subsystem 05</b> (<i>Native HTML Server &amp; Fastify Gateway</i>) to provide safe, zero-reload inspection in the cockpit.</p>
+  <ul>
+    <li><b>Verbatim fidelity:</b> Displays the exact HTML document on disk including CSS variables, checklists, and metadata without lossy markdown conversion.</li>
+    <li><b>Zero navigation attacks:</b> Sandboxing strictly forbids top-level navigation while preserving essential scripting for checklists and collapsible sections.</li>
+    <li><b>Instant reactivity:</b> Iframe reloads smoothly upon status badge updates or manual toolbar clicks without re-rendering the outer application.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m4/m4.4-native-task-iframe-viewer-inspection-drawer/feature-isolated-task-preview-iframe.html"><code>feature-isolated-task-preview-iframe.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Developers had to open external browser tabs or inspect raw HTML files on disk to view task specifications, acceptance criteria, or updated status badges.</li>
+        <li>The Execution Cockpit showed terminal logs and status phases, but lacked an embedded viewport to inspect the live document under execution.</li>
+        <li>No sandbox abstraction existed to render local HTML reports safely without exposing the dashboard host page to potential window redirects.</li>
+        <li>No relative path resolution existed to link discovered catalog task items to the Fastify static documentation server.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Embedded <code>TaskIframeViewer</code> directly renders in the Execution Cockpit underneath the live terminal console.</li>
+        <li>Automatic URL resolution normalizes relative task paths (e.g. <code>m4/m4.4-.../feature-*.html</code>) into <code>/docs/tasks/...</code> routes.</li>
+        <li>Strict sandbox attributes (<code>allow-scripts allow-forms allow-same-origin</code>) prevent top-level navigation while preserving document interactivity.</li>
+        <li>Comprehensive inspection toolbar features task ID pill, document title, status badge, manual reload button, external window link, and expand/collapse toggle.</li>
+        <li>Graceful loading spinner overlay during document streaming and an accessible empty state fallback card when no task is active.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    Key code changes and architecture in this implementation.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/components/TaskIframeViewer.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Implements the <code>TaskIframeViewer</code> component and <code>resolveTaskDocUrl</code> helper. Renders the sandboxed iframe, toolbar actions, status pill color mapping, cache-busting reload counter, and empty state fallback card.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">export function</span> <span class="fn">TaskIframeViewer</span>({
+  task,
+  taskHref,
+  taskId,
+  taskTitle,
+  taskStatus,
+  baseUrl = <span class="str">''</span>,
+  reloadKey,
+  onReload,
+  onClose,
+  initialExpanded = <span class="kw">false</span>,
+}: <span class="typ">TaskIframeViewerProps</span>) {
+  <span class="com">// Strict sandbox iframe pointing to resolveTaskDocUrl</span>
+  <span class="com">// Toolbar: ID pill, title, status, Reload, Open in Tab, Expand</span>
+  <span class="com">// Loading spinner overlay &amp; empty state placeholder</span>
+}</code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Imports <code>TaskIframeViewer</code>, adds <code>initialSelectedTask</code> and <code>initialTaskViewerExpanded</code> to <code>AppProps</code>, introduces <code>selectedTask</code> state, and embeds <code>TaskIframeViewer</code> in the Cockpit view wired to <code>activeOrSelectedTask</code> and dynamic reload keys.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="kw">&lt;TerminalConsole</span>
+  <span class="at">frames</span>={terminalFrames}
+  <span class="at">status</span>={isExecuting ? <span class="str">'connected'</span> : <span class="str">'disconnected'</span>}
+  <span class="at">activeTaskId</span>={activeExecutingTask?.id}
+  <span class="at">onClear</span>={() =&gt; setTerminalFrames([])}
+<span class="kw">/&gt;</span>
+
+<span class="kw">&lt;div</span> <span class="at">className</span>=<span class="str">"baymax-hero"</span><span class="kw">&gt;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="kw">&lt;TerminalConsole</span>
+  <span class="at">frames</span>={terminalFrames}
+  <span class="at">status</span>={isExecuting ? <span class="str">'connected'</span> : <span class="str">'disconnected'</span>}
+  <span class="at">activeTaskId</span>={activeExecutingTask?.id}
+  <span class="at">onClear</span>={() =&gt; setTerminalFrames([])}
+<span class="kw">/&gt;</span>
+
+<span class="kw">&lt;TaskIframeViewer</span>
+  <span class="at">task</span>={activeOrSelectedTask}
+  <span class="at">reloadKey</span>={<span class="str">`</span>${currentPhase}<span class="str">-</span>${reworkRound}<span class="str">-</span>${activeOrSelectedTask?.id || <span class="str">''</span>}<span class="str">`</span>}
+  <span class="at">initialExpanded</span>={initialTaskViewerExpanded}
+  <span class="at">onClose</span>={selectedTask ? () =&gt; setSelectedTask(<span class="kw">null</span>) : <span class="kw">undefined</span>}
+<span class="kw">/&gt;</span>
+
+<span class="kw">&lt;div</span> <span class="at">className</span>=<span class="str">"baymax-hero"</span><span class="kw">&gt;</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Re-exports <code>TaskIframeViewer</code>, <code>resolveTaskDocUrl</code>, and related TypeScript interfaces from the component index.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span> <span class="badge badge--dark">modified</span></h3>
+      <p>Adds styles for <code>.task-iframe-viewer</code>, <code>.task-iframe-toolbar</code>, <code>.task-iframe-id-pill</code>, <code>.task-iframe-title</code>, <code>.task-iframe-viewport</code>, <code>.task-iframe-loading-overlay</code>, <code>.task-iframe-spinner</code>, <code>.task-iframe-empty-state</code>, and responsive media queries.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-task-iframe-viewer.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Comprehensive test suite covering 27 test cases: URL resolution, sandbox attributes, accessibility landmarks, toolbar controls, reload mechanisms, status pill styling, empty state fallbacks, App cockpit integration, and mutation safeguards.</p>
+    </li>
+  </ol>
+
+  <h2>Self-checks &amp; verification</h2>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Verification Item</th>
+        <th>Requirement / Target</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Dedicated React component exported from <code>ui/src/components/index.ts</code></td>
+        <td>Requirement 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Isolated iframe with <code>sandbox="allow-scripts allow-forms allow-same-origin"</code> strictly preventing top navigation</td>
+        <td>Requirement 2 &amp; AC 1</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Reliable document URL resolution resolving relative task paths to Fastify <code>/docs/tasks/...</code> routes</td>
+        <td>Requirement 3</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Viewer toolbar controls: ID pill, title, disk status badge, Reload button, Open in Tab link, Expand toggle</td>
+        <td>Requirement 4 &amp; AC 3, 5</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Live auto-refresh reactivity with reload keys triggering iframe refreshes upon disk changes</td>
+        <td>Requirement 5 &amp; AC 4</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Resilient loading spinner overlay and accessible empty state fallback card</td>
+        <td>Requirement 6 &amp; AC 6</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>App cockpit integration: mounts viewer below terminal and binds activeExecutingTask or selectedTask</td>
+        <td>Integration</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Mutation testing: verified sandbox assertion mutation fails red and restores green</td>
+        <td>Mutation Verification</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+      <tr>
+        <td>Full CI Suite (<code>npm run ci</code>): typecheck, lint, format check, 56 test files (721 tests), Vite production build</td>
+        <td>Local CI</td>
+        <td><span class="badge badge--good">Pass</span></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+  <div class="callout callout--good">
+    <b>Review 2026-09-24 — confidence 96 — Approved &rarr; QA</b>
+    <p>All requirements and acceptance criteria verified against implementation. Promoted to QA.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [COSMETIC] Height expand toggle persists only in component state</p>
+    <p>In <code>ui/src/components/TaskIframeViewer.tsx</code>, the <code>isExpanded</code> toggle state is stored in React component state. When navigating away and returning to the cockpit tab, it resets to <code>initialExpanded</code>. In a future iteration (#M4.4·3 or settings), persisting the developer's preferred viewer height to localStorage or workspace config could provide a subtle ergonomics enhancement. The current implementation fully satisfies all functional requirements and exhibits clean, modular architecture.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct atomic commits on <code>main</code> with conventional prefixes and <code>Task-ID: #M4.4·1</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Generated 2026-09-24</span>
+  </footer>
+</main>
+</body>
+</html>

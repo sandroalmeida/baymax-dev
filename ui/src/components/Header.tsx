@@ -33,17 +33,11 @@ export interface HeaderProps {
   isExecuting?: boolean;
 }
 
-export const DEFAULT_PROJECTS: ProjectOption[] = [
-  { id: 'baymax-dev', name: 'baymax-dev' },
-  { id: 'baymax-core', name: 'baymax-core' },
-  { id: 'baymax-sandbox', name: 'baymax-sandbox' },
-];
-
 export function Header({
   title = 'Baymax',
   subtitle = 'Autonomous Development Cockpit & Queue Orchestrator',
-  projects = DEFAULT_PROJECTS,
-  activeProjectId = 'baymax-dev',
+  projects = [],
+  activeProjectId = '',
   onProjectChange,
   queueCount = 0,
   activeTab = 'cockpit',
@@ -89,6 +83,11 @@ export function Header({
               onProjectChange?.(e.currentTarget.value)
             }
           >
+            {!activeProjectId && (
+              <option value="">
+                {projects.length ? 'Select a repository' : 'No repositories configured'}
+              </option>
+            )}
             {projects.map((project) => (
               <option
                 key={project.id}

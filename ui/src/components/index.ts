@@ -10,3 +10,4 @@ export * from './HaltModal.js';
 export * from './TaskIframeViewer.js';
 export * from './ReviewHistoryDrawer.js';
 export * from './HarnessRegistryView.js';
+export * from './CostBreakdownView.js';

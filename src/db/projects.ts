@@ -16,7 +16,11 @@ function expandHome(filepath: string): string {
 }
 
 export function validateGitRepository(inputPath: string): string {
-  const resolved = path.resolve(expandHome(inputPath.trim()));
+  const expanded = expandHome(inputPath.trim());
+  if (!path.isAbsolute(expanded)) {
+    throw new Error('Project path must be absolute or start with ~/');
+  }
+  const resolved = path.resolve(expanded);
 
   if (!fs.existsSync(resolved)) {
     throw new Error(`Invalid project path: directory does not exist at "${resolved}"`);

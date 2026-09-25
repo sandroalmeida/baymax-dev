@@ -60,7 +60,7 @@ export interface StateMachineOptions {
 export interface RefinementPhaseOptions {
   taskFilePath: string;
   stageConfig?: PipelineStageConfig;
-  workingDirectory?: string;
+  workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
@@ -84,7 +84,7 @@ export interface RefinementPhaseResult {
 export interface ImplementationPhaseOptions {
   taskFilePath: string;
   stageConfig?: PipelineStageConfig;
-  workingDirectory?: string;
+  workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
@@ -113,7 +113,7 @@ export interface ReviewPhaseOptions {
   taskFilePath: string;
   writeupFilePath?: string;
   stageConfig?: PipelineStageConfig;
-  workingDirectory?: string;
+  workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
@@ -140,7 +140,7 @@ export interface ReviewPhaseResult {
 export interface ReworkPhaseOptions {
   taskFilePath: string;
   stageConfig?: PipelineStageConfig;
-  workingDirectory?: string;
+  workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;

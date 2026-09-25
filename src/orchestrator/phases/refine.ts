@@ -4,6 +4,7 @@ import { CodexAdapter } from '../../supervisor/adapters/codex.js';
 import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
 import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
 import { DrainStateMachine } from '../stateMachine.js';
+import { requireRepositoryDirectory } from '../repository.js';
 import type {
   PipelineStageConfig,
   RefinementPhaseOptions,
@@ -74,7 +75,7 @@ export function buildRefinementPrompt(taskFilePath: string): string {
 export async function runRefinementPhase(
   options: RefinementPhaseOptions,
 ): Promise<RefinementPhaseResult> {
-  const workingDirectory = options.workingDirectory ?? process.cwd();
+  const workingDirectory = requireRepositoryDirectory(options.workingDirectory);
   const stateMachine =
     options.stateMachine ?? new DrainStateMachine({ repoRoot: workingDirectory });
 

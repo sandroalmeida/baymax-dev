@@ -37,6 +37,14 @@ export class RateCardStore {
       return mapRateCardRow(caseInsensitive);
     }
 
+    // Prefix fallback (e.g. claude-3-5-sonnet -> claude-3-5-sonnet-20241022)
+    const prefixMatch = this.db
+      .prepare('SELECT * FROM rate_cards WHERE LOWER(model) LIKE LOWER(?) ORDER BY model ASC')
+      .get(`${model}%`) as RateCardRow | undefined;
+    if (prefixMatch) {
+      return mapRateCardRow(prefixMatch);
+    }
+
     return null;
   }
 

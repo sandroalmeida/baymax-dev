@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execGit, findGitRoot, inspectGitEnvironment } from '../catalog/git.js';
 import { parseTaskDocument } from '../catalog/parser.js';
+import { requireRepositoryDirectory } from './repository.js';
 import type { AtomicCommitAndPushOptions, AtomicCommitAndPushResult } from './types.js';
 
 export interface FormatCommitMessageOptions {
@@ -88,7 +89,9 @@ export async function executeAtomicCommitAndPush(
   // 1. Locate repository root
   let repoRoot: string;
   try {
-    repoRoot = await findGitRoot(options.workingDirectory ?? options.repoRoot);
+    repoRoot = await findGitRoot(
+      requireRepositoryDirectory(options.workingDirectory ?? options.repoRoot),
+    );
   } catch (err) {
     const durationMs = Date.now() - startTime;
     return {

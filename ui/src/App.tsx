@@ -11,6 +11,7 @@ import {
 import { CockpitHeader, CockpitLifecyclePhase } from './components/CockpitHeader.js';
 import { TerminalConsole } from './components/TerminalConsole.js';
 import { EmergencyControls } from './components/EmergencyControls.js';
+import { HaltModal, HaltModalData, HaltResolutionAction } from './components/HaltModal.js';
 import type { TerminalFrame } from './types/websocket.js';
 
 export interface AppProps {
@@ -23,6 +24,8 @@ export interface AppProps {
   initialPaused?: boolean;
   initialHalted?: boolean;
   initialHaltReason?: string;
+  initialHaltModalOpen?: boolean;
+  initialHaltData?: HaltModalData;
   initialPhase?: CockpitLifecyclePhase;
   initialReworkRound?: number;
   initialTerminalFrames?: TerminalFrame[];
@@ -38,6 +41,8 @@ export function App({
   initialPaused = false,
   initialHalted = false,
   initialHaltReason,
+  initialHaltModalOpen = false,
+  initialHaltData,
   initialPhase = 'refine',
   initialReworkRound = 0,
   initialTerminalFrames,
@@ -67,6 +72,22 @@ export function App({
   const [haltReason, setHaltReason] = useState<string | null>(
     initialHaltReason || (initialHalted ? 'Initial halt state' : null),
   );
+  const [isHaltModalOpen, setIsHaltModalOpen] = useState<boolean>(() =>
+    Boolean(initialHaltModalOpen || (initialHalted && initialHaltReason)),
+  );
+  const [haltModalData, setHaltModalData] = useState<HaltModalData | null>(() => {
+    if (initialHaltData) return initialHaltData;
+    if (initialHalted) {
+      return {
+        taskId: initialQueueCount > 0 ? 'M4.2·1' : 'M4.3·4',
+        reason: 'MANUAL_HALT',
+        message: initialHaltReason || 'Execution was halted by supervisor.',
+        timestamp: new Date().toISOString(),
+      };
+    }
+    return null;
+  });
+  const [isResolvingHalt, setIsResolvingHalt] = useState<boolean>(false);
   const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
   const [currentPhase, setCurrentPhase] = useState<CockpitLifecyclePhase>(initialPhase);
   const [reworkRound, setReworkRound] = useState<number>(initialReworkRound);
@@ -137,7 +158,15 @@ export function App({
       },
       onHalt: (reason) => {
         setQueueState('halted');
-        setHaltReason(reason || 'Execution halted');
+        const haltMsg = reason || 'Execution halted';
+        setHaltReason(haltMsg);
+        setHaltModalData({
+          taskId: stagedTasks[activeTaskIndex]?.id,
+          reason: 'REWORK_LIMIT_EXCEEDED',
+          message: haltMsg,
+          timestamp: new Date().toISOString(),
+        });
+        setIsHaltModalOpen(true);
       },
     });
   }, [stagedTasks, activeTaskIndex, queueControlManager]);
@@ -217,6 +246,13 @@ export function App({
     const haltMsg = reason || 'Emergency halt executed by user';
     setQueueState('halted');
     setHaltReason(haltMsg);
+    setHaltModalData({
+      taskId: stagedTasks[activeTaskIndex]?.id,
+      reason: 'MANUAL_HALT',
+      message: haltMsg,
+      timestamp: new Date().toISOString(),
+    });
+    setIsHaltModalOpen(true);
     queueControlManager.halt(haltMsg);
 
     setTerminalFrames((prev) => [
@@ -250,10 +286,82 @@ export function App({
     }
   };
 
+  const handleResolveHalt = async (action: HaltResolutionAction, note?: string) => {
+    setIsResolvingHalt(true);
+    const activeTaskId = haltModalData?.taskId || stagedTasks[activeTaskIndex]?.id;
+
+    try {
+      if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
+        await fetch('/api/queue/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action,
+            taskId: activeTaskId,
+            note,
+            force: action === 'abort',
+          }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Non-blocking fallback
+    } finally {
+      setIsResolvingHalt(false);
+      setIsHaltModalOpen(false);
+      setHaltReason(null);
+      queueControlManager.resetHalt();
+
+      if (action === 'retry') {
+        setQueueState('running');
+        queueControlManager.resume();
+        setTerminalFrames((prev) => [
+          ...prev,
+          {
+            type: 'system',
+            data: `[RESOLVE] Retry signal received for task ${activeTaskId || 'active'}. Execution resuming.`,
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+      } else if (action === 'skip') {
+        const nextIdx = activeTaskIndex + 1;
+        if (nextIdx < stagedTasks.length) {
+          queueControlManager.advanceTask(stagedTasks[nextIdx]);
+          setQueueState('running');
+          setCurrentPhase('refine');
+        } else {
+          queueControlManager.complete();
+          setQueueState('completed');
+          setCurrentPhase('qa');
+        }
+        setTerminalFrames((prev) => [
+          ...prev,
+          {
+            type: 'system',
+            data: `[RESOLVE] Task ${activeTaskId || 'active'} skipped. Queue advancing.`,
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+      } else if (action === 'abort') {
+        setQueueState('idle');
+        queueControlManager.reset();
+        setTerminalFrames((prev) => [
+          ...prev,
+          {
+            type: 'system',
+            data: '[RESOLVE] Queue execution aborted and reset by operator.',
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+      }
+    }
+  };
+
   const handleResetHalt = () => {
     setHaltReason(null);
     setQueueState('idle');
     queueControlManager.resetHalt();
+    setIsHaltModalOpen(false);
+    setHaltModalData(null);
   };
 
   return (
@@ -298,6 +406,15 @@ export function App({
             onResume={handleResume}
             onHalt={handleHalt}
             onResetHalt={handleResetHalt}
+            onOpenHaltModal={() => setIsHaltModalOpen(true)}
+          />
+
+          <HaltModal
+            isOpen={isHaltModalOpen}
+            haltData={haltModalData}
+            isResolving={isResolvingHalt}
+            onResolve={handleResolveHalt}
+            onClose={() => setIsHaltModalOpen(false)}
           />
 
           <TerminalConsole

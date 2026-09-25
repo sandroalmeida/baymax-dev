@@ -24,6 +24,7 @@ describe('Catalogs and Tasks REST Endpoints', () => {
     app = buildApp({
       db: dbManager,
       logger: false,
+      docsRoot: path.resolve(process.cwd(), 'docs'),
     });
     await app.ready();
   });
@@ -220,10 +221,12 @@ describe('Catalogs and Tasks REST Endpoints', () => {
       `;
       await fs.writeFile(path.join(customTasks, 'task-custom.html'), customTaskHtml, 'utf-8');
 
-      const res = await app.inject({
+      const customApp = buildApp({ db: dbManager, docsRoot: customDocs });
+      const res = await customApp.inject({
         method: 'GET',
-        url: `/api/tasks/CUSTOM-01?docsRoot=${encodeURIComponent(customDocs)}`,
+        url: '/api/tasks/CUSTOM-01',
       });
+      await customApp.close();
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.payload);
@@ -283,10 +286,12 @@ describe('Catalogs and Tasks REST Endpoints', () => {
       `;
       await fs.writeFile(path.join(customTasks, 'task-open.html'), customTaskHtml, 'utf-8');
 
-      const res = await app.inject({
+      const customApp = buildApp({ db: dbManager, docsRoot: customDocs });
+      const res = await customApp.inject({
         method: 'GET',
-        url: `/api/tasks/OPEN-01/history?docsRoot=${encodeURIComponent(customDocs)}`,
+        url: '/api/tasks/OPEN-01/history',
       });
+      await customApp.close();
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.payload);

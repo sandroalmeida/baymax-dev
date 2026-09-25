@@ -40,7 +40,7 @@ export function seedDefaultSubscriptions(
   const results: DeveloperSubscriptionRecord[] = [];
 
   for (const seed of DEFAULT_SUBSCRIPTION_SEEDS) {
-    results.push(store.upsert(seed));
+    results.push(store.getById(seed.id) ?? store.create(seed));
   }
 
   return results;

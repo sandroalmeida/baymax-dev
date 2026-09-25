@@ -10,7 +10,7 @@ import { ProcessSupervisor } from '../supervisor.js';
 
 export class OpenCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'opencode';
-  readonly name = 'OpenCode';
+  readonly name: string = 'OpenCode';
   private supervisor: ProcessSupervisor;
   private options: OpenCodeAdapterOptions;
 

@@ -7,6 +7,7 @@ export * from './supervisor.js';
 export * from './adapters/claude.js';
 export * from './adapters/codex.js';
 export * from './adapters/opencode.js';
+export * from './adapters/homelab.js';
 export * from './cancellation.js';
 export * from './detector.js';
 

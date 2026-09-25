@@ -7,7 +7,7 @@ import {
   CatalogDrawerMilestone,
 } from './components/CatalogStagingDrawer.js';
 import { ProjectRegistryView, RegisteredProject } from './components/ProjectRegistryView.js';
-import { QueueTable, QueuedTaskItem } from './components/QueueTable.js';
+import { QueueTable, QueuedTaskItem, PipelineOption } from './components/QueueTable.js';
 import {
   QueueControls,
   QueueControlManager,
@@ -28,6 +28,7 @@ import { CostBreakdownView } from './components/CostBreakdownView.js';
 import type { CostViewMode } from './components/CostToggle.js';
 import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
+import { runProjectScoped } from './queueProjectScope.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -89,6 +90,12 @@ export function App({
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
+  const activeProjectIdRef = React.useRef(initialProject);
+  activeProjectIdRef.current = activeProjectId;
+  const selectActiveProject = (projectId: string) => {
+    activeProjectIdRef.current = projectId;
+    setActiveProjectId(projectId);
+  };
   const [registeredProjects, setRegisteredProjects] = useState<RegisteredProject[]>(() =>
     (projects ?? []).map((project) => ({
       ...project,
@@ -100,6 +107,9 @@ export function App({
   const [projectError, setProjectError] = useState<string | null>(null);
   const [catalogMilestones, setCatalogMilestones] = useState<CatalogDrawerMilestone[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [pipelineOptions, setPipelineOptions] = useState<PipelineOption[]>([]);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const [stagedTasks, setStagedTasks] = useState<QueuedTaskItem[]>(() => {
     if (initialQueueCount > 0) {
@@ -118,6 +128,51 @@ export function App({
   const queueCount = stagedTasks.length;
 
   React.useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch('/api/pipelines', { signal: controller.signal });
+        if (!response.ok) throw new Error(await responseError(response));
+        const body = (await response.json()) as { data: PipelineOption[] };
+        setPipelineOptions(body.data.map((pipeline) => ({ id: pipeline.id, name: pipeline.name })));
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setQueueError(error instanceof Error ? error.message : String(error));
+      }
+    })();
+    return () => controller.abort();
+  }, []);
+
+  React.useEffect(() => {
+    if (!activeProjectId) {
+      setStagedTasks([]);
+      return;
+    }
+    const controller = new AbortController();
+    setQueueBusy(true);
+    setQueueError(null);
+    void (async () => {
+      try {
+        const response = await fetch(
+          `/api/queue?projectId=${encodeURIComponent(activeProjectId)}`,
+          { signal: controller.signal },
+        );
+        if (!response.ok) throw new Error(await responseError(response));
+        const body = (await response.json()) as { data: { items: QueuedTaskItem[] } };
+        setStagedTasks(body.data.items);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setStagedTasks([]);
+          setQueueError(error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        if (!controller.signal.aborted) setQueueBusy(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [activeProjectId]);
+
+  React.useEffect(() => {
     if (projects !== undefined) return;
     const controller = new AbortController();
     setProjectBusy(true);
@@ -129,7 +184,7 @@ export function App({
           data: { projects: RegisteredProject[]; activeProjectId: string | null };
         };
         setRegisteredProjects(body.data.projects);
-        setActiveProjectId(body.data.activeProjectId ?? '');
+        selectActiveProject(body.data.activeProjectId ?? '');
         setProjectError(null);
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -288,12 +343,30 @@ export function App({
         setQueueState('running');
       },
       onClear: () => {
+        const projectId = activeProjectId;
         setQueueState('idle');
         setActiveTaskIndex(0);
         setStagedTasks([]);
         setCurrentPhase('refine');
         setReworkRound(0);
         setTerminalFrames([]);
+        void runProjectScoped(
+          projectId,
+          () => activeProjectIdRef.current,
+          async () => {
+            const response = await fetch(`/api/queue?projectId=${encodeURIComponent(projectId)}`, {
+              method: 'DELETE',
+            });
+            if (!response.ok) throw new Error(await responseError(response));
+          },
+          () => {
+            setQueueError(null);
+          },
+          (error) => {
+            setQueueError(error instanceof Error ? error.message : String(error));
+            setStagedTasks(stagedTasks);
+          },
+        );
       },
       onComplete: () => {
         setQueueState('completed');
@@ -312,7 +385,7 @@ export function App({
         setIsHaltModalOpen(true);
       },
     });
-  }, [stagedTasks, activeTaskIndex, queueControlManager]);
+  }, [stagedTasks, activeTaskIndex, activeProjectId, queueControlManager]);
 
   // Subscribe to queue control manager changes
   React.useEffect(() => {
@@ -371,7 +444,7 @@ export function App({
       setRegisteredProjects((current) =>
         current.map((project) => ({ ...project, isActive: project.id === projectId })),
       );
-      setActiveProjectId(projectId);
+      selectActiveProject(projectId);
       setStagedTasks([]);
       setSelectedTask(null);
       setActiveTaskIndex(0);
@@ -401,7 +474,7 @@ export function App({
       const body = (await response.json()) as { data: RegisteredProject };
       setRegisteredProjects((current) => [body.data, ...current]);
       if (body.data.isActive) {
-        setActiveProjectId(body.data.id);
+        selectActiveProject(body.data.id);
       } else {
         const activation = await fetch(
           `/api/projects/${encodeURIComponent(body.data.id)}/activate`,
@@ -413,7 +486,7 @@ export function App({
         setRegisteredProjects((current) =>
           current.map((project) => ({ ...project, isActive: project.id === body.data.id })),
         );
-        setActiveProjectId(body.data.id);
+        selectActiveProject(body.data.id);
         setStagedTasks([]);
         setSelectedTask(null);
       }
@@ -426,26 +499,108 @@ export function App({
     }
   };
 
-  const handleStageTasks = (newTasks: CatalogDrawerTask[]) => {
-    setStagedTasks((prev) => {
-      const existingIds = new Set(prev.map((t) => t.id));
-      const fresh = newTasks.filter((t) => !existingIds.has(t.id));
-      return [...prev, ...fresh];
-    });
-  };
-
-  const handleReorderQueue = (reordered: QueuedTaskItem[]) => {
-    setStagedTasks(reordered);
-  };
-
-  const handlePipelineChange = (taskId: string, pipelineId: string) => {
-    setStagedTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, assignedPipeline: pipelineId } : t)),
+  const handleStageTasks = async (newTasks: CatalogDrawerTask[]) => {
+    const projectId = activeProjectId;
+    if (!projectId) return;
+    await runProjectScoped(
+      projectId,
+      () => activeProjectIdRef.current,
+      async () => {
+        const response = await fetch('/api/queue/stage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId, tasks: newTasks }),
+        });
+        if (!response.ok) throw new Error(await responseError(response));
+        const body = (await response.json()) as { data: { items: QueuedTaskItem[] } };
+        return body.data.items;
+      },
+      (items) => {
+        setStagedTasks(items);
+        setQueueError(null);
+      },
+      (error) => setQueueError(error instanceof Error ? error.message : String(error)),
     );
   };
 
-  const handleRemoveQueueTask = (taskId: string) => {
-    setStagedTasks((prev) => prev.filter((t) => t.id !== taskId));
+  const handleReorderQueue = async (reordered: QueuedTaskItem[]) => {
+    if (reordered.length < stagedTasks.length) return;
+    const projectId = activeProjectId;
+    const previous = stagedTasks;
+    setStagedTasks(reordered);
+    await runProjectScoped(
+      projectId,
+      () => activeProjectIdRef.current,
+      async () => {
+        const response = await fetch('/api/queue/reorder', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            projectId,
+            queueIds: reordered.map((task) => task.queueId),
+          }),
+        });
+        if (!response.ok) throw new Error(await responseError(response));
+      },
+      () => setQueueError(null),
+      (error) => {
+        setStagedTasks(previous);
+        setQueueError(error instanceof Error ? error.message : String(error));
+      },
+    );
+  };
+
+  const handlePipelineChange = async (taskId: string, pipelineId: string) => {
+    const task = stagedTasks.find((item) => item.id === taskId);
+    if (!task?.queueId) return;
+    const queueId = task.queueId;
+    const projectId = activeProjectId;
+    const previous = stagedTasks;
+    setStagedTasks((prev) =>
+      prev.map((item) => (item.id === taskId ? { ...item, assignedPipeline: pipelineId } : item)),
+    );
+    await runProjectScoped(
+      projectId,
+      () => activeProjectIdRef.current,
+      async () => {
+        const response = await fetch(`/api/queue/${encodeURIComponent(queueId)}/pipeline`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId, pipelineId }),
+        });
+        if (!response.ok) throw new Error(await responseError(response));
+      },
+      () => setQueueError(null),
+      (error) => {
+        setStagedTasks(previous);
+        setQueueError(error instanceof Error ? error.message : String(error));
+      },
+    );
+  };
+
+  const handleRemoveQueueTask = async (taskId: string) => {
+    const task = stagedTasks.find((item) => item.id === taskId);
+    if (!task?.queueId) return;
+    const queueId = task.queueId;
+    const projectId = activeProjectId;
+    await runProjectScoped(
+      projectId,
+      () => activeProjectIdRef.current,
+      async () => {
+        const response = await fetch(
+          `/api/queue/${encodeURIComponent(queueId)}?projectId=${encodeURIComponent(projectId)}`,
+          { method: 'DELETE' },
+        );
+        if (!response.ok) throw new Error(await responseError(response));
+        const body = (await response.json()) as { data: { items: QueuedTaskItem[] } };
+        return body.data.items;
+      },
+      (items) => {
+        setStagedTasks(items);
+        setQueueError(null);
+      },
+      (error) => setQueueError(error instanceof Error ? error.message : String(error)),
+    );
   };
 
   const handlePause = () => {
@@ -750,12 +905,15 @@ export function App({
 
           <QueueTable
             items={stagedTasks}
+            pipelines={pipelineOptions}
+            loading={queueBusy}
             onReorder={handleReorderQueue}
             onPipelineChange={handlePipelineChange}
             onRemoveTask={handleRemoveQueueTask}
             onOpenCatalogDrawer={() => setIsDrawerOpen(true)}
           />
           {catalogError && <p role="alert">Catalog: {catalogError}</p>}
+          {queueError && <p role="alert">Queue: {queueError}</p>}
         </section>
       )}
 
@@ -842,7 +1000,7 @@ export function App({
         projectId={activeProjectId}
         milestones={catalogMilestones}
         stagedTaskIds={stagedTasks.map((t) => t.id)}
-        onStageTasks={handleStageTasks}
+        onStageTasks={(tasks) => void handleStageTasks(tasks)}
       />
 
       <ReviewHistoryDrawer

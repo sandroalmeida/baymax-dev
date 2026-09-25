@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Persist queue staging and ordering</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header"><div class="eyebrow">Pull request writeup</div><h1>Persist queue staging and ordering</h1><div class="meta-row"><span><b>Report</b> — <a href="../tasks/m6/m6.1-runtime-foundations/task-persist-queue-staging-and-ordering.html"><code>task-persist-queue-staging-and-ordering.html</code></a></span><span><b>Base</b> — <code>main</code> (uncommitted working tree)</span><span><b>Files</b> — 14 changed</span><span><b>Diff</b> — <span style="color:var(--good)">+876</span> / <span style="color:var(--bad)">−20</span></span><span><b>Status</b> <span class="badge badge--good">Shipped</span></span></div></header>
+
+  <div class="callout callout--tldr"><h3>TL;DR</h3><p>Queue plans now live in SQLite per registered project. The daemon validates task paths and pipeline IDs, applies stage and reorder edits transactionally, and reads lifecycle badges from HTML on every queue read. The cockpit loads the saved queue and real pipeline options, then sends planning edits, including Clear Queue, to the API.</p></div>
+
+  <h2>Why</h2><p>Before this change, <code>ui/src/App.tsx</code> held the queue only in React state. Reloading discarded staged tasks, order, and pipeline choices. The <a href="../tasks/m6/m6.1-runtime-foundations/task-persist-queue-staging-and-ordering.html">M6.1·3 report</a> requires those planning decisions to survive reload and restart while report status stays authoritative on disk.</p><p><b>Implements:</b> <a href="../tasks/m6/m6.1-runtime-foundations/task-persist-queue-staging-and-ordering.html"><code>task-persist-queue-staging-and-ordering.html</code></a></p>
+
+  <h2>Before &amp; after</h2><div class="grid grid-2"><div class="card"><h3 style="color:var(--bad)">Before</h3><ul><li>Staging, ordering, and assignment existed only in a browser session.</li><li>No queue planning table or API existed.</li><li>Queue task links used raw relative hrefs.</li></ul></div><div class="card"><h3 style="color:var(--good)">After</h3><ul><li>Project-scoped queue items persist in SQLite and load on project selection.</li><li>API writes reject duplicates, invalid paths and IDs, and incomplete reorder sets.</li><li>Task badges are read from HTML; queue links use the project document route.</li></ul></div></div>
+
+  <h2>File-by-file tour</h2><p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">All excerpts come from the working-tree diff against <code>HEAD</code>.</p><ol class="steps"><li><h3><span class="file">src/db/migrations/005_queue_items.ts</span></h3><p>Adds the queue table, project and pipeline foreign keys, and project/task uniqueness.</p></li><li><h3><span class="file">src/db/migrations/index.ts</span></h3><p>Registers migration 005.</p></li><li><h3><span class="file">src/db/queue.ts</span></h3><p>Implements transactional stage, remove, clear, reorder, and pipeline assignment.</p></li><li><h3><span class="file">src/db/index.ts</span></h3><p>Exports the queue store.</p></li><li><h3><span class="file">src/server/routes/queue.ts</span></h3><p>Validates registered projects, canonical task paths, and request bodies; exposes queue planning and clear endpoints and live disk status.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="com">— new file —</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">111</span>  <span class="add">      for (const task of parsed.data.tasks) {</span>
+<span class="ln">112</span>  <span class="add">        const document = await taskFile(project.path, task.href);</span>
+<span class="ln">113</span>  <span class="add">        if (document.id.toLowerCase() !== task.id.replace(/^#/, &#x27;&#x27;).toLowerCase()) {</span>
+<span class="ln">114</span>  <span class="add">          throw new Error(`Task ID does not match document: ${task.href}`);</span>
+<span class="ln">115</span>  <span class="add">        }</span>
+<span class="ln">116</span>  <span class="add">        const pipelineId = task.pipelineId || defaultPipeline?.id;</span>
+<span class="ln">117</span>  <span class="add">        if (!pipelineId) throw new Error(&#x27;No default pipeline is configured&#x27;);</span>
+<span class="ln">118</span>  <span class="add">        inputs.push({</span>
+<span class="ln">119</span>  <span class="add">          href: document.href,</span>
+<span class="ln">120</span>  <span class="add">          id: document.id,</span>
+<span class="ln">121</span>  <span class="add">          title: document.title,</span>
+<span class="ln">122</span>  <span class="add">          milestoneId: task.milestoneId,</span>
+<span class="ln">123</span>  <span class="add">          milestoneTitle: task.milestoneTitle,</span>
+<span class="ln">124</span>  <span class="add">          type: task.type || &#x27;task&#x27;,</span>
+<span class="ln">125</span>  <span class="add">          pipelineId,</span>
+<span class="ln">126</span>  <span class="add">        });</span>
+<span class="ln">127</span>  <span class="add">      }</span>
+<span class="ln">128</span>  <span class="add">      const items = new QueueStore(db).stage(project.id, inputs);</span>
+<span class="ln">129</span>  <span class="add">      return reply.status(201).send({</span>
+<span class="ln">130</span>  <span class="add">        data: { projectId: project.id, items: await withDiskStatus(project.path, items) },</span>
+<span class="ln">131</span>  <span class="add">      });</span>
+<span class="ln">132</span>  <span class="add">    } catch (cause) {</span>
+<span class="ln">133</span>  <span class="add">      const message = cause instanceof Error ? cause.message : String(cause);</span>
+<span class="ln">134</span>  <span class="add">      return error(reply, message.includes(&#x27;UNIQUE constraint failed&#x27;) ? 409 : 400, message);</span></code></pre></div></div>
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/queue.ts:119</span></div>
+  <p>The route resolves each task to a real file, but inserts the original <code>href</code>. Both <code>task-one.html</code> and <code>./task-one.html</code> point to one document and pass the raw-string uniqueness checks. A live API reproduction returned 201 with two rows for that single file, violating the duplicate-file criterion. Store and compare one normalized path derived from the canonical file, and reject aliases already present in the request or queue. Add an API regression test for equivalent paths.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>The route now stores the canonical relative path returned by taskFile after realpath resolution. The queue store sees equivalent spellings as one identity; the integration test covers aliases both within a batch and against an existing item.</p></div>
+</div></li><li><h3><span class="file">src/server/app.ts</span></h3><p>Registers queue planning routes.</p></li><li><h3><span class="file">src/server/index.ts</span></h3><p>Exports queue routes.</p></li><li><h3><span class="file">ui/src/App.tsx</span></h3><p>Loads saved queue and pipeline options, and sends stage, reorder, assignment, removal, and clear edits to the daemon.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">429</span>  <span class="del">  const handleStageTasks = (newTasks: CatalogDrawerTask[]) =&gt; {</span>
+<span class="ln">430</span>  <span class="del">    setStagedTasks((prev) =&gt; {</span>
+<span class="ln">431</span>  <span class="del">      const existingIds = new Set(prev.map((t) =&gt; t.id));</span>
+<span class="ln">432</span>  <span class="del">      const fresh = newTasks.filter((t) =&gt; !existingIds.has(t.id));</span>
+<span class="ln">433</span>  <span class="del">      return [...prev, ...fresh];</span>
+<span class="ln">434</span>  <span class="del">    });</span>
+<span class="ln">435</span>  <span class="del">  };</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">502</span>  <span class="add">  const handleStageTasks = async (newTasks: CatalogDrawerTask[]) =&gt; {</span>
+<span class="ln">503</span>  <span class="add">    const projectId = activeProjectId;</span>
+<span class="ln">504</span>  <span class="add">    if (!projectId) return;</span>
+<span class="ln">505</span>  <span class="add">    await runProjectScoped(</span>
+<span class="ln">506</span>  <span class="add">      projectId,</span>
+<span class="ln">507</span>  <span class="add">      () =&gt; activeProjectIdRef.current,</span>
+<span class="ln">508</span>  <span class="add">      async () =&gt; {</span>
+<span class="ln">509</span>  <span class="add">        const response = await fetch(&#x27;/api/queue/stage&#x27;, {</span>
+<span class="ln">510</span>  <span class="add">          method: &#x27;POST&#x27;,</span>
+<span class="ln">511</span>  <span class="add">          headers: { &#x27;Content-Type&#x27;: &#x27;application/json&#x27; },</span>
+<span class="ln">512</span>  <span class="add">          body: JSON.stringify({ projectId, tasks: newTasks }),</span>
+<span class="ln">513</span>  <span class="add">        });</span>
+<span class="ln">514</span>  <span class="add">        if (!response.ok) throw new Error(await responseError(response));</span>
+<span class="ln">515</span>  <span class="add">        const body = (await response.json()) as { data: { items: QueuedTaskItem[] } };</span>
+<span class="ln">516</span>  <span class="add">        return body.data.items;</span>
+<span class="ln">517</span>  <span class="add">      },</span>
+<span class="ln">518</span>  <span class="add">      (items) =&gt; {</span>
+<span class="ln">519</span>  <span class="add">        setStagedTasks(items);</span>
+<span class="ln">520</span>  <span class="add">        setQueueError(null);</span>
+<span class="ln">521</span>  <span class="add">      },</span>
+<span class="ln">522</span>  <span class="add">      (error) =&gt; setQueueError(error instanceof Error ? error.message : String(error)),</span>
+<span class="ln">523</span>  <span class="add">    );</span>
+<span class="ln">524</span>  <span class="add">  };</span></code></pre></div></div>
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:500</span></div>
+  <p>Queue edit handlers apply their async response to the shared <code>stagedTasks</code> state without checking whether the active project changed. If staging or removal starts in project A, then the user switches to B and B's queue loads first, A's later response replaces B's visible queue; clear and error rollback have the same risk. Scope each completion to its initiating project or cancel pending edits on switch, and cover the interleaving in a UI test.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>App.tsx now sends each stage, reorder, assignment, removal, and clear request through runProjectScoped. A synchronously updated project reference prevents late success, failure, and rollback callbacks from changing another project’s queue. The deferred-response tests cover a switch before both success and failure.</p></div>
+</div></li><li><h3><span class="file">ui/src/components/QueueTable.tsx</span></h3><p>Carries queue IDs and resolves task links through the active project docs path.</p></li><li><h3><span class="file">test/queue-persistence-integration.test.ts</span></h3><p>Covers persistence, canonical aliases, isolation, invalid edits, rollback, and external badge changes.</p></li><li><h3><span class="file">ui/src/queueProjectScope.ts</span></h3><p>Applies async queue results and failures only while the initiating project remains selected.</p></li><li><h3><span class="file">test/ui-queue-project-scope.test.ts</span></h3><p>Covers delayed success and failure after a project switch.</p></li><li><h3><span class="file">test/ui-queue-table.test.ts</span></h3><p>Checks that queue task links target project documents.</p></li></ol>
+
+  <h2>Focus areas for review</h2><div class="grid grid-2"><div class="card"><h3>① Transaction and identity</h3><p>Check that the queue store rejects duplicate task files, unknown project or pipeline IDs, and bad reorder sets without partial writes.</p></div><div class="card"><h3>② Disk authority and UI recovery</h3><p>Check task-file containment, live badge reads, and the cockpit's reload path for order and assignments.</p></div></div>
+
+  <h2>Test plan</h2><table><thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead><tbody><tr><td>Stage, reorder, assign, remove, restart</td><td>Saved order and pipeline IDs survive daemon restart and project queues stay separate.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Clear Queue</td><td>Clearing one project removes its saved items and preserves another project’s queue.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Invalid edits</td><td>Duplicates, unknown IDs, invalid paths, and incomplete reorder sets cause no partial change.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Disk badge change</td><td>Queue GET returns the externally changed task status while preserving order.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Browser reload</td><td>Staged tasks, order, and pipeline selection restored in a temporary local repository.</td><td><span class="badge badge--warn">Manual</span></td></tr><tr><td>Local CI</td><td><code>npm run ci</code>: typecheck, lint, format, 929 tests, and build pass.</td><td><span class="badge badge--good">Pass</span></td></tr></tbody></table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-09-25 after approved re-review; separate manual QA waived by the drain-task-catalog loop.</p>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-25</b><p>Both blockers fixed in the working tree and verified in re-review; replies inline above.</p></div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-25 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>$commit-push-task</code>.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Local CI passes: typecheck, lint, format, 926 tests, and build. The queue integration test covers exact duplicate strings but omits equivalent paths, and current UI tests do not exercise an edit response arriving after project selection changes. Add those focused regressions with the fixes above.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Added alias cases to queue-persistence-integration.test.ts and deferred project-switch success/failure cases to ui-queue-project-scope.test.ts. Local CI passes with 929 tests.</p></div>
+  </div>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Re-review verified canonical task paths flow from realpath resolution into the queue store, so equivalent aliases hit the same uniqueness check. Every queue edit completion uses the selected-project guard, including error and rollback paths. The integration test exercises persistence, invalid edits, project isolation, and live disk status; local CI passed with 929 tests. No blocking findings remain.</p>
+  </div>
+
+  <h2>Rollout</h2><p>Migration 005 applies on daemon startup. Existing databases receive an empty queue table; existing task reports and pipeline records remain unchanged. The README documents the queue endpoints.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-25</span>
+  </footer>
+</main>
+</body>
+</html>

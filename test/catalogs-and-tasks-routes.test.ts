@@ -261,9 +261,31 @@ describe('Catalogs and Tasks REST Endpoints', () => {
     });
 
     it('returns empty history gracefully for unreviewed open task', async () => {
+      const customDocs = path.join(tempDir, 'unreviewed-docs');
+      const customTasks = path.join(customDocs, 'tasks');
+      await fs.mkdir(customTasks, { recursive: true });
+
+      const customTaskHtml = `
+        <!doctype html>
+        <html>
+          <head><title>Task — Unreviewed Open</title></head>
+          <body>
+            <header class="doc-header">
+              <div class="eyebrow">Issue · Task</div>
+              <h1>Unreviewed Task</h1>
+              <div class="meta-row">
+                <span><b>ID</b> — #OPEN-01</span>
+                <span><b>Status</b> <span class="badge badge--warn">In progress</span></span>
+              </div>
+            </header>
+          </body>
+        </html>
+      `;
+      await fs.writeFile(path.join(customTasks, 'task-open.html'), customTaskHtml, 'utf-8');
+
       const res = await app.inject({
         method: 'GET',
-        url: '/api/tasks/feature-cost-view-toggle-direct-vs-amortized/history',
+        url: `/api/tasks/OPEN-01/history?docsRoot=${encodeURIComponent(customDocs)}`,
       });
 
       expect(res.statusCode).toBe(200);

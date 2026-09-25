@@ -15,30 +15,53 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Technical task, refactor, chore, or spike.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M5.1·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — Sandro Almeida</span>
-      <span><b>Labels</b> — <code>task</code>, <code>m5</code></span>
+      <span><b>Labels</b> — <code>task</code>, <code>m5</code>, <code>supervisor</code>, <code>homelab</code>, <code>probe</code>, <code>health</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Health check probe verifying home-lab endpoint latency, VRAM availability, and online status.</p>
+  <p>Dedicated health check probe (<code>src/supervisor/homelabProbe.ts</code>) verifying private home-lab inference endpoint latency, model availability, and online status over Tailscale (<code>llm-server</code> and <code>tesla-server</code>) with a strict 2-second timeout. Exposes structured health telemetry at <code>GET /api/homelab/health</code> to enable pre-flight dispatch validation and dashboard status reporting. Fulfills Architecture Subsystem 01 and Decision 10.</p>
 
   <h2>Details</h2>
   <p>The shape of the work for this step as derived from the Baymax architecture and implementation plan:</p>
   <ul>
-    <li>src/supervisor/homelabProbe.ts.</li>
-    <li>Ping /v1/models endpoint on each home-lab server with 2-second timeout.</li>
-    <li>Report server availability and response latency.</li>
+    <li><b>Area touched:</b>
+      <ul>
+        <li><code>src/supervisor/homelabProbe.ts</code> — Health check probe implementation, 2-second timeout enforcement, latency calculation, and model list parser.</li>
+        <li><code>src/supervisor/types.ts</code> — Type interfaces for <code>HomeLabServerHealth</code>, <code>HomeLabProbeOptions</code>, and <code>HomeLabProbeSummary</code>.</li>
+        <li><code>src/supervisor/index.ts</code> — Public barrel export for homelab probe functions and types.</li>
+        <li><code>src/server/routes/harnesses.ts</code> — REST endpoint <code>GET /api/homelab/health</code> exposing live probe statuses.</li>
+        <li><code>test/homelab-probe.test.ts</code> — Comprehensive test suite covering online nodes, 2-second timeouts, offline servers, error diagnostics, and mutation safeguards.</li>
+      </ul>
+    </li>
+    <li><b>Approach:</b>
+      <ol>
+        <li>Define <code>HomeLabServerHealth</code> and <code>HomeLabProbeSummary</code> types specifying latency, online status, available models, and error diagnostics.</li>
+        <li>Implement <code>probeHomeLabServer</code> querying <code>/v1/models</code> on each target server using <code>fetch</code> with an <code>AbortSignal.timeout(2000)</code>.</li>
+        <li>Calculate network roundtrip latency in milliseconds and extract available model IDs.</li>
+        <li>Implement <code>probeAllHomeLabServers</code> querying all configured <code>HOMELAB_SERVERS</code> concurrently.</li>
+        <li>Register <code>GET /api/homelab/health</code> route in Fastify server for UI and pre-flight consumption.</li>
+        <li>Verify with mock HTTP server unit tests and mutation check.</li>
+      </ol>
+    </li>
+    <li><b>Constraints:</b>
+      <ul>
+        <li>Strict 2-second timeout per server: probes must never hang or delay task dispatch.</li>
+        <li>Graceful offline handling: unreachable nodes return <code>online: false</code> without throwing unhandled exceptions.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Probe checks llm-server and tesla-server health.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Returns latency in milliseconds and model loading status.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Offline server flags clear warning in UI before dispatch.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given online home-lab servers (<code>llm-server</code> and <code>tesla-server</code>), when <code>probeAllHomeLabServers</code> is executed, then it returns <code>online: true</code>, latency in milliseconds, and the list of available models.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a server that takes longer than 2000ms to respond, when probed, then the request aborts with a timeout and returns <code>online: false</code> with a timeout error description.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given an offline or connection-refused endpoint, when probed, then it returns <code>online: false</code> with clear diagnostic details without throwing unhandled errors.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Given a request to <code>GET /api/homelab/health</code>, when invoked, then the server responds with HTTP 200 and the JSON health summary of all home-lab nodes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

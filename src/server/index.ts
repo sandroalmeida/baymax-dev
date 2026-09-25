@@ -5,7 +5,11 @@
 import type { FastifyInstance } from 'fastify';
 import { createDatabaseManager, type DatabaseManager } from '../db/connection.js';
 import { MigrationRunner } from '../db/migrator.js';
-import { seedDefaultPipelines, seedDefaultRateCards } from '../db/seeds/index.js';
+import {
+  seedDefaultPipelines,
+  seedDefaultRateCards,
+  seedDefaultSubscriptions,
+} from '../db/seeds/index.js';
 import { resolveDbPath } from '../db/paths.js';
 import type { DaemonConfig } from '../types/index.js';
 import { buildApp } from './app.js';
@@ -75,13 +79,11 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
       try {
         const connection = db.initialize();
         new MigrationRunner(connection).runPendingMigrations();
-        seedDefaultPipelines(connection);
-        const rateCardCount = connection
-          .prepare('SELECT COUNT(*) AS count FROM rate_cards')
-          .get() as {
-          count: number;
-        };
-        if (rateCardCount.count === 0) seedDefaultRateCards(connection);
+        connection.transaction(() => {
+          seedDefaultPipelines(connection);
+          seedDefaultRateCards(connection);
+          seedDefaultSubscriptions(connection);
+        })();
       } catch (error) {
         db.close();
         throw error;

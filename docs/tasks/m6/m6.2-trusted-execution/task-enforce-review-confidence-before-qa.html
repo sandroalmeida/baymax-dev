@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -24,32 +24,41 @@
   </header>
 
   <h2>Summary</h2>
-  <p>The review runner accepts a QA badge without calling the existing score evaluator. Require a valid latest review and a score of at least 90 before finalization.</p>
+  <p>The drain finalizes any report whose badge reads QA, and nothing checks the review score behind it: <code>runReviewPhase</code> accepts a QA badge, and the coordinator dispatches finalize from the badge alone. Add one review gate, the latest review in the report must be a pass with confidence of at least 90, and enforce it after the review phase and again immediately before finalization.</p>
 
 
   <h2>Details</h2>
-  <p>The review runner accepts a QA badge without calling the existing score evaluator. Require a valid latest review and a score of at least 90 before finalization.</p>
+  <p>Evidence (2026-09-28): <code>runReviewPhase</code> (<code>src/orchestrator/phases/review.ts</code>) returns success whenever the post-review badge is <code>QA</code>. The confidence it reports comes from <code>parseTaskReviewHistory</code> and is never compared with a threshold. <code>evaluateConfidenceScore</code> / <code>evaluateReviewConfidence</code> (<code>src/orchestrator/evaluator.ts</code>) are imported only by tests. <code>DrainCoordinator.run</code> (<code>src/orchestrator/drainCoordinator.ts:236</code>) dispatches <code>finalize</code> for any report whose badge is <code>QA</code>, including one already at QA when a run starts. <code>parseReviewHistoryFromHtml</code> (<code>src/catalog/reviewParser.ts:310-319</code>) treats the <em>last</em> review callout in document order as the latest, but review-report injects each verdict callout near the top of the report, below the writeup callout. Newest-first holds in all 52 reports that have reviews, 0 exceptions (checked with a script over <code>docs/tasks/**</code>); writeups are not consistently ordered. <code>parseTaskReviewHistory</code> also follows the report&#39;s Companions/PR-writeup href as written (<code>reviewParser.ts:385-418</code>). The three-round cap already exists: <code>DrainStateMachine</code> halts with <code>REWORK_CAP_EXCEEDED</code> once a report in <code>In progress</code> carries three or more failed review callouts (<code>FAILED_REVIEW_REGEX</code>, <code>src/orchestrator/stateMachine.ts:23</code>).</p>
   <ul>
-    <li><b>Area touched —</b> src/orchestrator/phases/review.ts; src/orchestrator/evaluator.ts.</li>
-    <li><b>Approach —</b> Evaluate score, verdict, and badge as one gate.</li>
-    <li><b>Constraint —</b> A QA badge alone cannot authorize finalize.</li>
-    <li><b>Constraint —</b> Read the review confidence only from the report's own companion writeup (<code>docs/pr-writeups/&lt;slug&gt;-pr-writeup.html</code>), under the same repository containment check finalize uses. <code>parseTaskReviewHistory</code> currently follows the report's writeup href as written, so absolute paths, <code>..</code> segments, and symlinks could gate one repository's run on another repository's review. Found by the #M6.2·1 review on 2026-09-27.</li>
+    <li><b>Area touched —</b> <code>src/orchestrator/evaluator.ts</code> (new report-level gate beside the existing evaluators); <code>src/orchestrator/phases/review.ts</code>; <code>src/orchestrator/drainCoordinator.ts</code> (before the <code>finalize</code> dispatch); <code>src/orchestrator/types.ts</code> (halt reasons); tests for the gate, the review runner and the coordinator.</li>
+    <li><b>Approach —</b><ul>
+      <li>Add a gate in <code>evaluator.ts</code>, for example <code>evaluateReportReviewGate(reportHtml)</code>. It takes the <em>first</em> callout in the report whose heading matches <code>Review YYYY-MM-DD — confidence NN…</code>, the newest by review-report&#39;s convention, and passes it to <code>evaluateConfidenceScore</code>. It requires the heading to mark a pass (<code>promoted to QA</code> / <code>Approved → QA</code>) and the report&#39;s Status to be <code>QA</code>. Otherwise it returns a halt with <code>MISSING_CONFIDENCE_SCORE</code>, <code>INVALID_CONFIDENCE_SCORE</code>, or a new <code>REVIEW_GATE_FAILED</code> for a low score, a non-passing latest verdict, or a verdict that contradicts the badge.</li>
+      <li>The gate reads only the report file, which the coordinator has already resolved inside the registered repository. It never follows a Companions or PR-writeup href, so a writeup link that resolves outside the repository cannot influence the decision.</li>
+      <li>In <code>runReviewPhase</code>, when the post-review badge is <code>QA</code>, run the gate and return a halt with its reason if it fails. The returned <code>confidence</code>/<code>verdict</code> come from the gate.</li>
+      <li>In <code>DrainCoordinator.run</code>, run the gate immediately before dispatching <code>finalize</code>, whether or not the review happened in the current run, and halt with the gate&#39;s reason before any Git mutation.</li>
+    </ul></li>
+    <li><b>Constraint —</b> A QA badge alone cannot authorize finalize. Do not change how review-report writes callouts. The cap stays at three failed rounds and stays owned by <code>DrainStateMachine</code>.</li>
+    <li><b>Constraint —</b> Do not read review confidence through a writeup href. The report is the gate&#39;s only input; this satisfies the containment concern recorded by the #M6.2·1 review, because the report path is already validated.</li>
     <li><b>Threat model —</b> As recorded in #M6.2·1: harnesses are trusted but fallible. Gates catch accidental and concurrent changes and fail closed; containing a deliberately hostile harness needs process sandboxing and is out of scope.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Missing, invalid, or low confidence blocks QA finalization.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A score of at least 90 with an approval permits QA.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Failed rounds route to rework and stop at the three-round cap.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A writeup link that resolves outside the registered repository blocks QA finalization.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A report at <code>QA</code> whose latest review callout is missing, has no parseable confidence, is below 90, or is not a pass makes the coordinator halt before finalize, with the gate&#39;s reason and no Git mutation. Covered by coordinator tests, and removing the pre-finalize gate call fails them.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A report at <code>QA</code> whose newest review callout is <code>— confidence ≥ 90 — promoted to QA</code> finalizes, even when older failed rounds sit below it.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Latest means newest-first. A report with a passing 93 callout placed <em>below</em> a failing 80 callout is blocked, and a test proves this ordering rule by failing when the gate reads the last callout instead of the first.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>runReviewPhase</code> returns a halt, not success, when the reviewer sets <code>QA</code> without a qualifying latest review.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Failed rounds route to rework, and the third failed round halts with <code>REWORK_CAP_EXCEEDED</code> through the coordinator; a coordinator-level test covers it.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A report whose Companions link points to an external writeup showing confidence 99, while its own latest review callout is below 90, is blocked. The gate never reads the linked file.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes on the pinned Node version (<code>.nvmrc</code>).</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·1</li>
+    <li>#M6.2·1 (Done): the coordinator and its finalize path.</li>
+    <li>#M6.2·5 (Done): the review phase invokes <code>/review-report</code>, which writes the callouts this gate reads.</li>
   </ul>
 
 

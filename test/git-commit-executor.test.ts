@@ -167,6 +167,31 @@ describe('Atomic Commit and Push Executor (M3.4·2)', () => {
       expect(result.message).toBe('No staged changes detected to commit.');
       expect(result.stagedFiles).toEqual([]);
     });
+
+    it('refuses an explicit empty file list instead of committing the whole tree', async () => {
+      await fs.writeFile(path.join(localRepoDir, 'foreign.txt'), 'unrelated change\n');
+      const { stdout: headBefore } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        cwd: localRepoDir,
+      });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Empty validated bundle',
+        files: [],
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.shouldHalt).toBe(true);
+      expect(result.haltReason).toBe('NOTHING_TO_COMMIT');
+      const { stdout: headAfter } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+        cwd: localRepoDir,
+      });
+      expect(headAfter).toBe(headBefore);
+      const { stdout: status } = await execFileAsync('git', ['status', '--porcelain'], {
+        cwd: localRepoDir,
+      });
+      expect(status).toContain('?? foreign.txt');
+    });
   });
 
   describe('dry run execution', () => {
@@ -246,6 +271,43 @@ describe('Atomic Commit and Push Executor (M3.4·2)', () => {
       expect(commitLog).toContain('task: Atomic feature delivery');
       expect(commitLog).toContain('Detailed description of the feature delivery.');
       expect(commitLog).toContain('Task-ID: #M3.4·2');
+    });
+
+    it('commits explicit renames and deletions while leaving foreign staged files out', async () => {
+      for (const name of ['old.txt', 'gone.txt', 'plain.txt']) {
+        await fs.writeFile(path.join(localRepoDir, name), `${name}\n`);
+      }
+      await execFileAsync('git', ['add', '.'], { cwd: localRepoDir });
+      await execFileAsync('git', ['commit', '-m', 'tracked files'], { cwd: localRepoDir });
+      await execFileAsync('git', ['mv', 'old.txt', 'new.txt'], { cwd: localRepoDir });
+      await execFileAsync('git', ['rm', '-q', 'gone.txt'], { cwd: localRepoDir });
+      await fs.rm(path.join(localRepoDir, 'plain.txt'));
+      await fs.writeFile(path.join(localRepoDir, 'foreign.txt'), 'unrelated\n');
+      await execFileAsync('git', ['add', 'foreign.txt'], { cwd: localRepoDir });
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        taskTitle: 'Rename and delete',
+        files: ['old.txt', 'new.txt', 'gone.txt', 'plain.txt'],
+      });
+
+      expect(result.success).toBe(true);
+      const { stdout: committed } = await execFileAsync(
+        'git',
+        ['show', '--pretty=format:', '--name-status', '--no-renames', 'HEAD'],
+        { cwd: localRepoDir },
+      );
+      expect(committed.trim().split('\n').sort()).toEqual(
+        ['A\tnew.txt', 'D\tgone.txt', 'D\told.txt', 'D\tplain.txt'].sort(),
+      );
+      const { stdout: staged } = await execFileAsync('git', ['diff', '--cached', '--name-only'], {
+        cwd: localRepoDir,
+      });
+      expect(staged.trim()).toBe('foreign.txt');
+      const { stdout: remoteHead } = await execFileAsync('git', ['rev-parse', 'main'], {
+        cwd: remoteRepoDir,
+      });
+      expect(remoteHead.trim()).toBe(result.commitSha);
     });
 
     it('stages all changes when files parameter is omitted', async () => {

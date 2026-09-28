@@ -31,6 +31,7 @@ export * from './routes/haltResolution.js';
 export * from './routes/ui.js';
 export * from './ws/terminal.js';
 export * from './localAccess.js';
+export * from './shutdown.js';
 
 export const SERVER_SUBSYSTEM = 'server';
 
@@ -90,6 +91,8 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
           seedDefaultRateCards(connection);
           seedDefaultSubscriptions(connection);
         })();
+        // A run halted (or cut off) before the last stop comes back halted, with its reason.
+        app.drainCoordinator?.restore();
       } catch (error) {
         db.close();
         throw error;
@@ -104,6 +107,8 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
       return address;
     },
     async stop(): Promise<void> {
+      // Harnesses die and Git goes quiet before the database closes under the coordinator.
+      await app.drainCoordinator?.shutdown();
       if (!instance.isRunning && !app.server?.listening) {
         db.close();
         boundAddress = null;

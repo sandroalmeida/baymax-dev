@@ -490,7 +490,7 @@ describe('Rework Phase Runner', () => {
         harness: 'codex',
         model: 'o3-mini',
         effort: 'high',
-        parameters: { maxTokens: 4096 },
+        parameters: { endpoint: 'http://llm-server:8080', timeoutMs: 60000 },
       },
     });
 
@@ -500,7 +500,8 @@ describe('Rework Phase Runner', () => {
       expect.objectContaining({
         model: 'o3-mini',
         reasoningEffort: 'high',
-        maxTokens: 4096,
+        endpoint: 'http://llm-server:8080',
+        timeoutMs: 60000,
       }),
     );
   });

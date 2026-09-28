@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { extractReviewVerdictHeadings } from './reviewHeadings.js';
 import type {
   DrainDispatchDecision,
   DrainPhase,
@@ -15,13 +16,6 @@ export const DEFAULT_MAX_REWORK_ROUNDS = 3;
  */
 const STATUS_BADGE_REGEX =
   /<span>\s*<b>Status<\/b>\s*<span class="badge[^"]*">\s*([^<]+?)\s*<\/span>\s*<\/span>/i;
-
-/**
- * Regex matching failed review callout headers. Passing reviews include "— promoted to QA"
- * before the closing </b> tag, so they will not match this pattern.
- */
-const FAILED_REVIEW_REGEX =
-  /<b>Review\s+\d{4}-\d{2}-\d{2}\s+—\s+confidence\s+\d{1,3}\b(?!\s*—\s*(?:promoted|approved|shipped))[^<]*<\/b>/gi;
 
 /**
  * Regex for clarification blocks (<!-- CLARIFY ... -->).
@@ -44,8 +38,7 @@ const NEEDS_HUMAN_INPUT_REGEX =
  * Counts failed review rounds recorded on disk.
  */
 export function countFailedReviewRounds(content: string): number {
-  const matches = content.match(FAILED_REVIEW_REGEX);
-  return matches ? matches.length : 0;
+  return extractReviewVerdictHeadings(content).filter((heading) => heading.failed).length;
 }
 
 /**

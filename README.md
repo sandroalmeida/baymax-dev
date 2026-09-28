@@ -23,7 +23,7 @@ Before setting up Baymax, ensure your environment meets the following requiremen
 
 1. **Operating System**: macOS (Apple Silicon / Intel) or modern Linux.
 2. **Git**: Version 2.30+ installed and configured on your shell path.
-3. **Node.js**: Version `>= 22.0.0` (Node.js 22 LTS or Node.js 25 recommended) and `npm >= 10.0.0`.
+3. **Node.js**: Version `>= 22.0.0` and `npm >= 10.0.0`. The repository pins Node.js 22 in `.nvmrc`, and GitHub Actions CI runs on that version. Run `npm run ci` on it (for example `nvm use`) so local results match CI. After switching Node versions, run `npm rebuild better-sqlite3`.
    ```bash
    node --version  # v22.0.0 or higher
    npm --version
@@ -54,7 +54,7 @@ cd baymax-dev
 # On macOS, prepend DEVELOPER_DIR if Xcode license is pending:
 DEVELOPER_DIR=/Library/Developer/CommandLineTools npm install
 
-# 3. Verify all checks pass (typecheck, lint, format, tests, build)
+# 3. Verify all checks pass (typecheck, lint, format, build, tests) on the pinned Node version
 npm run ci
 
 # 4. Start the Baymax daemon and web cockpit
@@ -198,7 +198,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (74 test files, 945 tests)
+# Run all tests (74 test files, 947 tests; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -221,7 +221,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, all 945 tests, and build. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 947 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/` and `test/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

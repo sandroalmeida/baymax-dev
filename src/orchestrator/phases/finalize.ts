@@ -92,24 +92,36 @@ async function executeVerificationCommand(
     let timedOut = false;
 
     // Use shell execution if command contains spaces or operators
+    // Run in its own process group so a timeout also reaches grandchildren (e.g. dash forks
+    // `sh -c "npm test"` children that would otherwise keep stdout open after the shell dies).
     const isShellCommand = command.includes(' ') || args.length === 0;
     const child = isShellCommand
       ? spawn(command, {
           cwd,
           shell: true,
+          detached: true,
           env: { ...process.env, ...env },
         })
       : spawn(command, args, {
           cwd,
+          detached: true,
           env: { ...process.env, ...env },
         });
 
+    const signalGroup = (signal: NodeJS.Signals) => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, signal);
+      } catch {
+        // The group is already gone.
+      }
+    };
+
+    let killTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
-      setTimeout(() => {
-        if (!child.killed) child.kill('SIGKILL');
-      }, 1000);
+      signalGroup('SIGTERM');
+      // `close` clears this timer; if output is still open a second later, force the group down.
+      killTimer = setTimeout(() => signalGroup('SIGKILL'), 1000);
     }, timeoutMs);
 
     child.stdout?.on('data', (chunk) => {
@@ -122,6 +134,7 @@ async function executeVerificationCommand(
 
     child.on('close', (code, signal) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       const durationMs = Date.now() - startTime;
       const exitCode = timedOut ? -1 : (code ?? (signal ? 1 : 0));
       resolve({
@@ -136,6 +149,7 @@ async function executeVerificationCommand(
 
     child.on('error', (err) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       const durationMs = Date.now() - startTime;
       resolve({
         command,

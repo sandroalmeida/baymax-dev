@@ -13,6 +13,7 @@ export type HaltReason =
   | 'HARNESS_EXECUTION_FAILED'
   | 'STATUS_UNCHANGED'
   | 'UNAUTHORIZED_COMMITS_DETECTED'
+  | 'REMOTE_DIVERGED'
   | 'MISSING_CONFIDENCE_SCORE'
   | 'INVALID_CONFIDENCE_SCORE'
   | 'FOREIGN_GIT_CONFLICT'
@@ -312,6 +313,10 @@ export interface AtomicCommitAndPushOptions {
   branch?: string;
   pushRetries?: number;
   pushRetryDelayMs?: number;
+  /** Timeout for `git commit`, which also runs commit hooks. Defaults to minutes, not seconds. */
+  commitTimeoutMs?: number;
+  /** Timeout for each `git push` attempt. Defaults to minutes, not seconds. */
+  pushTimeoutMs?: number;
   dryRun?: boolean;
   skipPush?: boolean;
   stageConfig?: PipelineStageConfig;
@@ -358,6 +363,8 @@ export interface PostPushDoneOptions {
   skipPush?: boolean;
   pushRetries?: number;
   pushRetryDelayMs?: number;
+  commitTimeoutMs?: number;
+  pushTimeoutMs?: number;
   onTaskCompleted?: (payload: TaskCompletedEventPayload) => void;
   multiplexer?: {
     broadcast: <T = unknown>(frame: import('../server/types.js').TerminalFrame<T>) => number;
@@ -377,6 +384,8 @@ export interface PostPushDoneResult {
   shortSha?: string;
   pushedRemote?: string;
   pushedBranch?: string;
+  /** Non-fatal document issues, e.g. no companion writeup or no catalog row for the task. */
+  warnings?: string[];
   eventEmitted: boolean;
   durationMs: number;
   error?: string;

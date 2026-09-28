@@ -5,7 +5,7 @@ import type { DatabaseManager } from '../db/connection.js';
 import { ProjectStore } from '../db/projects.js';
 import { PipelineStore } from '../db/pipelines.js';
 import { QueueStore, type QueueItemRecord } from '../db/queue.js';
-import { execGit, findGitRoot, assertMainBranch } from '../catalog/git.js';
+import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
 import type { HarnessAdapter } from '../supervisor/types.js';
 import { runRefinementPhase, resolveHarnessAdapter } from './phases/refine.js';
@@ -14,7 +14,7 @@ import { runReviewPhase } from './phases/review.js';
 import { runReworkPhase } from './phases/rework.js';
 import { runFinalizeVerification } from './phases/finalize.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
-import { executeAtomicCommitAndPush } from './gitCommit.js';
+import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
 import { DrainStateMachine } from './stateMachine.js';
 import { evaluateReportReviewGate } from './evaluator.js';
@@ -55,6 +55,37 @@ export class DrainStartError extends Error {
 
 class UnsafeBundleError extends Error {}
 
+/** HEAD moved, or local main diverged from origin/main, outside the active task's own commits. */
+class UnauthorizedCommitError extends Error {}
+
+/** origin/main has commits local main lacks: the remote moved, nothing local is unauthorized. */
+class RemoteDivergedError extends Error {}
+
+function gitSafetyReason(error: unknown, fallback: string): string {
+  if (error instanceof UnauthorizedCommitError) return 'UNAUTHORIZED_COMMITS_DETECTED';
+  if (error instanceof RemoteDivergedError) return 'REMOTE_DIVERGED';
+  if (error instanceof FinalizeStepError) return error.reason;
+  return fallback;
+}
+
+/**
+ * Commits finalize created for one task. Kept per repository so a failed push is resumed by
+ * pushing the same commit on the next run instead of restaging, and never counted as complete.
+ * Held in memory only: after a daemon restart the start preflight halts naming the commits.
+ */
+interface FinalizeProgress {
+  taskFilePath: string;
+  taskCommitSha?: string;
+  taskPushed: boolean;
+  /** Set once the Done docs commit exists locally; cleared with the whole record once pushed. */
+  doneCommitSha?: string;
+}
+
+const short = (sha: string) => sha.slice(0, 7);
+
+/** The start preflight fetches inside the HTTP request, so it gets seconds, not the push's minutes. */
+const START_FETCH_TIMEOUT_MS = 30_000;
+
 /** A finalize step failed; carries that step's own halt reason instead of a harness failure. */
 class FinalizeStepError extends Error {
   constructor(
@@ -84,6 +115,11 @@ async function resolveTaskFile(repositoryPath: string, href: string): Promise<st
   return file;
 }
 
+async function readHead(repositoryPath: string): Promise<string> {
+  const { stdout } = await execGit(['rev-parse', 'HEAD'], { cwd: repositoryPath });
+  return stdout.trim();
+}
+
 async function assertSafeGit(repositoryPath: string, requireClean: boolean): Promise<void> {
   const root = await findGitRoot(repositoryPath);
   if ((await fs.realpath(root)) !== repositoryPath) {
@@ -96,7 +132,13 @@ async function assertSafeGit(repositoryPath: string, requireClean: boolean): Pro
     const { stdout: status } = await execGit(['status', '--porcelain=v1', '-uall'], {
       cwd: repositoryPath,
     });
-    if (status.trim()) throw new Error('Git working tree has uncommitted changes');
+    if (status.trim()) {
+      const files = status
+        .split('\n')
+        .map((line) => line.slice(3).trim())
+        .filter(Boolean);
+      throw new Error(`Git working tree has uncommitted changes: ${files.join(', ')}`);
+    }
   }
 }
 
@@ -113,6 +155,7 @@ export class DrainCoordinator {
   };
   private pending: Promise<void> | null = null;
   private starting = false;
+  private readonly finalizeProgress = new Map<string, FinalizeProgress>();
 
   constructor(private readonly options: DrainCoordinatorOptions) {}
 
@@ -147,7 +190,8 @@ export class DrainCoordinator {
         repositoryPath = await fs.realpath(project.path);
         if (repositoryPath !== project.path) throw new Error('Registered project path has changed');
         await assertSafeGit(repositoryPath, true);
-        let unfinished = 0;
+        await this.assertRemoteState(repositoryPath, true);
+        let unfinished = this.unpublishedCommits(repositoryPath).length;
         for (const item of items) {
           const taskFile = await resolveTaskFile(repositoryPath, item.href);
           if ((await new DrainStateMachine().evaluateFile(taskFile)).action !== 'complete')
@@ -184,6 +228,17 @@ export class DrainCoordinator {
   private async run(items: QueueItemRecord[], repositoryPath: string): Promise<void> {
     const db = this.options.db.getDatabase();
     const pipelines = new PipelineStore(db);
+    try {
+      await this.publishPendingCommits(repositoryPath);
+    } catch (error) {
+      this.halt(
+        error instanceof Error ? error.message : String(error),
+        gitSafetyReason(error, 'GIT_PUSH_FAILED'),
+      );
+      return;
+    }
+    // Taken once per run: HEAD may only move through the active task's own finalize commits.
+    let expectedHead = await readHead(repositoryPath);
     for (const item of items) {
       const taskFilePath = await resolveTaskFile(repositoryPath, item.href);
       if ((await new DrainStateMachine().evaluateFile(taskFilePath)).action === 'complete')
@@ -201,10 +256,11 @@ export class DrainCoordinator {
           await this.assertTaskFileStillContained(repositoryPath, item.href, taskFilePath);
           await assertSafeGit(repositoryPath, false);
           await this.validateDirtyBundle(taskFilePath, repositoryPath);
+          await this.assertHeadUnchanged(repositoryPath, expectedHead);
         } catch (error) {
           this.halt(
             error instanceof Error ? error.message : String(error),
-            'FOREIGN_GIT_CONFLICT',
+            gitSafetyReason(error, 'FOREIGN_GIT_CONFLICT'),
             item.id,
           );
           return;
@@ -243,7 +299,10 @@ export class DrainCoordinator {
         });
         try {
           if (phase === 'finalize') {
-            await this.finalize(taskFilePath, repositoryPath, item.href);
+            // The default finalize returns the HEAD it published; the injected hook is trusted.
+            expectedHead =
+              (await this.finalize(taskFilePath, repositoryPath, item.href)) ??
+              (await readHead(repositoryPath));
           } else {
             const result = await this.executePhase(
               phase,
@@ -262,6 +321,7 @@ export class DrainCoordinator {
           }
           await this.assertProjectStillRegistered(repositoryPath);
           await this.assertTaskFileStillContained(repositoryPath, item.href, taskFilePath);
+          await this.assertHeadUnchanged(repositoryPath, expectedHead);
           const after = await machine.evaluateFile(taskFilePath);
           const valid =
             (phase === 'refine' && after.taskStatus === 'Ready') ||
@@ -289,9 +349,7 @@ export class DrainCoordinator {
             error instanceof Error ? error.message : String(error),
             error instanceof UnsafeBundleError
               ? 'FOREIGN_GIT_CONFLICT'
-              : error instanceof FinalizeStepError
-                ? error.reason
-                : 'HARNESS_EXECUTION_FAILED',
+              : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED'),
             item.id,
           );
           return;
@@ -386,32 +444,201 @@ export class DrainCoordinator {
     }
   }
 
+  private async assertHeadUnchanged(repositoryPath: string, expectedHead: string): Promise<void> {
+    const head = await readHead(repositoryPath);
+    if (head !== expectedHead) {
+      throw new UnauthorizedCommitError(
+        `HEAD moved outside the active task's own commits (expected ${short(expectedHead)}, found ${short(head)})`,
+      );
+    }
+  }
+
+  /** Commits this coordinator created and has not yet published, oldest first. */
+  private unpublishedCommits(repositoryPath: string): string[] {
+    const progress = this.finalizeProgress.get(repositoryPath);
+    if (!progress) return [];
+    const commits: string[] = [];
+    if (progress.taskCommitSha && !progress.taskPushed) commits.push(progress.taskCommitSha);
+    if (progress.doneCommitSha) commits.push(progress.doneCommitSha);
+    return commits;
+  }
+
+  /**
+   * Brings the finalize record in line with the repository after a fetch. A recorded commit that
+   * reached origin/main by any route (a manual push, a push the server applied after the client
+   * gave up) counts as published. One that is on neither main nor origin/main was removed by hand:
+   * the record is cleared and this call halts once, naming it, so the next start follows the
+   * normal ahead rules instead of staying wedged.
+   */
+  private async reconcileFinalizeProgress(repositoryPath: string): Promise<void> {
+    const progress = this.finalizeProgress.get(repositoryPath);
+    if (!progress) return;
+    const contains = async (ref: string, sha: string) => {
+      try {
+        await execGit(['merge-base', '--is-ancestor', sha, ref], { cwd: repositoryPath });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const recorded = [
+      progress.taskPushed ? undefined : progress.taskCommitSha,
+      progress.doneCommitSha,
+    ];
+    for (const sha of recorded) {
+      if (!sha) continue;
+      if (await contains('refs/remotes/origin/main', sha)) continue;
+      if (!(await contains('refs/heads/main', sha))) {
+        this.finalizeProgress.delete(repositoryPath);
+        throw new UnauthorizedCommitError(
+          `Recorded finalize commit ${short(sha)} for ${progress.taskFilePath} is on neither main nor origin/main;` +
+            ' the record is cleared and the next start follows the normal rules',
+        );
+      }
+    }
+    if (
+      progress.doneCommitSha &&
+      (await contains('refs/remotes/origin/main', progress.doneCommitSha))
+    ) {
+      this.finalizeProgress.delete(repositoryPath);
+      return;
+    }
+    if (
+      progress.taskCommitSha &&
+      !progress.taskPushed &&
+      (await contains('refs/remotes/origin/main', progress.taskCommitSha))
+    ) {
+      progress.taskPushed = true;
+    }
+  }
+
+  /**
+   * Local main may be ahead of origin/main only by this coordinator's own unpublished commits,
+   * and never behind it. With no origin remote there is nothing to compare against.
+   */
+  private async assertRemoteState(repositoryPath: string, fetch: boolean): Promise<void> {
+    const divergence = await getRemoteDivergence(repositoryPath, {
+      fetch,
+      fetchTimeoutMs: START_FETCH_TIMEOUT_MS,
+    });
+    if (!divergence.hasRemote) return;
+    if (divergence.behind > 0) {
+      throw new RemoteDivergedError(
+        `Local main is ${divergence.behind} commit(s) behind origin/main; update main before running`,
+      );
+    }
+    await this.reconcileFinalizeProgress(repositoryPath);
+    const expected = this.unpublishedCommits(repositoryPath);
+    if (divergence.ahead.join(' ') !== expected.join(' ')) {
+      const ahead = divergence.ahead.length
+        ? `Local main is ahead of origin/main with unpushed commit(s) ${divergence.ahead.map(short).join(', ')}`
+        : 'Local main is not ahead of origin/main';
+      throw new UnauthorizedCommitError(
+        ahead +
+          (expected.length
+            ? `; only this queue's own commit(s) ${expected.map(short).join(', ')} may be published`
+            : '; push or remove them before running'),
+      );
+    }
+  }
+
+  /** Pushes exactly `commits` (origin/main..main must equal them) and nothing else. */
+  private async publish(repositoryPath: string, commits: string[]): Promise<void> {
+    const divergence = await getRemoteDivergence(repositoryPath);
+    if (!divergence.hasRemote) {
+      throw new FinalizeStepError(
+        `No origin remote; unpushed commit(s) ${commits.map(short).join(', ')}`,
+        'GIT_PUSH_FAILED',
+      );
+    }
+    if (divergence.behind > 0) {
+      throw new RemoteDivergedError(
+        `Refusing to push: local main is ${divergence.behind} commit(s) behind origin/main`,
+      );
+    }
+    if (divergence.ahead.join(' ') !== commits.join(' ')) {
+      throw new UnauthorizedCommitError(
+        `Refusing to push: origin/main..main is [${divergence.ahead.map(short).join(', ')}]` +
+          ` (behind ${divergence.behind}), but only the task's own commit(s)` +
+          ` [${commits.map(short).join(', ')}] may be published`,
+      );
+    }
+    // Push the verified SHA, not the branch name, so a commit landing after the check stays local.
+    const pushed = await pushBranch(repositoryPath, { source: commits[commits.length - 1] });
+    if (!pushed.success) {
+      throw new FinalizeStepError(
+        `Git push failed after ${pushed.attempts} attempt(s); unpushed commit(s) ${commits.map(short).join(', ')}` +
+          ` stay local and the next queue run pushes them without a new commit: ${pushed.error}`,
+        'GIT_PUSH_FAILED',
+      );
+    }
+  }
+
+  /** Resumes a push that failed on an earlier run, before any task is dispatched. */
+  private async publishPendingCommits(repositoryPath: string): Promise<void> {
+    const pending = this.unpublishedCommits(repositoryPath);
+    if (pending.length === 0) return;
+    const progress = this.finalizeProgress.get(repositoryPath)!;
+    await this.publish(repositoryPath, pending);
+    if (progress.doneCommitSha) {
+      this.finalizeProgress.delete(repositoryPath);
+    } else {
+      progress.taskPushed = true;
+    }
+  }
+
   private async finalize(
     taskFilePath: string,
     repositoryPath: string,
     href: string,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     await this.assertProjectStillRegistered(repositoryPath);
-    if (this.options.finalize) return this.options.finalize(taskFilePath, repositoryPath);
-    const verification = await runFinalizeVerification({
-      taskFilePath,
-      workingDirectory: repositoryPath,
-    });
-    if (!verification.success) {
-      throw new FinalizeStepError(
-        verification.message,
-        verification.haltReason ?? 'VERIFICATION_TEST_FAILED',
+    if (this.options.finalize) {
+      await this.options.finalize(taskFilePath, repositoryPath);
+      return undefined;
+    }
+    let progress = this.finalizeProgress.get(repositoryPath);
+    if (progress && progress.taskFilePath !== taskFilePath) {
+      throw new UnauthorizedCommitError(
+        `Unfinished finalize commits belong to another task: ${progress.taskFilePath}`,
       );
     }
-    await this.assertProjectStillRegistered(repositoryPath);
-    const files = await this.validateDirtyBundle(taskFilePath, repositoryPath);
-    const committed = await executeAtomicCommitAndPush({
-      taskFilePath,
-      workingDirectory: repositoryPath,
-      files,
-    });
-    if (!committed.success) {
-      throw new FinalizeStepError(committed.message, committed.haltReason ?? 'GIT_COMMIT_FAILED');
+    if (!progress?.taskCommitSha) {
+      await this.assertRemoteState(repositoryPath, true);
+      const verification = await runFinalizeVerification({
+        taskFilePath,
+        workingDirectory: repositoryPath,
+      });
+      if (!verification.success) {
+        throw new FinalizeStepError(
+          verification.message,
+          verification.haltReason ?? 'VERIFICATION_TEST_FAILED',
+        );
+      }
+      await this.assertProjectStillRegistered(repositoryPath);
+      const files = await this.validateDirtyBundle(taskFilePath, repositoryPath);
+      if (files.length === 0) {
+        throw new FinalizeStepError(
+          'QA report has no uncommitted bundle to commit; if its task commit was already' +
+            ' published, mark the report Done by hand',
+          'NOTHING_TO_COMMIT',
+        );
+      }
+      const committed = await executeAtomicCommitAndPush({
+        taskFilePath,
+        workingDirectory: repositoryPath,
+        files,
+        skipPush: true,
+      });
+      if (!committed.success || !committed.commitSha) {
+        throw new FinalizeStepError(committed.message, committed.haltReason ?? 'GIT_COMMIT_FAILED');
+      }
+      progress = { taskFilePath, taskCommitSha: committed.commitSha, taskPushed: false };
+      this.finalizeProgress.set(repositoryPath, progress);
+    }
+    if (!progress.taskPushed) {
+      await this.publish(repositoryPath, [progress.taskCommitSha!]);
+      progress.taskPushed = true;
     }
     try {
       await this.assertProjectStillRegistered(repositoryPath);
@@ -427,10 +654,25 @@ export class DrainCoordinator {
       taskFilePath,
       workingDirectory: repositoryPath,
       multiplexer: this.options.multiplexer,
+      skipPush: true,
     });
     if (!done.success) {
-      throw new FinalizeStepError(done.message, done.haltReason ?? 'GIT_COMMIT_FAILED');
+      // The Done edits never reached a commit: restore them so the report stays QA and the next
+      // run retries only the Done step, instead of reading an unpublished Done as complete.
+      if (done.updatedFiles.length > 0) {
+        await execGit(['checkout', 'HEAD', '--', ...done.updatedFiles], { cwd: repositoryPath });
+      }
+      throw new FinalizeStepError(
+        `${done.message} (Done edits restored; the task commit ${short(progress.taskCommitSha!)} is published and the next run retries the Done step)`,
+        done.haltReason ?? 'GIT_COMMIT_FAILED',
+      );
     }
+    if (done.commitSha) {
+      progress.doneCommitSha = done.commitSha;
+      await this.publish(repositoryPath, [done.commitSha]);
+    }
+    this.finalizeProgress.delete(repositoryPath);
+    return readHead(repositoryPath);
   }
 
   private async validateDirtyBundle(

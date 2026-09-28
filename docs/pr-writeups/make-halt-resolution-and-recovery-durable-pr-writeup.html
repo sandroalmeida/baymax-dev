@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Make halt resolution and recovery durable</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Make halt resolution and recovery durable</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.2-trusted-execution/task-make-halt-resolution-and-recovery-durable.html"><code>task-make-halt-resolution-and-recovery-durable.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 27 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2260</span> / <span style="color:var(--bad)">−136</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Queue runs now persist in SQLite (<code>drain_runs</code>, <code>finalize_progress</code>) and are restored at startup. A run that was cut off comes back halted as <code>DAEMON_STOPPED</code>. <code>POST /api/queue/resolve</code> is now authoritative: the coordinator records the operator&#39;s action, applies it, and refuses with 409 or 400 when it can&#39;t. Retry resumes the halted task with its bundle. Skip requires a clean tree and never re-dispatches the task. Abort kills the harness process group, including orphans, through the coordinator&#39;s own <code>ProcessSupervisor</code>. The new <code>clarify</code> action writes the answers into the report before refine runs again. Halts raised elsewhere stop the loop. Daemon <code>stop()</code> and SIGINT/SIGTERM/SIGHUP stop the run and kill harnesses before the database closes. The halt modal gains answer fields and shows server refusals. A run cut off by a stop comes back halted as <code>DAEMON_STOPPED</code>. That is a deliberate deviation from the spec&#39;s <code>INTERRUPTED_IMPLEMENTATION</code>/<code>UNEXPECTED_STATUS</code>, because it is clearer and retry re-derives the task&#39;s own state. Look hardest at the resolve preflight rules (<code>assertResumable</code>) and at shutdown ordering.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Abort returned 200 while the harness kept running: the route called <code>app.supervisor</code>, which the daemon never creates, and each adapter spawned through its own private supervisor.</li>
+    <li>The coordinator ignored halts it did not raise. Retry could not restart a dirty mid-task halt, because start requires a clean tree. Skip re-ran the same task.</li>
+    <li>A restart lost the halt and the #M6.2·6 unpushed-commit record, both of which lived only in memory.</li>
+    <li>Clarification questions could be shown but never answered.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.2-trusted-execution/task-make-halt-resolution-and-recovery-durable.html"><code>task-make-halt-resolution-and-recovery-durable.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Halt state lived in memory and was lost on restart.</li>
+        <li>Resolve only cleared a flag, and the UI assumed success.</li>
+        <li>Abort was a no-op, and <code>stop()</code> left the run and its harnesses alive.</li>
+        <li><code>killProcessTree</code> skipped the group once the leader had exited.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The run, halt, skips, operator actions and finalize record are durable.</li>
+        <li>Resolution is applied by the run, and a refusal is shown in the modal.</li>
+        <li>Abort and stop kill the whole harness group, and stop leaves the run halted for restart.</li>
+        <li>An orphaned group member is cancelled too.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>This file holds the core of the change. The coordinator now owns a <code>ProcessSupervisor</code> that every adapter spawns through, and <code>persist()</code> writes the run to <code>drain_runs</code> on every state change. <code>restore()</code> reloads the run and the <code>finalize_progress</code> rows, and turns a run left <code>running</code> into a <code>DAEMON_STOPPED</code> halt. <code>resolve()</code> applies retry, skip and clarify, recording each action before acting on it. Retry and clarify keep the halted task&#39;s bundle through <code>assertResumable</code>, while skip requires a clean tree. <code>abort()</code> and <code>shutdown()</code> cancel the supervisor&#39;s process groups and wait for the loop to exit. <code>shouldStop()</code> runs before every dispatch and after every phase, and adopts halts raised elsewhere. <code>halt()</code> now carries the <code>clarificationQuestions</code>. Every change to <code>FinalizeProgress</code> goes through <code>setFinalizeProgress</code>, which persists it.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no equivalent: run() never read haltSupervisor.isHalted —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">524</span>  <span class="add">  private shouldStop(): boolean {</span>
+<span class="ln">525</span>  <span class="add">    if (this.interruption) return true;</span>
+<span class="ln">526</span>  <span class="add">    const supervisor = this.options.haltSupervisor;</span>
+<span class="ln">527</span>  <span class="add">    if (supervisor.isHalted &amp;&amp; this.status.state === 'running') {</span>
+<span class="ln">528</span>  <span class="add">      this.status.state = 'halted';</span>
+<span class="ln">529</span>  <span class="add">      this.haltEvent = supervisor.currentHalt ?? null;</span>
+<span class="ln">530</span>  <span class="add">      this.status.message = this.haltEvent?.message ?? 'Halted by the halt supervisor';</span>
+<span class="ln">531</span>  <span class="add">      this.persist();</span>
+<span class="ln">532</span>  <span class="add">      return true;</span>
+<span class="ln">533</span>  <span class="add">    }</span>
+<span class="ln">534</span>  <span class="add">    return this.status.state !== 'running';</span>
+<span class="ln">535</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:928 (finalize), :290 (shutdown), :435 (abort)</span></div>
+        <p><b>Stop and abort do not stop a finalize in flight.</b> <code>finalize()</code> never checks <code>this.interruption</code>, so <code>shutdown()</code> and <code>abort()</code> set the flag and then wait for the whole finalize: commit, push, Done edits, Done commit, and Done push. This breaks the spec twice. The Approach defines stopping as "no new phase, no further Git mutation" (criterion 5), and it says abort "leaves the bundle on disk". It also contradicts Focus area ② here, which claims only the current Git step finishes. I reproduced both with throwaway probes, since deleted: a bare remote whose <code>pre-receive</code> hook sleeps 1.5 s, and a request issued while the task push was in flight. <b>stop():</b> returned after 3.6 s. After the request, a new local commit <code>docs(tasks): mark Task A1 as done</code> was created and pushed (2 pushes in total). <b>abort:</b> returned 200 with <code>run.state: aborted</code> after 3.3 s. The Done commit was still created and pushed, and the report ended <code>Done</code>, so the cockpit says aborted while the task is published. With real pushes (5-min timeout × 3 attempts; see the M6.2·6 <code>execGit</code> credential-prompt note in <code>docs/tasks/m6/notes.md</code>), <code>stop()</code> overruns the 10 s signal timeout and exits at an arbitrary point inside a finalize step, not at a step boundary.</p>
+        <p><b>Required:</b> check the interruption between finalize&#39;s Git steps: before the verification and commit, before each <code>publish()</code>, and before <code>mutatePostPushDone</code>. Exit without a halt, since <code>halt()</code> already ignores interruptions. Rely on the durable <code>finalize_progress</code> record to resume on retry, which is exactly what it now supports. Add tests for stop and abort during finalize: no commit or push after the request, and the run resumes and completes after retry (and after a restart for stop). Then correct Focus area ②.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>abort()</code> and <code>shutdown()</code> now call <code>beginInterruption()</code>, which also aborts an <code>AbortController</code>. Its signal reaches <code>execGit</code> (new <code>signal</code> option) through <code>pushBranch</code> and the remote fetch, so an in-flight push or fetch is killed rather than awaited. <code>finalize()</code> calls <code>throwIfInterrupted()</code> before the remote check, before the task commit, at the top of every <code>publish()</code>, and before <code>mutatePostPushDone</code>. The thrown <code>InterruptedError</code> ends the loop, and <code>halt()</code> already ignores it. The durable <code>finalize_progress</code> record is what retry resumes from. There are two new tests, both with a <code>pre-receive</code> hook that sleeps 3 s. <code>stops a finalize in flight…</code>: <code>stop()</code> returns in under 3 s, there is no <code>docs(tasks)</code> commit locally or on the remote even 3.5 s later, HEAD is unchanged, and the report is still QA. After a restart, <code>haltReason</code> is <code>DAEMON_STOPPED</code>, and retry completes with exactly one <code>task:</code> commit and one Done commit. <code>abort during a finalize push…</code>: 200 <code>aborted</code> in under 3 s, no Done commit anywhere, report still QA. Mutation: dropping the push signal turns both red. The checkpoint before <code>mutatePostPushDone</code> stays green on its own, because the killed push already ends finalize; it only matters if the interruption lands after a completed push, so it is recorded as a second layer. Focus area ② is corrected.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:290</span></div>
+        <p><code>shutdown()</code> only interrupts when <code>state === &#39;running&#39;</code>, so it does not fence an in-flight <code>start()</code> or <code>resolve()</code>. Their preflights fetch for up to 30 s. A probe called <code>shutdown()</code> while <code>start()</code> was still in its preflight: the start then completed with <code>running</code> and a harness spawned afterwards, through a supervisor that <code>destroy()</code> had already removed from the exit handler. In the daemon, <code>stop()</code> closes the database right after Fastify drains that request, so the run usually dies on a closed DB with an unhandled rejection instead. Relatedly, <code>cancelAll()</code> only sees processes that already exist, so an abort landing in the few milliseconds between <code>shouldStop()</code> and the adapter&#39;s spawn misses the harness and waits for it to finish. Suggest a <code>stopped</code> flag that <code>start()</code> and <code>resolve()</code> check before launching the run. The coordinator could also cancel any spawn that happens while <code>interruption</code> is set, for example from the supervisor&#39;s <code>spawn</code> event.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>shutdown()</code> now sets <code>stopped</code> and aborts the interrupt controller first, which ends any preflight fetch. It then waits for <code>starting</code>/<code>resolving</code> to clear. <code>start()</code> checks <code>stopped</code> on entry and again after its preflight, and <code>resolve()</code> checks it on entry and just before launching the run (503 <code>SERVICE_UNAVAILABLE</code>, mapped in both routes). For the spawn gap, the coordinator listens to its supervisor&#39;s <code>spawn</code> event and SIGKILLs any harness that appears while an interruption or stop is set. Tests: <code>does not launch a run when the daemon stops during a start preflight</code>, and <code>kills a harness that spawns after an interruption began</code> (the result is signal SIGKILL in well under 5 s). Removing either guard turns its test red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:350</span></div>
+        <p>Clarify checks that every submitted answer is non-empty, but not that there is one per question. The 400 message says "a non-empty answer for each question", yet an API call with 1 answer for a 3-question halt is accepted, and the whole <code>CLARIFY</code> block is marked answered. The modal enforces the count, but the API does not. Compare <code>answers.length</code> with <code>haltEvent.clarificationQuestions.length</code> when questions exist.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. When the halt carries questions, clarify requires <code>answers.length === clarificationQuestions.length</code>. <code>requires one clarification answer per question</code> sends 1 answer for a 2-question halt, gets 400, and the <code>&lt;!-- CLARIFY</code> block is untouched. Removing the check turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:241, :480, :1080</span></div>
+        <p>Routing every <code>FinalizeProgress</code> change through <code>setFinalizeProgress</code> is clean. So is adopting external halts in <code>shouldStop()</code>, and letting <code>halt()</code> ignore failures caused by an interruption. The mutations I spot-checked (external-halt adoption disabled; group kill gated on a live leader) fail exactly as the test plan records.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks. No change; this code is unchanged by the rework apart from the documented additions.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:569 (vs :543) · README.md resolve paragraph</span></div>
+        <p>Round 2. The stop fence inside <code>start()</code>&#39;s preflight throws a plain <code>Error</code>. The surrounding catch then wraps it as <code>DrainStartError(…, 409)</code>. So the same condition returns 503 <code>SERVICE_UNAVAILABLE</code> at entry (<code>:543</code>) but 409 <code>CONFLICT</code> ("Queue preflight failed: the daemon is stopping") during the preflight. The new route mapping handles only the first case. Throw a 503 <code>DrainStartError</code> after the <code>try</code> (or rethrow it from the <code>catch</code>) so both paths agree. The README&#39;s resolve paragraph lists 409 and 400, but not the 503 returned while the daemon stops.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The fence inside <code>start()</code>&#39;s preflight now throws <code>DrainStartError(&#39;The daemon is stopping&#39;, 503)</code>, and the catch rethrows any <code>DrainStartError</code> unwrapped, so both paths return 503. The fencing test asserts status 503 and the message. The README resolve paragraph now says start and resolve return <code>503</code> while the daemon stops.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:880</span></div>
+        <p>Round 2. <code>reconcileFinalizeProgress</code> still says "the record is cleared and the next start follows the normal rules". This change makes a halted run refuse <code>start</code> (409), so that 409 message now comes back on a <b>retry</b>. The adapted <code>clears a record whose commit was removed by hand</code> test receives it from <code>POST /api/queue/resolve</code>. This is the same staleness the README had in round 1. Say "the next retry or start".</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The message now reads "the record is cleared and the next retry or start follows the normal rules".</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:305 (restore)</span></div>
+        <p><b>Round 3. The crash path in <code>restore()</code> has no test.</b> The spec&#39;s Approach says a run left <code>running</code> (the daemon died mid-phase) comes back halted, and <code>:305</code> does that. But every test ends its daemons through <code>stop()</code>, and <code>shutdown()</code> persists <code>DAEMON_STOPPED</code> itself, so <code>:305</code> never runs. I disabled the conversion (<code>if (false &amp;&amp; run.state === &#39;running&#39;)</code>), and the full suite stayed green: 1069 of 1069. Without it, a crashed run comes back as <code>running</code> with no loop behind it. Start returns 409 "A queue run is already active", retry returns 409 "No halted queue run to resolve", and the run stays <code>running</code> in <code>/api/queue/execution</code> until someone aborts. The code itself works. A probe SIGKILLed a child daemon mid-refine. A second daemon on the same database then reported <code>DAEMON_STOPPED</code> on A1 from both <code>halt-status</code> and <code>execution</code>, and retry returned 200.</p>
+        <p><b>Required:</b> add a test that leaves a <code>running</code> row behind and restarts. For example, build a second daemon on the same database while the first is mid-phase, without calling <code>stop()</code> on it, or save the row through <code>DrainRunStore</code>. Assert that both endpoints report <code>DAEMON_STOPPED</code> on the task and that retry resumes. Record the mutation.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>restores a run the daemon crashed out of as halted, and resumes it on retry</code> halts a run, stops the daemon, and then rewrites the <code>drain_runs</code> row through <code>DrainRunStore</code> to what a SIGKILL mid-refine leaves: <code>running</code>, phase refine, no halt. A new daemon on that database reports <code>DAEMON_STOPPED</code> on A1 from both <code>halt-status</code> and <code>execution</code> (same <code>runId</code>), and a retry returns 200 and completes. Disabling the conversion at :305 turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:570, :468 · README.md resolve paragraph</span></div>
+        <p>Round 3. A stop that kills a preflight fetch answers 409, not 503. The killed fetch throws an <code>AbortError</code>. The catch in <code>start()</code> wraps it as 409 "Queue preflight failed: The operation was aborted", and <code>assertResumable</code> wraps it for a retry as 409 "Resume preflight failed: …". The new test <code>a stop kills a slow preflight fetch…</code> pins that 409 (<code>test/halt-recovery-integration.test.ts:687</code>). The README says "While the daemon is stopping, start and resolve return <code>503</code>", and the round-2 reply says both paths return 503, but only the explicit fences do. In both catches, throw the 503 when <code>this.stopped</code> is set, and assert 503 in the test. Alternatively, narrow the README sentence.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in round 3: both catches answer 503 when <code>stopped</code> is set, and <code>a stop kills a slow preflight fetch…</code> and <code>a stop that kills a retry preflight fetch answers 503</code> assert it.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:470, :574</span></div>
+        <p>Round 4. The nit above is fixed in code, though it has no reply. Both catches now answer 503 while the daemon stops: <code>assertResumable</code> at <code>:470</code> and <code>start()</code> at <code>:574</code>. Removing either mapping turns its test red (1 each), and the README&#39;s 503 sentence is now accurate. It only needs marking as resolved.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Review</span></div>
+          <p>Round 5: the nit above now has its reply. Resolved.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:420–421 (skip set), :430 (clarify write), :433 (launch fence)</span></div>
+        <p><b>Round 4. A skip refused with 503 is already applied, so a later retry skips the task.</b> <code>resolve()</code> adds the task to <code>skippedTaskIds</code> and persists it (<code>:420–421</code>) before the launch fence (<code>:433</code>). A stop can land during the skip&#39;s preflight at a point where no fetch is running to kill. The preflight then finishes, and the call answers 503 "The daemon is stopping" with the skip already stored. With no <code>origin</code>, that covers the whole preflight; with one, every part except the fetch itself. I reproduced this with a probe modeled on <code>refuses resolutions once the daemon is stopping…</code>, using two tasks and a skip instead of the retry:</p>
+        <ul>
+          <li>The skip answered 503, but <code>drain_runs</code> held <code>skipped: ["A1"]</code>.</li>
+          <li>After a restart, the halt was still on A1, with <code>skippedTaskIds: ["A1"]</code>.</li>
+          <li>A <code>retry</code> with <code>taskId: "A1"</code> answered 200, and the run completed without dispatching A1. The only events were <code>A2:refine</code> through <code>A2:finalize</code>.</li>
+        </ul>
+        <p>This breaks the report&#39;s central promise twice. First, a refusal changed the run, although the route "reports what actually happened" and the spec asks for "the coordinator&#39;s real outcome". Second, a 200 retry skipped the halted task, although "retry resumes the halted task with its bundle" (criteria 2 and 3). Focus area ② says the audit record stays after a refusal, and that is fine. But the skipped set is not audit data: it is dispatch state, which the loop reads at <code>:620</code>. <code>clarify</code> has the same ordering. The probe showed that a clarify refused with 503 has already written the answers and set the Status to <code>Open</code> (<code>:430</code>). That is lower impact, because the answers are the operator&#39;s own and a later retry uses them, but the 503 does not say so.</p>
+        <p><b>Required:</b> a resolve that answers non-2xx must leave the run as it was. For example, add the skipped task only after the launch fence, and keep the <code>resolutions</code> audit entry where it is. For clarify, either check the fence before writing the report, or make the 503 say that the answers were written. Add a test in which a skip races <code>shutdown()</code>. It gets 503, and <code>skippedTaskIds</code> stays <code>[]</code> both in memory and in <code>drain_runs</code>. After a restart, a retry dispatches A1. Record the mutation.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>resolve()</code> now persists only the audit entry before the stop fence. Run state changes come after it: <code>skippedTaskIds</code> is added synchronously right before the launch, with no await between them, so a stop cannot land in between. For clarify, the fence runs before the report is written. A second check after the write refuses with 503 "The daemon is stopping; the answers were written to the report and a retry resumes with them", so the refusal says what actually changed. Tests: <code>a skip refused because the daemon is stopping changes nothing</code> gets 503, with <code>skippedTaskIds</code> <code>[]</code> in memory and in <code>drain_runs</code> and the audit entry kept. After a restart, retry of A1 returns 200 and dispatches A1 (refine twice, then through to finalize). <code>a clarify cut off by a stop while writing…</code> triggers <code>shutdown()</code> from inside the write, then asserts 503 with that message, the answers in the report, the state still halted and no dispatch. Mutations: moving the skip back before the fence turns 1 red, and removing the post-write check turns 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:501 (abort)</span></div>
+        <p><b>Round 4. No test starts a run after an abort, and the reset that flow depends on survives mutation.</b> <code>abort()</code> clears the interruption in its <code>finally</code> (<code>endInterruption()</code>, <code>:501</code>). With that call removed, the full suite stays green (1076 of 1076), but the daemon wedges on the normal flow of abort and then start again. I checked this with a probe that aborted a running harness and then started the queue again in the same daemon.</p>
+        <ul>
+          <li>With the reset, the new run completed all four phases.</li>
+          <li>Without it, the start answered 202 <code>running</code>, and <code>shouldStop()</code> (<code>:633</code>) ended the loop before its first dispatch, with the state left <code>running</code>. <code>/api/queue/execution</code> stayed <code>running</code>, and no event followed. From then on, every start gets 409 "A queue run is already active" (<code>:546</code>), and nothing but a restart clears the interruption.</li>
+        </ul>
+        <p><b>Required:</b> extend the abort test, or add one, so that after the abort, <code>POST /api/queue/start</code> on the same daemon returns 202 and the run completes with its phases dispatched. Record the mutation.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Review</span></div>
+          <p>Round 5: verified and resolved. This note has no author reply, although the general reply says both round-4 blockers are answered inline here; the fix itself is in. <code>starts and completes a new run in the same daemon after an abort</code> (<code>test/halt-recovery-integration.test.ts:738</code>) aborts a live <code>sleep</code> harness, then starts again in the same daemon. The start gets 202, and the run completes through refine, implement, review and finalize. With abort&#39;s <code>endInterruption()</code> (now <code>:509</code>) removed, this is the only test that fails (1 of 1079), which matches the Test plan&#39;s round-5 row.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:421–422 (audit, fence), :432 (post-write check), :441 (skip)</span></div>
+        <p><b>Round 5. The skip and clarify fix is correct and minimal.</b> <code>resolve()</code> now persists only the audit entry before the stop fence. The skip is added at <code>:441</code>. For retry and skip there is no <code>await</code> between the fence and the launch, so a stop cannot land between the change and the run. Clarify passes the fence before it writes, then checks again after the write (<code>:432</code>). Its 503 now says the answers were written, which is what actually changed. I ran each mutation against the full suite:</p>
+        <ul>
+          <li>Skip moved back before the fence and the audit <code>persist()</code>: 1 red, the new race test.</li>
+          <li>Post-write check removed: 1 red, the clarify test.</li>
+          <li>My own probe, the fence at <code>:422</code> removed: 2 red, the retry and skip stop-race tests.</li>
+        </ul>
+        <p>Both new race tests are deterministic. <code>shutdown()</code> sets <code>stopped</code> synchronously while <code>resolve()</code> is parked at its first <code>await</code> (or inside the mocked write). The skip test&#39;s <code>resolutions: [&quot;skip&quot;]</code> assertion proves the 503 comes from the fence and not from the preflight. The recovery suite passed 5 of 5 consecutive runs.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/haltResolution.ts</span></h3>
+      <p>With a coordinator present, the route hands the action to <code>drainCoordinator.resolve()</code> and returns the actual outcome with the <code>run</code> status: 400 for malformed answers, 409 for an action the run cannot apply. It now accepts <code>clarify</code> and <code>answers</code>. Without a database, the route falls back to the old supervisor-only behavior, which its existing tests pin.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">113</span>  <span class="del">      if (resolutionAction === 'abort') {</span>
+<span class="ln">114</span>  <span class="del">        if (app.supervisor) {</span>
+<span class="ln">115</span>  <span class="del">          app.supervisor.killAll('SIGTERM');</span>
+<span class="ln">116</span>  <span class="del">        }</span>
+<span class="ln">117</span>  <span class="del">      }</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">118</span>  <span class="add">      if (app.drainCoordinator) {</span>
+<span class="ln">119</span>  <span class="add">        try {</span>
+<span class="ln">120</span>  <span class="add">          const outcome = await app.drainCoordinator.resolve({</span>
+<span class="ln">121</span>  <span class="add">            action: resolutionAction,</span>
+<span class="ln">&nbsp;</span>  <span class="com">…</span>
+<span class="ln">138</span>  <span class="add">        } catch (error) {</span>
+<span class="ln">139</span>  <span class="add">          const statusCode = error instanceof DrainResolveError ? error.statusCode : 500;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/haltResolution.ts:101, :157</span></div>
+        <p><b>Round 3. Two refusals in the route have no test</b>, and disabling either leaves the full suite green (1069 of 1069).</p>
+        <ul>
+          <li><b>The <code>answers</code> shape check (<code>:101</code>).</b> Without it, <code>answers: "x"</code> or <code>[1]</code> reaches the coordinator&#39;s <code>answer.trim()</code>, which throws a <code>TypeError</code>, and the route answers 500 instead of 400.</li>
+          <li><b>The <code>clarify</code> refusal on the path with no coordinator (<code>:157</code>).</b> Without it, that path clears the halt and answers 200 "Clarification recorded" with nothing written.</li>
+        </ul>
+        <p><b>Required:</b> one inject test per refusal. A non-array <code>answers</code> and a non-string entry each get 400, and <code>clarify</code> on a server with no database gets 409. Record the mutations.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>halt-resolution-routes.test.ts</code> sends <code>answers</code> as <code>"x"</code>, <code>[1]</code> and <code>["ok", null]</code>, and each gets 400. Clarify on a server with no database gets 409, and the halt stays. Disabling the shape check turns 1 red, and disabling the fallback refusal turns 1 red.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/006_drain_runs.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Adds the <code>drain_runs</code> table (state, task, phase, halt JSON, skipped IDs, operator resolutions) and the <code>finalize_progress</code> table, keyed by repository path.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/drainRuns.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>DrainRunStore</code>: <code>save</code> (upsert), <code>latest</code>, <code>saveFinalizeProgress</code> (a null value deletes the row), and <code>listFinalizeProgress</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers <code>migration006</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/index.ts</span></h3>
+      <p>Re-exports <code>drainRuns.js</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/clarification.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>applyClarification</code> inserts a dated, HTML-escaped <b>Clarification</b> section, pairing each answer with its question. It also rewrites <code>&lt;!-- CLARIFY</code> to <code>&lt;!-- ANSWERED CLARIFY</code>, renames a "Needs human input" callout to "Human input provided &lt;date&gt;", and resets a <code>Needs clarification</code> status to <code>Open</code>.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/clarification.ts:41</span></div>
+        <p><b>Round 3. The "Needs human input" rename has no test, and the removed still-blocked 409 depends on it.</b> The round-1 reply dropped that 409 because <code>applyClarification</code> clears exactly what the state machine blocks on. The integration tests exercise only two of those three patterns: the <code>CLARIFY</code> block and the <code>Needs clarification</code> badge. With <code>:41</code> removed, the full suite stays green (1069 of 1069). Clarify on a review-loop halt would then write the answers, resume, and re-halt at once with <code>NEEDS_CLARIFICATION</code>. The code works. A probe on the review-loop shape (<code>In progress</code> plus a <code>callout--warn</code> titled "Needs human input") renamed the callout, wrote the answer, and evaluated to a <code>rework</code> dispatch with the status kept.</p>
+        <p><b>Required:</b> add a unit or integration test for that shape. Assert that the callout is renamed, the answers are written, and the next decision is <code>rework</code>, not a halt.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. New <code>test/clarification.test.ts</code> builds the review-loop shape (In progress, a <code>callout--warn</code> "Needs human input", and a failed review), which evaluates to a <code>NEEDS_CLARIFICATION</code> halt. After <code>applyClarification</code>, the callout reads "Human input provided 2026-09-28", the answer and the Clarification section are present, the status is still In progress, and <code>evaluateFile</code> dispatches <code>rework</code>. Removing the rename turns it red.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/haltSupervisor.ts</span></h3>
+      <p><code>resolve()</code> handles <code>clarify</code>, broadcasting <code>task:resumed</code> and emitting <code>resume</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span></h3>
+      <p>Adds the <code>DAEMON_STOPPED</code> halt reason and the <code>clarify</code> resolution action.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p><code>resolveHarnessAdapter</code> takes an optional <code>ProcessSupervisor</code> and passes it to the Codex, OpenCode, HomeLab and Claude adapters, which already accept a <code>supervisor</code> option.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/refine.ts:48, :65, :72, :80 · src/orchestrator/drainCoordinator.ts:750</span></div>
+        <p><b>The production wiring behind the abort fix is not covered by any test.</b> Every coordinator test builds its adapter through <code>adapterFactory</code>, which receives the supervisor explicitly. Nothing asserts that the default path, <code>resolveHarnessAdapter(stage, repo, this.processSupervisor)</code>, hands the coordinator&#39;s supervisor to the real adapters. That path is the report&#39;s headline defect: each adapter spawned through its own private supervisor. Mutation: I dropped the third argument at <code>drainCoordinator.ts:750</code> and removed <code>supervisor</code> from the Codex, OpenCode and Claude constructor calls. The full suite stayed green (78 files, 1053 tests). Criterion 8 ("each new guard is proven by mutation") is ticked, but this guard is neither proven nor listed. <b>Required:</b> for each harness kind (claude, codex, opencode, homelab), assert that <code>resolveHarnessAdapter({ harness }, dir, supervisor).getSupervisor() === supervisor</code>. Also pin that the coordinator&#39;s default path passes <code>this.processSupervisor</code>, for example with a <code>vi.mock</code> spy on <code>resolveHarnessAdapter</code>, or a coordinator with no <code>adapterFactory</code> and a fake harness binary on <code>PATH</code>. Record the mutation result.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. New <code>test/harness-adapter-supervisor.test.ts</code> asserts <code>resolveHarnessAdapter({harness}, dir, supervisor).getSupervisor() === supervisor</code> for claude, claude-code, codex, opencode and homelab. Dropping <code>supervisor</code> from the Codex constructor turns it red. The coordinator&#39;s default path is pinned by <code>runs default harness adapters under the coordinator supervisor</code>. That test uses no <code>adapterFactory</code> and puts fake <code>claude</code>/<code>codex</code>/<code>opencode</code> binaries on PATH. The harness must show up in <code>coordinator.processSupervisor.getActiveProcesses()</code>, and abort must kill it. Dropping the third argument at the coordinator&#39;s <code>resolveHarnessAdapter</code> call turns it red.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/cancellation.ts</span></h3>
+      <p>New <code>isProcessGroupAlive</code>. <code>killProcessTree</code> signals <code>-pid</code> even after the leader has exited, and <code>cancelProcess</code> treats a live group as alive. This fixes the same-class <code>[SAME-CLASS]</code> note in <code>docs/tasks/m6/notes.md</code>.</p>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/cancellation.ts:22, :135</span></div>
+        <p>This closes the recorded <code>[SAME-CLASS]</code> note at its root, and it stays behind the existing <code>killProcessTree</code> option. Re-gating the group signal on a live leader turns the orphaned-group test red, as the test plan says.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks. No change; this code is unchanged by the rework apart from the documented additions.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/index.ts</span></h3>
+      <p><code>start()</code> calls <code>drainCoordinator.restore()</code> after migrations. <code>stop()</code> awaits <code>drainCoordinator.shutdown()</code> before closing Fastify and the database. The file re-exports <code>shutdown.js</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/shutdown.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>stopOnTerminationSignals(daemon, target, timeoutMs)</code>: SIGINT, SIGTERM and SIGHUP trigger <code>daemon.stop()</code> and then exit with 130, 143 or 129. A 10 s timer forces the exit if the stop hangs.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/shutdown.ts:22</span></div>
+        <p><code>target.once(signal, …)</code> removes the listener after the first signal. A second Ctrl-C during the graceful stop, which can take up to 10 s, therefore hits Node&#39;s default handler, and the daemon dies without emitting <code>exit</code>, so the supervisors&#39; SIGKILL sweep never runs. Previously the first signal exited through that sweep straight away. Keep the listener (<code>on</code>) and have a repeated signal call <code>target.exit(code)</code> at once.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>stopOnTerminationSignals</code> uses <code>on</code>, so the listeners stay installed. A repeated signal during the stop calls <code>target.exit(code)</code> at once, which goes through the exit handler&#39;s SIGKILL sweep. <code>exits at once on a second signal during a slow stop</code> covers this, and removing the exit call turns it red.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/start.ts</span></h3>
+      <p>Installs <code>stopOnTerminationSignals</code> after the daemon starts, replacing the immediate <code>exitOnTerminationSignals</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/haltResolution.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>submitHaltResolution</code> posts the action and returns <code>ok: false</code> with the server&#39;s message on any non-2xx status or network error. It returns <code>ok: true</code> with <code>run</code> otherwise.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p><code>handleResolveHalt</code> uses <code>submitHaltResolution</code>. A refusal keeps the modal open and shows the reason (<code>haltResolveError</code>), and local state changes only after a 2xx. <code>clarify</code> resumes the same way as retry.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/HaltModal.tsx</span></h3>
+      <p>Adds one answer field per clarification question and a <b>Submit Answers</b> action, disabled until every answer is filled in. It also shows a <code>resolveError</code> alert.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HaltModal.tsx:79, :151 · ui/src/App.tsx:794</span></div>
+        <p>The modal stays mounted, and <code>answers</code> is never reset when <code>haltData</code> changes, so a later clarification halt opens with the previous halt&#39;s answers pre-filled and <b>Submit Answers</b> already enabled. <code>setResolutionNote(&#39;&#39;)</code> in <code>finally</code> clears the operator&#39;s note even when the server refuses. And <code>onClose</code> does not clear <code>haltResolveError</code>, so a stale refusal shows on the next halt. Reset answers and the error when the halt changes, and keep the note on a refusal.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>HaltModal</code> resets <code>answers</code> in a <code>useEffect</code> on <code>haltData</code>. <code>onResolve</code> may resolve <code>false</code>, and <code>App.handleResolveHalt</code> returns <code>false</code> on a refusal, in which case the note is kept. Closing the modal clears <code>haltResolveError</code>.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HaltModal.tsx:81–87</span></div>
+        <p><b>Round 3. The free-text fallback has no test.</b> This is the in-scope fix for the round-1 FINDING: a <code>NEEDS_CLARIFICATION</code> halt with no question list gets one answer field. Returning <code>[]</code> at <code>:86</code> leaves the full suite green (1069 of 1069). One <code>renderToString</code> case is enough. For that halt, assert that <code>halt-modal-answer-0</code> and a disabled <code>halt-resolve-clarify-btn</code> are present.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>offers one free-text answer for a clarification halt without a question list</code> asserts <code>halt-modal-answer-0</code> (and no <code>-1</code>) plus a disabled <code>halt-resolve-clarify-btn</code>. Returning <code>[]</code> turns it red.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Documents the resolve actions, what each one requires, the persisted run state, restart recovery, and signal and stop behavior.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:121–128</span></div>
+        <p><b>The existing finalize paragraph now contradicts this change.</b> Line 128 still says "After a daemon restart, unpushed commits block the start until they are pushed or removed by hand." That is the opposite of criterion 7, which this change implements and tests. Lines 122–127 still describe "the next queue run from the same daemon" and "the next start" as the resume path. A halted run now refuses <code>start</code> (409) and resumes only through <code>retry</code>, or <code>abort</code> followed by a new start. A reader following the README would expect behavior the daemon no longer has. <b>Required:</b> rewrite that paragraph to match: the finalize record survives restarts, and the resume path is <code>retry</code>. Also fix the stop semantics once the finalize-interruption blocker is resolved.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The finalize paragraph now says the record is stored in <code>finalize_progress</code> and survives a restart, and that the resume path is <code>retry</code>, including after a manual push or removal. The sentence claiming a restart blocks the start is gone. The stop paragraph now describes the finalize interruption (an in-flight push killed, no further Git step), the second-signal exit, and abort never publishing a Done step.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:227, :250</span></div>
+        <p>The test counts still read "77 test files, 1035 tests". This change makes them 78 files and 1053 tests, and every earlier task in this milestone updated both lines.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Both lines now read 79 test files and 1066 tests.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Twenty-nine cases (round 5 adds: a skip refused by a stop changes nothing; a clarify cut off mid-write says the answers were written; a new run after an abort. Round 3 added three: crash restore, skip without a task, and a stopped retry preflight answering 503). Round 1: restart restores the halt; retry of a dirty mid-task halt completes with the bundle intact; skip is refused while the task&#39;s bundle is dirty and afterwards never re-dispatches the task; an external halt stops the run; abort kills the leader and grandchild; <code>stop()</code> kills the harness with no Git change and restores <code>DAEMON_STOPPED</code>; clarify writes the answers, which refine then sees; clarify is refused for other halts; an unpushed finalize commit is pushed after a restart; an orphaned process group is cancelled; and two signal-handling cases.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:177, :201</span></div>
+        <p><b>Guards with no test, and criterion 1 only half-asserted.</b> I removed each guard below and ran the suites that exercise resolve (<code>halt-recovery-integration</code>, <code>serial-drain-coordinator-integration</code> and <code>halt-resolution-routes</code>, 56 tests); every mutation stayed green.</p>
+        <ul>
+          <li><b>Retry&#39;s foreign-file refusal</b>, <code>assertResumable</code> at <code>drainCoordinator.ts:424</code>. It stays green on the full suite too (1053 of 1053). Without it, a retry with a stray dirty file returns 200 and the run re-halts on <code>FOREIGN_GIT_CONFLICT</code>. The spec requires "Dirty files that belong to anything else keep the resume refused", and criterion 2 requires a 4xx, not 200. No test adds a foreign file before a retry.</li>
+          <li>The answers-written-but-still-blocked 409 (<code>:385</code>), the task-mismatch 409 (<code>:330</code>), the no-longer-queued 409 (<code>:336</code>), and the concurrent-resolution 409 (<code>:313</code>).</li>
+          <li>Criterion 1 requires that <code>GET /api/queue/halt-status</code> <i>and</i> <code>GET /api/queue/execution</code> report the same task and reason. <code>DrainRunStatus</code> has no reason field, and the restart test asserts only <code>state</code> and <code>taskId</code> on <code>/execution</code>.</li>
+        </ul>
+        <p><b>Required:</b> add a test for each refusal path, with a foreign file on retry at minimum. Expose the halt reason on the execution status; adding <code>haltReason</code> is an additive field. Assert it after the restart. Then update the mutation row of the test plan with every result.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>refuses resolutions the halted run cannot apply</code> covers the task mismatch (409), a foreign file on retry (409 naming <code>foreign.txt</code>), concurrent retries (one 200, one 409 "Another resolution is in progress"), and the no-longer-queued case (409 after <code>DELETE /api/queue</code>). The "answers written but still blocked" check has been removed rather than tested. <code>applyClarification</code> neutralises exactly the patterns the state machine blocks on (the CLARIFY marker regex, the Needs human input regex, and the badge), so the check could not fire. If it ever did, the resumed run would just re-halt with <code>NEEDS_CLARIFICATION</code>, which is already fail-safe. <code>DrainRunStatus</code> gains <code>haltReason</code> (additive). The restart test asserts it on <code>/api/queue/execution</code>, and also that the restored halt keeps its original timestamp. Mutations: removing the retry bundle check turns 1 red, <code>haltReason</code> forced to null turns 2 red, and timestamp re-stamping turns 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:355, :433, :908, :933, :996, :1017, :330 · src/orchestrator/gitCommit.ts:112</span></div>
+        <p><b>Round 2: eight guards added in the rework survive mutation, and none is recorded (criterion 8).</b> The results the Test plan records hold: I reproduced 10 of them red, plus 4 red mutations it does not list (see General comments). I also disabled each guard below on its own. Every time, the three suites that exercise it stayed green: <code>halt-recovery-integration</code>, <code>serial-drain-coordinator-integration</code> and <code>halt-resolution-routes</code> (64 of 64), plus <code>git-commit-executor</code> for the push check (71 of 71). None of these guards is in the Test plan, although the general reply says "Every rework mutation is recorded in the Test plan".</p>
+        <ul>
+          <li><b>The <code>resolve()</code> stop fences</b>, on entry (<code>:355</code>) and just before the run launches (<code>:433</code>). The author&#39;s reply describes them, but only the <code>start()</code> fences have a test.</li>
+          <li><b>The fetch kill</b>: the interrupt signal on the preflight fetch (<code>:908</code>). The README says a stop kills an in-flight fetch. Without the signal, a stop during a start or resolve preflight waits for the fetch to end, for up to the 30 s fetch timeout, which is past the 10 s signal timeout.</li>
+          <li><b>The finalize checkpoints</b>: before the task commit (<code>:1017</code>), at the top of the commit branch (<code>:996</code>), and at the top of <code>publish()</code> (<code>:933</code>). Only <code>:1017</code> backs Focus ②&#39;s "no commit or push starts after the request". Without it, an interruption during verification or the bundle check still creates the task commit. The commit is recorded, and <code>:933</code> keeps it unpushed.</li>
+          <li><code>pushBranch</code>&#39;s aborted check (<code>gitCommit.ts:112</code>) and <code>shutdown()</code>&#39;s wait for <code>starting</code>/<code>resolving</code> (<code>:330</code>).</li>
+        </ul>
+        <p>Layered guards are fine: <code>:933</code> and <code>gitCommit.ts:112</code> cover each other, and <code>:330</code> overlaps the start fence. But criterion 8 requires every result on record, and round 1 was returned for this same class of gap. <b>Required:</b> add a test wherever a guard is the only protection and a test is cheap:</p>
+        <ul>
+          <li>After <code>shutdown()</code>, <code>resolve()</code> returns 503.</li>
+          <li>A retry whose preflight is still running when <code>shutdown()</code> starts returns 503 and launches nothing. Model it on <code>does not launch a run when the daemon stops during a start preflight</code>.</li>
+          <li>A stop during a slow preflight fetch returns promptly. For example, point <code>remote.origin.uploadpack</code> at a wrapper that sleeps.</li>
+        </ul>
+        <p>For the others, record the green-alone result and the layer that covers it, as the Test plan already does for <code>halt()</code>/<code>shouldStop()</code> and the <code>mutatePostPushDone</code> checkpoint. For <code>:1017</code>, either add a test or record the residual risk: a recorded, unpushed task commit. Then correct the "every rework mutation is recorded" reply, and this entry&#39;s "Twelve cases" (the file now has 20).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. There are three new tests, one per required guard. <code>refuses resolutions once the daemon is stopping, including one mid-preflight</code>: a retry in flight when <code>shutdown()</code> starts gets 503 and launches nothing (removing the launch fence at :433 turns it red). A resolve after shutdown gets 503 and records no further action (removing the entry fence at :355 turns it red, because without it the action is recorded before the launch fence refuses). <code>a stop kills a slow preflight fetch…</code>: <code>remote.origin.uploadpack</code> points at a wrapper that sleeps 20 s, and <code>shutdown()</code> during <code>start()</code>&#39;s fetch returns in under 3 s (dropping the fetch signal turns it red). <code>finalize takes no Git step once an interruption has begun</code>: HEAD is unchanged. Removing the commit-branch checkpoint (:996) turns it red. The remaining guards are layered, and the Test plan now records each one as green alone with the layer that covers it. The checkpoint before the task commit (:1017) is covered by :996 for an interruption that already began; removing both turns it red. Its residual risk is an interruption that lands during verification or the bundle check, which without it would leave a recorded, unpushed task commit that retry pushes. <code>publish()</code>&#39;s checkpoint (:933) and <code>pushBranch</code>&#39;s aborted check cover each other and the push signal. The <code>shutdown()</code> wait (:330) is covered by the resolve launch fence and the start preflight fence. The general reply&#39;s claim and this entry&#39;s case count are corrected: 23 cases.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:691 · src/orchestrator/drainCoordinator.ts:305, :329, :383, :543, :545</span></div>
+        <p><b>Round 3: criterion 8 is still incomplete.</b> The round-2 work holds. I reproduced all nine results the Test plan records for round 2, each with the same count. Red (1 each): the resolve entry fence, the resolve launch fence, the preflight fetch signal, the commit-branch checkpoint, and both commit checkpoints together. Green alone: the checkpoint before the task commit, <code>publish()</code>&#39;s checkpoint, <code>pushBranch</code>&#39;s aborted check, and <code>shutdown()</code>&#39;s wait.</p>
+        <p>Each round so far has found more unrecorded guards. So this time I went through every guard in the diff, not only the rework&#39;s. I mutated each one the Test plan does not cover and ran the full suite. As far as I can tell, the list below is complete.</p>
+        <ul>
+          <li><b>No test.</b> Disabling any one of these leaves 1069 of 1069 green:
+            <ul>
+              <li><code>restore()</code>&#39;s crash conversion (<code>:305</code>)</li>
+              <li>the skip refusal for a halt with no task (<code>:383</code>). Without it, skip acts as a retry and adds <code>null</code> to <code>skippedTaskIds</code>.</li>
+              <li>the route&#39;s <code>answers</code> shape check and its fallback <code>clarify</code> refusal</li>
+              <li>the "Needs human input" rename</li>
+              <li>the modal&#39;s free-text fallback</li>
+            </ul>
+            Each file&#39;s own note has the detail.</li>
+          <li><b>Green alone, layered, but not recorded.</b> <code>start()</code>&#39;s entry fence (<code>:543</code>) is covered by the preflight fence (<code>:569</code>). The halted-run refusal in <code>start()</code> (<code>:545</code>) is covered by the halt that <code>restore()</code> re-raises on the supervisor.</li>
+          <li><b>Red but not recorded.</b> Removing <code>shutdown()</code>&#39;s early <code>interruptController.abort()</code> (<code>:329</code>) turns the fetch-kill test red (1).</li>
+          <li><b>Recorded as red, but for an unrelated reason.</b> The <code>finalize takes no Git step…</code> fixture has no companion writeup. With both commit checkpoints removed, finalize fails in verification ("Required task specification files missing: …/A1-pr-writeup.html"), and the test fails on the error message. HEAD never had a chance to move. The Test plan&#39;s "both commit checkpoints removed (1)" therefore does not show that the pair keeps HEAD still.</li>
+        </ul>
+        <p><b>Required:</b></p>
+        <ul>
+          <li>Add the six tests named in the file notes.</li>
+          <li>Give the finalize fixture a writeup that lists <code>src.txt</code>, plus a <code>src.txt</code> change, so that removing both checkpoints shows HEAD moving. Then re-run each checkpoint alone and record the result.</li>
+          <li>Record the layered and red results above, and correct the Test plan row.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The six tests are added (see the file notes). Skip on a halt with no task is covered by <code>refuses to skip a halt that is not tied to a task</code>: a restored halt with no task gets 409, and <code>skippedTaskIds</code> stays empty. Removing the check turns it red. The finalize fixture now has a complete bundle: a writeup listing <code>src.txt</code> and a <code>src.txt</code> change. With both commit checkpoints removed, the test now fails on HEAD moving, because the task commit is created. Each checkpoint on its own stays green, because the other catches an interruption that has already begun. The layered and red results you listed are recorded in the Test plan's round-3 row.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:716, :740, :780 · test/clarification.test.ts · test/halt-resolution-routes.test.ts · test/ui-halt-modal.test.ts</span></div>
+        <p>Round 4. The round-3 work holds. I ran each of the fourteen results in the Test plan&#39;s round-3 row against the full suite, and every one reproduces with its recorded count:</p>
+        <ul>
+          <li>Red, 1 each: the guards behind the six new tests, and both preflight 503 mappings.</li>
+          <li>Red, 2: <code>shutdown()</code>&#39;s early abort.</li>
+          <li>Red, 1: both commit checkpoints removed. The finalize fixture now fails on HEAD moving (<code>:737</code>), not on a missing writeup.</li>
+          <li>Green alone: each commit checkpoint, <code>start()</code>&#39;s entry fence, and its halted-run refusal.</li>
+        </ul>
+        <p>Writing the <code>running</code> row through <code>DrainRunStore</code> is a clean way to reach the path a SIGKILL leaves.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/serial-drain-coordinator-integration.test.ts</span></h3>
+      <p>The publishing suite&#39;s helper now resumes a halted run through <code>POST /api/queue/resolve</code> with <code>retry</code>, because a halted run can no longer be restarted with a fresh start. The expected status for those resumes is now 200.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/halt-resolution-routes.test.ts</span></h3>
+      <p>The invalid-action message now lists <code>clarify</code>. Round 3 adds tests that <code>answers</code> of the wrong shape (<code>"x"</code>, <code>[1]</code>, <code>["ok", null]</code>) gets 400, and that clarify on a server with no database gets 409 with the halt kept.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-halt-modal.test.ts</span></h3>
+      <p>Covers the answer fields, a disabled Submit Answers, the refusal alert, and <code>submitHaltResolution</code> for refused, applied and unreachable outcomes. Round 3 adds the single free-text answer field for a clarification halt that has no question list.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/catalog/git.ts</span></h3>
+      <p>Rework: <code>ExecGitOptions.signal</code> and the <code>getRemoteDivergence</code> <code>signal</code> option are passed to <code>execFile</code>, so an interruption kills an in-flight fetch.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/gitCommit.ts</span></h3>
+      <p>Rework: <code>pushBranch</code> takes a <code>signal</code>, which kills the push in flight and stops further attempts.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/queueExecution.ts</span></h3>
+      <p>Rework: maps a 503 <code>DrainStartError</code> (the daemon is stopping) to <code>SERVICE_UNAVAILABLE</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-adapter-supervisor.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Rework: <code>resolveHarnessAdapter</code> hands the given supervisor to the claude, claude-code, codex, opencode and homelab adapters.</p>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-adapter-supervisor.test.ts · src/orchestrator/phases/refine.ts:48, :65, :72, :80</span></div>
+        <p>Round 2. This test catches more than the Test plan records. It covers every harness kind, not only Codex. Dropping <code>supervisor</code> from the Claude constructor turns claude and claude-code red, and dropping it from OpenCode or HomeLab turns that case red. Dropping the third argument at <code>drainCoordinator.ts:796</code> turns <code>runs default harness adapters under the coordinator supervisor</code> red. This closes the round-1 headline gap.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks. The Test plan now lists the per-constructor results you reproduced.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/clarification.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Round 3: a review-loop halt (In progress plus a "Needs human input" callout) halts with <code>NEEDS_CLARIFICATION</code> before clarification. Afterwards the callout is renamed, the answer is written, the status is kept, and the next decision is <code>rework</code>.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Resume preflight rules</h3>
+      <p>Retry and clarify skip the clean-tree requirement, but the halted task&#39;s bundle must still pass <code>validateDirtyBundle</code>, and the remote check (with reconciliation) still runs. Skip requires a clean tree, because leaving the skipped task&#39;s bundle behind would make every later task fail its bundle check. The operator has to commit or discard it first, and the 409 names the files. A halt with no task (for example, a failed resume push) needs a clean tree for retry.</p>
+    </div>
+    <div class="card">
+      <h3>② Shutdown and abort ordering</h3>
+      <p>Both begin an interruption. That aborts the interrupt signal, which kills an in-flight fetch or push, and cancels the supervisor&#39;s groups (SIGTERM, 2 s grace, then SIGKILL). Both then await the loop, which exits at its next check without raising a halt. Finalize checks for the interruption before every Git step, so no commit or push starts after the request. What finalize already committed stays in <code>finalize_progress</code>, and a retry resumes from it. <code>shutdown()</code> also fences a <code>start()</code> or <code>resolve()</code> still in its preflight, and a harness spawned during an interruption is SIGKILLed on spawn. When a resolution is refused after its record was written, the record stays. The audit trail reflects the operator&#39;s intent even when the run could not act on it.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Restart restores the halted task and reason</td><td>A new daemon on the same database reports <code>isHalted</code> with task A1 and <code>HARNESS_EXECUTION_FAILED</code>, the execution state is <code>halted</code>, and start returns 409.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Retry of a mid-task halt with a dirty bundle</td><td>Resolve returns 200 with <code>run.state: running</code>, events run implement → review → finalize, and the committed <code>src.txt</code> is the bundle&#39;s content.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Skip</td><td>Refused (409, naming <code>docs/tasks/A1.html</code>) while the halted task&#39;s bundle is dirty. After cleanup, the run completes with <code>skippedTaskIds: [A1]</code>, and A1 has no further events.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Halt raised outside the coordinator</td><td>The run stops after refine with the external message, and nothing else is dispatched.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Abort</td><td>The leader and grandchild PIDs are dead, <code>run.state</code> is <code>aborted</code>, no new halt is recorded, and a second abort or a retry returns 409.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon <code>stop()</code> mid-phase</td><td>The harness PID is dead, HEAD and the tree are unchanged, and the next daemon restores <code>DAEMON_STOPPED</code> on A1.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Clarification</td><td>The halt carries the questions. A blank answer returns 400. A retry halts again. Clarify writes escaped answers, <code>ANSWERED CLARIFY</code>, the Clarification section and <code>Open</code>, all before refine runs, and the run completes. Clarify on a non-clarification halt returns 409.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Finalize record survives a restart</td><td>After a failed push and a restart, a retry pushes the same task commit, and origin has exactly one <code>task:</code> commit.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Orphaned process group</td><td><code>cancelProcess(leaderPid)</code> kills a grandchild whose leader has already exited.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>SIGTERM / hang</td><td>Stop runs before <code>exit(143)</code>, and a hung stop still exits (130) after the timeout.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>UI</td><td>Answer fields, a disabled Submit Answers button, the refusal alert, and <code>submitHaltResolution</code> for 409, 200 and a thrown fetch.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No host git identity</td><td><code>GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1</code> with <code>user.useConfigOnly=true</code>: the recovery and coordinator suites pass, 42 of 42.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (each guard disabled, suite re-run, restored from a saved copy)</td><td>Red: <code>restore()</code> call removed (3 failed); skipped-set check removed (1); skip given the bundle exemption (1); finalize progress not saved (1); group kill gated on a live leader (1); stop timeout no-op (1); UI <code>!response.ok</code> ignored (1); shutdown <code>cancelAll</code> removed (2); abort <code>cancelAll</code> removed (2); external-halt adoption disabled (1); clarify write removed (1); route delegation disabled (6); halt questions dropped (1); clarify-only guard removed (1). Green on its own: the interruption guard in <code>halt()</code> and the one in <code>shouldStop()</code> each cover the other. Removing both turns the abort case red (1 failed). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Green: 78 files, 1053 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: stop during a finalize push (3 s <code>pre-receive</code>)</td><td><code>stop()</code> returns in under 3 s. There is no <code>docs(tasks)</code> commit locally or on the remote 3.5 s later, HEAD is unchanged, and the report stays QA. After a restart, <code>haltReason</code> is <code>DAEMON_STOPPED</code>, and retry completes with one task commit and one Done commit.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: abort during a finalize push</td><td>200 <code>aborted</code> in under 3 s, no Done commit anywhere, and the report stays QA.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: resolve refusals</td><td>Task mismatch 409; foreign file on retry 409 naming it; concurrent retries give one 200 and one 409; no-longer-queued 409; 1 answer for 2 questions gives 400 with the report untouched.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: stop fences</td><td>A start in its preflight when <code>shutdown()</code> runs is refused ("the daemon is stopping") and launches nothing. A harness spawned during an interruption is SIGKILLed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: production adapter path</td><td>Each harness kind is built on the given supervisor. With no <code>adapterFactory</code> and fake binaries on PATH, the harness runs under <code>coordinator.processSupervisor</code> and abort kills it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: restart detail and signals</td><td><code>/api/queue/execution</code> reports <code>haltReason</code>, and the restored halt keeps its original timestamp. A second signal exits at once.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework mutation checks (each guard disabled, suite re-run, restored from a saved copy)</td><td>Red: coordinator default-path supervisor argument dropped (1 failed); Codex constructor <code>supervisor</code> dropped (1); spawn-time kill removed (1); start stop-fence removed (1); clarify answer count removed (1); halt timestamp re-stamped (1); second-signal exit removed (1); push abort signal dropped (2); retry bundle check removed (1); <code>haltReason</code> forced to null (2). Green on its own: the checkpoint before <code>mutatePostPushDone</code>, because the killed push already ends finalize, so it only guards an interruption that arrives after a completed push. All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after rework</td><td>Green: 79 files, 1066 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 2: stop fences and fetch kill</td><td>A retry in flight at <code>shutdown()</code> gets 503 and launches nothing. A resolve after shutdown gets 503 and records no action. <code>shutdown()</code> during a 20 s <code>upload-pack</code> fetch returns in under 3 s, and the start is refused. A finalize with an interruption already begun leaves HEAD unchanged. A start fenced mid-preflight gets 503.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 2 mutation checks</td><td>Red: resolve entry fence removed (1); resolve launch fence removed (1); preflight fetch signal dropped (1); commit-branch finalize checkpoint removed (1); both commit checkpoints removed (1). Also red, as the reviewer reproduced: supervisor dropped from the Claude (2), OpenCode (1) and HomeLab (1) constructors, and <code>restore()</code>&#39;s re-raise removed (2). Green alone, with the covering layer: the checkpoint before the task commit (covered by the commit-branch checkpoint; residual risk is an interruption during verification leaving a recorded, unpushed task commit that retry pushes); <code>publish()</code>&#39;s checkpoint and <code>pushBranch</code>&#39;s aborted check (each other and the push signal); <code>shutdown()</code>&#39;s wait (the resolve launch fence and the start preflight fence). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after round 2</td><td>Green: 79 files, 1069 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 3: crash restore, skip without a task, route refusals, callout rename, free-text answer, preflight 503</td><td>A <code>running</code> row left by a crash restores as <code>DAEMON_STOPPED</code> on both endpoints, and retry completes. Skip on a halt with no task gets 409. <code>answers</code> of the wrong shape gets 400, and clarify with no database gets 409. The review-loop callout is renamed and dispatches rework. The modal shows one free-text answer. A stop during a start or retry preflight fetch answers 503.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 3 mutation checks (full recorded set for the remaining guards)</td><td>Red: <code>restore()</code> crash conversion disabled (1); skip-without-task refusal disabled (1); route <code>answers</code> shape check disabled (1); fallback clarify refusal disabled (1); "Needs human input" rename removed (1); modal free-text fallback removed (1); resolve preflight 503 mapping removed (1); start preflight 503 mapping removed (1); <code>shutdown()</code>&#39;s early <code>interruptController.abort()</code> removed (2); both commit checkpoints removed (1, now failing on HEAD moving because the fixture has a complete bundle). Green alone, with the covering layer: the commit-branch checkpoint and the before-commit checkpoint (each covers the other for an interruption already begun; the residual risk of an interruption landing mid-verification is a recorded, unpushed task commit that retry pushes); <code>start()</code>&#39;s entry stop fence (covered by the preflight stop fence); <code>start()</code>&#39;s halted-state refusal (covered by the halt <code>restore()</code> re-raises on the supervisor). This supersedes the round-2 row&#39;s "both commit checkpoints removed (1)", which failed on a missing writeup rather than on HEAD. All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after round 3</td><td>Green: 80 files, 1076 tests. The full suite with no host git identity: 1076 of 1076.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 5: refusals leave the run unchanged; start again after an abort</td><td>A skip that races a stop gets 503 with the skip set empty in memory and in <code>drain_runs</code>, and after a restart, retry runs A1. A clarify cut off during its write gets 503 naming the written answers, with no dispatch. After an abort, a new start in the same daemon completes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 5 mutation checks</td><td>Red: skip added before the stop fence (1); post-write clarify stop check removed (1); abort&#39;s <code>endInterruption()</code> removed (1). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after round 5</td><td>Green: 80 files, 1079 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28 (round 4)</b>
+    <p>Fixes applied in the working tree; replies inline above. A fifth review round was authorized by the operator. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 88 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28 (round 3)</b>
+    <p>Fixes applied in the working tree; replies inline above. A fourth review round was authorized by the operator. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 86 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 87 — Changes requested</b>
+    <p>Blocking finding inline above (under <code>test/halt-recovery-integration.test.ts</code>) and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 62 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 5: approved, confidence 92.</b> Both round-4 blockers are fixed and hold under mutation:</p>
+    <ul>
+      <li>A skip that a stop refuses no longer changes the run.</li>
+      <li>A clarify refused after its write says the answers were written.</li>
+      <li>A new run starts and completes after an abort.</li>
+    </ul>
+    <p>All nine acceptance criteria are met. I checked each against its test, and criterion 5 also end to end on a real daemon (next note). CI is green on Node 25 and on Node 22, and with no Git host identity. I found no behavioral defect in scope.</p>
+    <p>Two findings are recorded below. Neither blocks.</p>
+    <ul>
+      <li>The <code>[SAME-CLASS]</code> finding needs a commit hook that runs longer than 10 s, and it fails closed. The README&#39;s stop semantics (fetch and push killed, no further step) match the code. It is also why the score is 92 and not higher: criterion 5&#39;s "no further Git mutation" holds only while each finalize commit finishes inside the 10 s signal window.</li>
+      <li>The <code>[ADJACENT]</code> finding is a pre-existing state-machine false positive, which this report&#39;s own review history triggers.</li>
+    </ul>
+    <p>The other round-5 notes are bookkeeping.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified in round 5.</b></p>
+    <ul>
+      <li><code>npm run ci</code> is green on Node v25.2.1, the default toolchain, and on Node v22.23.3, which matches <code>.nvmrc</code>. The Node 22 run used an isolated copy, with <code>better-sqlite3</code> rebuilt for Node 22. Both runs pass typecheck, lint, format and build, then 80 files and 1079 tests, which matches the README and the Test plan. Round 4&#39;s single <code>git-inspector</code> failure on Node 22 does not recur, because this copy keeps its <code>origin</code>.</li>
+      <li>Criterion 9 holds: 1079 of 1079 with no Git host identity. The setup was <code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code> and <code>user.useConfigOnly=true</code> (through <code>GIT_CONFIG_COUNT</code>), with the identity variables unset. I confirmed that <code>git var GIT_COMMITTER_IDENT</code> fails in that setup.</li>
+      <li>I ran seven mutations, each against the full suite in an isolated copy:
+        <ul>
+          <li>The three round-5 results in the Test plan reproduce with their counts, 1 red each.</li>
+          <li>My probe that removes the fence is red (2); see the note under <code>drainCoordinator.ts</code>.</li>
+          <li>Three older recorded results still turn red, 1 each: <code>restore()</code>&#39;s crash conversion, external-halt adoption, and the skipped-set check.</li>
+        </ul>
+      </li>
+      <li>Criterion 5, end to end on a real daemon. I ran <code>node dist/src/start.js</code> with fake <code>claude</code>/<code>codex</code>/<code>opencode</code> binaries on PATH, whose harness starts a grandchild. SIGTERM during refine exited with 143 in 167 ms. Both PIDs were dead, and HEAD and the tree were unchanged. A restarted daemon reported <code>DAEMON_STOPPED</code> on A1 (phase refine) from both <code>halt-status</code> and <code>execution</code>. This probe also covers the <code>src/start.ts</code> signal wiring, which no test reaches, as was already the case under #M6.2·5.</li>
+      <li>The recovery suite passed 5 of 5 consecutive runs, so the new race tests are not flaky.</li>
+      <li>The header counts are accurate: 27 files, +2260/−136. The recovery test file has the 29 cases its tour entry states. The round-4 nit is fixed: the route and modal tour entries now list their round-3 cases.</li>
+      <li>For manual QA, unchanged from round 4: in the browser, check that a new clarification halt opens with empty answers, and that a refused resolution keeps the typed note. The render-only tests reach neither.</li>
+      <li>Every probe and mutation ran in scratch copies outside the repository. Apart from this review&#39;s edits to the report and this writeup, the working tree&#39;s 29 paths match their pre-review checksums.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 5 bookkeeping, not blocking.</b></p>
+    <ul>
+      <li>The round-4 abort blocker under <code>drainCoordinator.ts</code> had no author reply, although the general reply says both round-4 blockers are answered inline. The Test plan does record the fix.</li>
+      <li>The Test plan rows and the recovery test&#39;s tour entry label the round-4 fixes "Round 5". Earlier rows name the review round they answer.</li>
+      <li>After verifying them, I marked three round-4 notes resolved, so the cockpit&#39;s review parser shows no open blocker: the abort blocker, the 503-mapping note, and the round-4 verification summary.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] A stop during a finalize commit hook that runs longer than 10 s leaves a commit that lands after the daemon exits, unrecorded</b></p>
+    <p>The round-1 fix kills an in-flight fetch or push through the interrupt signal. Finalize&#39;s <code>git commit</code> (<code>executeAtomicCommitAndPush</code> step 8, <code>src/orchestrator/gitCommit.ts:351</code>) takes no signal, runs commit hooks, and has a 5-minute <code>commitTimeoutMs</code>, so <code>shutdown()</code> waits on it. I measured this on the dist build, with a <code>pre-commit</code> hook that sleeps 13 s and a SIGTERM sent once the hook started. <code>stopOnTerminationSignals</code> forced the exit after 10,080 ms (code 143). At exit, <code>drain_runs</code> still said <code>running/finalize</code>, and <code>finalize_progress</code> was empty. About 3 s later, the orphaned <code>git commit</code> created <code>task: Task A1</code> on local main, unrecorded, because finalize records a commit only after the call returns. A restart restored the run as <code>DAEMON_STOPPED</code> (phase finalize), and retry answered 409 "Local main is ahead of origin/main with unpushed commit(s) 036fdbf; push or remove them before running". After a manual push, the next retry halted with <code>NOTHING_TO_COMMIT</code> ("mark the report Done by hand"). The failure is closed: nothing reached origin, and the message names the commit. But recovery takes two manual steps, and Focus ②&#39;s "what finalize already committed stays in <code>finalize_progress</code>" does not hold here. Hooks that finish inside 10 s are fine; the commit is recorded and retry pushes it. Count: 2 further instances, the task commit (<code>drainCoordinator.ts:1030</code>) and the Done commit (<code>mutatePostPushDone</code>, <code>doneMutator.ts:245</code>), both through that one call. I listed every Git call reachable from <code>finalize()</code>, and every other one uses the 5 s default timeout, which ends inside the 10 s window. Fix options: pass the interrupt signal to the commit, then re-read HEAD after a killed commit and record whatever landed (Git updates the ref before <code>post-commit</code> runs, so a kill can still leave a commit). Or let the stop hold the exit while a commit is in flight, up to its timeout. It is worth fixing. I did not widen this report for it, because this is a fifth round, the outcome fails closed with a message that names the commit, and the fix needs its own choice between killing and waiting. If you prefer to keep the set whole, it is a small addition to this report. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>executeAtomicCommitAndPush</code>, <code>commitTimeoutMs</code>, <code>gitCommit.ts</code>, <code>mutatePostPushDone</code>, <code>stopOnTerminationSignals</code>, <code>SHUTDOWN_TIMEOUT_MS</code> and "commit hook". Only M6.2·6 matches: it set the commit timeout but does not cover a stop.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] The daemon halts any report whose review callout merely mentions "Needs human input", this report included</b></p>
+    <p><code>NEEDS_HUMAN_INPUT_REGEX</code> in <code>src/orchestrator/stateMachine.ts</code> (<code>/&lt;div class="callout[^"]*"&gt;(?:(?!&lt;\/div&gt;)[\s\S])*?Needs human input/i</code>) matches the phrase anywhere inside any callout, before its first <code>&lt;/div&gt;</code>. It does not require a <code>callout--warn</code> titled "Needs human input", which is the shape the loop writes. The check runs before the status switch, so it halts at every status. This report shows the effect. Its round-3 review callout (<code>callout--bad</code>) lists "the "Needs human input" rename" as a blocker. <code>DrainStateMachine.evaluateFile</code> therefore returns <code>halt NEEDS_CLARIFICATION</code> for it, both at In Review before this review and at QA after it. A Baymax daemon draining this repository would never dispatch its finalize. The skills-based drain loop is not affected at QA, because it continues on the Status badge alone. The new <code>applyClarification</code> (<code>src/orchestrator/clarification.ts</code>, <code>NEEDS_HUMAN_INPUT_TEXT_REGEX</code>) deliberately mirrors the same loose match. So the daemon&#39;s only way past such a halt is <code>clarify</code>, which rewrites that review&#39;s text to "Human input provided &lt;date&gt;". Fix: in both regexes together, match only a callout title, for example <code>&lt;div class="callout[^"]*callout--warn[^"]*"&gt;\s*&lt;b&gt;\s*Needs human input\s*&lt;/b&gt;</code>. Add a state-machine case with a review callout that quotes the phrase. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>NEEDS_HUMAN_INPUT_REGEX</code>, <code>NEEDS_HUMAN_INPUT_TEXT_REGEX</code> and <code>stateMachine.ts</code>. The M3.2 state-machine task specifies "a task document containing … Needs human input" loosely, and nothing records the false positive.</p>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 4: two small blockers, with the detail inline under <code>drainCoordinator.ts</code>.</b></p>
+    <p>The round-3 blocker is fixed:</p>
+    <ul>
+      <li>All six tests exist, and all fourteen recorded round-3 results reproduce with their counts.</li>
+      <li>The finalize fixture now shows HEAD moving.</li>
+      <li>The 409-versus-503 nit is fixed in code.</li>
+    </ul>
+    <p>What remains is one defect and one test gap, in <code>resolve()</code> and <code>abort()</code>. Both are cheap to fix:</p>
+    <ul>
+      <li><b>A skip refused with 503 is applied anyway.</b> The skipped set is persisted before the launch fence. After a restart, a <code>retry</code> of the halted task answers 200 and skips it. A probe reproduced this end to end, and clarify has the same ordering.</li>
+      <li><b>No test starts a run after an abort.</b> Without abort&#39;s <code>endInterruption()</code>, the next start in that daemon stays <code>running</code> and never dispatches, and the full suite stays green.</li>
+    </ul>
+    <p>I found nothing else blocking. There is one nit: the tour entries for <code>test/halt-resolution-routes.test.ts</code> and <code>test/ui-halt-modal.test.ts</code> still describe only their earlier cases, so add the round-3 ones.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Both round-4 blockers are fixed; see the inline replies under <code>drainCoordinator.ts</code>. The tour entries for the route and modal tests now list their round-3 cases.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified in round 4.</b></p>
+    <ul>
+      <li><code>npm run ci</code> is green on Node v25.2.1, the default toolchain. Typecheck, lint, format and build pass, then 80 files and 1076 tests, which matches the README and the Test plan.</li>
+      <li><b>A correction to the assumption in rounds 1–3:</b> this host does have a Node 22, v22.23.3 in the npx cache, which matches <code>.nvmrc</code>. I ran <code>npm run ci</code> on it in an isolated copy, with <code>node_modules</code> built for Node 22 and an identical lockfile. Typecheck, lint, format and build pass, and 1075 of 1076 tests pass. The one failure is <code>git-inspector.test.ts</code>, which inspects the host repository&#39;s own Git state and failed because the copy had no <code>origin</code>. With one added, that file passes 7 of 7.</li>
+      <li>Criterion 9 holds: 1076 of 1076 with no Git host identity. The setup was <code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code> and <code>user.useConfigOnly=true</code>, with the identity variables unset. I confirmed that <code>git var GIT_COMMITTER_IDENT</code> fails in that setup.</li>
+      <li>I ran twenty mutations, each against the full suite. The first fourteen are the results the Test plan records for round 3, and all reproduce (see the note under the recovery test). The other six are my own probes:
+        <ul>
+          <li>Removing the clarify status reset, or <code>resolve()</code>&#39;s not-halted 409, turns tests red.</li>
+          <li>Two UI behaviors stay green, as expected (next point).</li>
+          <li>Removing the <code>persist()</code> after the crash conversion stays green. Its only effect is that a second restart re-stamps the halt time, which does not need a test.</li>
+          <li>Removing abort&#39;s reset stays green. That is the second blocker.</li>
+        </ul>
+      </li>
+      <li>For manual QA: two modal behaviors from the round-1 nit are out of reach of the render-only tests, because <code>renderToString</code> runs no effects or handlers, and removing either leaves the suite green. In the browser, check that a new clarification halt opens with empty answers, and that a refused resolution keeps the typed note.</li>
+      <li>The header counts are accurate: 27 files, +2150/−136, and every changed file has a tour entry.</li>
+      <li>Every mutated source was restored from a saved copy and verified by checksum. The working tree matches its pre-review state, with the same 29 paths and checksums. Every probe ran in a scratch copy outside the repository.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Review</span></div>
+      <p>Superseded by the round-5 verification above.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: one blocker, criterion 8. The detail is inline under the recovery test.</b></p>
+    <p>The round-2 blocker is fixed. The three requested tests exist, and removing the resolve entry fence, the resolve launch fence or the preflight fetch signal turns each one red. The remaining round-2 guards are recorded with their covering layers.</p>
+    <p>Criterion 8 is still not met. I mutated every guard in the diff, and six guarded behaviors turned out to have no test:</p>
+    <ul>
+      <li>the spec&#39;s crash recovery, where a run left <code>running</code> comes back halted. This is the most important of the six.</li>
+      <li>skip on a halt with no task</li>
+      <li>the route&#39;s <code>answers</code> shape check</li>
+      <li>the route&#39;s fallback <code>clarify</code> refusal</li>
+      <li>the "Needs human input" rename</li>
+      <li>the modal&#39;s free-text fallback</li>
+    </ul>
+    <p>In addition, one recorded red result fails for an unrelated reason, and three results are missing from the record. I found no behavioral defect. Probes show every untested path works today, so what remains is tests and records, not code. The 409-versus-503 note under <code>drainCoordinator.ts</code> is optional.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Addressed in the round-3 inline replies: the six tests are added, every mutation result (red, and green with its covering layer) is recorded, and the preflight 503 is made consistent.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified in round 3.</b></p>
+    <ul>
+      <li><code>npm run ci</code> is green. Typecheck, lint, format and build pass, then 79 files and 1069 tests, which matches the README and the Test plan. <i>Assumption, as in rounds 1 and 2:</i> <code>.nvmrc</code> pins Node 22, but only v24.11.1 and v25.2.1 are installed, so CI ran on v25.2.1.</li>
+      <li>Criterion 9 holds in full: 1069 of 1069 with no Git host identity. The setup was <code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code> and <code>user.useConfigOnly=true</code> (set through <code>GIT_CONFIG_COUNT</code>), with the author, committer and <code>EMAIL</code> variables unset. I confirmed that <code>git var GIT_COMMITTER_IDENT</code> fails in that setup.</li>
+      <li>All nine round-2 results in the Test plan reproduce with the recorded counts. I also ran nine new mutations against the full suite; the results are inline.</li>
+      <li>Probes, run from the scratchpad against the <code>dist</code> build:
+        <ul>
+          <li>clarify on both halt shapes</li>
+          <li>a SIGKILLed child daemon, restored as <code>DAEMON_STOPPED</code> and then retried</li>
+          <li>a harness outliving its SIGKILLed parent</li>
+        </ul>
+      </li>
+      <li>The header counts are accurate: 26 files, +1980/−136, and every file has a tour entry.</li>
+      <li>Every mutated source was restored from a saved copy and verified by checksum. The working tree matches its pre-review state (the same 28 paths and checksums), and no probe file was left in the repository.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Superseded by the round-4 verification, which corrected the Node 22 assumption.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption I resolved from the spec (not blocking).</b> The spec says clarify "sets the report Status back to Open so refine runs again". The code resets only a <code>Needs clarification</code> status to <code>Open</code> and leaves every other status unchanged. I accept that reading. "Back to Open" fits the refine skill, which is what sets <code>Needs clarification</code>. A review-loop halt is different: it is <code>In progress</code> plus a "Needs human input" callout, and resetting it to <code>Open</code> would re-refine a task that is already implemented. With the status kept, the run resumes into <code>rework</code> with the answers, as the probe showed. The README states the narrower rule.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed. The new clarification unit test pins that reading: the status is kept, and the run goes to rework.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] A daemon killed with SIGKILL leaves its harness groups running, and the restored halt then accepts a retry beside them</b></p>
+    <p>Harnesses are spawned detached (<code>spawnProcess</code> in <code>src/supervisor/supervisor.ts</code>, <code>detached: true</code>), so each one has its own process group. The supervisors&#39; SIGKILL sweep runs from <code>process.on(&#39;exit&#39;)</code> (<code>ensureGlobalExitHandler</code>), and a SIGKILL, an OOM kill or a power loss skips it. #M6.2·5 and this report handle only signals the daemon can catch. I measured two things. First, a harness started through <code>ProcessSupervisor</code> stayed quiet for 3 s and then wrote a file, 2 s after its parent was SIGKILLed. Second, in a crash probe, the SIGKILLed daemon&#39;s harness was still alive when the next daemon restored the run as <code>DAEMON_STOPPED</code> (<code>DrainCoordinator.restore()</code>). That daemon accepted a retry with 200. So a retry can start a second harness on the same bundle while the orphan is still editing it. Fix options: store each harness&#39;s process-group ID in <code>drain_runs</code> and signal it in <code>restore()</code>, guarding against PID reuse (for example, by checking the command and start time). Alternatively, refuse retry while a recorded group is still alive. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>restore()</code>, <code>detached</code>, <code>registeredSupervisors</code>, <code>exitHandlerAttached</code> and "orphan", and nothing covers it. The #M6.2·5 review note covers Ctrl-C only.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Recorded as a note (report Findings plus <code>docs/tasks/m6/notes.md</code>) at finalize. No task was created.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: one blocker; the detail is inline under the recovery test.</b> All three round-1 blockers are fixed and hold under my own mutations:</p>
+    <ul>
+      <li>Dropping the push signal turns both finalize-interruption tests red.</li>
+      <li>Dropping the coordinator&#39;s supervisor argument turns its test red, and so does dropping <code>supervisor</code> from any adapter constructor.</li>
+      <li>Removing retry&#39;s bundle check turns the refusal test red, and forcing <code>haltReason</code> to null turns the restart test red.</li>
+      <li>The README now matches criterion 7.</li>
+    </ul>
+    <p>Criterion 8 remains open. The rework added eight guards: the <code>resolve()</code> stop fences, the fetch kill, three finalize checkpoints, <code>pushBranch</code>&#39;s aborted check, and <code>shutdown()</code>&#39;s wait. Each survives mutation, and none of the results is recorded, although the reply says every rework mutation is. The fix is small: three cheap tests, the other results recorded with the layer that covers each, and that claim corrected. I found no behavioral defect. The two new nits under <code>drainCoordinator.ts</code> are optional.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Addressed in the inline round-2 replies: three new tests, every remaining guard recorded with its covering layer, and the claims corrected.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified in round 2.</b></p>
+    <ul>
+      <li><code>npm run ci</code>, the README&#39;s local CI, is green. It runs typecheck, lint, format and build, then 79 files and 1066 tests, which matches the README and the Test plan. <i>Assumption carried from round 1:</i> no Node 22 is installed here. <code>.nvmrc</code> pins 22, but only v24.11.1 and v25.2.1 exist, so CI ran on v25.2.1, the default toolchain.</li>
+      <li>Criterion 9 holds in full: the whole suite passes with no Git host identity, 1066 of 1066. The setup was <code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code>, <code>user.useConfigOnly=true</code> (set through <code>GIT_CONFIG_COUNT</code>) and the author and committer variables unset. <code>git var GIT_COMMITTER_IDENT</code> was confirmed to fail. The Test plan ran only some suites that way.</li>
+      <li>Ten recorded mutations reproduced red:
+        <ul>
+          <li>push signal dropped (2)</li>
+          <li>coordinator default-path supervisor argument dropped (1)</li>
+          <li>retry bundle check removed (1)</li>
+          <li>external-halt adoption disabled (1)</li>
+          <li>skipped-set check removed (1)</li>
+          <li>spawn-time kill removed (1)</li>
+          <li>start stop fence removed (1)</li>
+          <li>clarify answer count removed (1)</li>
+          <li>second-signal exit removed (1)</li>
+          <li><code>haltReason</code> forced to null (2)</li>
+        </ul>
+      </li>
+      <li>Four unlisted mutations are also red:
+        <ul>
+          <li><code>supervisor</code> dropped from the Claude constructor (2), the OpenCode constructor (1) and the HomeLab constructor (1)</li>
+          <li><code>restore()</code>&#39;s re-raise through <code>triggerHalt</code> removed (2)</li>
+        </ul>
+      </li>
+      <li>The header counts are accurate: 26 files, +1901/−135.</li>
+      <li>Every probe was temporary. Each mutated source was restored from a saved copy and confirmed by checksum, and the working tree matches its pre-review state: the same 28 paths and the same diff stat.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>After the round-2 rework, <code>npm run ci</code> is green: 79 files, 1069 tests (Node v25.2.1).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>For manual QA: the cockpit&#39;s halt controls now reach an authoritative server.</b></p>
+    <ul>
+      <li><code>handleHalt</code> in <code>ui/src/App.tsx</code>, unchanged here, still posts <code>abort</code> with <code>force: true</code>. The route now hands that request to the coordinator. So Emergency Halt during a server run kills the harness group and ends the run as <code>aborted</code>. Before this change it did nothing on the server, even though the terminal reported a SIGINT→SIGKILL cancellation.</li>
+      <li>The modal that Emergency Halt opens still offers Retry and Skip. Both now return 409 "No halted queue run to resolve", which the modal shows. The close button and a backdrop click still dismiss it.</li>
+      <li>When no server run exists, as with the simulated lifecycle&#39;s halts, every modal action now shows a 409 instead of closing. That is what the spec means by "the UI updates only from that response".</li>
+    </ul>
+    <p>Mapping the cockpit&#39;s halt and pause onto the server run belongs to #M6.3·3 ("Pause, resume, and halt affect the active server run"), and #M6.3·1 replaces the simulated halts. Both already cover this, so I have not recorded it as a finding.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged. Mapping the cockpit halt and pause controls to the server run stays with #M6.3·3 and #M6.3·1, as you note.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Three blockers; the details are inline.</b> (1) Stop and abort let a finalize in flight commit and push, including the Done step. That contradicts criterion 5, the spec&#39;s rule that abort leaves the bundle on disk, and Focus area ②. It is reproduced under <code>drainCoordinator.ts</code>. (2) Guards that criterion 8 claims are proven have no test: the coordinator&#39;s supervisor on the production adapter path, retry&#39;s foreign-file refusal, and four other 409 paths. Criterion 1 is also half-asserted, because <code>/api/queue/execution</code> has no reason. Mutations confirmed all of this, under <code>refine.ts</code> and the integration test. (3) The README&#39;s finalize paragraph still says a restart blocks the start on unpushed commits, the opposite of criterion 7. The rest is solid: the persistence and restore design, record-before-act ordering, the resolve refusals, clarify writing escaped answers before refine, the orphaned-group fix, and the UI&#39;s refusal handling. The fixes are contained.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Addressed point by point in the inline replies: finalize interruption under drainCoordinator.ts, the guard tests under refine.ts and the recovery test, and the README note.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified.</b> <code>npm run ci</code> (the README&#39;s local CI) is green: 78 files and 1053 tests, matching the test plan. The full suite also passes with no Git host identity: <code>GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1</code> plus <code>user.useConfigOnly=true</code>, with <code>git var GIT_COMMITTER_IDENT</code> confirmed failing, gives 1053 of 1053. The test plan ran only 42 tests that way. <i>Assumption:</i> this host has no Node 22 (<code>.nvmrc</code> pins 22; only v24.11.1 and v25.2.1 are installed), so CI ran on v25.2.1, the default toolchain the implementation was built with. Two of the claimed mutations re-verified red. The probes and extra mutations cited above were temporary: every probe file was deleted and every mutated source restored, confirmed by checksum.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>After the rework, <code>npm run ci</code> is green (79 files, 1066 tests), also on Node v25.2.1 because no Node 22 is installed here. The coordinator, recovery and executor suites pass without a host identity. The round-1 rework mutations are recorded in the Test plan; round 2 found this claim incomplete, and the missing results are now recorded (see the round-2 replies).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the spec (none blocking).</b></p>
+    <ul>
+      <li>A cut-off run comes back as the new <code>DAEMON_STOPPED</code> rather than the spec&#39;s <code>INTERRUPTED_IMPLEMENTATION</code>/<code>UNEXPECTED_STATUS</code>. I accept that: the distinct reason is clearer, the state machine re-derives the task&#39;s own reason on retry, and the modal&#39;s fallback label reads "DAEMON STOPPED". Please name it as a deliberate deviation in the TL;DR.</li>
+      <li>Skip requires a clean tree. The spec says skip "moves the run, not the report", but a dirty skipped bundle would fail every later task&#39;s bundle check, so the refusal is sound, and it is documented and named in the 409.</li>
+      <li>The constraint asks to record "who" with each action. The daemon is loopback-only with no identity, and the request shape may only gain <code>clarify</code>/<code>answers</code>, so "who" is implicitly the local operator.</li>
+      <li>The cockpit still takes its halt data from the simulated lifecycle, not from server <code>task:halt</code> frames, so the new answer fields only appear once #M6.3·1 renders halts from server state. That is out of scope here, as the report says.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged, no code change. The TL;DR now names <code>DAEMON_STOPPED</code> as a deliberate deviation. On "who": the daemon is loopback-only and has no identity, so the recorded actor is implicitly the local operator. Adding a field nobody can populate truthfully would be decorative.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>The constraint also asks for the action "in the run record and halt history". Actions land only in <code>drain_runs.resolutions_json</code>, which no endpoint returns. Only the latest halt is persisted (<code>halt_json</code> is overwritten), so after a restart <code>halt-status</code> reports <code>haltCount: 1</code>. And <code>restore()</code> re-raises the halt through <code>triggerHalt</code> (<code>drainCoordinator.ts:282</code>), which stamps it with the restart time, not the original halt time. Consider keeping the halt list per run, or at least recording which halt each resolution answered, and preserving the original timestamp.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Partly fixed. <code>triggerHalt</code> now keeps a recorded <code>timestamp</code> (<code>HaltEventPayload.timestamp</code> is optional and additive), so a restored halt reports its original time; the restart test asserts this. Each resolution record now carries the <code>haltReason</code> and <code>haltTimestamp</code> it answered, so the audit trail links every action to its halt. Not changed: the full halt list is not persisted per run. Only the current halt can be acted on, and the resolution records now carry each earlier halt&#39;s identity. A halt-history table and an endpoint that returns <code>resolutions_json</code> would be new API surface that belongs with the live cockpit work (#M6.3·1/·3).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] The halt modal offers no way to answer a clarification halt that has no <code>&lt;!-- CLARIFY --&gt;</code> block</b></p>
+    <p><code>extractClarificationQuestions</code> (<code>src/orchestrator/stateMachine.ts</code>) parses questions only from a <code>&lt;!-- CLARIFY --&gt;</code> comment. The review skills&#39; loop mode, the drain loop&#39;s main source of <code>NEEDS_CLARIFICATION</code> during review, raises a "Needs human input" callout that lists its questions in prose. The resulting halt therefore carries no <code>clarificationQuestions</code>. <code>HaltModal</code> (<code>ui/src/components/HaltModal.tsx</code>) renders answer fields and <b>Submit Answers</b> only when that list is non-empty. So once #M6.3·1 feeds server halts into the modal, the operator can only retry (which re-halts), skip or abort, and must hand-edit the report. Meanwhile <code>POST /api/queue/resolve</code> with <code>clarify</code> accepts that halt. Fix options: a free-text answer field whenever <code>reason</code> is <code>NEEDS_CLARIFICATION</code> and the list is empty, or extracting the questions from the callout. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>HaltModal</code>, <code>extractClarificationQuestions</code> and <code>Needs human input</code>; none covers it. The only <code>HaltModal</code> note (M4) concerns backdrop clicks.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed in scope, because the clarify action is this report&#39;s. When a halt&#39;s reason is <code>NEEDS_CLARIFICATION</code> and it carries no question list, <code>HaltModal</code> shows one free-text answer field and Submit Answers. The API already accepts any number of answers for such a halt, and <code>applyClarification</code> renames the "Needs human input" callout, so the loop resumes. It becomes reachable once #M6.3·1 feeds server halts into the modal.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 006 is additive and runs at startup.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -8,6 +8,8 @@ const execFileAsync = promisify(execFile);
 export interface ExecGitOptions {
   cwd: string;
   timeoutMs?: number;
+  /** Aborting kills the Git child, so a stop is not held up by a slow network call. */
+  signal?: AbortSignal;
 }
 
 /** Read-only inspection calls (status, rev-parse, diff) stay short. */
@@ -34,6 +36,7 @@ export async function execGit(
     const { stdout, stderr } = await execFileAsync('git', args, {
       cwd,
       timeout: timeoutMs,
+      signal: options.signal,
       env: {
         ...process.env,
         LANG: 'C',
@@ -172,7 +175,13 @@ export interface RemoteDivergence {
  */
 export async function getRemoteDivergence(
   cwd: string,
-  options: { remote?: string; branch?: string; fetch?: boolean; fetchTimeoutMs?: number } = {},
+  options: {
+    remote?: string;
+    branch?: string;
+    fetch?: boolean;
+    fetchTimeoutMs?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<RemoteDivergence> {
   const remote = options.remote ?? 'origin';
   const branch = options.branch ?? 'main';
@@ -184,6 +193,7 @@ export async function getRemoteDivergence(
     await execGit(['fetch', '--quiet', '--prune', remote], {
       cwd,
       timeoutMs: options.fetchTimeoutMs ?? DEFAULT_GIT_PUSH_TIMEOUT_MS,
+      signal: options.signal,
     });
   }
   const tracking = `refs/remotes/${remote}/${branch}`;

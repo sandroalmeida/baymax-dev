@@ -425,6 +425,63 @@ describe('Atomic Commit and Push Executor (M3.4·2)', () => {
       expect(result.message).toContain('after 2 attempts');
     });
 
+    it('completes a push that takes longer than five seconds', async () => {
+      const hook = path.join(remoteRepoDir, 'hooks', 'pre-receive');
+      await fs.writeFile(hook, '#!/bin/sh\nsleep 6\n');
+      await fs.chmod(hook, 0o755);
+      await fs.writeFile(path.join(localRepoDir, 'slow.txt'), 'slow push\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        files: ['slow.txt'],
+        taskTitle: 'Slow push task',
+        pushRetries: 1,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.retriesAttempted).toBe(1);
+      const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%s', 'main'], {
+        cwd: remoteRepoDir,
+      });
+      expect(stdout.trim()).toBe('task: Slow push task');
+    }, 30_000);
+
+    it('completes a commit whose hook takes longer than five seconds', async () => {
+      const hook = path.join(localRepoDir, '.git', 'hooks', 'pre-commit');
+      await fs.writeFile(hook, '#!/bin/sh\nsleep 6\n');
+      await fs.chmod(hook, 0o755);
+      await fs.writeFile(path.join(localRepoDir, 'hooked.txt'), 'slow hook\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        files: ['hooked.txt'],
+        taskTitle: 'Slow hook task',
+        skipPush: true,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.commitSha).toMatch(/^[0-9a-f]{40}$/);
+    }, 30_000);
+
+    it('bounds a push by the configured push timeout', async () => {
+      const hook = path.join(remoteRepoDir, 'hooks', 'pre-receive');
+      await fs.writeFile(hook, '#!/bin/sh\nsleep 3\n');
+      await fs.chmod(hook, 0o755);
+      await fs.writeFile(path.join(localRepoDir, 'bounded.txt'), 'bounded push\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        files: ['bounded.txt'],
+        taskTitle: 'Bounded push task',
+        pushRetries: 1,
+        pushTimeoutMs: 500,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.haltReason).toBe('GIT_PUSH_FAILED');
+      expect(result.commitSha).toMatch(/^[0-9a-f]{40}$/);
+    }, 30_000);
+
     it('aliases runAtomicCommitAndPush identically to executeAtomicCommitAndPush', () => {
       expect(runAtomicCommitAndPush).toBe(executeAtomicCommitAndPush);
     });

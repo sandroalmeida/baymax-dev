@@ -17,6 +17,7 @@ import { resolveCompanionWriteupPath } from './phases/finalize.js';
 import { executeAtomicCommitAndPush } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
 import { DrainStateMachine } from './stateMachine.js';
+import { evaluateReportReviewGate } from './evaluator.js';
 import { assertRepositoryFileContained, resolveRepositoryTaskRoot } from './repository.js';
 import type { DrainPhase, PipelineStageConfig } from './types.js';
 import type { HaltSupervisor } from './haltSupervisor.js';
@@ -220,6 +221,14 @@ export class DrainCoordinator {
         }
 
         const phase = decision.phase;
+        if (phase === 'finalize') {
+          // A QA badge alone never authorizes a commit; the report's newest review must pass.
+          const gate = evaluateReportReviewGate(await fs.readFile(taskFilePath, 'utf8'));
+          if (!gate.authorized) {
+            this.halt(gate.message, gate.haltReason ?? 'REVIEW_GATE_FAILED', item.id);
+            return;
+          }
+        }
         this.status.phase = phase;
         this.options.multiplexer?.broadcast({
           type: 'task:stage_start',

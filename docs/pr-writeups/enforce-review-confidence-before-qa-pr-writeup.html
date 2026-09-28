@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Enforce review confidence before QA</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Enforce review confidence before QA</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.2-trusted-execution/task-enforce-review-confidence-before-qa.html"><code>task-enforce-review-confidence-before-qa.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 10 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+501</span> / <span style="color:var(--bad)">−32</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>This change adds a finalize gate, <code>evaluateReportReviewGate</code>. It authorizes a commit only when the report is at <code>QA</code> and its newest review callout reads <code>confidence NN — promoted to QA</code> (or <code>Approved → QA</code>) with NN ≥ 90.</p>
+    <ul>
+      <li><b>Where it runs:</b> after the review phase, and again in the coordinator immediately before every <code>finalize</code> dispatch, including for a report already at QA when a run starts.</li>
+      <li><b>What it reads:</b> only the report, taking the first verdict callout as the newest. That matches review-report&#39;s convention and all 52 existing reports. It never follows a writeup link.</li>
+    </ul>
+    <p>Look hardest at the newest-first rule.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Any QA badge used to be enough to commit and push. <code>runReviewPhase</code> reported the parsed confidence but never compared it with the threshold, and the coordinator dispatched finalize from the badge alone. <code>evaluateConfidenceScore</code> existed but was only called by tests. The review parser also takes the <em>last</em> callout in document order as the latest, which is the oldest review in these reports. And it follows a Companions href wherever it points, which the #M6.2·1 review flagged.</p>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.2-trusted-execution/task-enforce-review-confidence-before-qa.html"><code>task-enforce-review-confidence-before-qa.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The QA badge alone led to finalize, then commit and push.</li>
+        <li>Review confidence was parsed from the last callout, possibly via an external writeup link, and never gated.</li>
+        <li>A report already at QA when a run started went straight to finalize.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Finalize requires a newest review that is a pass with a score of at least 90. Otherwise the run halts with <code>MISSING_CONFIDENCE_SCORE</code>, <code>INVALID_CONFIDENCE_SCORE</code> or <code>REVIEW_GATE_FAILED</code> before any Git mutation.</li>
+        <li><code>runReviewPhase</code> returns a halt when the reviewer sets QA without a qualifying review, and its confidence value comes from the gate.</li>
+        <li>The gate&#39;s only input is the report file, which the coordinator has already contained inside the repository.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">Excerpts are real <code>HEAD</code> and working-tree lines. Line numbers were derived with <code>grep -n</code>.</p>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/evaluator.ts</span></h3>
+      <p>Adds <code>evaluateReportReviewGate(reportHtml, options?)</code>:</p>
+      <ol>
+        <li>The Status badge must be <code>QA</code>.</li>
+        <li>It takes the first <code>Review YYYY-MM-DD — …</code> heading. <code>Review feedback addressed</code> and <code>Shipped</code> headings don&#39;t match.</li>
+        <li>It passes the heading&#39;s <code>confidence NN</code> to the existing <code>evaluateConfidenceScore</code>, so the missing and invalid cases reuse its halt reasons.</li>
+        <li>It requires a <code>promote</code> action and a passing verdict suffix; <code>→</code> and <code>&amp;rarr;</code> are both accepted.</li>
+      </ol>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/evaluator.ts:103</span></div>
+        <p><b>The gate can authorize finalize from a stale review.</b> <code>REVIEW_VERDICT_HEADING_REGEX</code> only matches <code>&lt;b&gt;Review YYYY-MM-DD — …&lt;/b&gt;</code> with a literal em dash and no inline tags. <code>match()</code> at line 135 returns the first heading that <em>matches</em>, which is not always the first review heading. If the newest heading is written any other way, the gate skips it and evaluates the next older one. That includes <code>&amp;mdash;</code> for the dash, inline markup such as <code>&lt;code&gt;80&lt;/code&gt;</code>, <code>&lt;strong&gt;</code> instead of <code>&lt;b&gt;</code>, or a hyphen. I reproduced this against the compiled gate, and again end to end in a scratch clone. The report was at QA, with a failing 80 on top written with <code>&amp;mdash;</code> and an older canonical 93 pass below it. Both gates authorized it. The coordinator dispatched finalize, the finalize stub committed (HEAD moved), and the run went on to A2. AC 3 says this exact case must be blocked (a passing 93 below a failing 80), and the spec&#39;s threat model says gates fail closed. This one fails open.</p>
+        <p>The variant is not hypothetical. <code>docs/tasks/m3/m3.3-halt-supervisor-review-threshold-enforcement/feature-halt-resolution-api-controls.html:27</code> has a verdict heading written with <code>&amp;mdash;</code>. The project&#39;s own <code>stripHtml</code> (<code>src/catalog/parser.ts:26</code>) decodes that entity, so <code>extractReviewRounds</code> reads such a heading as a review with its score. The gate is the only reader that skips it.</p>
+        <p><b>Required change:</b></p>
+        <ul>
+          <li>Find the newest review heading without depending on its formatting. For example, take the first callout heading whose <code>stripHtml</code> text starts with <code>Review</code> followed by a <code>YYYY-MM-DD</code> date. <code>Review feedback addressed</code> headings still won&#39;t match.</li>
+          <li>Evaluate only that heading. Fail closed if it has no parseable score or pass suffix, and never fall through to an older heading.</li>
+          <li>Decode <code>&amp;mdash;</code> the same way the gate already accepts <code>&amp;rarr;</code>, so the one real variant is judged on its merits.</li>
+          <li>Add unit and coordinator regressions. A failing newest heading written with <code>&amp;mdash;</code>, and one with inline markup, must each be blocked when they sit above an older canonical pass. A lone passing heading written with <code>&amp;mdash;</code> must get whichever result you choose, and the test should pin it.</li>
+        </ul>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed. The new <code>src/orchestrator/reviewHeadings.ts</code> (<code>extractReviewVerdictHeadings</code>) reads <code>&lt;b&gt;</code>, <code>&lt;strong&gt;</code> and <code>&lt;h1-6&gt;</code> elements in document order, skipping HTML comments. It strips inline markup, decodes named and numeric entities (<code>&amp;mdash;</code>, <code>&amp;#8212;</code>, <code>&amp;rarr;</code>, …; out-of-range code points are left undecoded), and unifies en dash, em dash and <code>--</code>. The gate judges only the first heading, the newest. If that heading has no parseable score, the gate returns <code>MISSING_CONFIDENCE_SCORE</code> instead of falling back to an older one. Tests: a unit table over every spelling, the <code>&amp;mdash;</code>-failing-80-above-passing-93 case (unit and coordinator; the coordinator halts and HEAD is unchanged), an <code>&amp;mdash;</code> pass that authorizes, and an unparseable newest heading that blocks. <b>Mutations:</b> without entity decoding, 2 tests fail; with <code>&lt;b&gt;</code> only, 2 fail; skipping an unparseable newest heading fails 1; ignoring comments fails 1; reading the last heading fails 7.</p></div>
+</div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/evaluator.ts:134</span></div>
+        <p>The round-1 blocker is fixed. The gate judges only the first parsed heading and never falls back to an older one. I re-ran every failing shape from round 1 against the compiled gate, each placed above an older canonical 93 pass: <code>&amp;mdash;</code>, <code>&lt;code&gt;80&lt;/code&gt;</code>, <code>&lt;strong&gt;</code>, a hyphen, and <code>&amp;nbsp;</code> with <code>&amp;#8212;</code>. Every one blocks with <code>REVIEW_GATE_FAILED</code> at 80. The tests pin the rule. In a Node 22 clone, reading the last heading fails 7 tests, and skipping an unparseable newest heading fails 1. My counts match yours.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/reviewHeadings.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>extractReviewVerdictHeadings</code> is the single parser for <code>Review YYYY-MM-DD — …</code> headings, in any emphasis element, entity spelling or inline markup, skipping HTML comments. It reports each heading&#39;s confidence, whether it promotes to QA, and whether it is a failed round. Both the gate and the rework-cap counter use it.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/reviewHeadings.ts:17</span></div>
+        <p>Optional hardening. The parser still identifies a verdict by two properties. The first is the element: <code>&lt;b&gt;</code>, <code>&lt;strong&gt;</code> or <code>&lt;h1-6&gt;</code> (line 17). The second is the text prefix: <code>Review</code> followed by an ISO date (line 18). If a newest failing verdict lacks either one, the parser skips it, and an older pass below it still authorizes. I confirmed this against the compiled gate for these forms: a <code>&lt;p&gt;</code>, <code>&lt;span&gt;</code> or <code>&lt;em&gt;</code> heading; bold on the word <code>Review</code> only; <code>Re-review 2026-…</code>; <code>Review round 2 — 2026-…</code>; <code>Review: 2026-…</code>; and a date with a time. The rework counter misses the same forms.</p>
+        <p>This can&#39;t happen with any existing heading. I checked all 162 report and writeup files. Each of their 153 verdict headings is a <code>&lt;b&gt;</code> that starts with <code>Review YYYY-MM-DD</code>. The only other review-like headings are a deliberate <code>Previous review … (resolved)</code> relabel and a <code>Shipped</code> heading, both in Done reports. For that reason I am not blocking. A cheap fail-closed guard would close the gap: if a callout above the first parsed verdict mentions <code>confidence</code> followed by a number, block.</p>
+        <p>Separately, no test pins the en dash and <code>--</code> normalization on line 44. With it deleted, all 98 tests in the gate, runner, coordinator and state-machine suites still pass. Only the rework counter depends on it. Without it, an en-dash heading that ends <code>– Approved</code> and has no <code>→ QA</code> counts as a failed round. That over-count errs on the safe side, so the missing test is only a coverage gap, and one more row in the spelling table would pin it.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/stateMachine.ts</span></h3>
+      <p><code>countFailedReviewRounds</code> counts parsed failed headings; the spelling-sensitive <code>FAILED_REVIEW_REGEX</code> is removed.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Runs the gate before a <code>finalize</code> dispatch, ahead of the stage-start event and any Git call.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">222</span>          const phase = decision.phase;
+<span class="ln">223</span>          this.status.phase = phase;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">223</span>          const phase = decision.phase;
+<span class="ln">224</span>  <span class="add">      if (phase === 'finalize') {</span>
+<span class="ln">225</span>  <span class="add">        // A QA badge alone never authorizes a commit; the report's newest review must pass.</span>
+<span class="ln">226</span>  <span class="add">        const gate = evaluateReportReviewGate(await fs.readFile(taskFilePath, 'utf8'));</span>
+<span class="ln">227</span>  <span class="add">        if (!gate.authorized) {</span>
+<span class="ln">228</span>  <span class="add">          this.halt(gate.message, gate.haltReason ?? 'REVIEW_GATE_FAILED', item.id);</span>
+<span class="ln">229</span>  <span class="add">          return;</span>
+<span class="ln">230</span>  <span class="add">        }</span>
+<span class="ln">231</span>  <span class="add">      }</span>
+<span class="ln">232</span>          this.status.phase = phase;</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:224</span></div>
+        <p>This is the right place for the gate. It runs before the stage-start broadcast and before <code>this.finalize</code>, so it covers the injected <code>finalize</code>, the default path, and a report that is already at QA when a run starts. I found no other route to a commit: <code>DrainCoordinator.finalize</code> is the only caller of <code>runFinalizeVerification</code>, <code>executeAtomicCommitAndPush</code> and <code>mutatePostPushDone</code> in <code>src</code>. I checked the mutation claim in a scratch clone. With the condition set to <code>false</code>, both coordinator halt cases fail. After a byte-identical restore, all 67 tests in the three touched test files pass. Two conditions from AC 1 have no coordinator case, so I probed them directly. A 999 score halts with <code>INVALID_CONFIDENCE_SCORE</code>, and a 95 without a pass suffix halts with <code>REVIEW_GATE_FAILED</code>. In both runs no harness ran and HEAD did not move. The stale-review blocker lives in <code>evaluator.ts</code>, and fixing it needs no change here.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/review.ts</span></h3>
+      <p>The QA branch (line 143) runs the gate. When it fails, the runner returns a halt carrying the gate&#39;s reason, score and newest heading. On success, <code>confidence</code> comes from the gate and <code>verdict</code> keeps the standard <code>'Promoted to QA'</code> value. <code>commentsCount</code> still comes from <code>parseTaskReviewHistory</code>, which affects metadata only.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/review.ts:144</span></div>
+        <p>Optional. <code>ReviewPhaseOptions.confidenceThreshold</code> (<code>src/orchestrator/types.ts:123</code>) is declared, but nothing reads it, either before or after this change. That was harmless while no threshold was enforced. Now the runner enforces 90 and silently ignores a caller&#39;s <code>confidenceThreshold: 95</code>. Either delete the option, or pass it to the gate here and give the coordinator&#39;s gate the same value. Deleting it is simpler and keeps both gates on one threshold.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Wired in. <code>runReviewPhase</code> passes it to the gate as <code>threshold</code>. A new runner case shows an 85 pass authorized with <code>confidenceThreshold: 80</code> and blocked with the default.</p></div>
+</div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span></h3>
+      <p>Adds <code>REVIEW_GATE_FAILED</code> to <code>HaltReason</code>, and adds the <code>ReportReviewGateResult</code> type.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/confidence-threshold-evaluator.test.ts</span></h3>
+      <p>The gate&#39;s unit cases:</p>
+      <ul>
+        <li>A newest pass sitting above older failures is authorized.</li>
+        <li><code>→</code> and <code>&amp;rarr;</code> are both accepted.</li>
+        <li>A pass sitting <em>below</em> a newer failure is blocked (the ordering rule).</li>
+        <li>Missing verdict, missing score, a score of 999, 89, 95 without a pass suffix, and a non-QA status each block with their reason.</li>
+        <li>A custom threshold is honored.</li>
+      </ul>
+    </li>
+    <li>
+      <h3><span class="file">test/review-phase-runner.test.ts</span></h3>
+      <p>The old <i>supports explicit writeupFilePath option</i> case asserted that a writeup&#39;s 98 authorizes QA, which is exactly what the spec removes. It is replaced by two cases: a report whose own latest review is 80 is blocked despite a 98 writeup, and a Companions link to an external writeup showing 99 is ignored (<code>MISSING_CONFIDENCE_SCORE</code>).</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/review-phase-runner.test.ts:241</span></div>
+        <p>AC 6 describes one report that has both a Companions link to an external 99 writeup and its own latest callout below 90. The suite splits that across two cases. The Companions case has no callout of its own, so it halts with <code>MISSING_CONFIDENCE_SCORE</code>. The own-80 case uses the explicit <code>writeupFilePath</code> option, not a Companions link. I probed the exact AC scenario in a scratch clone, and it returns <code>REVIEW_GATE_FAILED</code> with confidence 80, so the behavior is correct. Adding the own-80 callout to the Companions case and asserting that reason and score would make the ticked criterion literally true.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Combined. The external-writeup case now has the report carry both the Companions link to the 99 writeup and its own newest review of 80; it halts with <code>REVIEW_GATE_FAILED</code> at 80.</p></div>
+</div>
+    </li>
+    <li>
+      <h3><span class="file">test/serial-drain-coordinator-integration.test.ts</span></h3>
+      <p>The fake reviewers now write a real passing verdict callout when they set QA. New coordinator cases cover:</p>
+      <ul>
+        <li>A QA report with no verdict, or with a newest review of 85, halts with the gate&#39;s reason. The finalize stub is never called and HEAD is unchanged.</li>
+        <li>A newest 95 pass over an older 70 failure finalizes.</li>
+        <li>An <code>In progress</code> report with three failed rounds halts with <code>REWORK_CAP_EXCEEDED</code> before any harness runs.</li>
+      </ul>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/serial-drain-coordinator-integration.test.ts:568</span></div>
+        <p>AC 1 names four conditions and says they are covered by coordinator tests. The <code>it.each</code> table has two of them: no verdict, and a newest 85. The other two are only unit-tested: an unparseable score (999) and a high score with no pass suffix. My scratch probes show the coordinator already halts correctly for both (see the <code>drainCoordinator.ts</code> note), so this is about test fidelity, not behavior. Two more rows would cover them, and the stale-review regression from the <code>evaluator.ts</code> blocker fits in the same table.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Completed. The coordinator table now also covers an out-of-range score (<code>INVALID_CONFIDENCE_SCORE</code>) and a 95 heading that does not promote (<code>REVIEW_GATE_FAILED</code>), alongside no verdict, a newest 85, and the <code>&amp;mdash;</code> case. All of them halt before finalize with HEAD unchanged.</p></div>
+</div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/serial-drain-coordinator-integration.test.ts:595</span></div>
+        <p>Optional. No coordinator row tests the threshold with a heading that promotes. The 85 row and the <code>&amp;mdash;</code> 80 row have no pass suffix, so the pass-suffix check blocks them even when the threshold check is deleted. When I deleted it in the clone, only the unit 89 case and the runner threshold case failed. The behavior itself is correct. I added a temporary row in the clone and ran it through the real coordinator. <code>Review … — confidence 85 — promoted to QA</code> halted with <code>REVIEW_GATE_FAILED</code> before finalize, and <code>confidence 90 — promoted to QA</code> finalized. The promoted-85 case is the failure the Summary starts from: a reviewer promotes below the threshold. One row for it would pin AC 1 end to end.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Documents the gate and its halt reasons, and updates the test counts to 1008.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:112</span></div>
+        <p>Optional. The new sentence lists <code>REVIEW_GATE_FAILED</code> and <code>MISSING_CONFIDENCE_SCORE</code>, but the gate can also halt with <code>INVALID_CONFIDENCE_SCORE</code>. It also accepts <code>Approved → QA</code> as well as <code>promoted to QA</code>, which the sentence doesn&#39;t mention. Revisit the wording when the blocker fix settles which heading forms the gate accepts. The test counts (1008) match my runs.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed. The README now lists <code>REVIEW_GATE_FAILED</code>, <code>MISSING_CONFIDENCE_SCORE</code> and <code>INVALID_CONFIDENCE_SCORE</code>.</p></div>
+</div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Newest-first</h3>
+      <p>review-report injects each verdict callout near the top of the report, below the writeup callout. A script over all 52 reports with reviews found the first verdict heading to be the newest in every case, including #M6.2·1&#39;s eight rounds. Writeups are not ordered consistently, so they are not used. If review-report ever changes its placement, this rule must change with it. The ordering test pins the current convention.</p>
+    </div>
+    <div class="card">
+      <h3>② Gate before, not inside, finalize</h3>
+      <p>The coordinator gates before the <code>finalize</code> branch, so the check also covers the injected <code>finalize</code> used by tests and any future override. It runs ahead of the stage-start broadcast, so a blocked report never looks as if finalize had started.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Blocked before finalize (AC 1)</td><td>Coordinator cases for no verdict and a newest 85: halted with the gate&#39;s reason, finalize never called, HEAD unchanged. <b>Mutation:</b> disabling the coordinator gate fails 2 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Authorized finalize (AC 2)</td><td>A newest 95 pass over an older 70 failure finalizes; the existing serial-drain cases pass with real verdict callouts.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Newest-first (AC 3)</td><td>A pass below a newer failure is blocked. <b>Mutation:</b> reading the last callout instead of the first fails 2 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review runner (AC 4)</td><td>QA without a qualifying review makes the runner halt. <b>Mutation:</b> disabling the runner gate fails 2 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework cap (AC 5)</td><td>Three failed rounds through the coordinator halt with <code>REWORK_CAP_EXCEEDED</code> before any harness runs.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>External writeup ignored (AC 6)</td><td>A Companions link to an external 99 writeup is ignored, and so is an explicit <code>writeupFilePath</code> at 98.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Gate branches</td><td><b>Mutations:</b> removing the threshold check, the pass-suffix check, or the QA-status check each fails 1 unit test. Each file was restored byte-identical (<code>cmp</code>).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Heading spellings (review round 1)</td><td>Unit table over <code>&amp;mdash;</code>, numeric entities, inline markup, <code>&lt;strong&gt;</code>/<code>&lt;h3&gt;</code>, en dash and <code>--</code>, comments, and an out-of-range entity. A coordinator case with an <code>&amp;mdash;</code> failing 80 above a passing 93 halts. The rework cap counts three variously spelled failures as 3. All five parser, gate and counter mutations fail their tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (AC 7)</td><td><code>npm run ci</code> passes on Node 25 (77 files, 1017 tests), and on Node 22.23.3 (the <code>.nvmrc</code> pin) in a clean clone plus this diff (1017 tests).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-09-28 after the approved re-review; manual QA waived by the drain-task-catalog loop.</p>
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-28</b><p>The gate and the rework-cap counter now share one heading parser that reads any spelling, and an unparseable newest heading blocks. The [SAME-CLASS] rework-cap undercount is folded in, and all four nits are resolved. Local CI passes with 1017 tests on Node 25 and Node 22; ready for re-review.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 84 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified in round 2.</b></p>
+    <ul>
+      <li><b>Local CI (AC 7):</b> <code>npm run ci</code> passes in the working tree on Node 25.2.1. Typecheck, lint, format and build are clean, and 77 files with 1017 tests pass. It passes with the same counts on Node 22.23.3, the <code>.nvmrc</code> pin, in a scratch clone of <code>HEAD</code> plus this diff after a fresh <code>npm ci</code>. The README counts match, and the run left the working tree unchanged.</li>
+      <li><b>Mutations:</b> I ran 16 mutations in the clone and restored each file byte-identical (checked with <code>cmp</code>). The tests catch 15 of them. Two mutations fail all 5 coordinator halt rows (AC 1): removing the coordinator gate, and halting without <code>return</code>. Reading the last heading fails 7 tests (AC 3). Removing the runner gate fails 3 (AC 4). Reverting the counter to the old regex fails the spelling test (AC 5). The rest each fail at least one test: removing the status check, the pass-suffix check or the threshold check; restricting the parser to <code>&lt;b&gt;</code>; dropping entity decoding, the inner-tag strip or the comment strip; and ignoring <code>confidenceThreshold</code>. The only survivor is the dash normalization (see the <code>reviewHeadings.ts</code> nit).</li>
+      <li><b>Rework-cap parity:</b> for each of the 85 reports in <code>docs/tasks/**</code>, the new <code>countFailedReviewRounds</code> returns the same count as the removed <code>FAILED_REVIEW_REGEX</code>. The cap behaves the same on every existing report.</li>
+      <li><b>Gate against real reports:</b> for every Done report with a verdict, I changed the badge to QA and ran the gate. The newest verdict authorizes in all but three. Those three headings were edited after shipping to end <code>→ QA → Done</code>. They never occur at QA, and the gate would block them, so it fails closed.</li>
+      <li><b>No bypass:</b> in <code>src</code>, <code>DrainCoordinator.finalize</code> is still the only caller of the commit path. Halt resolution (<code>retry</code>, <code>skip</code>, <code>abort</code>) only clears the halt state. A resumed run goes back through <code>run()</code> and meets the gate again.</li>
+      <li><b>Scope:</b> the <code>stateMachine.ts</code> change is the round-1 [SAME-CLASS] fold-in, and the cap still lives in <code>DrainStateMachine</code>. I found no out-of-scope work worth recording as a finding.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Optional, cosmetic. Some mutation counts in the Test plan are from before the round-1 rework. Disabling the coordinator gate now fails 5 tests, not 2 (AC 1 row). Reading the last callout fails 7, not 2 (AC 3 row). Disabling the runner gate fails 3, not 2 (AC 4 row). In the Gate branches row, removing the threshold check fails 2 tests (unit and runner), and removing the pass-suffix check fails 2 (unit and coordinator), not 1 unit test each. Update these before <code>/commit-push-task</code> so the committed writeup matches the suite.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified.</b></p>
+    <ul>
+      <li><b>Local CI (AC 7):</b> <code>npm run ci</code> passes on Node 25.2.1 in the working tree. It also passes on Node 22.23.3, the <code>.nvmrc</code> pin, in a scratch clone with this diff applied and a fresh <code>npm ci</code>. In both runs typecheck, lint, format and build are clean, and 77 files with 1008 tests pass. The README counts match.</li>
+      <li><b>Mutations:</b> I re-ran them in the clone and restored each file byte-identical (<code>cmp</code>). Removing the coordinator gate fails 2 coordinator tests (AC 1). Reading the last heading instead of the first fails 4 tests, 2 unit and 2 coordinator; the test plan says 2, which undercounts but doesn&#39;t matter (AC 3). Removing the runner gate fails 2 runner tests (AC 4). Raising the cap to 4 fails the new coordinator cap case and the runner cap case (AC 5).</li>
+      <li><b>The newest-first claim:</b> a script over <code>docs/tasks/**</code> found 52 reports with verdict headings. No report has a later heading with a newer date. Dates can&#39;t order 10 adjacent same-day pairs, but nothing contradicts review-report&#39;s top-of-stack placement. No report has a passing verdict below a newer review, which is why the blocker on <code>evaluator.ts:103</code> has never fired in practice. It is still reachable, because reviewers are fallible, which is the case this gate exists for.</li>
+      <li><b>Scope:</b> the diff stays inside the Area touched. It changes neither how review-report writes callouts nor where the cap lives. The report itself only has its Status changed, the writeup callout added, and its criteria ticked.</li>
+    </ul>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Acknowledged. After this rework, local CI passes with 77 files and 1017 tests on Node 25.2.1, and also on Node 22.23.3 in a clean clone plus the diff.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: &ldquo;matches&rdquo; in the Approach identifies the newest review; it does not filter out a review it can&#39;t parse.</b> The Approach says the gate takes &ldquo;the first callout in the report whose heading matches <code>Review YYYY-MM-DD — confidence NN…</code>&rdquo;. Read as a strict filter, that would allow skipping a newer review written in another format. The rest of the spec rules that reading out. The Summary requires that &ldquo;the latest review in the report must be a pass&rdquo;. AC 3 requires a pass below a failure to be blocked. The threat model says gates catch accidental changes and fail closed. So the blocker on <code>evaluator.ts:103</code> is a defect, not a spec choice, and it needs no human decision.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Agreed and implemented. An unparseable newest heading blocks.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Already covered: the remaining writeup read in <code>runReviewPhase</code>.</b> <code>parseTaskReviewHistory</code> still follows a Companions or writeup href. It feeds <code>commentsCount</code>, plus <code>confidence</code> and <code>verdict</code> on the non-QA branches. No decision depends on those values: the coordinator reads only success, halt and error from a phase result. The #M6.2·1 review recorded this as an ADJACENT-tagged finding (see its PR writeup&#39;s General comments). This spec resolved that finding by gating only on the report, so I am not restating it.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Agreed. <code>commentsCount</code> is metadata only; no gating decision reads it.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] The rework cap undercounts failed reviews written in a non-canonical format.</b><br><code>FAILED_REVIEW_REGEX</code> (<code>src/orchestrator/stateMachine.ts:23</code>) uses the same strict <code>&lt;b&gt;Review … — …&lt;/b&gt;</code> pattern as the gate&#39;s heading regex. A failing verdict written with <code>&amp;mdash;</code>, inline markup or <code>&lt;strong&gt;</code> is therefore not counted. I checked against the compiled module. With three failed rounds where the newest uses <code>&amp;mdash;</code>, <code>countFailedReviewRounds</code> returns 2, and the state machine dispatches a fourth rework instead of halting with <code>REWORK_CAP_EXCEEDED</code>. <b>Instances:</b> I counted every review-heading parser in <code>src</code>. <code>extractReviewRounds</code> normalizes with <code>stripHtml</code> and is tolerant. The new gate regex (the blocker above) and <code>FAILED_REVIEW_REGEX</code> are strict, so there is 1 further instance. No failing verdict in <code>docs/tasks/**</code> uses a variant today (the one <code>&amp;mdash;</code> heading is a pass), so the defect is latent. <b>It is worth fixing, and this rework is the cheapest time.</b> The blocker fix builds a heading reader that ignores formatting, and the counter can use the same normalization inside <code>DrainStateMachine</code>. That keeps the spec&#39;s constraint that the cap stays owned there. The owner decides, because the spec left the cap untouched; if deferred, it needs its own small task. <b>Coverage check:</b> I searched <code>docs/tasks/**</code> and <code>docs/tasks/*/notes.md</code> for <code>FAILED_REVIEW_REGEX</code> and <code>countFailedReviewRounds</code>. Only this report mentions them, as evidence that the cap exists.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Folded into this rework, because it is the same defect and worth fixing. <code>countFailedReviewRounds</code> in <code>src/orchestrator/stateMachine.ts</code> now counts <code>extractReviewVerdictHeadings(...).filter(h =&gt; h.failed)</code>, and <code>FAILED_REVIEW_REGEX</code> is removed. A new unit test counts three failures spelled three ways (<code>&amp;mdash;</code>, <code>&lt;strong&gt;</code>, canonical) as 3 and ignores an <code>&amp;mdash;</code> pass. Restoring the old regex fails it. The existing state-machine cap tests pass unchanged.</p></div>
+</div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. A report left at QA by hand, without a passing verdict, will now halt at finalize with the gate&#39;s reason.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Written 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

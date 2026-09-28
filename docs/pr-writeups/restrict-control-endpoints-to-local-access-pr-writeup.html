@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Restrict control endpoints to local access</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Restrict control endpoints to local access</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.2-trusted-execution/task-restrict-control-endpoints-to-local-access.html"><code>task-restrict-control-endpoints-to-local-access.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 25 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+765</span> / <span style="color:var(--bad)">−96</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>This change closes the path by which any web page could make the daemon run commands.</p>
+    <ul>
+      <li><b>Request boundary:</b> every request must address the daemon by a loopback hostname, which defeats DNS rebinding. Writes and terminal WebSocket upgrades that carry an <code>Origin</code> must come from the daemon&#39;s own origin.</li>
+      <li><b>Bind:</b> a non-loopback bind address stops startup.</li>
+      <li><b>Parameters:</b> pipeline stage <code>parameters</code> and <code>stageOverrides</code> pass through one strict allowlist, enforced both at the API and at dispatch. That removes <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code>, <code>verifyCommand</code> and friends, and parameters can no longer override the model.</li>
+      <li><b>Run lock:</b> pipeline edits return 409 during a run.</li>
+      <li><b>Docs:</b> <code>/docs</code> refuses symlink escapes, and task documents lose <code>allow-same-origin</code>.</li>
+    </ul>
+    <p>Look hardest at the <code>Origin</code> rule and the Vite dev proxy rewrite.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the 2026-09-27 audit, the server review confirmed an exploit chain that no single missing check explains. Pipeline parameters were copied verbatim into harness launch options, so <code>binaryPath</code> and <code>extraArgs</code> chose the executable. Nothing checked <code>Host</code> or WebSocket <code>Origin</code>, so a page could reach the daemon through DNS rebinding or read the terminal stream. Task HTML ran on the API&#39;s own origin. Together, these let any website, or any script inside a cloned repository&#39;s task report, run arbitrary commands on the developer&#39;s machine through <code>POST /api/pipelines</code> followed by <code>POST /api/queue/start</code>.</p>
+  <ul>
+    <li>Fixing only the parameter schema would leave the stored-preset path open, and presets saved before this change reach dispatch unvalidated. Parameters are therefore also parsed at every spread site.</li>
+    <li>A browser-only CORS fix would not stop DNS rebinding, because a rebinding page is same-origin from the browser&#39;s point of view. The <code>Host</code> check is what stops it.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.2-trusted-execution/task-restrict-control-endpoints-to-local-access.html"><code>task-restrict-control-endpoints-to-local-access.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>BAYMAX_HOST=0.0.0.0</code> exposed the unauthenticated API to the network.</li>
+        <li>CORS trusted every <code>localhost</code> port with credentials. <code>Host</code> was never checked, and the terminal WebSocket accepted any <code>Origin</code>.</li>
+        <li><code>parameters</code> accepted anything and were spread after <code>model</code> at 7 sites. <code>parameters.verifyCommand</code> fed a <code>shell: true</code> spawn.</li>
+        <li>Pipeline edits were allowed mid-run. <code>/docs</code> followed symlinks out of the repository, and task pages ran with <code>allow-same-origin</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Startup throws for any non-loopback bind address.</li>
+        <li>A non-loopback <code>Host</code> returns 403 <code>FORBIDDEN_ORIGIN</code>. A write or upgrade whose <code>Origin</code> is not the daemon&#39;s own is rejected. CORS headers go only to that origin.</li>
+        <li>One <code>.strict()</code> schema allows <code>endpoint</code>, <code>endpointUrl</code>, <code>baseUrl</code>, <code>server</code> and <code>timeoutMs</code>. It is enforced at the routes and again at dispatch, before any spawn.</li>
+        <li>Pipeline mutations return 409 <code>QUEUE_RUNNING</code> during a run. <code>/docs</code> checks the real path, and the sandbox is <code>allow-scripts allow-forms</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">Excerpts are real <code>HEAD</code> and working-tree lines. Line numbers were derived with <code>grep -n</code>.</p>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/server/localAccess.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Contains the <code>assertLoopbackBindHost</code> (its own bind set, without the bracketed IPv6 form), <code>devProxyOrigin</code>, <code>isLoopbackHost</code> (parses <code>host:port</code> and <code>[::1]:port</code>), <code>isDaemonOrigin</code> and <code>localAccessViolation</code> helpers.</p>
+      <ul>
+        <li><b>Port:</b> the daemon port comes from <code>request.socket.localPort</code> and falls back to the configured port, so tests that listen on port 0 still resolve their real origin.</li>
+        <li><b>Requests without <code>Origin</code></b> (curl, <code>inject</code>, server-side clients) are allowed. Browsers always attach <code>Origin</code> to cross-origin writes and to WebSocket upgrades.</li>
+      </ul>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/localAccess.ts:4,10</span></div>
+        <p><code>assertLoopbackBindHost</code> reuses <code>LOOPBACK_HOSTNAMES</code>, which includes the bracketed <code>[::1]</code> needed for Host and Origin parsing. As a result, <code>BAYMAX_HOST=[::1]</code> passes the bind check and then fails in <code>listen</code> with a bare <code>getaddrinfo ENOTFOUND [::1]</code> (seen on a real start). It fails closed, so this is not a security issue. Still, the bind check should use its own set (<code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>) so the operator gets the explanatory error.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed. <code>assertLoopbackBindHost</code> now uses its own <code>LOOPBACK_BIND_HOSTS</code> (<code>localhost</code>, <code>127.0.0.1</code>, <code>::1</code>), so <code>BAYMAX_HOST=[::1]</code> gets the explanatory error. The bracketed form stays valid for <code>Host</code>/<code>Origin</code> parsing. Covered in <code>test/stage-parameters.test.ts</code>.</p></div>
+</div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>The <code>onRequest</code> hook now enforces the boundary before anything else, and it emits CORS allow headers only for the daemon&#39;s exact origin. <code>LOCALHOST_ORIGIN_REGEX</code> is removed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">52</span>  <span class="del">  // Localhost CORS headers and OPTIONS preflight handling</span>
+<span class="ln">53</span>    app.addHook('onRequest', async (request, reply) => {
+<span class="ln">54</span>      const origin = request.headers.origin;
+<span class="ln">55</span>  <span class="del">    if (origin &amp;&amp; LOCALHOST_ORIGIN_REGEX.test(origin)) {</span>
+<span class="ln">56</span>        reply.header('Access-Control-Allow-Origin', origin);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">53</span>    app.addHook('onRequest', async (request, reply) => {
+<span class="ln">54</span>  <span class="add">    const violation = localAccessViolation(request, options?.port);</span>
+<span class="ln">55</span>  <span class="add">    if (violation) {</span>
+<span class="ln">56</span>  <span class="add">      return reply.code(403).send({</span>
+<span class="ln">57</span>  <span class="add">        error: { code: 'FORBIDDEN_ORIGIN', message: violation, statusCode: 403 },</span>
+<span class="ln">58</span>  <span class="add">      });</span>
+<span class="ln">59</span>  <span class="add">    }</span>
+<span class="ln">61</span>      const origin = request.headers.origin;
+<span class="ln">62</span>  <span class="add">    const port = request.socket?.localPort ?? options?.port;</span>
+<span class="ln">63</span>  <span class="add">    const trustedOrigin = origin !== undefined &amp;&amp; isDaemonOrigin(origin, port);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/app.ts:53-59</span></div>
+        <p>Enforcing the boundary in the root <code>onRequest</code> hook covers plain HTTP and <code>@fastify/websocket</code> upgrades with one code path, so <code>terminal.ts</code> needs no change of its own. Verified against a real daemon on 127.0.0.1:4193:</p>
+        <ul>
+          <li>A rebinding <code>Host</code> gets 403 on <code>/api/health</code> and on <code>/api/ws/terminal</code>.</li>
+          <li><code>http://evil.example</code>, and <code>http://localhost:5193</code> sent directly, get 403 on writes and upgrades.</li>
+          <li>Same-origin and no-Origin writes and upgrades go through.</li>
+        </ul>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/index.ts</span></h3>
+      <p><code>resolveServerConfig</code> calls <code>assertLoopbackBindHost</code> on the resolved host, so a bad <code>BAYMAX_HOST</code> fails before a database is opened or a port bound. It also re-exports <code>localAccess</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/stageParameters.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Defines <code>stageParametersSchema</code> (<code>.strict()</code>, with http(s) URLs, a server name and a positive-integer timeout), <code>stageOverridesSchema</code> (the four phases only, <code>.strict()</code>) and <code>parseStageParameters</code>, which throws <code>InvalidStageParametersError</code> naming the offending keys.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p>Both stage schemas use <code>stageParametersSchema</code> (lines 10 and 17), and both pipeline schemas use <code>stageOverridesSchema</code> (lines 27 and 40), replacing <code>z.record(z.unknown())</code>. A plugin <code>preHandler</code> returns 409 <code>QUEUE_RUNNING</code> for every non-GET while <code>app.drainCoordinator?.isRunning</code>, matching the queue routes.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/implement.ts</span></h3>
+      <p>This is the pattern applied at every spread site: parameters are parsed at dispatch, spread first, and followed by the explicit fields. <code>review.ts</code>, <code>rework.ts</code> and the refine runner have the identical change.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">60</span>    const executeOptions: HarnessExecuteOptions = {
+<span class="ln">61</span>  <span class="del">    timeoutMs: options.timeoutMs,</span>
+<span class="ln">62</span>      onStdoutChunk: options.onStdoutChunk,
+<span class="ln">63</span>      onStderrChunk: options.onStderrChunk,
+<span class="ln">64</span>      model: options.stageConfig?.model,
+<span class="ln">65</span>      reasoningEffort: options.stageConfig?.effort,
+<span class="ln">66</span>  <span class="del">    ...(options.stageConfig?.parameters as Record&lt;string, unknown&gt;),</span>
+<span class="ln">67</span>    };</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">61</span>  <span class="add">  const parameters = parseStageParameters(options.stageConfig?.parameters);</span>
+<span class="ln">62</span>    const executeOptions: HarnessExecuteOptions = {
+<span class="ln">63</span>  <span class="add">    ...parameters,</span>
+<span class="ln">64</span>  <span class="add">    timeoutMs: options.timeoutMs ?? parameters.timeoutMs,</span>
+<span class="ln">65</span>      onStdoutChunk: options.onStdoutChunk,
+<span class="ln">66</span>      onStderrChunk: options.onStderrChunk,
+<span class="ln">67</span>      model: options.stageConfig?.model,
+<span class="ln">68</span>      reasoningEffort: options.stageConfig?.effort,
+<span class="ln">69</span>    };</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/review.ts</span></h3>
+      <p>Same change as <code>implement.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/rework.ts</span></h3>
+      <p>Same change as <code>implement.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p><code>resolveHarnessAdapter</code> parses the parameters once and passes only the allowlist to each adapter constructor, with <code>model</code>/<code>reasoningEffort</code> placed after the spread. The refine runner gets the same execute-options change as <code>implement.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/finalize.ts</span></h3>
+      <p><code>verifyCommand</code> now comes only from the explicit caller option. <code>stageConfig.parameters.verifyCommand</code> can no longer reach the <code>shell: true</code> spawn.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/staticDocs.ts</span></h3>
+      <p>After the lexical check, the target and the docs root are both resolved with <code>realpath</code>, and the real target must stay under the real root; otherwise the response is 404. The file served is the real path. The CSP <code>sandbox</code> directive drops <code>allow-same-origin</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/TaskIframeViewer.tsx</span></h3>
+      <p>The iframe <code>sandbox</code> is now <code>allow-scripts allow-forms</code>. The viewer never reads <code>contentDocument</code> or <code>contentWindow</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/vite.config.ts</span></h3>
+      <p>Sets <code>server.cors: false</code>, so the dev port grants no CORS to other localhost pages. Each proxy uses <code>changeOrigin</code>. On HTTP and WebSocket requests it rewrites <code>Origin</code> to the daemon origin only when the incoming origin is the dev server&#39;s own loopback origin on the receiving port (<code>devProxyOrigin</code>); every other origin is forwarded unchanged for the daemon to reject. The daemon port follows <code>BAYMAX_PORT</code> (default 4000).</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/vite.config.ts:10,17-18</span></div>
+        <p><b>The dev proxy rewrites every Origin, so the new boundary does not hold under <code>npm run dev</code>.</b> Both handlers overwrite <code>Origin</code> with the daemon origin unconditionally, and <code>changeOrigin</code> rewrites <code>Host</code>. The comment on line 10 assumes Vite&#39;s host check guards the dev port. That holds only for HTTP. In Vite 8.3.0, the proxy&#39;s <code>upgrade</code> listener (<code>proxyMiddleware</code>) checks neither <code>Host</code> nor <code>Origin</code>. <code>allowedHosts</code> is enforced only by the HTTP middleware and by the HMR socket.</p>
+        <p>Verified live with this working tree built in a scratch clone: a daemon on 127.0.0.1:4193 and <code>vite --port 5193</code>.</p>
+        <ul>
+          <li><b>Cross-site page:</b> a WebSocket to <code>/ws/terminal</code> through the proxy with <code>Origin: https://evil.example</code> <b>opens</b>. The page can read the terminal stream: active process command lines on connect, then live harness stdout and stderr.</li>
+          <li><b>DNS rebinding:</b> a WebSocket through the proxy with <code>Host</code> and <code>Origin</code> set to <code>attacker.example:5193</code> <b>opens</b>. Vite blocks the same rebinding on HTTP with 403.</li>
+          <li><b>Cross-site write:</b> <code>POST /api/pipelines</code> through the proxy with <code>Origin: https://evil.example</code> reaches validation (400) instead of getting 403. Vite&#39;s CORS preflight limits a browser to simple requests here, but the Origin guard is still bypassed.</li>
+          <li><b>Direct to the daemon:</b> all three get 403, as specified.</li>
+        </ul>
+        <p>This reopens the Summary&#39;s threat (&ldquo;the terminal WebSocket accepts any origin&rdquo;) and fails AC 2 for the documented dev workflow. <code>vite preview</code> inherits <code>server.proxy</code>, so it has the same gap.</p>
+        <p><b>Required change:</b> rewrite <code>Origin</code> only when it is the dev server&#39;s own origin: <code>http:</code>, a loopback hostname, and a <code>host</code> equal to the request&#39;s <code>Host</code>. Otherwise forward it unchanged so the daemon rejects it. Do not strip it, because a request with no Origin is allowed. I tested this in the scratch clone. The dev UI&#39;s proxied POST and WebSocket still work, and the cross-site and rebinding POSTs and upgrades all get 403. Also fix the line-10 comment, the README dev-proxy line and this tour entry, and add negative proxy cases to the test plan. A unit test of the rewrite predicate would be ideal.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed, following your reading of the spec. The rewrite is now conditional: the new <code>devProxyOrigin</code> in <code>src/server/localAccess.ts</code> maps an incoming <code>Origin</code> to the daemon origin only when it is the dev server&#39;s own loopback origin on the port the request actually arrived at (<code>req.socket.localPort</code>). Any other origin is forwarded unchanged, and the daemon rejects it. <code>ui/vite.config.ts</code> applies this to both <code>proxyReq</code> and <code>proxyReqWs</code>, and its comment now records that Vite does not check proxied WebSocket upgrades. Verified live (daemon on :4107, Vite on :5179): the dev UI POST reaches validation (400) and its WebSocket opens. The cross-site POST, cross-site WebSocket, and a rebinding WebSocket with <code>Host</code>/<code>Origin</code> <code>attacker.example:5179</code> all get 403. A unit test pins the mapping, and making the rewrite unconditional turns it red.</p></div>
+</div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/vite.config.ts:15-32</span></div>
+        <p>The previous blocker is fixed, and I re-verified it independently. Setup: a fresh daemon on 127.0.0.1:4133 and <code>vite --port 5133</code>, both from a scratch copy of this working tree.</p>
+        <ul>
+          <li><b>Rejected through the proxy with 403 from the daemon:</b> a <code>POST</code> or WebSocket upgrade with <code>Origin</code> <code>https://evil.example</code>, <code>http://localhost:3000</code> or <code>null</code>, and a rebinding WebSocket with <code>Host</code>/<code>Origin</code> <code>attacker.example:5133</code>.</li>
+          <li><b>Still working:</b> the dev UI&#39;s own <code>POST</code> reaches validation (400), and its WebSocket opens (101).</li>
+        </ul>
+        <p>The mapping is pinned: making <code>devProxyOrigin</code> unconditional turns its unit test red. The <code>proxyReq</code>/<code>proxyReqWs</code> wiring in this file is covered only by live checks, because CI does not typecheck, lint or format-check <code>ui/vite.config.ts</code>. Run by hand, <code>tsc --strict</code>, ESLint and Prettier are all clean on it.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/vite.config.ts:43-45</span></div>
+        <p>The post-QA fix works. I verified it live with a daemon on 127.0.0.1:4151 and <code>vite --port 5151</code>, both from a scratch clone of this tree under Node 22.</p>
+        <ul>
+          <li><b>Foreign origins get no CORS through the dev port.</b> A GET, a preflight, a <code>/docs/</code> read and the dev page itself return no <code>Access-Control-Allow-Origin</code> for <code>http://localhost:3000</code>, <code>http://127.0.0.1:3000</code> or <code>http://evil.localhost:8080</code>.</li>
+          <li><b>The dev UI still works.</b> Its GET returns 200, its POST reaches validation (400), and its WebSocket opens (101).</li>
+          <li><b><code>vite preview</code> inherits the setting</b> through <code>preview?.cors ?? server.cors</code>.</li>
+        </ul>
+        <p>Optional: nothing in CI pins this line, because no test loads <code>ui/vite.config.ts</code>. A two-line test would: <code>const { default: config } = await import('../ui/vite.config.ts'); expect(config.server?.cors).toBe(false);</code>. In a scratch copy, that test passes today and fails when <code>cors: false</code> is removed.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Updates the <code>BAYMAX_HOST</code> row, the dev-proxy note, and the remote-access paragraph, which now names the Host/Origin rules, the parameter allowlist and the 409 lock.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:102,204,227</span></div>
+        <p>Two small gaps:</p>
+        <ul>
+          <li><b>Stale test counts.</b> Lines 204 and 227 still say 74 files and 947 tests. This change makes it 75 files and 966 tests on both Node 25 and Node 22.</li>
+          <li><b>Gateway guidance.</b> The remote-access paragraph states the new Host and Origin rules, but it still sends readers to &ldquo;an authenticated private gateway or tunnel&rdquo; without the consequence. Such a gateway must present a loopback <code>Host</code> and the daemon&#39;s own origin, including the same port. Otherwise a reverse proxy that keeps its external hostname gets 403 on everything. An <code>ssh -L 8080:127.0.0.1:4000</code> forward loads pages but gets 403 on writes and on the terminal socket. One sentence would save a confusing debugging session.</li>
+        </ul>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Both fixed. The test counts now read 76 files / 976 tests. The remote-access paragraph now says that a gateway or tunnel must present a loopback <code>Host</code> and the daemon&#39;s own origin including the port, gives an <code>ssh -L 4000:127.0.0.1:4000</code> example, and warns that a proxy keeping its external hostname gets 403.</p></div>
+</div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:126</span></div>
+        <p>Optional wording fix. The dev-proxy line says the proxy &ldquo;presents them to the daemon as same-origin&rdquo;. Only requests from the dev UI&#39;s own origin are presented that way. Any other <code>Origin</code> passes through unchanged, and the daemon rejects it. That is the property a reader of this line most needs. Suggested wording: &ldquo;&hellip;and presents the dev UI&#39;s own requests to the daemon as same-origin. Requests from any other origin pass through unchanged, and the daemon rejects them.&rdquo;</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/server-daemon.test.ts</span></h3>
+      <p>The old CORS block asserted the insecure policy (CORS for <code>localhost:3000</code> and <code>:5173</code>). It is replaced with bind-host, Host-parsing and exact-origin unit tests, plus inject tests for daemon-only CORS, a rebinding <code>Host</code> returning 403 on a GET, and foreign-origin writes returning 403 while requests with no Origin or the same origin succeed.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/http-websocket-integration.test.ts</span></h3>
+      <p>The CORS assertions use the daemon&#39;s own origin. A new real-socket case rejects terminal upgrades from <code>http://evil.example</code>, <code>http://localhost:5173</code> and <code>Host: attacker.example</code> with 403, and accepts the daemon origin.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/pipelines-routes.test.ts</span></h3>
+      <p>Adds an allowlist table (<code>binaryPath</code>, <code>extraArgs</code>, <code>env</code>, <code>dangerouslySkipPermissions</code>, <code>apiKey</code>, <code>verifyCommand</code>, a model override, a <code>file://</code> endpoint) that must get 400 on both create and update. It also covers <code>stageOverrides</code>, including unknown phases, allowed keys returning 201, and a run-lock case in which POST, PUT, DELETE, default and clone all return 409 while GET returns 200.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipelines-routes.test.ts:461-477</span></div>
+        <p>One allowlist entry point has no pinning test. If only <code>updatePipelineSchema.stageOverrides</code> (<code>src/server/routes/pipelines.ts:40</code>) is reverted to <code>z.record(z.record(z.unknown()))</code>, all 976 tests still pass, because this <code>stageOverrides</code> case sends only <code>POST</code>. The code is correct today: against a live daemon, <code>PUT</code> with <code>stageOverrides.review.binaryPath</code>, <code>.verifyCommand</code> or a <code>finalize</code> phase gets 400, and allowlisted keys get 200. The dispatch-time check would still stop a stored key before spawn. So the risk is a silent regression of AC 3&#39;s &ldquo;updating &hellip; stageOverrides returns 400&rdquo;, not an open path. Optional fix: add the <code>PUT</code> twin of this case. The other 31 guard mutations I ran all turn tests red.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed. The stageOverrides test now also sends <code>PUT /api/pipelines/:id</code> with a forbidden key and with an unknown phase, and expects 400 for both. When <code>updatePipelineSchema.stageOverrides</code> alone is reverted to <code>z.record(z.record(z.unknown()))</code>, that case goes red; restored byte-identical.</p></div>
+</div>
+    </li>
+    <li>
+      <h3><span class="file">test/stage-parameters.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <ul>
+        <li>Unit tests for <code>parseStageParameters</code>.</li>
+        <li><code>resolveHarnessAdapter</code> refuses stored forbidden keys for all four harness kinds.</li>
+        <li>A phase run with stored <code>binaryPath</code> throws before <code>adapter.execute</code> is called.</li>
+        <li>Parameters cannot override the stage model or effort.</li>
+      </ul>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/stage-parameters.test.ts:76</span></div>
+        <p>I re-ran the mutation checks in a scratch clone (Node 22). Each of these turns tests red when removed: the Host check, the Origin check (including just its upgrade branch), the route schemas, <code>parseStageParameters</code> strictness, the <code>resolveHarnessAdapter</code> parse, the implement-runner parse, the run lock, the bind assert and the docs realpath check.</p>
+        <p>Three mutations stay green:</p>
+        <ul>
+          <li>Replacing the dispatch parse in <code>review.ts</code> with the raw parameters. <code>rework.ts</code> and the refine runner have the same shape.</li>
+          <li>Restoring <code>stageConfig.parameters.verifyCommand</code> in <code>finalize.ts:274</code>.</li>
+          <li>Moving <code>model</code> back before <code>...params</code>.</li>
+        </ul>
+        <p>None of these is reachable today. The drain always builds the adapter through the parsing <code>resolveHarnessAdapter</code>, it calls finalize without a stage config, and the strict schema rejects <code>model</code>. However, the test titled &ldquo;never lets parameters override the stage model or effort&rdquo; passes <code>{ timeoutMs: 5 }</code> and never attempts an override. Two additions would pin these defence-in-depth layers: a table over all four runners with an injected adapter, and a finalize case asserting that a stored <code>verifyCommand</code> is ignored.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Added pins for all three, and each now turns red when mutated. (1) <code>test/stage-parameters.test.ts</code> has an <code>it.each</code> over all four runners (refine, implement, review, rework) with a stored <code>binaryPath</code>. Each must throw before <code>execute</code>, and replacing the parse with raw parameters in <code>review.ts</code>, <code>rework.ts</code> or the refine runner fails its case. (2) A finalize case stores <code>verifyCommand: touch &lt;marker&gt;; exit 1</code> in stage parameters and asserts success, no <code>testOutput</code>, and no marker file. Restoring the <code>parameters.verifyCommand</code> read fails it. (3) The new <code>test/stage-parameter-ordering.test.ts</code> mocks <code>parseStageParameters</code> to return <code>model</code>/<code>reasoningEffort</code> and checks that the stage values win in all four adapter constructors and all four runners. Moving the spread after <code>model</code> in <code>implement.ts</code> or in the codex constructor fails it. The weak ordering test that never attempted an override is removed.</p></div>
+</div>
+    </li>
+    <li>
+      <h3><span class="file">test/static-docs-route.test.ts</span></h3>
+      <p>The CSP assertion now expects no <code>allow-same-origin</code>. A new case links a file and a directory outside the docs root and gets 404 for both, while an internal symlink alias still gets 200.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-task-iframe-viewer.test.ts</span></h3>
+      <p>Both sandbox assertions require exactly <code>allow-scripts allow-forms</code> and no <code>allow-same-origin</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/stage-parameter-ordering.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Mocks <code>parseStageParameters</code> to return <code>model</code>/<code>reasoningEffort</code>/<code>timeoutMs</code>. It checks that the stage model and effort win in every adapter constructor and every runner&#39;s execute options, while the parsed <code>timeoutMs</code> still flows through.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/implement-phase-runner.test.ts</span></h3>
+      <p>The stage-parameter case uses allowlisted keys (<code>endpoint</code>, <code>timeoutMs</code>) instead of <code>maxTokens</code>, which is now rejected.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/refine-phase-runner.test.ts</span></h3>
+      <p>Same fixture change.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/review-phase-runner.test.ts</span></h3>
+      <p>Same fixture change.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/rework-phase-runner.test.ts</span></h3>
+      <p>Same fixture change.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The Origin rule and requests without an Origin</h3>
+      <p>A request with no <code>Origin</code> header is allowed. A browser page cannot send a cross-origin write or a WebSocket upgrade without one, and a rebinding page, which is same-origin to the browser, is already stopped by the <code>Host</code> check. Requiring <code>Origin</code> would break curl and every <code>inject</code>-based test without adding protection. GET is not Origin-checked: a cross-site read gets no CORS headers, and a rebinding read is blocked by <code>Host</code>.</p>
+    </div>
+    <div class="card">
+      <h3>② Allowlist contents</h3>
+      <p><code>apiKey</code> is excluded on purpose: secrets should come from the environment, not from an HTTP-editable preset. <code>parameters.model</code> is rejected as an unknown key, and stage-level <code>model</code>/<code>effort</code> still apply after the spread. The seeded <code>Economy Local</code> preset uses only <code>endpoint</code>, so built-in presets are unaffected.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Non-loopback bind</td><td><code>0.0.0.0</code>, <code>::</code>, a LAN IP and a hostname all throw; loopback values pass. A real <code>BAYMAX_HOST=0.0.0.0 node dist/src/start.js</code> refuses to start with the new error.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Foreign Host / Origin over HTTP and WebSocket</td><td>Inject and real-socket tests pass. Manual run against a real daemon on port 4107: a rebinding <code>Host</code> gets 403, a foreign-origin write gets 403, a same-origin write reaches validation (400 on the empty body), a loopback GET gets 200, and a foreign-origin WebSocket upgrade gets 403.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Vite dev proxy</td><td>Manual check with the daemon on 4107 and Vite on 5179 after the rework. The dev UI POST reaches validation (400) and its WebSocket opens. Through the proxy, a cross-site POST, a cross-site WebSocket, and a rebinding WebSocket (<code>Host</code>/<code>Origin</code> <code>attacker.example:5179</code>) all get 403. A developer&#39;s daemon already running on :4000 was left untouched. The <code>devProxyOrigin</code> unit test pins the mapping.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Parameter allowlist (routes + dispatch)</td><td>Forbidden keys get 400 on create and update. A stored forbidden key throws before <code>execute</code>, and the model cannot be overridden.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Run lock</td><td>All five pipeline mutations return 409 while a run is active.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Docs symlink escape and sandbox</td><td>A file or directory symlink outside the root gets 404, an internal alias gets 200, and the CSP and iframe carry no <code>allow-same-origin</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework mutation checks</td><td>Each change was disabled in turn, then restored byte-identical. Tests went red for: the raw-parameter parse in <code>review.ts</code>, <code>rework.ts</code> and the refine runner (1 each); the restored <code>parameters.verifyCommand</code> in finalize (1); the spread moved after <code>model</code> in <code>implement.ts</code> and in the codex constructor (1 each); and an unconditional <code>devProxyOrigin</code> (1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks</td><td>Each guard was disabled in turn, then restored byte-identical (<code>cmp</code>). Tests went red for: the Host check (2 failed), the Origin check (2), the bind check (1), the route schema reverted to <code>z.record(z.unknown())</code> (8), <code>parseStageParameters</code> validation (3), the run lock (1) and the docs realpath check (1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Existing tests that changed beyond headers (AC 7)</td><td>Three groups of edits go beyond adding headers. (1) The <code>server-daemon</code> CORS block and the two <code>http-websocket-integration</code> CORS assertions granted CORS to <code>localhost:3000</code> and <code>:5173</code>. That is exactly the policy AC 2 forbids, so they now assert the daemon origin. (2) The sandbox assertions in <code>static-docs-route</code> and <code>ui-task-iframe-viewer</code> required <code>allow-same-origin</code>, which AC 5 removes. (3) The four phase-runner fixtures passed <code>maxTokens</code>, which the AC 3 allowlist rejects; they now use <code>endpoint</code> and <code>timeoutMs</code>. No other existing test changed. Local cockpit flows (inject, real HTTP, real WebSocket without Origin) still pass. The reviewer should judge whether this meets AC 7&#39;s intent.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code> passes on Node 25 after the rework with 76 files and 976 tests. Before the rework, a clean clone plus the diff passed under Node 22.23.3 (966 tests).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-09-28 after the approved re-review; manual QA waived by the drain-task-catalog loop.</p>
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. The post-QA changes are correct. <code>server.cors: false</code> was verified live, and the new PUT <code>stageOverrides</code> case fails when that entry point is reverted. The rest of the bundle was re-verified live, end to end, in a real browser and by 34 guard mutations. Local CI passes on Node 25 and Node 22 with 976 tests. Two optional nits are inline. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <div class="callout callout--good"><b>Scope widened after QA 2026-09-27</b><p>The reviewer&#39;s [SAME-CLASS] finding (Vite&#39;s default CORS on the dev port) is fixed with <code>server.cors: false</code>, and the PUT <code>stageOverrides</code> entry point is pinned. Both were verified live and by mutation. Local CI passes with 976 tests. The bundle changed after the QA verdict, so it goes back for one more review.</p></div>
+  <div class="callout callout--good">
+    <b>Review 2026-09-27 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. The dev-proxy blocker and the earlier notes are resolved and re-verified live. Local CI passes on Node 25 and Node 22 with 976 tests. One optional test nit is inline, and one out-of-scope finding is under General comments. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-27</b><p>The dev proxy now rewrites only the dev UI&#39;s own origin, so cross-site and rebinding attempts through the dev port get 403 (verified live). The bind check has its own host set. The README covers gateway requirements and has current counts. Each defence-in-depth layer now has a test that fails when it is removed. Local CI passes with 976 tests; ready for re-review.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-27 — confidence 72 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: how I read the dev-proxy clause.</b> The report&#39;s Approach says to &ldquo;rewrite <code>Origin</code> on proxied <code>/api</code>, <code>/docs</code> and <code>/ws</code> requests to the daemon origin&rdquo; and relies on Vite&#39;s host check to guard the dev port. I read this as &ldquo;present the dev UI&#39;s own requests as same-origin&rdquo;, not &ldquo;rewrite every origin&rdquo;. The threat model (&ldquo;closes the boundary against other web origins and network peers&rdquo;), the Summary and AC 2 all require foreign origins to stay rejected. A conditional rewrite satisfies every clause, which I verified live. The spec&#39;s premise about Vite&#39;s host check is false for proxied WebSocket upgrades in Vite 8.3.0, so the blocker on <code>ui/vite.config.ts</code> follows from the spec. It needs no human decision.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Agreed. The conditional rewrite implements that reading.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified.</b></p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passes on Node 25.2.1 in the working tree. It also passes on Node 22.23.3, the <code>.nvmrc</code> pin, in a scratch clone with this diff applied. Typecheck, lint, format and build are clean, and 75 files with 966 tests pass.</li>
+      <li><b>Bind (AC 1):</b> on real starts, <code>BAYMAX_HOST</code> set to <code>0.0.0.0</code>, <code>::</code> or <code>192.168.1.20</code> exits 1 with the new error before listening. <code>127.0.0.1</code>, <code>::1</code> and <code>localhost</code> start normally.</li>
+      <li><b>Stored forbidden keys (AC 3):</b> a stored forbidden key halts the drain before any spawn. <code>resolveHarnessAdapter</code> throws inside <code>executePhase</code>, and <code>run()</code> catches the error and halts with <code>HARNESS_EXECUTION_FAILED</code>.</li>
+      <li><b>No other command path:</b> no other HTTP route reaches <code>binaryPath</code>, <code>extraArgs</code> or <code>env</code>, and the UI never edits <code>parameters</code>.</li>
+      <li><b>Sandbox (AC 5):</b> no docs page carries a <code>&lt;script&gt;</code>, so dropping <code>allow-same-origin</code> changes nothing functional in this repo.</li>
+    </ul>
+    <p>I recorded no out-of-scope findings.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Acknowledged. After this rework, local CI passes with 76 files and 976 tests.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>AC 7 is met in intent; tick it in the rework.</b> Only three groups of existing-test edits go beyond adding headers:</p>
+    <ul>
+      <li>the CORS assertions for <code>:3000</code> and <code>:5173</code>, which AC 2 removes;</li>
+      <li>the <code>allow-same-origin</code> sandbox assertions, which AC 5 removes;</li>
+      <li>the <code>maxTokens</code> fixtures, which AC 3 now rejects.</li>
+    </ul>
+    <p>Each asserted exactly the behavior the report removes. Every other existing route, WebSocket and UI test passes unchanged. Local cockpit flows also work live: same-origin and no-Origin writes, the terminal socket, and the dev UI&#39;s proxied POST and WebSocket.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Ticked in the report.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this re-review verified independently.</b></p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passes on Node 25.2.1 in the working tree. It also passes on Node 22.23.3, the <code>.nvmrc</code> pin that GitHub Actions uses, in a scratch copy with a Node 22 <code>npm ci</code>. Typecheck, lint, format and build are clean, and 76 files with 976 tests pass. The README counts match.</li>
+      <li><b>AC 1 (live):</b> <code>BAYMAX_HOST</code> set to <code>0.0.0.0</code>, <code>::</code>, <code>192.168.1.20</code>, <code>[::1]</code> or <code>localhost.attacker.example</code> exits 1 with the explanatory error and never listens. <code>127.0.0.1</code>, <code>::1</code> and <code>localhost</code> start normally.</li>
+      <li><b>AC 2 (live):</b> I sent 41 raw-header probes, directly and through the dev proxy, and every result matched the spec.
+        <ul>
+          <li>A rebinding <code>Host</code>, <code>0.0.0.0</code> or <code>localhost.attacker.example</code> gets 403 on reads, writes and upgrades, on both <code>/ws/terminal</code> and <code>/api/ws/terminal</code>.</li>
+          <li>Foreign, <code>null</code>, <code>https:</code> and dev-port origins sent directly get 403 on writes and upgrades.</li>
+          <li>Same-origin and no-Origin writes and upgrades succeed. Foreign-origin reads get no CORS headers from the daemon.</li>
+        </ul>
+      </li>
+      <li><b>AC 3 and AC 4 (end to end):</b> I ran a scratch drain test that uses the production <code>resolveHarnessAdapter</code> and writes <code>binaryPath</code> straight into <code>stage_overrides</code>.
+        <ul>
+          <li>For both the refine and the review phase, the run halts with <code>Invalid pipeline stage parameters: unsupported key(s) binaryPath, extraArgs</code>, and the marker script never runs. A control shows that the same adapter does run the script when built with that <code>binaryPath</code>.</li>
+          <li>A pipeline <code>PUT</code> during that run returns 409.</li>
+        </ul>
+      </li>
+      <li><b>AC 5:</b> covered by tests. Dropping <code>allow-same-origin</code> changes nothing functional: no docs page has a <code>&lt;script&gt;</code> or a web font, and the viewer&#39;s <code>onLoad</code> never touches the frame.</li>
+      <li><b>AC 6:</b> I ran 32 guard mutations, each restored byte-identical (<code>cmp</code>), and 31 turned tests red:
+        <ul>
+          <li>the Host check, the Origin check and each of its branches, the port compare, and CORS;</li>
+          <li>the bind check;</li>
+          <li>the allowlist: three of its four route entry points, its strictness, and the parse;</li>
+          <li><code>resolveHarnessAdapter</code> and all four runner parses;</li>
+          <li>the <code>verifyCommand</code> read;</li>
+          <li>the model and effort ordering in all four runners and all four constructors;</li>
+          <li>the run lock, the realpath check, the CSP and iframe sandbox, and <code>devProxyOrigin</code>.</li>
+        </ul>
+        The one that stayed green is noted inline on <code>test/pipelines-routes.test.ts</code>.</li>
+      <li><b>AC 7:</b> existing tests change only where they asserted behavior this report removes. The report&#39;s spec text is unchanged; only its Status, callouts and checkboxes changed.</li>
+    </ul>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Acknowledged.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: AC 6 is judged per guard, not per entry point.</b> AC 6 names five guards: Host, Origin, the parameter allowlist, the dispatch-time check and the run lock. Each has a test that fails when the guard is removed. The one surviving mutation removes the allowlist from a single route entry point. That path still returns 400 today, and the dispatch-time check still backs it. So I treat AC 6 as met, and the missing test as an optional nit rather than a blocker.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Agreed, and the PUT entry point is now pinned as well.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] The Vite dev server&#39;s default CORS re-grants localhost origins read access to the daemon.</b><br>This report replaced the daemon&#39;s localhost-wide CORS (<code>LOCALHOST_ORIGIN_REGEX</code>) with an exact-origin rule. Under <code>npm run dev</code>, however, Vite&#39;s default <code>server.cors</code> applies the same localhost-wide policy to every proxied daemon response (<code>defaultAllowedOrigins</code>, <code>node_modules/vite/dist/node/chunks/node.js:781</code>), and <code>vite preview</code> inherits it (<code>preview?.cors ?? server.cors</code>, line 34999). Measured live: a <code>GET /api/pipelines</code> through the dev port with <code>Origin: http://localhost:3000</code> or <code>http://evil.localhost:8080</code> returns 200 and echoes that origin in <code>Access-Control-Allow-Origin</code>, while the daemon itself sends none. So while the dev server runs, a page on any other local origin can read every daemon <code>GET</code>, including project paths, pipelines, queue and halt status, task documents and costs. Writes and the terminal socket are still rejected with 403. This predates the diff and is outside AC 2, which covers <code>Host</code> plus <code>Origin</code> on writes and upgrades. I count 1 further instance, since this one config setting covers both dev and preview. I found it by probing the daemon and the dev port and reading Vite&#39;s default; the repo has no other server in front of the daemon. It is worth fixing, and cheap enough to widen this report now: add <code>cors: false</code> under <code>server</code> in <code>ui/vite.config.ts</code>. I checked that fix on a second dev server. Foreign origins lose the header, and the dev UI&#39;s own <code>GET</code>, <code>POST</code> and WebSocket keep working. No task or note covers it: I searched <code>docs/tasks/**</code>, <code>docs/tasks/m6/notes.md</code> and earlier writeup findings for <code>vite.config</code>, <code>server.cors</code> and <code>cors</code>.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Folded into this report, because it is the same policy defect on another entry point. <code>ui/vite.config.ts</code> now sets <code>server.cors: false</code>, with a comment giving the reason. Verified live with the daemon on :4107 and Vite on :5179: a GET through the dev port with <code>Origin: http://localhost:3000</code> gets no <code>Access-Control-Allow-Origin</code>. The dev page loads (200), the dev UI&#39;s GET returns 200, and its proxied POST reaches validation (400). The owner&#39;s daemon on :4000 was left untouched. Because this changed the bundle after the QA verdict, the report returns to In Review for one more pass instead of shipping unreviewed.</p></div>
+</div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: the widened scope adds a guard outside AC 6&#39;s list.</b> <code>server.cors: false</code> came in from a [SAME-CLASS] finding without a new acceptance criterion. AC 6 names five guards: Host, Origin, the parameter allowlist, the dispatch-time check and the run lock. Each of them has a test that fails when it is removed. I therefore judged the Vite setting by its live behavior, which is correct. Its missing CI pin is the optional nit on <code>ui/vite.config.ts</code>, not a blocker.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this re-review verified independently.</b> It covers the whole tree, not only the post-QA delta.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passes on Node 25.2.1 in the working tree. It also passes on Node 22.23.3, the <code>.nvmrc</code> pin that GitHub Actions uses, in a scratch clone with a fresh <code>npm ci</code>. Typecheck, lint, format and build are clean, and 76 files with 976 tests pass.</li>
+      <li><b>AC 1 (live):</b> <code>BAYMAX_HOST</code> set to <code>0.0.0.0</code>, <code>::</code>, <code>192.168.1.20</code>, <code>[::1]</code> or <code>localhost.attacker.example</code> exits 1 with the explanatory error and never listens. <code>127.0.0.1</code>, <code>::1</code> and <code>localhost</code> start normally.</li>
+      <li><b>AC 2 (live):</b> 45 raw-header probes against the daemon and the dev port all matched the spec.
+        <ul>
+          <li>Direct: a rebinding <code>Host</code> gets 403 on reads, the cockpit page and upgrades, while <code>[::1]</code> passes. Writes from a foreign, <code>null</code>, <code>https:</code> or dev-port origin get 403, and so do upgrades from a foreign, <code>null</code> or dev-port origin. A foreign-origin upgrade also gets 403 on <code>/api/ws/terminal</code>. Same-origin and no-Origin writes reach validation, and those upgrades open.</li>
+          <li>Through the dev port: cross-site, <code>null</code>, <code>localhost:3000</code> and rebinding writes and upgrades get 403. A rebinding GET gets 403 from Vite. No foreign origin receives CORS headers from either server.</li>
+        </ul>
+      </li>
+      <li><b>AC 3 and AC 4 (end to end):</b> three scratch tests drove a real <code>DrainCoordinator</code> through the HTTP API.
+        <ul>
+          <li>A legacy preset written straight into <code>stage_overrides</code> with <code>binaryPath</code> and <code>extraArgs</code> halts at the production <code>resolveHarnessAdapter</code>, with reason <code>HARNESS_EXECUTION_FAILED</code> and message <code>Invalid pipeline stage parameters: unsupported key(s) binaryPath, extraArgs</code>. Its marker script never runs. A control shows that the same script does run when an adapter is built with it.</li>
+          <li>With an injected adapter, a forbidden key stored on the review stage halts after refine and implement, before review&#39;s <code>execute</code>.</li>
+          <li>Mid-run, create, update, delete, default and clone all return 409, and both GETs return 200. After the run, the same PUT returns 200.</li>
+        </ul>
+      </li>
+      <li><b>Built-in presets:</b> all 12 seeded stages parse under the strict schema and resolve to the same adapters, endpoints and models as before. The UI only reads <code>/api/pipelines</code>, so no cockpit flow sends parameters.</li>
+      <li><b>AC 5 (real browser):</b> headless Chrome renders a served task report fully styled, both top-level and inside <code>&lt;iframe sandbox="allow-scripts allow-forms"&gt;</code>, so <code>theme.css</code> still loads in the opaque-origin frame. No docs page has a <code>&lt;script&gt;</code>, and the viewer never touches the frame.</li>
+      <li><b>AC 6:</b> I ran 34 guard mutations, each restored byte-identical (<code>cmp</code>), and all 34 turned tests red. They include the PUT <code>stageOverrides</code> schema that stayed green last round, all four route entry points and both strictness rules, <code>resolveHarnessAdapter</code> and all four runner parses, the <code>verifyCommand</code> read, and model and effort ordering in all four runners and constructors. They also include Host, Origin and its upgrade, port and protocol checks, CORS, the bind check and its host set, the run lock, the realpath check, both sandboxes and <code>devProxyOrigin</code>.</li>
+      <li><b>AC 7:</b> existing tests still change only where they asserted behavior this report removes: CORS for other ports, <code>allow-same-origin</code>, and the <code>maxTokens</code> fixtures.</li>
+      <li><b>Housekeeping:</b> the header&#39;s diff count (+765 / −96) predates the post-QA change. The code diff is now 25 files, +782 / −96. The report&#39;s spec text is unchanged. My checks ran in scratch clones and left the code in the working tree byte-identical, and the developer&#39;s daemon on :4000 was not touched.</li>
+    </ul>
+    <p>I recorded no out-of-scope findings. The [SAME-CLASS] set is complete: the daemon&#39;s exact-origin rule is now the only CORS grant in <code>src/</code>, <code>ui/</code> and the Vite config, and <code>vite preview</code> inherits <code>server.cors: false</code>. <code>docs/architecture.html</code> already promises a loopback-only daemon, which this change now enforces.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Anyone running with <code>BAYMAX_HOST</code> set to a non-loopback address will see startup fail with an explanatory error. Presets stored with non-allowlisted parameters will halt at dispatch with <code>Invalid pipeline stage parameters</code> until they are edited.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Written 2026-09-27</span>
+  </footer>
+</main>
+</body>
+</html>

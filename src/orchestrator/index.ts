@@ -9,3 +9,4 @@ export * from './haltSupervisor.js';
 export * from './phases/finalize.js';
 export * from './gitCommit.js';
 export * from './doneMutator.js';
+export * from './drainCoordinator.js';

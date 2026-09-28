@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,31 +25,58 @@
 
   <h2>Summary</h2>
   <p>The active halt lives in memory, and the halt controls do not reach the drain. Abort calls a supervisor the daemon never creates, so it returns 200 while the harness keeps running. The coordinator ignores halts raised elsewhere, retry cannot restart because start requires a clean tree, and skip re-runs the same task. Persist the run position and let server actions control retry, skip, abort, and clarification.</p>
+  <p><b>Outcome:</b> a halted queue run survives a daemon restart. <code>POST /api/queue/resolve</code> is the one authoritative control: retry resumes the halted task with its bundle, skip moves past it for good, abort kills the running harness, and clarify writes the answers into the report. Stopping the daemon leaves no harness process running.</p>
 
 
   <h2>Details</h2>
   <p>The active halt lives in memory, and the halt controls do not reach the drain. Abort calls a supervisor the daemon never creates, so it returns 200 while the harness keeps running. The coordinator ignores halts raised elsewhere, retry cannot restart because start requires a clean tree, and skip re-runs the same task. Persist the run position and let server actions control retry, skip, abort, and clarification.</p>
+  <p>Grounding (read 2026-09-28):</p>
   <ul>
-    <li><b>Area touched —</b> src/orchestrator/haltSupervisor.ts; src/orchestrator/drainCoordinator.ts; src/server/routes/haltResolution.ts; src/server/index.ts; src/start.ts; src/supervisor/adapters/; ui/src/components/HaltModal.tsx.</li>
-    <li><b>Approach —</b><ul><li>Restore run context at startup and make resolution responses authoritative.</li><li>Give the coordinator ownership of the harness processes it launches, so abort terminates them.</li><li>Stop dispatching whenever the halt supervisor is halted, whatever raised the halt.</li><li>Retry resumes from the current disk badge with the task&#39;s uncommitted bundle intact. Skip advances past the halted item without dispatching it.</li><li>Daemon <code>stop()</code>, SIGINT and SIGTERM stop the coordinator and terminate child processes before closing the database.</li></ul></li>
-    <li><b>Constraint —</b> Record explicit operator action before advancing a blocked task.</li>
+    <li><code>src/orchestrator/haltSupervisor.ts</code>: <code>_isHalted</code>, <code>_currentHalt</code> and <code>_haltHistory</code> are plain fields, and no migration under <code>src/db/migrations/</code> (001–005) stores them. <code>resolve()</code> only clears the flag and broadcasts <code>task:resumed</code>, <code>task:skipped</code> or <code>queue:aborted</code>. Nothing listens for those events.</li>
+    <li><code>src/server/routes/haltResolution.ts</code>: abort calls <code>app.supervisor?.killAll</code>. <code>src/start.ts</code> calls <code>startServer()</code> with no <code>supervisor</code>, so the call is a no-op and the route still returns 200. Each adapter (<code>src/supervisor/adapters/claude.ts</code>, <code>codex.ts</code>, <code>opencode.ts</code>, homelab via opencode) builds its own <code>new ProcessSupervisor()</code> when none is passed, and <code>resolveHarnessAdapter</code> (<code>src/orchestrator/phases/refine.ts</code>) never passes one.</li>
+    <li><code>src/orchestrator/drainCoordinator.ts</code>: <code>run()</code> never reads <code>haltSupervisor.isHalted</code>, so only halts it raises itself stop it. <code>start()</code> requires a clean tree (<code>assertSafeGit(…, true)</code>), so a retry after a mid-task halt with a dirty bundle is refused. <code>run()</code> walks every queue item from the top and skips only <code>complete</code> ones, so a skipped item is dispatched again. <code>FinalizeProgress</code> (from #M6.2·6) is in memory only, so a restart loses the unpushed-commit record.</li>
+    <li><code>src/server/index.ts</code> <code>stop()</code> closes Fastify and the database without stopping the coordinator. <code>src/start.ts</code> <code>exitOnTerminationSignals()</code> exits straight away. The <code>process.on('exit')</code> <code>killAll('SIGKILL')</code> in <code>src/supervisor/supervisor.ts</code> reaches only the supervisors that registered themselves.</li>
+    <li>UI: <code>ui/src/App.tsx</code> <code>handleResolveHalt</code> ignores the response (<code>.catch(() =&gt; {})</code>), clears the modal and sets the run to <code>running</code> itself. <code>ui/src/components/HaltModal.tsx</code> displays <code>clarificationQuestions</code> but has no way to answer them.</li>
+    <li>Scope check (same defect, recorded in <code>docs/tasks/m6/notes.md</code> as <code>[SAME-CLASS]</code> "fix with #M6.2·3 abort wiring"). In <code>src/supervisor/cancellation.ts</code>, <code>cancelProcess</code> returns early and <code>killProcessTree</code> skips <code>process.kill(-pid)</code> once the harness leader has exited, so a grandchild left in the group survives abort. Abort must reach it, so the fix belongs here.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched —</b> <code>src/orchestrator/haltSupervisor.ts</code>; <code>src/orchestrator/drainCoordinator.ts</code>; <code>src/orchestrator/phases/refine.ts</code> (<code>resolveHarnessAdapter</code> accepts a supervisor), plus the phase runners that call it; <code>src/supervisor/adapters/</code> (claude, codex, opencode, homelab: use the injected supervisor); <code>src/supervisor/cancellation.ts</code> (group kill after the leader exits); <code>src/supervisor/supervisor.ts</code> (if needed for that); <code>src/server/routes/haltResolution.ts</code>; <code>src/server/index.ts</code> and <code>src/server/app.ts</code>; <code>src/start.ts</code>; a new migration <code>src/db/migrations/006_*.ts</code> and a store under <code>src/db/</code>; <code>ui/src/components/HaltModal.tsx</code> and <code>ui/src/App.tsx</code> (resolution handling); tests beside each.</li>
+    <li><b>Approach —</b><ul>
+      <li>Restore run context at startup and make resolution responses authoritative. A new table (migration 006) holds the run: project, run ID, state (<code>running</code> / <code>halted</code> / <code>completed</code> / <code>aborted</code>), halted queue item and task, halt reason and message, the IDs of items skipped in this run, and the #M6.2·6 <code>FinalizeProgress</code> record. At startup the coordinator loads it. A run left <code>running</code> (the daemon died mid-phase) comes back as <code>halted</code> with reason <code>INTERRUPTED_IMPLEMENTATION</code> or <code>UNEXPECTED_STATUS</code>, and the halt supervisor holds that halt. The resolve route returns the coordinator&#39;s real outcome (4xx when the action cannot be applied), and the UI updates only from that response.</li>
+      <li>Give the coordinator ownership of the harness processes it launches, so abort terminates them. The coordinator owns one <code>ProcessSupervisor</code> and passes it through <code>resolveHarnessAdapter</code> to every adapter it builds. Abort calls it, and <code>cancelProcess</code>/<code>killProcessTree</code> signal the process group even after the leader has exited.</li>
+      <li>Stop dispatching whenever the halt supervisor is halted, whatever raised the halt. The run loop checks <code>haltSupervisor.isHalted</code> before every dispatch and after every phase.</li>
+      <li>Retry resumes from the current disk badge with the task&#39;s uncommitted bundle intact. Skip advances past the halted item without dispatching it.
+        <ul>
+          <li>Retry resumes the halted run for the same project. It skips the clean-tree requirement, but the bundle must still pass <code>validateDirtyBundle</code> for the halted task. Dirty files that belong to anything else keep the resume refused.</li>
+          <li>Skip records the item as skipped for the run. The run continues with the next item and never dispatches the skipped one again in that run. The skipped report stays at its disk status; skip moves the run, not the report.</li>
+          <li>Abort kills the harness, ends the run as <code>aborted</code>, and leaves the bundle on disk.</li>
+          <li>A new action, <code>clarify</code>, is valid only for a <code>NEEDS_CLARIFICATION</code> halt. It takes the answers, writes them into the report (a dated "Clarification" section, with the <code>&lt;!-- CLARIFY --&gt;</code> block and warn callout kept for audit), sets the report Status back to <code>Open</code> so refine runs again, and then resumes.</li>
+        </ul></li>
+      <li>Daemon <code>stop()</code>, SIGINT and SIGTERM stop the coordinator and terminate child processes before closing the database. Stopping means no new phase, no further Git mutation, and the harness group killed. The run is persisted as <code>halted</code> so a restart can resume it.</li>
+    </ul></li>
+    <li><b>Constraint —</b> Record explicit operator action before advancing a blocked task: the resolve route persists the action (who, what, note, and timestamp in the run record and halt history) before the coordinator acts on it. Never auto-resolve a halt. The existing <code>GET /api/queue/halt-status</code> and <code>POST /api/queue/resolve</code> request shapes stay backward compatible, gaining fields only (the new <code>clarify</code> action and <code>answers</code>).</li>
     <li><b>Threat model —</b> As recorded in #M6.2·1: harnesses are trusted but fallible. Gates catch accidental and concurrent changes and fail closed; containing a deliberately hostile harness needs process sandboxing and is out of scope.</li>
+    <li><b>Out of scope —</b> The cockpit&#39;s simulated lifecycle and live run view (#M6.3·1, #M6.3·3). This task changes only the halt modal and its resolve handler.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Restart restores the halted task and reason.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Retry, skip, and abort affect the server run and appear accurately in the cockpit. Abort terminates the running harness process.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Retry after a mid-task halt resumes with the uncommitted bundle intact, and skip never re-dispatches the skipped item.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Stopping the daemon or sending SIGTERM leaves no harness process running and no further Git mutation.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Clarification is written to the report before execution resumes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Restart restores the halted task and reason. A test halts a run, builds a new daemon on the same database, and asserts that <code>GET /api/queue/halt-status</code> and <code>GET /api/queue/execution</code> report the same task and reason.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Retry, skip, and abort affect the server run and appear accurately in the cockpit. Abort terminates the running harness process. A test runs a real child process (for example, <code>sleep</code> spawned through the coordinator&#39;s supervisor, with a grandchild) and asserts that neither PID is alive after abort. Resolving when the run cannot apply the action returns a 4xx, not 200.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Retry after a mid-task halt resumes with the uncommitted bundle intact, and skip never re-dispatches the skipped item. Tests cover a retry from a dirty In Review bundle and a skip followed by run completion with no event for the skipped item.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A halt raised outside the coordinator (for example, <code>haltSupervisor.triggerHalt</code> from another component) stops the run before its next dispatch.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Stopping the daemon or sending SIGTERM leaves no harness process running and no further Git mutation. A test calls <code>stop()</code> mid-phase and asserts that the harness PID is gone and HEAD and the tree are unchanged afterwards.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Clarification is written to the report before execution resumes. A test answers a <code>NEEDS_CLARIFICATION</code> halt and asserts that the answers are in the report file and the report is <code>Open</code> before the next refine is dispatched.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">An unpushed finalize commit recorded by #M6.2·6 survives a restart: the next run pushes it instead of refusing the start.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new guard is proven by mutation: disable it, watch its test fail, then restore it. The writeup records every result.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green, including when Git has no host identity.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·1</li>
+    <li>#M6.2·1 (Done), #M6.2·6 (Done; its in-memory <code>FinalizeProgress</code> is persisted here).</li>
   </ul>
 
 
@@ -60,6 +87,7 @@
       <li>Tests added or updated where applicable.</li>
       <li>Docs / runbook updated if behavior changed.</li>
       <li>No regression in the signals we care about.</li>
+      <li>README documents the resolve actions (including <code>clarify</code>), restart recovery, and shutdown behavior.</li>
     </ul>
   </div>
 

@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
+  evaluateReportReviewGate,
   evaluateConfidenceScore,
   evaluateReviewConfidence,
   DEFAULT_CONFIDENCE_THRESHOLD,
 } from '../src/orchestrator/evaluator.js';
+import { extractReviewVerdictHeadings } from '../src/orchestrator/reviewHeadings.js';
+import { countFailedReviewRounds } from '../src/orchestrator/stateMachine.js';
 import type { ReviewPhaseResult } from '../src/orchestrator/types.js';
 import type { ReviewHistory } from '../src/catalog/types.js';
 
@@ -275,6 +278,131 @@ describe('Confidence Threshold Evaluator (M3.3·1)', () => {
       expect(evaluateReviewConfidence(null).haltReason).toBe('MISSING_CONFIDENCE_SCORE');
       expect(evaluateReviewConfidence(undefined).haltReason).toBe('MISSING_CONFIDENCE_SCORE');
       expect(evaluateReviewConfidence({}).haltReason).toBe('MISSING_CONFIDENCE_SCORE');
+    });
+  });
+
+  describe('evaluateReportReviewGate (finalize gate)', () => {
+    const report = (status: string, ...callouts: string[]) =>
+      `<div class="meta-row"><span><b>Status</b> <span class="badge badge--slate">${status}</span></span></div>` +
+      callouts.join('\n');
+    const pass = (score: number) =>
+      `<div class="callout callout--good"><b>Review 2026-09-28 — confidence ${score} — promoted to QA</b></div>`;
+    const fail = (score: number) =>
+      `<div class="callout callout--bad"><b>Review 2026-09-27 — confidence ${score}</b></div>`;
+    const addressed =
+      '<div class="callout callout--good"><b>Review feedback addressed 2026-09-27</b></div>';
+
+    it('authorizes a QA report whose newest review passes, even above older failures', () => {
+      const gate = evaluateReportReviewGate(report('QA', pass(93), addressed, fail(80), fail(72)));
+      expect(gate.authorized).toBe(true);
+      expect(gate.score).toBe(93);
+    });
+
+    it('accepts the Approved → QA wording, including the &rarr; entity', () => {
+      for (const arrow of ['→', '&rarr;']) {
+        const heading = `<div class="callout callout--good"><b>Review 2026-09-28 — confidence 91 — Approved ${arrow} QA</b></div>`;
+        expect(evaluateReportReviewGate(report('QA', heading)).authorized).toBe(true);
+      }
+    });
+
+    it('reads the first verdict as the newest: a pass below a newer failure is blocked', () => {
+      const gate = evaluateReportReviewGate(report('QA', fail(80), addressed, pass(93)));
+      expect(gate.authorized).toBe(false);
+      expect(gate.haltReason).toBe('REVIEW_GATE_FAILED');
+      expect(gate.score).toBe(80);
+    });
+
+    it.each([
+      ['no review verdict', report('QA'), 'MISSING_CONFIDENCE_SCORE'],
+      [
+        'a verdict without a score',
+        report('QA', '<div class="callout"><b>Review 2026-09-28 — promoted to QA</b></div>'),
+        'MISSING_CONFIDENCE_SCORE',
+      ],
+      ['an out-of-range score', report('QA', pass(999)), 'INVALID_CONFIDENCE_SCORE'],
+      ['a score below 90', report('QA', pass(89)), 'REVIEW_GATE_FAILED'],
+      [
+        'a high score without a passing verdict',
+        report('QA', '<div class="callout"><b>Review 2026-09-28 — confidence 95</b></div>'),
+        'REVIEW_GATE_FAILED',
+      ],
+      ['a status other than QA', report('In Review', pass(95)), 'REVIEW_GATE_FAILED'],
+    ])('blocks a report with %s', (_label, html, reason) => {
+      const gate = evaluateReportReviewGate(html);
+      expect(gate.authorized).toBe(false);
+      expect(gate.haltReason).toBe(reason);
+    });
+
+    it('honors a custom threshold', () => {
+      expect(evaluateReportReviewGate(report('QA', pass(85)), { threshold: 80 }).authorized).toBe(
+        true,
+      );
+    });
+  });
+
+  describe('review verdict headings in any spelling', () => {
+    const report = (status: string, ...callouts: string[]) =>
+      `<div class="meta-row"><span><b>Status</b> <span class="badge">${status}</span></span></div>` +
+      callouts.join('\n');
+
+    it('parses entity dashes, inline markup, strong and heading elements alike', () => {
+      const html = [
+        '<b>Review 2026-09-28 &mdash; confidence 80</b>',
+        '<strong>Review 2026-09-27 — confidence <em>93</em> — promoted to QA</strong>',
+        '<h3>Review 2026-09-26 &#8212; confidence 70 &#x2014; Changes requested</h3>',
+        '<b>Review 2026-09-25 \u2013 confidence 91 -- Approved &rarr; QA</b>',
+        '<!-- <b>Review 2026-09-24 — confidence 10</b> -->',
+        '<b>Review feedback addressed 2026-09-27</b>',
+        '<b>Review 2026-09-23 &#99999999; confidence 60</b>',
+      ].join('');
+      const headings = extractReviewVerdictHeadings(html);
+      expect(headings.map((h) => [h.confidence, h.promotesToQa, h.failed])).toEqual([
+        [80, false, true],
+        [93, true, false],
+        [70, false, true],
+        [91, true, false],
+        [60, false, true],
+      ]);
+    });
+
+    it('judges the newest heading even when it is spelled with &mdash;', () => {
+      const html = report(
+        'QA',
+        '<div class="callout callout--bad"><b>Review 2026-09-28 &mdash; confidence 80</b></div>',
+        '<div class="callout callout--good"><b>Review 2026-09-27 — confidence 93 — promoted to QA</b></div>',
+      );
+      const gate = evaluateReportReviewGate(html);
+      expect(gate.authorized).toBe(false);
+      expect(gate.score).toBe(80);
+    });
+
+    it('authorizes an &mdash;-spelled passing newest review', () => {
+      const html = report(
+        'QA',
+        '<div class="callout callout--good"><b>Review 2026-09-28 &mdash; confidence 100 &mdash; promoted to QA</b></div>',
+      );
+      expect(evaluateReportReviewGate(html).authorized).toBe(true);
+    });
+
+    it('blocks when the newest heading has no parseable score instead of reading an older one', () => {
+      const html = report(
+        'QA',
+        '<div class="callout"><b>Review 2026-09-28 — confidence n/a — promoted to QA</b></div>',
+        '<div class="callout callout--good"><b>Review 2026-09-27 — confidence 95 — promoted to QA</b></div>',
+      );
+      const gate = evaluateReportReviewGate(html);
+      expect(gate.authorized).toBe(false);
+      expect(gate.haltReason).toBe('MISSING_CONFIDENCE_SCORE');
+    });
+
+    it('counts every failed round toward the rework cap regardless of spelling', () => {
+      const html = [
+        '<div class="callout callout--bad"><b>Review 2026-09-28 &mdash; confidence 80</b></div>',
+        '<div class="callout callout--bad"><strong>Review 2026-09-27 — confidence 75</strong></div>',
+        '<div class="callout callout--bad"><b>Review 2026-09-26 — confidence 70</b></div>',
+        '<div class="callout callout--good"><b>Review 2026-09-25 &mdash; confidence 99 &mdash; promoted to QA</b></div>',
+      ].join('');
+      expect(countFailedReviewRounds(html)).toBe(3);
     });
   });
 });

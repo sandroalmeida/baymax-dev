@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Correct harness invocation for phase runs</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Correct harness invocation for phase runs</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.2-trusted-execution/task-correct-harness-invocation-for-phase-runs.html"><code>task-correct-harness-invocation-for-phase-runs.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 10 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+324</span> / <span style="color:var(--bad)">−25</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>This change makes the phase runners invoke harnesses in a way that can actually finish and be stopped:</p>
+    <ul>
+      <li>The review phase now runs <code>/review-report</code> instead of the non-existent <code>/report-reviewer</code> command.</li>
+      <li>An unsupported harness name, or <code>agy</code>, throws a typed <code>UnsupportedHarnessError</code> instead of silently running Claude Code.</li>
+      <li>Every phase gets a 60-minute default timeout.</li>
+      <li><code>ProcessSupervisor</code> spawns harnesses in their own process group, signals the whole group on timeout and kill, and ends stdin when there is no input.</li>
+    </ul>
+    <p>Look hardest at the <code>detached</code> default in <code>supervisor.ts</code>.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The 2026-09-27 audit confirmed that the daemon&#39;s drain path would fail or hang against real CLIs before any per-CLI flag question even arises:</p>
+  <ul>
+    <li>Every review would halt with <code>STATUS_UNCHANGED</code> because the prompt named an agent rather than a skill.</li>
+    <li>A typo or <code>agy</code> in a preset quietly ran a different harness.</li>
+    <li>Agents ran without a time limit. When a limit was set, it signalled only the direct child, so a grandchild holding stdout kept <code>close</code> from ever firing.</li>
+    <li><code>claude -p</code> and <code>codex exec</code> read piped stdin, and the pipe was never closed.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.2-trusted-execution/task-correct-harness-invocation-for-phase-runs.html"><code>task-correct-harness-invocation-for-phase-runs.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Review prompt: <code>/report-reviewer &lt;path&gt;</code>.</li>
+        <li><code>resolveHarnessAdapter</code> returned <code>ClaudeCodeAdapter</code> for any unmatched name.</li>
+        <li>No phase timeout; <code>ProcessSupervisor</code> had no default.</li>
+        <li>stdin was piped and left open; timeout and <code>kill</code> used <code>child.kill</code> on the direct child only.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Review prompt: <code>/review-report &lt;path&gt;</code>, like the other phases&#39; skill prompts.</li>
+        <li>Only <code>claude</code>, <code>claude-code</code>, <code>codex</code>, <code>opencode</code> and <code>homelab</code> resolve; anything else throws before an adapter or process exists.</li>
+        <li>The timeout is <code>options.timeoutMs ?? parameters.timeoutMs ?? DEFAULT_PHASE_TIMEOUT_MS</code> (60 min) in all four runners.</li>
+        <li>stdin ends immediately without input; timeout, <code>killProcess</code>, <code>killAll</code> and <code>ActiveProcess.kill</code> signal the process group.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">Excerpts are real <code>HEAD</code> and working-tree lines. Line numbers were derived with <code>grep -n</code>.</p>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/supervisor/supervisor.ts</span></h3>
+      <p>Adds <code>exitOnTerminationSignals</code>, which maps SIGINT, SIGTERM and SIGHUP to exits 130, 143 and 129. It also adds a module-level <code>signalProcessGroup</code> that signals <code>-pid</code> and falls back to <code>child.kill</code> on Windows or when the child is not a group leader. Spawns default to <code>detached: true</code> (line 164), and callers can still pass <code>detached: false</code>. <code>killProcess</code>, <code>ActiveProcess.kill</code> and both timeout signals now go through the group helper, and stdin is ended when no input is supplied.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">184</span>        if (options.stdin &amp;&amp; child.stdin) {
+<span class="ln">185</span>          child.stdin.write(options.stdin);
+<span class="ln">186</span>          child.stdin.end();
+<span class="ln">187</span>        }
+<span class="ln">188</span>
+<span class="ln">189</span>        if (timeoutMs &amp;&amp; timeoutMs &gt; 0) {
+<span class="ln">190</span>          timer = setTimeout(() =&gt; {
+<span class="ln">191</span>            timedOut = true;
+<span class="ln">192</span>            this.emit('timeout', processId);
+<span class="ln">193</span>  <span class="del">          child.kill('SIGTERM');</span>
+<span class="ln">194</span>
+<span class="ln">195</span>            forceKillTimer = setTimeout(() =&gt; {
+<span class="ln">196</span>              if (!hasClosed) {
+<span class="ln">197</span>  <span class="del">              child.kill('SIGKILL');</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">203</span>        if (options.stdin &amp;&amp; child.stdin) {
+<span class="ln">204</span>          child.stdin.write(options.stdin);
+<span class="ln">205</span>          child.stdin.end();
+<span class="ln">206</span>  <span class="add">      } else {</span>
+<span class="ln">207</span>  <span class="add">        child.stdin?.end();</span>
+<span class="ln">208</span>        }
+<span class="ln">209</span>
+<span class="ln">210</span>        if (timeoutMs &amp;&amp; timeoutMs &gt; 0) {
+<span class="ln">211</span>          timer = setTimeout(() =&gt; {
+<span class="ln">212</span>            timedOut = true;
+<span class="ln">213</span>            this.emit('timeout', processId);
+<span class="ln">214</span>  <span class="add">          signalProcessGroup(child, 'SIGTERM');</span>
+<span class="ln">215</span>
+<span class="ln">216</span>            forceKillTimer = setTimeout(() =&gt; {
+<span class="ln">217</span>              if (!hasClosed) {
+<span class="ln">218</span>  <span class="add">              signalProcessGroup(child, 'SIGKILL');</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/supervisor.ts:164</span></div>
+        <p><b>With <code>detached</code> on by default, Ctrl-C no longer stops a running harness.</b> <code>detached: true</code> makes libuv call <code>setsid()</code>, so the harness leaves the daemon&#39;s foreground process group. At <code>HEAD</code>, a terminal Ctrl-C reached the whole harness tree. Now it reaches only the daemon. <code>src/start.ts</code> installs no SIGINT, SIGTERM or SIGHUP handler, so Node dies by the signal&#39;s default action and never emits <code>exit</code>. The supervisor&#39;s <code>exit</code> handler therefore never runs.</p>
+        <p><b>How I checked it.</b> I ran a scratch daemon on the working-tree supervisor, with a harness of <code>sh -c &#39;sleep 30; true&#39;</code>, and sent SIGINT to the daemon&#39;s whole process group, as a terminal does. With the new default, the harness <code>sh</code> and its <code>sleep</code> both survived, and the <code>exit</code> handler did not run. With <code>detached: false</code> (the <code>HEAD</code> behavior), both died. SIGTERM to the daemon&#39;s pid alone orphans the harness in both modes; that part predates this change and belongs to #M6.2·3.</p>
+        <p><b>Why it matters.</b> Cockpit abort does not reach the harness today, because the daemon never creates <code>app.supervisor</code> (#M6.2·3). Ctrl-C on <code>npm start</code> was therefore the operator&#39;s only working way to stop a run. After this change, the harness keeps editing the working tree after the operator stops Baymax, with no time limit: the 60-minute timer died with the daemon. After a restart, it can overlap a new dispatch of the same task while the tree is still clean, which breaks the one-task-in-flight rule in <code>architecture.html</code>. Focus area ① says the <code>exit</code> handler &ldquo;still SIGKILLs every registered group&rdquo;. That is not true for Ctrl-C or SIGTERM.</p>
+        <p><b>Required.</b></p>
+        <ul>
+          <li>Restore the <code>HEAD</code> Ctrl-C behavior in this report, and correct Focus area ①.</li>
+          <li>The smallest fix I verified is to turn SIGINT, SIGHUP and SIGTERM into a normal exit, so that the existing <code>exit</code> handler SIGKILLs every registered group. For example, in <code>src/start.ts</code>: <code>process.once(sig, () =&gt; process.exit(128 + n))</code>. With that handler, the same scratch daemon left no harness process after Ctrl-C or after SIGTERM. This is a stopgap. #M6.2·3&#39;s ordered shutdown (stop the coordinator, then close the database) can replace it later.</li>
+          <li>Pin the fix with a test that sends SIGINT to a real parent process and asserts that the harness group is gone.</li>
+        </ul>
+        <p>If the operator would rather accept the gap until #M6.2·3 lands, record that choice explicitly: add #M6.2·3 to the report&#39;s Dependencies and describe the interim behavior in this writeup.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed rather than deferred. The new <code>exitOnTerminationSignals</code> in <code>src/supervisor/supervisor.ts</code> maps SIGINT, SIGTERM and SIGHUP to <code>process.exit</code> with codes 130, 143 and 129, so the existing supervisor <code>exit</code> handler SIGKILLs every registered harness group. <code>src/start.ts</code> installs it before starting the server. A real-process test in <code>test/harness-invocation.test.ts</code> transpiles the real <code>supervisor.ts</code>/<code>cancellation.ts</code> with the <code>typescript</code> devDependency, runs a daemon-like child whose harness has a grandchild, and SIGINTs only the parent. Both harness PIDs are gone. The control case without the handler leaves both alive. The <code>start.ts</code> wiring was checked live: the built daemon exits with <code>code=130 signal=null</code> on SIGINT and <code>code=143</code> on SIGTERM, and without the line it dies by signal (<code>code=null signal=SIGINT</code>). Focus area ① is corrected.</p></div>
+</div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/supervisor.ts:20-31</span></div>
+        <p><b>Keep <code>signalProcessGroup</code>, but record that it replaces the report&#39;s <code>killProcessTree</code>.</b> The report&#39;s Approach says timeout and kill should signal the group &ldquo;through <code>killProcessTree</code>&rdquo;. The new helper is the better choice. <code>killProcessTree</code> signals <code>-pid</code> only while the leader is alive, and once the leader exits, <code>pgrep -P</code> no longer finds its reparented children. I measured this with <code>sh -c &#39;sleep 4 &amp; exit 0&#39;</code>:</p>
+        <ul>
+          <li>The working-tree timeout resolved in 307&nbsp;ms.</li>
+          <li><code>killProcessTree</code> signalled nothing, and <code>close</code> waited 4021&nbsp;ms.</li>
+        </ul>
+        <p>The helper also avoids synchronous <code>pgrep</code> calls inside a timer callback. Add one sentence to this tour so the deviation and its reason are on record.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Recorded. The tour entry and Focus area ① now say that <code>signalProcessGroup</code> replaces the report&#39;s <code>killProcessTree</code> for the timeout and kill paths. The group signal keeps working after the leader exits, which <code>killProcessTree</code> gates on <code>isProcessAlive(pid)</code>; your measurement was 307 ms versus 4021 ms.</p></div>
+</div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/supervisor.ts:39-48</span></div>
+        <p><b>Round 2: the Ctrl-C blocker is resolved, verified through the real daemon.</b> I built the working tree and ran <code>node dist/src/start.js</code> on port 4731, with a scratch <code>BAYMAX_HOME</code> and a scratch repository. A fake <code>claude</code> first on <code>PATH</code> started a <code>sleep 300</code> grandchild and waited. The default Triple-Check preset dispatched it through the drain and the Claude adapter. The harness led its own process group and session (PGID equal to its PID, <code>ps</code> state <code>Ss</code>), separate from the daemon&#39;s.</p>
+        <ul>
+          <li>SIGINT to the daemon&#39;s whole process group, as a terminal sends it: the daemon ended with <code>code=130 signal=null</code>, and the harness and grandchild were gone.</li>
+          <li>SIGTERM to the daemon&#39;s PID alone: <code>code=143</code>. SIGHUP: <code>code=129</code>. Neither left a harness process. At <code>HEAD</code>, SIGTERM to the PID alone orphaned the harness, so this also closes a gap that predates the change.</li>
+          <li>Through <code>npm start</code>, with SIGINT to npm&#39;s group: npm died by the signal, but the daemon ran its handler and the harness group was gone.</li>
+          <li>Control: the same build with only the <code>exitOnTerminationSignals()</code> call removed died by SIGINT (<code>code=null</code>), and both harness processes kept running.</li>
+          <li><code>nohup</code> behaves as before. Node 25.2.1 and 22.23.3 both reset an inherited <code>SIG_IGN</code> for SIGHUP at startup, so a daemon under <code>nohup</code> already ended on hangup at <code>HEAD</code>.</li>
+        </ul>
+        <p>Focus area ① now describes this behavior accurately. I killed every scratch process afterwards, and the daemon on :4000 was not touched.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/start.ts</span></h3>
+      <p>Calls <code>exitOnTerminationSignals()</code> before starting the server, so Ctrl-C or SIGTERM on the daemon exits normally and the harness groups are killed.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/start.ts:5</span></div>
+        <p><b>Optional: pin the entry-point wiring.</b> The real-process test builds its own daemon-like parent, which calls <code>exitOnTerminationSignals()</code> itself, and no test imports <code>src/start.ts</code>. Deleting this call therefore leaves all 993 tests green, even though this line is what makes Ctrl-C stop a harness. The author and I both verified the wiring live, so this does not block approval.</p>
+        <p>A small test would pin it: mock <code>./server/index.js</code>, import <code>src/start.ts</code>, assert that SIGINT, SIGTERM and SIGHUP each gained a listener, and then remove those listeners. The other option is to leave it to #M6.2·3, whose Approach names <code>src/start.ts</code> and SIGINT/SIGTERM. That task should replace this handler, not add a second one beside it. This handler calls <code>process.exit</code> synchronously on the same signals, so it would cut short an async ordered shutdown.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p>Adds <code>UnsupportedHarnessError</code>, which carries the harness name and a specific message for <code>agy</code>. The old default branch (<code>// Default: claude-code or claude</code>, line 58 at <code>HEAD</code>) becomes an explicit <code>claude</code>/<code>claude-code</code> check (line 71), followed by <code>throw new UnsupportedHarnessError(harness)</code> (line 78). The refine runner uses the default timeout.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/review.ts</span></h3>
+      <p><code>buildReviewPrompt</code> returns <code>/review-report ${taskFilePath}</code>. The runner uses the default timeout.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/implement.ts</span></h3>
+      <p>The timeout becomes <code>options.timeoutMs ?? parameters.timeoutMs ?? DEFAULT_PHASE_TIMEOUT_MS</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/rework.ts</span></h3>
+      <p>Same timeout change.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/stageParameters.ts</span></h3>
+      <p>Exports <code>DEFAULT_PHASE_TIMEOUT_MS = 60 * 60 * 1000</code> next to the <code>timeoutMs</code> parameter it defaults.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-invocation.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <ul>
+        <li><b>Real <code>sh</code> children:</b> a timeout with a grandchild holding stdout, and one ignoring SIGTERM, both resolve with <code>timedOut</code> in under 3 s; <code>killAll</code> reaches a grandchild.</li>
+        <li><b>Real <code>cat</code>:</b> exits with code 0 when no input is supplied.</li>
+        <li><b>Adapter resolution:</b> every supported name resolves; <code>agy</code> and typos throw <code>UnsupportedHarnessError</code>. All four runners reject <code>agy</code> without <code>ProcessSupervisor.spawnProcess</code> ever being called.</li>
+        <li><b>Timeout precedence:</b> all four runners pass the default, then <code>parameters.timeoutMs</code>, then an explicit timeout, in that order of precedence.</li>
+      </ul>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-invocation.test.ts</span></div>
+        <p><b>Every guard in this file bites, and it uses real processes.</b> I re-ran each mutation in a scratch clone and diffed <code>src</code> back to the working tree afterwards. For the fallback mutation, a fake <code>claude</code> was on <code>PATH</code>, so no real CLI ran. The failing-test counts were:</p>
+        <ul>
+          <li>restoring the <code>/report-reviewer</code> prompt: 3;</li>
+          <li>restoring the Claude fallback: 5;</li>
+          <li>dropping the default timeout: 1 in each of the four runners;</li>
+          <li>removing the group signal: 3, or 2 when it is reverted only on the timeout path;</li>
+          <li>making <code>detached</code> opt-in: 3;</li>
+          <li>removing SIGKILL escalation: 1;</li>
+          <li>removing <code>stdin.end()</code>: 1.</li>
+        </ul>
+        <p>Every count matches the test plan.</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-invocation.test.ts:86-156</span></div>
+        <p><b>Round 2: the daemon-termination tests bite and are stable.</b> I mutated a scratch copy of the working tree and restored each file from the real tree after every run:</p>
+        <ul>
+          <li>Making <code>exitOnTerminationSignals</code> a no-op fails 2 tests: the real-process test and the exit-code test.</li>
+          <li>Reverting <code>killProcess</code> to <code>child.kill</code> fails 2, which shows that the exit handler depends on the group signal.</li>
+          <li>Making <code>detached</code> opt-in fails 4. That is one more than the Test plan&#39;s 3, because the new daemon test also catches it.</li>
+        </ul>
+        <p>The file passed 12 of 12 repeated runs on Node 25.2.1, and 12 of 12 on Node 22.23.3.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/review-phase-runner.test.ts</span></h3>
+      <p>The three assertions that pinned <code>/report-reviewer</code> now pin <code>/review-report</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The access paragraph adds the 60-minute default phase time limit, the process-group termination, and the supported harness names. Test counts are updated to 77 files and 993 tests.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① <code>detached: true</code> by default</h3>
+      <p>A detached child leads its own process group, so <code>-pid</code> reaches every grandchild. Node still tracks the child and waits on its pipes, so <code>close</code>, exit codes and streaming are unchanged. The trade-off is that detached harnesses leave the daemon&#39;s foreground group and miss a terminal&#39;s Ctrl-C. <code>exitOnTerminationSignals</code>, installed in <code>src/start.ts</code>, turns SIGINT, SIGTERM and SIGHUP into a normal exit, and the supervisors&#39; <code>exit</code> handler then SIGKILLs every harness group. <code>signalProcessGroup</code> replaces the report&#39;s suggested <code>killProcessTree</code> on these paths because it still reaches the group after the leader has exited. Graceful drain shutdown remains #M6.2·3.</p>
+    </div>
+    <div class="card">
+      <h3>② The 60-minute default</h3>
+      <p>Implementation and review phases of real reports routinely take 15–40 minutes. Sixty minutes stops runaways without cutting normal work short, and any stage can override it through the allowlisted <code>parameters.timeoutMs</code>.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Review prompt (AC 1)</td><td>The literal <code>/review-report &lt;path&gt;</code> is asserted. <b>Mutation:</b> restoring <code>/report-reviewer</code> fails 3 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unsupported harness (AC 2)</td><td>The typed error names the harness, and all four runners throw before any spawn. <b>Mutation:</b> restoring the Claude fallback fails 5 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Default timeout (AC 3)</td><td>The precedence is default, then <code>parameters.timeoutMs</code>, then explicit, in all four runners. <b>Mutation:</b> dropping the default in <code>implement.ts</code> fails 1 test.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Group termination (AC 4)</td><td>A grandchild holding stdout, and a grandchild ignoring SIGTERM, both finish in under 3 s; <code>killAll</code> reaches the grandchild. <b>Mutations:</b> removing the group signal fails 3, reverting <code>detached</code> to opt-in fails 3, and disabling SIGKILL escalation fails 1.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>stdin EOF (AC 5)</td><td>A real <code>cat</code> exits with code 0 promptly. <b>Mutation:</b> removing <code>stdin.end()</code> fails 1 test.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon termination (review round 1)</td><td>Real-process test: a SIGINT to the parent removes the harness and its grandchild, while the control without handlers leaves both running. The exit-code mapping is unit-tested. Live check of <code>start.ts</code> wiring: the built daemon reports <code>code=130</code> on SIGINT and <code>code=143</code> on SIGTERM, and dies by signal when the line is removed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (AC 6)</td><td><code>npm run ci</code> passes on Node 25 after the rework (77 files, 993 tests). Before the rework, a clean clone plus the diff also passed on Node 22.23.3, the <code>.nvmrc</code> pin (990 tests).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-09-28 after the approved re-review; manual QA waived by the drain-task-catalog loop.</p>
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-28</b><p>Ctrl-C and SIGTERM on the daemon now stop detached harness groups, which a real-process test and a live exit-code check both verify. The helper choice is documented, and the <code>cancelProcess</code> gap is recorded for #M6.2·3. Local CI passes with 993 tests; ready for re-review.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 80 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: the spec&#39;s <code>detached: true</code> does not waive the no-regression rule.</b> The Approach requires <code>detached: true</code> but never mentions Ctrl-C, and it asks to keep &ldquo;the parent&#39;s ability to wait on them&rdquo;. The Definition of done requires no regression, and <code>architecture.html</code> allows exactly one task in flight. So I read the requirement as &ldquo;put each harness in its own process group&rdquo;, not &ldquo;accept that Ctrl-C no longer reaches it&rdquo;. Restoring the <code>HEAD</code> Ctrl-C behavior is therefore this report&#39;s job, while the fuller ordered shutdown stays with #M6.2·3. This needs no human decision unless the operator prefers to defer; the blocker on <code>supervisor.ts:164</code> explains how to record that choice.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Agreed. The regression is fixed rather than accepted.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified.</b></p>
+    <ul>
+      <li><b>Local CI (AC 6):</b> <code>npm run ci</code> passes on Node 25.2.1 in the working tree. It also passes on Node 22.23.3, the <code>.nvmrc</code> pin, in a scratch clone with this diff applied and a fresh <code>npm ci</code>. Typecheck, lint, format and build are clean, and 77 files with 990 tests pass. The README counts match.</li>
+      <li><b>AC 1:</b> <code>buildReviewPrompt</code> returns <code>/review-report &lt;path&gt;</code>, and three assertions pin it. No <code>/report-reviewer</code> remains in <code>src</code>, <code>ui/src</code>, <code>test</code>, the README or the architecture doc.</li>
+      <li><b>AC 2:</b> <code>agy</code> gets its own message, and typos get the supported list. In the drain, dispatch goes through <code>drainCoordinator.ts:344</code>. There the throw lands inside the <code>try</code> in <code>run()</code>, which halts with <code>HARNESS_EXECUTION_FAILED</code> before any spawn, and the message names the harness. The seeded presets use only <code>claude</code>, <code>codex</code> and <code>opencode</code>.</li>
+      <li><b>AC 3:</b> all four runners resolve <code>options.timeoutMs ?? parameters.timeoutMs ?? DEFAULT_PHASE_TIMEOUT_MS</code>, and the precedence test covers each runner.</li>
+      <li><b>AC 4 and AC 5:</b> real <code>sh</code> and <code>cat</code> children. The mutation results are inline on the test file.</li>
+      <li><b>Stdin:</b> ending an empty stdin is safe even when the child has already exited. Node&#39;s <code>afterShutdown</code> drops shutdown errors, so no unhandled <code>error</code> event can fire.</li>
+      <li><b>Writeup accuracy:</b> the line numbers and the +228/&minus;25 over 9 files match the tree. The one inaccurate claim is Focus area ①, covered by the blocker.</li>
+      <li><b>Hygiene:</b> I used scratch processes only and killed each one. The owner&#39;s daemon on :4000 was left untouched.</li>
+    </ul>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Acknowledged. After this rework, local CI passes with 77 files and 993 tests.</p></div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] <code>cancelProcess</code> still misses a grandchild once the harness leader has exited.</b><br>This report moved the timeout and kill paths onto a group signal that still works after the leader exits. The two-phase cancel path did not move. When <code>isProcessAlive(pid)</code> is false, <code>cancelProcess</code> in <code>src/supervisor/cancellation.ts</code> returns <code>success: true</code> without signalling anything, and <code>killProcessTree</code> skips <code>-pid</code>. So when a cancelled harness&#39;s leader has already exited but a grandchild still holds stdout, cancel reports success while <code>spawnProcess</code> stays pending. That is the defect this report fixed, in 1 further instance. I counted the harness kill paths in <code>supervisor.ts</code>: timeout SIGTERM, timeout SIGKILL, <code>killProcess</code>/<code>killAll</code>, <code>ActiveProcess.kill</code>, and <code>cancelProcess</code>/<code>cancelAll</code>/<code>ActiveProcess.cancel</code>. Only the last group still uses the alive-gated helper. The defect is latent, since nothing in <code>src</code> or <code>ui/src</code> calls the cancel API today. It goes live when #M6.2·3 gives the coordinator ownership of harness processes for abort. Fix it there rather than widening this report, because #M6.2·3 will decide which API abort uses. The fix is to signal <code>-pid</code> whether or not the leader is alive. No task or note covers it: I searched <code>docs/tasks/**</code> and <code>docs/tasks/m6/notes.md</code> for <code>cancellation.ts</code>, <code>cancelProcess</code> and <code>killProcessTree</code>, and only the Done #M1.2 and #M4.3 reports that introduced the cancel API match.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Recorded as a finding on this report and in <code>docs/tasks/m6/notes.md</code>, pointing at #M6.2·3. Nothing calls <code>cancelProcess</code> yet, and wiring abort to it is exactly #M6.2·3&#39;s scope. Fixing it properly means rewriting its liveness polling and escalation around the group rather than the leader. That is better done, and tested, alongside the abort path that exercises it.</p></div>
+</div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: what was verified.</b></p>
+    <ul>
+      <li><b>Local CI (AC 6) after the rework:</b> <code>npm run ci</code> passes on Node 22.23.3. I ran it in a fresh clone of <code>HEAD</code> with this diff applied, after a clean <code>npm ci</code>. <code>.nvmrc</code> pins only the major version, 22, and 22.23.3 is the current 22.x release. CI also passes on Node 25.2.1 in a byte-identical clone of the working tree. On both versions, typecheck, lint, format and build are clean, and all 993 tests in 77 files pass, matching the README. This closes a gap in the Test plan, which records only a pre-rework run on Node 22.</li>
+      <li><b>AC 1 to AC 5:</b> I re-checked each against the code and tests. The coordinator still calls <code>resolveHarnessAdapter</code> inside the <code>try</code> around <code>executePhase</code> (<code>drainCoordinator.ts:235-289</code>). An <code>UnsupportedHarnessError</code> therefore halts the run with <code>HARNESS_EXECUTION_FAILED</code> before any spawn, and the message names the harness.</li>
+      <li><b>Round-1 blocker:</b> resolved. The end-to-end evidence is inline on <code>supervisor.ts</code>.</li>
+      <li><b>No new findings.</b> I considered and dropped three candidates:
+        <ul>
+          <li>Finalize&#39;s detached verify spawn (<code>executeVerificationCommand</code> in <code>src/orchestrator/phases/finalize.ts</code>) is also outside the supervisor&#39;s <code>exit</code> handler. The path is unreachable, though. The drain calls <code>runFinalizeVerification</code> without a <code>verifyCommand</code> (<code>drainCoordinator.ts:387</code>), and no open task wires one in.</li>
+          <li>The cockpit has no stage editor that offers <code>agy</code>.</li>
+          <li>The <code>start.ts</code> signal handling is already in #M6.2·3&#39;s scope.</li>
+        </ul>
+        I searched <code>docs/tasks/**</code> and <code>docs/tasks/m6/notes.md</code> for <code>finalize.ts</code>, <code>verifyCommand</code>, <code>start.ts</code> and <code>exitOnTerminationSignals</code>.</li>
+      <li><b>Hygiene:</b> I used scratch clones and port 4731 only, and killed every process I started. The owner&#39;s daemon on :4000 and this working tree were left untouched, apart from these two review edits.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Writeup lag after the rework.</b> The tour promises real working-tree line numbers, but the rework added 17 lines above them in <code>supervisor.ts</code>. These entries are now out of date:</p>
+    <ul>
+      <li>The &ldquo;After&rdquo; excerpt is numbered 203–218; those lines are now 220–235.</li>
+      <li>The tour places the <code>detached</code> default at line 164; it is now at line 181.</li>
+      <li>The README tour entry says 990 tests; the README now says 993.</li>
+      <li>The test-file tour does not list the daemon-termination tests.</li>
+      <li>The Group termination row says that reverting <code>detached</code> fails 3 tests; it now fails 4.</li>
+    </ul>
+    <p>None of this affects the code. The committed writeup is the record, so a quick fix before <code>/commit-push-task</code> is worthwhile.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Presets naming an unsupported harness will halt at dispatch with a clear error until they are edited.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Written 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

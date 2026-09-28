@@ -15,13 +15,37 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·4</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/restrict-control-endpoints-to-local-access-pr-writeup.html"><code>pr-writeups/restrict-control-endpoints-to-local-access-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 95 — promoted to QA</b>
+    <p>No blocking findings. The post-QA Vite CORS fix and the new PUT <code>stageOverrides</code> test are verified, along with the rest of the bundle. Two optional nits are in the PR writeup. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
+
+<div class="callout callout--good"><b>Scope widened after QA 2026-09-27</b><p>The review&#39;s [SAME-CLASS] finding is fixed in this report: the Vite dev server no longer grants CORS to other localhost pages. The PUT <code>stageOverrides</code> guard is pinned by a test. The bundle changed after QA, so it returns to review. See the PR writeup.</p></div>
+    <div class="callout callout--good">
+    <b>Review 2026-09-27 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push. Before you commit, one out-of-scope finding is worth a decision. Vite&#39;s default dev-server CORS still lets other localhost origins read daemon GET responses, and a one-line fix is recorded under the writeup&#39;s General comments.</p>
+  </div>
+
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-27</b><p>The dev proxy rewrites only the dev UI&#39;s own origin, so cross-site and rebinding requests through the dev port are rejected. Every defence-in-depth layer now has a test that bites. Local CI passes with 976 tests; awaiting re-review. See the PR writeup for inline replies.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-27 — confidence 72</b>
+    <ul>
+      <li>The dev proxy defeats the new Origin guard. <code>ui/vite.config.ts</code> rewrites every proxied <code>Origin</code> to the daemon origin, and Vite 8.3.0 checks neither <code>Host</code> nor <code>Origin</code> on proxied WebSocket upgrades. Under <code>npm run dev</code> or <code>vite preview</code>, a cross-site page or a DNS-rebinding page can open <code>/ws/terminal</code> through the dev port and read the terminal stream. Cross-site writes also reach handlers as if same-origin. Verified live; direct requests to the daemon are correctly rejected. Fix: rewrite <code>Origin</code> only when it is the dev server&#39;s own loopback origin, and otherwise forward it unchanged so the daemon rejects it.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Any web page the developer visits while the daemon runs can drive it. Nothing checks the Host or Origin header, so a DNS-rebinding page is treated as same-origin, and the terminal WebSocket accepts any origin. Pipeline stage <code>parameters</code> flow unfiltered into harness launch options, so an HTTP caller can choose the binary and arguments the next run executes. Close the local-only boundary and the pipeline-to-command path together.</p>
@@ -53,13 +77,13 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Starting with <code>BAYMAX_HOST=0.0.0.0</code> (or any non-loopback address) fails before listening with a clear error; <code>127.0.0.1</code>, <code>::1</code> and <code>localhost</code> start normally.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A request with a non-loopback <code>Host</code> (for example <code>Host: attacker.example:4000</code>) gets 403 on HTTP and cannot open the terminal WebSocket. A state-changing request or upgrade whose <code>Origin</code> is not the daemon&#39;s own origin, including <code>http://localhost:5173</code> sent directly and <code>http://localhost:3000</code>, is rejected. Requests without <code>Origin</code> still work.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Creating or updating a pipeline with <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code>, <code>dangerouslySkipPermissions</code>, <code>apiKey</code>, <code>verifyCommand</code> or any unknown key in <code>parameters</code> or <code>stageOverrides</code> returns 400. A preset already stored with one halts at dispatch before any process is spawned. <code>parameters.model</code> can no longer override the stage model.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Pipeline create, update, delete, default and clone return 409 while a queue run is active.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A symlink under <code>docs/</code> that points outside the docs root returns 404 (or 403). Served task documents and the cockpit iframe no longer carry <code>allow-same-origin</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Each new guard has a test that fails when the guard is removed: a mutation check recorded in the writeup for the Host check, the Origin check, the parameter allowlist, the dispatch-time check and the run lock.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Local cockpit flows still pass: the existing route, WebSocket, and UI tests pass unchanged, or with only the Host/Origin headers they need added.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Starting with <code>BAYMAX_HOST=0.0.0.0</code> (or any non-loopback address) fails before listening with a clear error; <code>127.0.0.1</code>, <code>::1</code> and <code>localhost</code> start normally.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A request with a non-loopback <code>Host</code> (for example <code>Host: attacker.example:4000</code>) gets 403 on HTTP and cannot open the terminal WebSocket. A state-changing request or upgrade whose <code>Origin</code> is not the daemon&#39;s own origin, including <code>http://localhost:5173</code> sent directly and <code>http://localhost:3000</code>, is rejected. Requests without <code>Origin</code> still work.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Creating or updating a pipeline with <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code>, <code>dangerouslySkipPermissions</code>, <code>apiKey</code>, <code>verifyCommand</code> or any unknown key in <code>parameters</code> or <code>stageOverrides</code> returns 400. A preset already stored with one halts at dispatch before any process is spawned. <code>parameters.model</code> can no longer override the stage model.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Pipeline create, update, delete, default and clone return 409 while a queue run is active.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A symlink under <code>docs/</code> that points outside the docs root returns 404 (or 403). Served task documents and the cockpit iframe no longer carry <code>allow-same-origin</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Each new guard has a test that fails when the guard is removed: a mutation check recorded in the writeup for the Host check, the Origin check, the parameter allowlist, the dispatch-time check and the run lock.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Local cockpit flows still pass: the existing route, WebSocket, and UI tests pass unchanged, or with only the Host/Origin headers they need added.</span></label></li>
   </ul>
 
 
@@ -71,6 +95,7 @@
 
 
   <h2>Definition of done</h2>
+  <div class="callout callout--good"><b>Shipped 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b></div>
   <div class="callout callout--good">
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>

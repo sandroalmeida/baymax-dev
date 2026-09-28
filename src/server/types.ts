@@ -1,6 +1,7 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { DatabaseManager } from '../db/connection.js';
 import type { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
+import type { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
 import type { ProcessSupervisor } from '../supervisor/index.js';
 import type { DaemonConfig } from '../types/index.js';
 import type { TerminalMultiplexer } from './ws/terminal.js';
@@ -10,6 +11,7 @@ declare module 'fastify' {
     db?: DatabaseManager;
     supervisor?: ProcessSupervisor;
     haltSupervisor?: HaltSupervisor;
+    drainCoordinator?: DrainCoordinator;
     multiplexer?: TerminalMultiplexer;
   }
 }
@@ -21,6 +23,7 @@ export interface ServerOptions {
   db?: DatabaseManager;
   supervisor?: ProcessSupervisor;
   haltSupervisor?: HaltSupervisor;
+  drainCoordinator?: DrainCoordinator;
   multiplexer?: TerminalMultiplexer;
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
   docsRoot?: string;
@@ -40,6 +43,7 @@ export interface DaemonServerInstance {
   db: DatabaseManager;
   supervisor?: ProcessSupervisor;
   haltSupervisor?: HaltSupervisor;
+  drainCoordinator?: DrainCoordinator;
   config: DaemonConfig;
   isRunning: boolean;
   start: () => Promise<string>;

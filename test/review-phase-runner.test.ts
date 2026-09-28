@@ -70,7 +70,7 @@ describe('Review Phase Runner', () => {
 
   it('builds canonical review prompt with task file path', () => {
     const prompt = buildReviewPrompt('docs/tasks/task-foo.html');
-    expect(prompt).toBe('/report-reviewer docs/tasks/task-foo.html');
+    expect(prompt).toBe('/review-report docs/tasks/task-foo.html');
   });
 
   it('completes successfully and promotes to QA when confidence >= 90', async () => {
@@ -110,7 +110,7 @@ describe('Review Phase Runner', () => {
     expect(result.verdict).toBe('Promoted to QA');
     expect(result.exitCode).toBe(0);
     expect(mockAdapter.execute).toHaveBeenCalledWith(
-      `/report-reviewer ${taskPath}`,
+      `/review-report ${taskPath}`,
       tempDir,
       expect.anything(),
     );
@@ -495,7 +495,7 @@ describe('Review Phase Runner', () => {
     });
 
     expect(mockAdapter.execute).toHaveBeenCalledWith(
-      `/report-reviewer ${taskPath}`,
+      `/review-report ${taskPath}`,
       tempDir,
       expect.objectContaining({
         model: 'o3-mini',

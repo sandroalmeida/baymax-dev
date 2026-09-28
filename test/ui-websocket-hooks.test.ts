@@ -9,6 +9,11 @@ import {
 import { DaemonEventManager, useDaemonEvents } from '../ui/src/hooks/useDaemonEvents.js';
 import type { TerminalFrame } from '../ui/src/types/websocket.js';
 
+// CloseEvent is a Node global only from Node 23; build the close event the manager reads without it.
+function closeEvent(code: number, reason: string): CloseEvent {
+  return Object.assign(new Event('close'), { code, reason, wasClean: code === 1000 }) as CloseEvent;
+}
+
 class MockWebSocket {
   static instances: MockWebSocket[] = [];
 
@@ -41,7 +46,7 @@ class MockWebSocket {
 
   simulateClose(code = 1000, reason = 'Normal Closure'): void {
     this.readyState = 3; // CLOSED
-    this.onclose?.(new CloseEvent('close', { code, reason }));
+    this.onclose?.(closeEvent(code, reason));
   }
 
   send(data: string): void {
@@ -50,7 +55,7 @@ class MockWebSocket {
 
   close(code = 1000, reason = 'Normal Closure'): void {
     this.readyState = 3;
-    this.onclose?.(new CloseEvent('close', { code, reason }));
+    this.onclose?.(closeEvent(code, reason));
   }
 }
 

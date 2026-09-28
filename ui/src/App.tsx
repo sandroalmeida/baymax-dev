@@ -29,6 +29,7 @@ import type { CostViewMode } from './components/CostToggle.js';
 import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
 import { runProjectScoped } from './queueProjectScope.js';
+import { submitHaltResolution } from './haltResolution.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -282,6 +283,7 @@ export function App({
     return null;
   });
   const [isResolvingHalt, setIsResolvingHalt] = useState<boolean>(false);
+  const [haltResolveError, setHaltResolveError] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<
     TaskIframeViewerTarget | CatalogDrawerTask | QueuedTaskItem | null
   >(initialSelectedTask);
@@ -657,74 +659,78 @@ export function App({
     }
   };
 
-  const handleResolveHalt = async (action: HaltResolutionAction, note?: string) => {
+  const handleResolveHalt = async (
+    action: HaltResolutionAction,
+    note?: string,
+    answers?: string[],
+  ) => {
     setIsResolvingHalt(true);
+    setHaltResolveError(null);
     const activeTaskId = haltModalData?.taskId || stagedTasks[activeTaskIndex]?.id;
 
-    try {
-      if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
-        await fetch('/api/queue/resolve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action,
-            taskId: activeTaskId,
-            note,
-            force: action === 'abort',
-          }),
-        }).catch(() => {});
-      }
-    } catch {
-      // Non-blocking fallback
-    } finally {
+    // The server run is the authority: a refused resolution keeps the halt open with its reason.
+    const outcome =
+      typeof window !== 'undefined' && typeof window.fetch === 'function'
+        ? await submitHaltResolution(
+            { action, taskId: haltModalData?.taskId, note, answers },
+            window.fetch.bind(window),
+          )
+        : { ok: false as const, message: 'The daemon is unreachable from this page.' };
+    if (!outcome.ok) {
+      setHaltResolveError(outcome.message);
       setIsResolvingHalt(false);
-      setIsHaltModalOpen(false);
-      setHaltReason(null);
-      queueControlManager.resetHalt();
-
-      if (action === 'retry') {
-        setQueueState('running');
-        queueControlManager.resume();
-        setTerminalFrames((prev) => [
-          ...prev,
-          {
-            type: 'system',
-            data: `[RESOLVE] Retry signal received for task ${activeTaskId || 'active'}. Execution resuming.`,
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-      } else if (action === 'skip') {
-        const nextIdx = activeTaskIndex + 1;
-        if (nextIdx < stagedTasks.length) {
-          queueControlManager.advanceTask(stagedTasks[nextIdx]);
-          setQueueState('running');
-          setCurrentPhase('refine');
-        } else {
-          queueControlManager.complete();
-          setQueueState('completed');
-          setCurrentPhase('qa');
-        }
-        setTerminalFrames((prev) => [
-          ...prev,
-          {
-            type: 'system',
-            data: `[RESOLVE] Task ${activeTaskId || 'active'} skipped. Queue advancing.`,
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-      } else if (action === 'abort') {
-        setQueueState('idle');
-        queueControlManager.reset();
-        setTerminalFrames((prev) => [
-          ...prev,
-          {
-            type: 'system',
-            data: '[RESOLVE] Queue execution aborted and reset by operator.',
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-      }
+      return false;
     }
+
+    // Applied on the server; mirror it locally.
+    setIsResolvingHalt(false);
+    setIsHaltModalOpen(false);
+    setHaltReason(null);
+    queueControlManager.resetHalt();
+
+    if (action === 'retry' || action === 'clarify') {
+      setQueueState('running');
+      queueControlManager.resume();
+      setTerminalFrames((prev) => [
+        ...prev,
+        {
+          type: 'system',
+          data: `[RESOLVE] Retry signal received for task ${activeTaskId || 'active'}. Execution resuming.`,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    } else if (action === 'skip') {
+      const nextIdx = activeTaskIndex + 1;
+      if (nextIdx < stagedTasks.length) {
+        queueControlManager.advanceTask(stagedTasks[nextIdx]);
+        setQueueState('running');
+        setCurrentPhase('refine');
+      } else {
+        queueControlManager.complete();
+        setQueueState('completed');
+        setCurrentPhase('qa');
+      }
+      setTerminalFrames((prev) => [
+        ...prev,
+        {
+          type: 'system',
+          data: `[RESOLVE] Task ${activeTaskId || 'active'} skipped. Queue advancing.`,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    } else if (action === 'abort') {
+      setQueueState('idle');
+      queueControlManager.reset();
+      setTerminalFrames((prev) => [
+        ...prev,
+        {
+          type: 'system',
+          data: '[RESOLVE] Queue execution aborted and reset by operator.',
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    }
+    return true;
   };
 
   const handleResetHalt = () => {
@@ -784,8 +790,12 @@ export function App({
             isOpen={isHaltModalOpen}
             haltData={haltModalData}
             isResolving={isResolvingHalt}
+            resolveError={haltResolveError}
             onResolve={handleResolveHalt}
-            onClose={() => setIsHaltModalOpen(false)}
+            onClose={() => {
+              setIsHaltModalOpen(false);
+              setHaltResolveError(null);
+            }}
           />
 
           <TerminalConsole

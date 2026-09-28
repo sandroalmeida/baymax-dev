@@ -1,0 +1,57 @@
+import { z } from 'zod';
+
+const httpUrl = z
+  .string()
+  .trim()
+  .url()
+  .refine((value) => /^https?:\/\//i.test(value), 'Must be an http(s) URL');
+
+/**
+ * The only pipeline stage parameters that may reach a harness. Anything that chooses the
+ * executable, its arguments, its environment or its permissions (binaryPath, extraArgs, env,
+ * dangerouslySkipPermissions, apiKey, verifyCommand) is rejected, because presets are editable
+ * over HTTP.
+ */
+export const stageParametersSchema = z
+  .object({
+    endpoint: httpUrl.optional(),
+    endpointUrl: httpUrl.optional(),
+    baseUrl: httpUrl.optional(),
+    server: z.string().trim().min(1).optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export type StageParameters = z.infer<typeof stageParametersSchema>;
+
+export const STAGE_OVERRIDE_PHASES = ['refine', 'implement', 'review', 'rework'] as const;
+
+export const stageOverridesSchema = z
+  .object(
+    Object.fromEntries(
+      STAGE_OVERRIDE_PHASES.map((phase) => [phase, stageParametersSchema.optional()]),
+    ) as Record<
+      (typeof STAGE_OVERRIDE_PHASES)[number],
+      z.ZodOptional<typeof stageParametersSchema>
+    >,
+  )
+  .strict();
+
+export class InvalidStageParametersError extends Error {}
+
+/** Validates stored parameters at dispatch, so a preset saved before this check cannot launch. */
+export function parseStageParameters(value: unknown): StageParameters {
+  if (value === undefined || value === null) return {};
+  const result = stageParametersSchema.safeParse(value);
+  if (!result.success) {
+    const detail = result.error.issues
+      .map((issue) =>
+        issue.code === 'unrecognized_keys'
+          ? `unsupported key(s) ${issue.keys.join(', ')}`
+          : `${issue.path.join('.') || 'parameters'}: ${issue.message}`,
+      )
+      .join('; ');
+    throw new InvalidStageParametersError(`Invalid pipeline stage parameters: ${detail}`);
+  }
+  return result.data;
+}

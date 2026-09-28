@@ -369,6 +369,81 @@ describe('Post-Push Done Badge Mutator (M3.4·3)', () => {
     expect(commitMsg).toContain('docs(tasks): custom done commit message');
   });
 
+  describe('document mutation failures', () => {
+    const qaTask = `<html><body><h1>Failing Task</h1><div class="meta-row"><span><b>ID</b> — #M6.2·6</span><span><b>Status</b> <span class="badge badge--slate">QA</span></span></div></body></html>`;
+
+    async function seed() {
+      const taskDir = path.join(localRepoDir, 'docs', 'tasks');
+      const writeupDir = path.join(localRepoDir, 'docs', 'pr-writeups');
+      await fs.mkdir(taskDir, { recursive: true });
+      await fs.mkdir(writeupDir, { recursive: true });
+      await fs.writeFile(path.join(taskDir, 'task-failing.html'), qaTask);
+      const writeup = path.join(writeupDir, 'failing-pr-writeup.html');
+      await fs.writeFile(
+        writeup,
+        '<div class="meta-row"><span><b>Status</b> <span class="badge">Approved · QA</span></span></div>',
+      );
+      const catalog = path.join(taskDir, 'index.html');
+      await fs.writeFile(
+        catalog,
+        '<a class="task" href="task-failing.html"><span class="tid">M6.2·6</span><span class="badge tstatus">Ready</span></a>',
+      );
+      return { writeup, catalog };
+    }
+
+    it('halts when the companion writeup cannot be read', async () => {
+      const { writeup } = await seed();
+      await fs.chmod(writeup, 0o000);
+      try {
+        const result = await mutatePostPushDone({
+          taskFilePath: 'docs/tasks/task-failing.html',
+          workingDirectory: localRepoDir,
+          skipCommit: true,
+        });
+        expect(result.success).toBe(false);
+        expect(result.shouldHalt).toBe(true);
+        expect(result.message).toContain('companion writeup');
+        expect(result.error).toMatch(/EACCES|permission denied/i);
+      } finally {
+        await fs.chmod(writeup, 0o644);
+      }
+    });
+
+    it('halts when the catalog cannot be read', async () => {
+      const { catalog } = await seed();
+      await fs.chmod(catalog, 0o000);
+      try {
+        const result = await mutatePostPushDone({
+          taskFilePath: 'docs/tasks/task-failing.html',
+          workingDirectory: localRepoDir,
+          skipCommit: true,
+        });
+        expect(result.success).toBe(false);
+        expect(result.shouldHalt).toBe(true);
+        expect(result.message).toContain('catalog');
+      } finally {
+        await fs.chmod(catalog, 0o644);
+      }
+    });
+
+    it('reports a missing writeup and a missing catalog row as warnings, not failures', async () => {
+      const { writeup, catalog } = await seed();
+      await fs.rm(writeup);
+      await fs.writeFile(catalog, '<html>No rows</html>');
+      const result = await mutatePostPushDone({
+        taskFilePath: 'docs/tasks/task-failing.html',
+        workingDirectory: localRepoDir,
+        skipCommit: true,
+      });
+      expect(result.success).toBe(true);
+      expect(result.warnings).toEqual([
+        'No companion writeup at docs/pr-writeups/failing-pr-writeup.html',
+        'Task #M6.2·6 has no row in docs/tasks/index.html',
+      ]);
+      expect(result.message).toContain('Warnings:');
+    });
+  });
+
   it('aliases runPostPushDoneBadgeMutation identically to mutatePostPushDone', () => {
     expect(runPostPushDoneBadgeMutation).toBe(mutatePostPushDone);
   });

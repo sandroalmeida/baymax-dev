@@ -260,6 +260,82 @@ describe('Post-Push Done Badge Mutator (M3.4·3)', () => {
     expect(headAfter.trim()).toBe(headBefore.trim());
   });
 
+  it('keeps a foreign staged file out of the post-push Done commit', async () => {
+    const taskDir = path.join(localRepoDir, 'docs', 'tasks');
+    const writeupDir = path.join(localRepoDir, 'docs', 'pr-writeups');
+    await fs.mkdir(taskDir, { recursive: true });
+    await fs.mkdir(writeupDir, { recursive: true });
+    await fs.writeFile(
+      path.join(taskDir, 'task-sample.html'),
+      '<h1>Sample Task</h1><div class="meta-row"><span><b>ID</b> — #M3.4·11</span><span><b>Status</b> <span class="badge">QA</span></span></div>',
+    );
+    await fs.writeFile(
+      path.join(writeupDir, 'sample-pr-writeup.html'),
+      '<div class="meta-row"><span><b>Status</b> <span class="badge">Approved · QA</span></span></div>',
+    );
+    await execFileAsync('git', ['add', 'docs'], { cwd: localRepoDir });
+    await execFileAsync('git', ['commit', '-m', 'first task commit'], { cwd: localRepoDir });
+    await execFileAsync('git', ['push', 'origin', 'main'], { cwd: localRepoDir });
+
+    await fs.writeFile(path.join(localRepoDir, 'foreign.txt'), 'unrelated staged content\n');
+    await execFileAsync('git', ['add', 'foreign.txt'], { cwd: localRepoDir });
+
+    const result = await mutatePostPushDone({
+      taskFilePath: 'docs/tasks/task-sample.html',
+      workingDirectory: localRepoDir,
+    });
+
+    expect(result.success).toBe(true);
+    const { stdout: committed } = await execFileAsync(
+      'git',
+      ['show', '--pretty=format:', '--name-only', 'HEAD'],
+      { cwd: localRepoDir },
+    );
+    expect(committed.trim().split('\n').sort()).toEqual([
+      'docs/pr-writeups/sample-pr-writeup.html',
+      'docs/tasks/task-sample.html',
+    ]);
+    const { stdout: staged } = await execFileAsync('git', ['diff', '--cached', '--name-only'], {
+      cwd: localRepoDir,
+    });
+    expect(staged.trim()).toBe('foreign.txt');
+  });
+
+  it('refuses a catalog symlinked outside the repository without committing its content', async () => {
+    const taskDir = path.join(localRepoDir, 'docs', 'tasks');
+    await fs.mkdir(taskDir, { recursive: true });
+    const external = path.join(tempBaseDir, 'external-catalog.html');
+    await fs.writeFile(
+      external,
+      '<a class="task" href="task-sample.html"><span class="tid">M3.4·12</span><span class="badge tstatus">Ready</span></a>',
+    );
+    await fs.symlink(external, path.join(taskDir, 'index.html'));
+    await fs.writeFile(
+      path.join(taskDir, 'task-sample.html'),
+      '<h1>Sample Task</h1><div class="meta-row"><span><b>ID</b> — #M3.4·12</span><span><b>Status</b> <span class="badge">QA</span></span></div>',
+    );
+    await execFileAsync('git', ['add', 'docs'], { cwd: localRepoDir });
+    await execFileAsync('git', ['commit', '-m', 'task with linked catalog'], { cwd: localRepoDir });
+    const { stdout: headBefore } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+      cwd: localRepoDir,
+    });
+
+    const result = await mutatePostPushDone({
+      taskFilePath: 'docs/tasks/task-sample.html',
+      workingDirectory: localRepoDir,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.haltReason).toBe('ENVIRONMENT_INTEGRITY_COMPROMISED');
+    expect(result.message).toContain('Done document containment failed');
+    const { stdout: headAfter } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+      cwd: localRepoDir,
+    });
+    expect(headAfter).toBe(headBefore);
+    expect((await fs.lstat(path.join(taskDir, 'index.html'))).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(path.join(taskDir, 'task-sample.html'), 'utf-8')).toContain('QA');
+  });
+
   it('handles custom commit message', async () => {
     const taskDir = path.join(localRepoDir, 'docs', 'tasks');
     await fs.mkdir(taskDir, { recursive: true });

@@ -16,6 +16,20 @@ export function isProcessAlive(pid: number): boolean {
 }
 
 /**
+ * Check whether any member of the process group led by `pid` is still alive. The group outlives
+ * its leader: a grandchild keeps it (and the leader's pid as its id) until it exits too.
+ */
+export function isProcessGroupAlive(pid: number): boolean {
+  if (!pid || pid <= 0 || process.platform === 'win32') return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err: unknown) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
  * Fallback PID discovery using `ps -A -o pid=,ppid=` when `pgrep` is unavailable.
  */
 function getDescendantsViaPs(pid: number): number[] {
@@ -117,7 +131,8 @@ export function killProcessTree(
 
   let anySignaled = false;
 
-  if (process.platform !== 'win32' && isProcessAlive(pid)) {
+  // Signal the group even when its leader has exited: orphaned members still carry its id.
+  if (process.platform !== 'win32') {
     try {
       process.kill(-pid, signal);
       anySignaled = true;
@@ -168,7 +183,9 @@ export async function cancelProcess(
 
   const startTime = Date.now();
 
-  if (!pid || !isProcessAlive(pid)) {
+  const groupAlive = () => shouldKillTree && isProcessGroupAlive(pid ?? 0);
+
+  if (!pid || (!isProcessAlive(pid) && !groupAlive())) {
     return {
       pid,
       success: true,
@@ -225,7 +242,7 @@ export async function cancelProcess(
 
   while (remainingMs > 0) {
     const alive = getAliveTrackedPids();
-    if (alive.length === 0) {
+    if (alive.length === 0 && !groupAlive()) {
       exitedGracefully = true;
       break;
     }
@@ -234,7 +251,7 @@ export async function cancelProcess(
     remainingMs -= sleepMs;
   }
 
-  if (exitedGracefully || getAliveTrackedPids().length === 0) {
+  if (exitedGracefully || (getAliveTrackedPids().length === 0 && !groupAlive())) {
     return {
       pid,
       success: true,
@@ -258,7 +275,7 @@ export async function cancelProcess(
 
   let killWaitRemaining = 1000;
   while (killWaitRemaining > 0) {
-    if (getAliveTrackedPids().length === 0) {
+    if (getAliveTrackedPids().length === 0 && !groupAlive()) {
       break;
     }
     await new Promise((r) => setTimeout(r, pollIntervalMs));
@@ -266,7 +283,7 @@ export async function cancelProcess(
   }
 
   const remainingAlive = getAliveTrackedPids();
-  const allDead = remainingAlive.length === 0;
+  const allDead = remainingAlive.length === 0 && !groupAlive();
 
   return {
     pid,

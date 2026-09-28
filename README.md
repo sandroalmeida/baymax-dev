@@ -12,7 +12,7 @@ The project architecture and design are maintained in the companion documentatio
 
 - [**Product Vision**](docs/vision.html) (`docs/vision.html`) — Product tenets, problems solved, and non-goals.
 - [**System Architecture**](docs/architecture.html) (`docs/architecture.html`) — Component boundaries, data model, and home-lab endpoint topologies.
-- [**Implementation Plan**](docs/implementation-plan.html) (`docs/implementation-plan.html`) — 6 milestones spanning 82 PR-sized delivery steps.
+- [**Implementation Plan**](docs/implementation-plan.html) (`docs/implementation-plan.html`) — 6 milestones spanning 85 PR-sized delivery steps.
 - [**Task Catalog**](docs/tasks/index.html) (`docs/tasks/index.html`) — The authoritative disk-backed state machine tracking all active and completed tasks.
 
 ---

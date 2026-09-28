@@ -167,27 +167,54 @@ describe('HTTP & WebSocket Gateway Integration Tests (M1.3·5)', () => {
       statusCode: 404,
     });
 
-    // 2. CORS headers on GET with localhost origin
+    // 2. CORS headers on GET from the daemon's own origin
     const corsRes = await fetch(`${httpBaseUrl}/api/health`, {
       headers: {
-        origin: 'http://localhost:5173',
+        origin: httpBaseUrl,
       },
     });
     expect(corsRes.status).toBe(200);
-    expect(corsRes.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
+    expect(corsRes.headers.get('access-control-allow-origin')).toBe(httpBaseUrl);
     expect(corsRes.headers.get('access-control-allow-credentials')).toBe('true');
 
     // 3. Preflight OPTIONS request
     const preflightRes = await fetch(`${httpBaseUrl}/api/health`, {
       method: 'OPTIONS',
       headers: {
-        origin: 'http://localhost:5173',
+        origin: httpBaseUrl,
         'access-control-request-method': 'GET',
       },
     });
     expect(preflightRes.status).toBe(204);
-    expect(preflightRes.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
+    expect(preflightRes.headers.get('access-control-allow-origin')).toBe(httpBaseUrl);
     expect(preflightRes.headers.get('access-control-allow-methods')).toContain('GET');
+  });
+
+  it('rejects terminal WebSocket upgrades from foreign origins or non-loopback hosts', async () => {
+    const attempt = (options: WebSocket.ClientOptions) =>
+      new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(`${wsBaseUrl}/ws/terminal`, options);
+        ws.on('unexpected-response', (_request, response) => {
+          resolve(response.statusCode ?? 0);
+          ws.terminate();
+        });
+        ws.on('open', () => {
+          ws.close();
+          reject(new Error('upgrade unexpectedly accepted'));
+        });
+        ws.on('error', () => undefined);
+      });
+
+    expect(await attempt({ origin: 'http://evil.example' })).toBe(403);
+    expect(await attempt({ origin: 'http://localhost:5173' })).toBe(403);
+    expect(await attempt({ headers: { host: 'attacker.example' } })).toBe(403);
+
+    const trusted = new WebSocket(`${wsBaseUrl}/ws/terminal`, { origin: httpBaseUrl });
+    await new Promise<void>((resolve, reject) => {
+      trusted.on('open', () => resolve());
+      trusted.on('error', reject);
+    });
+    trusted.close();
   });
 
   it('connects to /ws/terminal and receives streaming subprocess stdout/stderr chunks', async () => {

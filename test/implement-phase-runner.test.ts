@@ -436,7 +436,7 @@ describe('Implementation Phase Runner', () => {
         harness: 'codex',
         model: 'o3-mini',
         effort: 'high',
-        parameters: { maxTokens: 8192 },
+        parameters: { endpoint: 'http://llm-server:8080', timeoutMs: 60000 },
       },
     });
 
@@ -446,7 +446,8 @@ describe('Implementation Phase Runner', () => {
       expect.objectContaining({
         model: 'o3-mini',
         reasoningEffort: 'high',
-        maxTokens: 8192,
+        endpoint: 'http://llm-server:8080',
+        timeoutMs: 60000,
       }),
     );
   });

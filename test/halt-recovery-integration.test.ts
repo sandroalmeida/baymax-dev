@@ -1,0 +1,1023 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDatabaseManager } from '../src/db/connection.js';
+import { DrainRunStore } from '../src/db/drainRuns.js';
+import { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
+import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
+import { createDaemonServer, stopOnTerminationSignals } from '../src/server/index.js';
+import { TerminalMultiplexer } from '../src/server/ws/terminal.js';
+import { cancelProcess, isProcessAlive } from '../src/supervisor/cancellation.js';
+import type { ProcessSupervisor } from '../src/supervisor/supervisor.js';
+import type { HarnessAdapter, HarnessExecutionResult } from '../src/supervisor/types.js';
+
+function report(id: string, status: string, extra = ''): string {
+  return `<html><body><div class="eyebrow">Issue · Task</div><h1>Task ${id}</h1><div class="meta-row"><span><b>ID</b> — #${id}</span><span><b>Status</b> <span class="badge">${status}</span></span></div>${extra}<h2>Summary</h2><p>Body</p></body></html>`;
+}
+
+const PASSING_REVIEW =
+  '<div class="callout callout--good"><b>Review 2026-09-28 — confidence 95 — promoted to QA</b></div>';
+
+const git = (root: string, args: string[]) =>
+  execFileSync('git', ['-C', root, ...args], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).toString();
+
+const OK: HarnessExecutionResult = { exitCode: 0, stdout: '', stderr: '', durationMs: 1 };
+const FAILED: HarnessExecutionResult = { exitCode: 1, stdout: '', stderr: 'boom', durationMs: 1 };
+
+type Harness = (context: {
+  phase: string;
+  id: string;
+  taskFile: string;
+  root: string;
+  supervisor: ProcessSupervisor;
+  haltSupervisor: HaltSupervisor;
+}) => Promise<HarnessExecutionResult>;
+
+/** Writes the phase's expected next badge, as a real harness would. */
+async function advance(phase: string, id: string, taskFile: string, root: string) {
+  if (phase === 'implement') {
+    const writeups = path.join(root, 'docs', 'pr-writeups');
+    await fs.mkdir(writeups, { recursive: true });
+    await fs.writeFile(
+      path.join(writeups, `${id}-pr-writeup.html`),
+      '<h3><span class="file">src.txt</span></h3>',
+    );
+    await fs.writeFile(path.join(root, 'src.txt'), `change for ${id}\n`);
+  }
+  const next =
+    phase === 'refine'
+      ? 'Ready'
+      : phase === 'implement'
+        ? 'In Review'
+        : phase === 'review'
+          ? 'QA'
+          : 'In Review';
+  await fs.writeFile(taskFile, report(id, next, next === 'QA' ? PASSING_REVIEW : ''));
+}
+
+const waitFor = async (condition: () => boolean | Promise<boolean>, timeoutMs = 5_000) => {
+  const started = Date.now();
+  while (!(await condition())) {
+    if (Date.now() - started > timeoutMs) throw new Error('condition not met in time');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+
+describe('durable halt resolution and recovery', () => {
+  let directory: string | undefined;
+  const daemons: ReturnType<typeof createDaemonServer>[] = [];
+
+  afterEach(async () => {
+    for (const daemon of daemons.splice(0)) {
+      await daemon.drainCoordinator?.waitForCompletion();
+      await daemon.stop();
+    }
+    if (directory) await fs.rm(directory, { recursive: true, force: true });
+    directory = undefined;
+  });
+
+  async function repository(tasks: Record<string, string>) {
+    directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-halt-')));
+    const root = path.join(directory, 'repo');
+    const taskDir = path.join(root, 'docs', 'tasks');
+    await fs.mkdir(taskDir, { recursive: true });
+    await fs.writeFile(path.join(taskDir, 'index.html'), '<html>Catalog</html>');
+    for (const [id, content] of Object.entries(tasks)) {
+      await fs.writeFile(path.join(taskDir, `${id}.html`), content);
+    }
+    git(root, ['init', '-q', '-b', 'main']);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-q', '-m', 'initial']);
+    return { root, taskDir, dbPath: path.join(directory, 'baymax.db') };
+  }
+
+  async function daemonFor(dbPath: string, root: string, harness: Harness, events: string[]) {
+    const db = createDatabaseManager({ dbPath });
+    const multiplexer = new TerminalMultiplexer();
+    const haltSupervisor = new HaltSupervisor({ multiplexer });
+    const coordinator = new DrainCoordinator({
+      db,
+      multiplexer,
+      haltSupervisor,
+      adapterFactory: (phase, _stage, supervisor): HarnessAdapter => ({
+        kind: 'codex',
+        name: 'test harness',
+        async execute(prompt) {
+          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const id = path.basename(taskFile, '.html');
+          events.push(`${id}:${phase}`);
+          return harness({ phase, id, taskFile, root, supervisor, haltSupervisor });
+        },
+      }),
+      async finalize(taskFile) {
+        const id = path.basename(taskFile, '.html');
+        events.push(`${id}:finalize`);
+        await fs.writeFile(taskFile, report(id, 'Done'));
+        git(root, ['add', '-A']);
+        git(root, ['commit', '-q', '-m', `finalize ${id}`]);
+      },
+    });
+    const daemon = createDaemonServer({
+      db,
+      dbPath,
+      port: 0,
+      multiplexer,
+      haltSupervisor,
+      drainCoordinator: coordinator,
+    });
+    daemons.push(daemon);
+    await daemon.start();
+    return { daemon, coordinator, haltSupervisor };
+  }
+
+  async function registerAndStage(
+    daemon: ReturnType<typeof createDaemonServer>,
+    root: string,
+    ids: string[],
+  ) {
+    const registered = await daemon.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { path: root },
+    });
+    expect(registered.statusCode).toBe(201);
+    const projectId = registered.json().data.id as string;
+    const staged = await daemon.app.inject({
+      method: 'POST',
+      url: '/api/queue/stage',
+      payload: {
+        projectId,
+        tasks: ids.map((id) => ({
+          id,
+          href: `${id}.html`,
+          milestoneId: 'm1',
+          milestoneTitle: 'M1',
+        })),
+      },
+    });
+    expect(staged.statusCode).toBe(201);
+    return projectId;
+  }
+
+  const resolve = (daemon: ReturnType<typeof createDaemonServer>, payload: object) =>
+    daemon.app.inject({ method: 'POST', url: '/api/queue/resolve', payload });
+  const startQueue = (daemon: ReturnType<typeof createDaemonServer>, projectId: string) =>
+    daemon.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+
+  it('restores the halted task and reason after a restart', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    const first = await daemonFor(dbPath, root, async () => FAILED, events);
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    expect((await startQueue(first.daemon, projectId)).statusCode).toBe(202);
+    expect((await first.coordinator.waitForCompletion()).state).toBe('halted');
+    const firstHaltTimestamp = first.haltSupervisor.currentHalt!.timestamp;
+    await first.daemon.stop();
+
+    const second = await daemonFor(dbPath, root, async () => OK, events);
+    const halt = (
+      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+    ).json().data;
+    expect(halt.isHalted).toBe(true);
+    expect(halt.currentHalt.taskId).toBe('A1');
+    expect(halt.currentHalt.reason).toBe('HARNESS_EXECUTION_FAILED');
+    const execution = (
+      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/execution' })
+    ).json().data;
+    expect(execution.state).toBe('halted');
+    expect(execution.taskId).toBe('A1');
+    expect(execution.haltReason).toBe('HARNESS_EXECUTION_FAILED');
+    expect(halt.currentHalt.timestamp).toBe(firstHaltTimestamp);
+    expect((await startQueue(second.daemon, projectId)).statusCode).toBe(409);
+  }, 20_000);
+
+  it('retries a mid-task halt with the uncommitted bundle intact', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Ready') });
+    const events: string[] = [];
+    let failImplement = true;
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        await advance(phase, id, taskFile, root);
+        if (phase === 'implement' && failImplement) {
+          failImplement = false;
+          return FAILED;
+        }
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    expect((await coordinator.waitForCompletion()).state).toBe('halted');
+    expect(git(root, ['status', '--porcelain'])).toContain('src.txt');
+
+    const retried = await resolve(daemon, { action: 'retry', taskId: 'A1' });
+    expect(retried.statusCode).toBe(200);
+    expect(retried.json().data.run.state).toBe('running');
+    const final = await coordinator.waitForCompletion();
+    expect(final.state).toBe('completed');
+    expect(events).toEqual(['A1:implement', 'A1:review', 'A1:finalize']);
+    expect(git(root, ['show', 'HEAD:src.txt'])).toBe('change for A1\n');
+  }, 20_000);
+
+  it('skips the halted task for good and refuses a skip that would strand its bundle', async () => {
+    const { root, dbPath } = await repository({
+      A1: report('A1', 'Open'),
+      A2: report('A2', 'Open'),
+    });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        if (id === 'A1') {
+          // The halted task's own bundle: allowed for retry, but a skip would strand it.
+          await fs.writeFile(taskFile, report('A1', 'Ready'));
+          return FAILED;
+        }
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1', 'A2']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    expect((await coordinator.waitForCompletion()).state).toBe('halted');
+
+    const refused = await resolve(daemon, { action: 'skip' });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.message).toContain('docs/tasks/A1.html');
+    expect(coordinator.getStatus().skippedTaskIds).toEqual([]);
+
+    git(root, ['checkout', '--', 'docs/tasks/A1.html']);
+    const skipped = await resolve(daemon, { action: 'skip', taskId: 'A1' });
+    expect(skipped.statusCode).toBe(200);
+    const final = await coordinator.waitForCompletion();
+    expect(final.state).toBe('completed');
+    expect(final.skippedTaskIds).toEqual(['A1']);
+    expect(events.filter((event) => event.startsWith('A1:'))).toEqual(['A1:refine']);
+    expect(events).toContain('A2:finalize');
+  }, 20_000);
+
+  it('stops before the next dispatch when a halt is raised outside the coordinator', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile, haltSupervisor }) => {
+        await advance(phase, id, taskFile, root);
+        haltSupervisor.triggerHalt({ reason: 'MANUAL_HALT', message: 'operator stop' });
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    const final = await coordinator.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toBe('operator stop');
+    expect(events).toEqual(['A1:refine']);
+  }, 20_000);
+
+  it('abort kills the running harness group and ends the run', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    const pidFile = path.join(directory!, 'grandchild.pid');
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ supervisor }) => {
+        const result = await supervisor.spawnProcess({
+          command: 'sh',
+          args: ['-c', `sleep 30 & echo $! > "${pidFile}"; wait`],
+          cwd: root,
+        });
+        return { ...OK, exitCode: result.exitCode ?? 1 };
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await fs.stat(pidFile).catch(() => null)) !== null);
+    await waitFor(async () => (await fs.readFile(pidFile, 'utf8')).trim().length > 0);
+    const leader = coordinator.processSupervisor.getActiveProcesses()[0].pid!;
+    const grandchild = Number((await fs.readFile(pidFile, 'utf8')).trim());
+    expect(isProcessAlive(leader)).toBe(true);
+    expect(isProcessAlive(grandchild)).toBe(true);
+
+    const aborted = await resolve(daemon, { action: 'abort' });
+    expect(aborted.statusCode).toBe(200);
+    expect(aborted.json().data.run.state).toBe('aborted');
+    expect(isProcessAlive(leader)).toBe(false);
+    expect(isProcessAlive(grandchild)).toBe(false);
+    expect(daemon.haltSupervisor!.isHalted).toBe(false);
+    // The killed phase's failure belongs to the abort, not a new halt.
+    expect(daemon.haltSupervisor!.haltHistory).toHaveLength(0);
+    expect((await resolve(daemon, { action: 'abort' })).statusCode).toBe(409);
+    expect((await resolve(daemon, { action: 'retry' })).statusCode).toBe(409);
+  }, 20_000);
+
+  it('stopping the daemon kills the harness, mutates no Git state, and restores halted', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    const first = await daemonFor(
+      dbPath,
+      root,
+      async ({ supervisor }) => {
+        const result = await supervisor.spawnProcess({
+          command: 'sleep',
+          args: ['30'],
+          cwd: root,
+        });
+        return { ...OK, exitCode: result.exitCode ?? 1 };
+      },
+      events,
+    );
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    const head = git(root, ['rev-parse', 'HEAD']);
+    expect((await startQueue(first.daemon, projectId)).statusCode).toBe(202);
+    await waitFor(() => first.coordinator.processSupervisor.getActiveProcesses().length > 0);
+    const pid = first.coordinator.processSupervisor.getActiveProcesses()[0].pid!;
+
+    await first.daemon.stop();
+    expect(isProcessAlive(pid)).toBe(false);
+    expect(git(root, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(git(root, ['status', '--porcelain'])).toBe('');
+
+    const second = await daemonFor(dbPath, root, async () => OK, events);
+    expect(second.haltSupervisor.currentHalt?.reason).toBe('DAEMON_STOPPED');
+    expect(second.coordinator.getStatus().taskId).toBe('A1');
+  }, 20_000);
+
+  it('writes clarification answers into the report before refine runs again', async () => {
+    const blocked = report(
+      'A1',
+      'Needs clarification',
+      '<!-- CLARIFY\n  1. Which database?\n-->\n<div class="callout callout--warn"><b>Needs clarification</b></div>',
+    );
+    const { root, dbPath } = await repository({ A1: blocked });
+    const events: string[] = [];
+    let seenAtRefine = '';
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        if (phase === 'refine') seenAtRefine = await fs.readFile(taskFile, 'utf8');
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    expect((await coordinator.waitForCompletion()).state).toBe('halted');
+    expect(daemon.haltSupervisor!.currentHalt?.reason).toBe('NEEDS_CLARIFICATION');
+    expect(daemon.haltSupervisor!.currentHalt?.clarificationQuestions).toEqual(['Which database?']);
+
+    expect((await resolve(daemon, { action: 'clarify', answers: [' '] })).statusCode).toBe(400);
+    expect((await resolve(daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await coordinator.waitForCompletion()).state).toBe('halted');
+
+    const answered = await resolve(daemon, {
+      action: 'clarify',
+      answers: ['SQLite <local>'],
+    });
+    expect(answered.statusCode).toBe(200);
+    await coordinator.waitForCompletion();
+    expect(events[0]).toBe('A1:refine');
+    expect(seenAtRefine).toContain('SQLite &lt;local&gt;');
+    expect(seenAtRefine).toContain('<b>Which database?</b>');
+    expect(seenAtRefine).toContain('<!-- ANSWERED CLARIFY');
+    expect(seenAtRefine).toMatch(/<b>Status<\/b> <span class="badge[^"]*">Open</);
+    expect(seenAtRefine).toContain('<h2>Clarification</h2>');
+    expect(coordinator.getStatus().state).toBe('completed');
+  }, 20_000);
+
+  it('only accepts clarification answers for a clarification halt', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => FAILED, []);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await coordinator.waitForCompletion();
+    const refused = await resolve(daemon, { action: 'clarify', answers: ['anything'] });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.message).toContain('clarification halt');
+  }, 20_000);
+
+  async function publishing() {
+    directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-halt-')));
+    const remote = path.join(directory, 'remote.git');
+    const flag = path.join(directory, 'fail.flag');
+    const slow = path.join(directory, 'slow.flag');
+    const pushing = path.join(directory, 'pushing.marker');
+    await fs.mkdir(remote);
+    git(remote, ['init', '-q', '--bare', '-b', 'main']);
+    await fs.writeFile(
+      path.join(remote, 'hooks', 'pre-receive'),
+      `#!/bin/sh\n[ -f "${flag}" ] && exit 1\nif [ -f "${slow}" ]; then touch "${pushing}"; sleep 3; fi\nexit 0\n`,
+    );
+    await fs.chmod(path.join(remote, 'hooks', 'pre-receive'), 0o755);
+    const root = path.join(directory, 'repo');
+    const taskDir = path.join(root, 'docs', 'tasks');
+    await fs.mkdir(taskDir, { recursive: true });
+    await fs.writeFile(path.join(taskDir, 'index.html'), '<html>Catalog</html>');
+    await fs.writeFile(path.join(taskDir, 'A1.html'), report('A1', 'In Review'));
+    git(root, ['init', '-q', '-b', 'main']);
+    git(root, ['config', 'user.name', 'Test']);
+    git(root, ['config', 'user.email', 'test@example.com']);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-q', '-m', 'initial']);
+    git(root, ['remote', 'add', 'origin', remote]);
+    git(root, ['push', '-q', '-u', 'origin', 'main']);
+    const dbPath = path.join(directory, 'baymax.db');
+
+    const build = async () => {
+      const db = createDatabaseManager({ dbPath });
+      const multiplexer = new TerminalMultiplexer();
+      const haltSupervisor = new HaltSupervisor({ multiplexer });
+      const coordinator = new DrainCoordinator({
+        db,
+        multiplexer,
+        haltSupervisor,
+        adapterFactory: (): HarnessAdapter => ({
+          kind: 'codex',
+          name: 'test reviewer',
+          async execute(prompt) {
+            const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+            const writeups = path.join(root, 'docs', 'pr-writeups');
+            await fs.mkdir(writeups, { recursive: true });
+            await fs.writeFile(
+              path.join(writeups, 'A1-pr-writeup.html'),
+              '<div class="meta-row"><span><b>Status</b> <span class="badge">Approved · QA</span></span></div>' +
+                '<h3><span class="file">src.txt</span></h3>',
+            );
+            await fs.writeFile(path.join(root, 'src.txt'), 'task change\n');
+            await fs.writeFile(taskFile, report('A1', 'QA', PASSING_REVIEW));
+            return OK;
+          },
+        }),
+      });
+      const daemon = createDaemonServer({
+        db,
+        dbPath,
+        port: 0,
+        multiplexer,
+        haltSupervisor,
+        drainCoordinator: coordinator,
+      });
+      daemons.push(daemon);
+      await daemon.start();
+      return { daemon, coordinator };
+    };
+
+    return { root, remote, flag, slow, pushing, build };
+  }
+
+  it('pushes an unpushed finalize commit recorded before a restart', async () => {
+    const { root, remote, flag, build } = await publishing();
+    await fs.writeFile(flag, '');
+    const first = await build();
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    expect((await startQueue(first.daemon, projectId)).statusCode).toBe(202);
+    expect((await first.coordinator.waitForCompletion()).state).toBe('halted');
+    const taskCommit = git(root, ['rev-parse', 'HEAD']).trim();
+    await first.daemon.stop();
+
+    await fs.rm(flag);
+    const second = await build();
+    const retried = await resolve(second.daemon, { action: 'retry' });
+    expect(retried.statusCode).toBe(200);
+    expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
+    const subjects = git(remote, ['log', '--format=%s', 'main']).trim().split('\n');
+    expect(subjects.filter((subject) => subject.startsWith('task:'))).toHaveLength(1);
+    expect(git(remote, ['rev-parse', 'main~1']).trim()).toBe(taskCommit);
+  }, 30_000);
+
+  const doneCommits = (repo: string) =>
+    git(repo, ['log', '--format=%s', 'main'])
+      .trim()
+      .split('\n')
+      .filter((subject) => subject.startsWith('docs(tasks)'));
+
+  it('stops a finalize in flight without further Git mutation and resumes after a restart', async () => {
+    const { root, remote, slow, pushing, build } = await publishing();
+    await fs.writeFile(slow, '');
+    const first = await build();
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    expect((await startQueue(first.daemon, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await fs.stat(pushing).catch(() => null)) !== null, 10_000);
+
+    const stopping = Date.now();
+    await first.daemon.stop();
+    expect(Date.now() - stopping).toBeLessThan(3_000);
+    const headAfterStop = git(root, ['rev-parse', 'HEAD']);
+    expect(doneCommits(root)).toEqual([]);
+    expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
+      '>QA<',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+    expect(git(root, ['rev-parse', 'HEAD'])).toBe(headAfterStop);
+    expect(doneCommits(remote)).toEqual([]);
+
+    await fs.rm(slow);
+    const second = await build();
+    expect(second.coordinator.getStatus().haltReason).toBe('DAEMON_STOPPED');
+    expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
+    const subjects = git(remote, ['log', '--format=%s', 'main']).trim().split('\n');
+    expect(subjects.filter((subject) => subject.startsWith('task:'))).toHaveLength(1);
+    expect(doneCommits(remote)).toHaveLength(1);
+  }, 40_000);
+
+  it('abort during a finalize push publishes no Done step', async () => {
+    const { root, remote, slow, pushing, build } = await publishing();
+    await fs.writeFile(slow, '');
+    const { daemon, coordinator } = await build();
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await fs.stat(pushing).catch(() => null)) !== null, 10_000);
+
+    const aborting = Date.now();
+    const aborted = await resolve(daemon, { action: 'abort' });
+    expect(aborted.statusCode).toBe(200);
+    expect(aborted.json().data.run.state).toBe('aborted');
+    expect(Date.now() - aborting).toBeLessThan(3_000);
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+    expect(doneCommits(root)).toEqual([]);
+    expect(doneCommits(remote)).toEqual([]);
+    expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
+      '>QA<',
+    );
+    expect(coordinator.getStatus().state).toBe('aborted');
+  }, 40_000);
+
+  it('refuses resolutions the halted run cannot apply', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => FAILED, []);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await coordinator.waitForCompletion();
+
+    const mismatch = await resolve(daemon, { action: 'retry', taskId: 'B9' });
+    expect(mismatch.statusCode).toBe(409);
+    expect(mismatch.json().error.message).toContain('The halted task is A1, not B9');
+
+    await fs.writeFile(path.join(root, 'foreign.txt'), 'not part of the task');
+    const foreign = await resolve(daemon, { action: 'retry' });
+    expect(foreign.statusCode).toBe(409);
+    expect(foreign.json().error.message).toContain('foreign.txt');
+    await fs.rm(path.join(root, 'foreign.txt'));
+
+    const [first, second] = await Promise.all([
+      resolve(daemon, { action: 'retry' }),
+      resolve(daemon, { action: 'retry' }),
+    ]);
+    expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
+    expect([first, second].find((r) => r.statusCode === 409)!.json().error.message).toContain(
+      'Another resolution is in progress',
+    );
+    await coordinator.waitForCompletion();
+
+    expect(
+      (await daemon.app.inject({ method: 'DELETE', url: `/api/queue?projectId=${projectId}` }))
+        .statusCode,
+    ).toBe(200);
+    const unqueued = await resolve(daemon, { action: 'retry' });
+    expect(unqueued.statusCode).toBe(409);
+    expect(unqueued.json().error.message).toContain('Halted task A1 is no longer queued');
+  }, 20_000);
+
+  it('requires one clarification answer per question', async () => {
+    const blocked = report(
+      'A1',
+      'Needs clarification',
+      '<!-- CLARIFY\n  1. Which database?\n  2. Which port?\n-->',
+    );
+    const { root, dbPath } = await repository({ A1: blocked });
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => OK, []);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await coordinator.waitForCompletion();
+    const short = await resolve(daemon, { action: 'clarify', answers: ['SQLite'] });
+    expect(short.statusCode).toBe(400);
+    expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
+      '<!-- CLARIFY',
+    );
+  }, 20_000);
+
+  it('does not launch a run when the daemon stops during a start preflight', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => OK, events);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    const starting = coordinator.start(projectId).catch((error: unknown) => error);
+    await coordinator.shutdown();
+    const refusal = (await starting) as { message: string; statusCode: number };
+    expect(refusal.message).toBe('The daemon is stopping');
+    expect(refusal.statusCode).toBe(503);
+    expect(coordinator.getStatus().state).toBe('idle');
+    expect(events).toEqual([]);
+    await expect(coordinator.start(projectId)).rejects.toThrow('The daemon is stopping');
+    void daemon;
+  }, 20_000);
+
+  it('refuses resolutions once the daemon is stopping, including one mid-preflight', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    let fail = true;
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async () => (fail ? FAILED : OK),
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await coordinator.waitForCompletion();
+    fail = false;
+
+    const retrying = coordinator.resolve({ action: 'retry' }).catch((error: unknown) => error);
+    await coordinator.shutdown();
+    const refusal = (await retrying) as { message: string; statusCode: number };
+    expect(refusal.statusCode).toBe(503);
+    expect(coordinator.getStatus().state).toBe('halted');
+    expect(events).toEqual(['A1:refine']);
+
+    const recorded = new DrainRunStore(daemon.db.getDatabase()).latest()!.resolutions.length;
+    const after = (await coordinator
+      .resolve({ action: 'retry' })
+      .catch((error: unknown) => error)) as { statusCode: number };
+    expect(after.statusCode).toBe(503);
+    // Refused on entry: a stopping daemon records no further operator action.
+    expect(new DrainRunStore(daemon.db.getDatabase()).latest()!.resolutions).toHaveLength(recorded);
+  }, 20_000);
+
+  it('a skip refused because the daemon is stopping changes nothing', async () => {
+    const { root, dbPath } = await repository({
+      A1: report('A1', 'Open'),
+      A2: report('A2', 'Open'),
+    });
+    const events: string[] = [];
+    let fail = true;
+    const harness: Harness = async ({ phase, id, taskFile }) => {
+      if (fail) return FAILED;
+      await advance(phase, id, taskFile, root);
+      return OK;
+    };
+    const first = await daemonFor(dbPath, root, harness, events);
+    const projectId = await registerAndStage(first.daemon, root, ['A1', 'A2']);
+    await startQueue(first.daemon, projectId);
+    expect((await first.coordinator.waitForCompletion()).state).toBe('halted');
+
+    const skipping = first.coordinator
+      .resolve({ action: 'skip', taskId: 'A1' })
+      .catch((error: unknown) => error);
+    await first.coordinator.shutdown();
+    expect(((await skipping) as { statusCode: number }).statusCode).toBe(503);
+    expect(first.coordinator.getStatus().skippedTaskIds).toEqual([]);
+    const persisted = new DrainRunStore(first.daemon.db.getDatabase()).latest()!;
+    expect(persisted.skipped).toEqual([]);
+    expect(persisted.resolutions.map((entry) => entry.action)).toEqual(['skip']);
+    await first.daemon.stop();
+
+    fail = false;
+    const second = await daemonFor(dbPath, root, harness, events);
+    expect(second.coordinator.getStatus().skippedTaskIds).toEqual([]);
+    expect((await resolve(second.daemon, { action: 'retry', taskId: 'A1' })).statusCode).toBe(200);
+    expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
+    expect(events.filter((event) => event === 'A1:refine')).toHaveLength(2);
+    expect(events).toContain('A1:finalize');
+  }, 20_000);
+
+  it('a clarify cut off by a stop while writing says the answers were written', async () => {
+    const blocked = report('A1', 'Needs clarification', '<!-- CLARIFY\n  1. Which database?\n-->');
+    const { root, dbPath } = await repository({ A1: blocked });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => OK, events);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await coordinator.waitForCompletion();
+
+    const writeFile = fs.writeFile.bind(fs);
+    let stopping: Promise<void> | undefined;
+    const spy = vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
+      stopping = coordinator.shutdown();
+      return writeFile(...(args as Parameters<typeof writeFile>));
+    });
+    try {
+      const refusal = (await coordinator
+        .resolve({ action: 'clarify', answers: ['SQLite'] })
+        .catch((error: unknown) => error)) as { statusCode: number; message: string };
+      await stopping;
+      expect(refusal.statusCode).toBe(503);
+      expect(refusal.message).toContain('the answers were written');
+      expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
+        'SQLite',
+      );
+      expect(coordinator.getStatus().state).toBe('halted');
+      expect(events).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20_000);
+
+  it('starts and completes a new run in the same daemon after an abort', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    let block = true;
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile, supervisor }) => {
+        if (block) {
+          const result = await supervisor.spawnProcess({
+            command: 'sleep',
+            args: ['30'],
+            cwd: root,
+          });
+          return { ...OK, exitCode: result.exitCode ?? 1 };
+        }
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
+    expect((await resolve(daemon, { action: 'abort' })).statusCode).toBe(200);
+
+    block = false;
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    const final = await coordinator.waitForCompletion();
+    expect(final.state).toBe('completed');
+    expect(events).toEqual(['A1:refine', 'A1:refine', 'A1:implement', 'A1:review', 'A1:finalize']);
+  }, 30_000);
+
+  it('a stop kills a slow preflight fetch instead of waiting for it', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const remote = path.join(directory!, 'remote.git');
+    git(remote.replace(/remote\.git$/, ''), ['init', '-q', '--bare', '-b', 'main', remote]);
+    git(root, ['remote', 'add', 'origin', remote]);
+    git(root, ['push', '-q', '-u', 'origin', 'main']);
+    const slowUploadPack = path.join(directory!, 'slow-upload-pack');
+    await fs.writeFile(slowUploadPack, '#!/bin/sh\nsleep 20\nexec git-upload-pack "$@"\n');
+    await fs.chmod(slowUploadPack, 0o755);
+    git(root, ['config', 'remote.origin.uploadpack', slowUploadPack]);
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => OK, []);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+
+    const starting = coordinator.start(projectId).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const stopping = Date.now();
+    await coordinator.shutdown();
+    expect(Date.now() - stopping).toBeLessThan(3_000);
+    expect(((await starting) as { statusCode: number }).statusCode).toBe(503);
+    expect(coordinator.getStatus().state).toBe('idle');
+  }, 30_000);
+
+  it('a stop that kills a retry preflight fetch answers 503', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const remote = path.join(directory!, 'remote.git');
+    git(directory!, ['init', '-q', '--bare', '-b', 'main', remote]);
+    git(root, ['remote', 'add', 'origin', remote]);
+    git(root, ['push', '-q', '-u', 'origin', 'main']);
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => FAILED, []);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    expect((await coordinator.waitForCompletion()).state).toBe('halted');
+    const slowUploadPack = path.join(directory!, 'slow-upload-pack');
+    await fs.writeFile(slowUploadPack, '#!/bin/sh\nsleep 20\nexec git-upload-pack "$@"\n');
+    await fs.chmod(slowUploadPack, 0o755);
+    git(root, ['config', 'remote.origin.uploadpack', slowUploadPack]);
+
+    const retrying = coordinator.resolve({ action: 'retry' }).catch((error: unknown) => error);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const stopping = Date.now();
+    await coordinator.shutdown();
+    expect(Date.now() - stopping).toBeLessThan(3_000);
+    const refusal = (await retrying) as { statusCode: number; message: string };
+    expect(refusal.statusCode).toBe(503);
+    expect(coordinator.getStatus().state).toBe('halted');
+  }, 30_000);
+
+  it('finalize takes no Git step once an interruption has begun', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => OK, []);
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await fs.writeFile(path.join(root, 'docs', 'tasks', 'A1.html'), report('A1', 'QA'));
+    // A complete bundle, so without the checkpoints finalize would get as far as the commit.
+    await advance('implement', 'A1', path.join(root, 'docs', 'tasks', 'A1.html'), root);
+    await fs.writeFile(path.join(root, 'docs', 'tasks', 'A1.html'), report('A1', 'QA'));
+    const head = git(root, ['rev-parse', 'HEAD']);
+    const internals = coordinator as unknown as {
+      beginInterruption(kind: string): void;
+      finalize(taskFile: string, repositoryPath: string, href: string): Promise<unknown>;
+      options: { finalize?: unknown };
+      status: { projectId: string | null };
+    };
+    internals.options.finalize = undefined;
+    internals.status.projectId = projectId;
+    internals.beginInterruption('shutdown');
+    await expect(
+      internals.finalize(path.join(root, 'docs', 'tasks', 'A1.html'), root, 'A1.html'),
+    ).rejects.toThrow('interrupted');
+    expect(git(root, ['rev-parse', 'HEAD'])).toBe(head);
+  }, 20_000);
+
+  it('restores a run the daemon crashed out of as halted, and resumes it on retry', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    const first = await daemonFor(dbPath, root, async () => FAILED, events);
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    await startQueue(first.daemon, projectId);
+    const halted = await first.coordinator.waitForCompletion();
+    await first.daemon.stop();
+    // What a SIGKILL mid-refine leaves behind: the row still says running, and nobody halted it.
+    const crashDb = createDatabaseManager({ dbPath });
+    crashDb.initialize();
+    const store = new DrainRunStore(crashDb.getDatabase());
+    const row = store.latest()!;
+    store.save({ ...row, state: 'running', phase: 'refine', halt: null, message: null });
+    crashDb.close();
+
+    const second = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const halt = (
+      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+    ).json().data;
+    expect(halt.currentHalt.reason).toBe('DAEMON_STOPPED');
+    expect(halt.currentHalt.taskId).toBe('A1');
+    const execution = (
+      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/execution' })
+    ).json().data;
+    expect(execution.state).toBe('halted');
+    expect(execution.haltReason).toBe('DAEMON_STOPPED');
+    expect(execution.runId).toBe(halted.runId);
+    expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
+  }, 20_000);
+
+  it('refuses to skip a halt that is not tied to a task', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const first = await daemonFor(dbPath, root, async () => FAILED, []);
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    await startQueue(first.daemon, projectId);
+    await first.coordinator.waitForCompletion();
+    await first.daemon.stop();
+    const crashDb = createDatabaseManager({ dbPath });
+    crashDb.initialize();
+    const store = new DrainRunStore(crashDb.getDatabase());
+    const row = store.latest()!;
+    store.save({
+      ...row,
+      taskId: null,
+      halt: { reason: 'GIT_PUSH_FAILED', message: 'push failed', timestamp: row.updatedAt },
+    });
+    crashDb.close();
+
+    const second = await daemonFor(dbPath, root, async () => OK, []);
+    const skipped = await resolve(second.daemon, { action: 'skip' });
+    expect(skipped.statusCode).toBe(409);
+    expect(skipped.json().error.message).toContain('not tied to a task');
+    expect(second.coordinator.getStatus().skippedTaskIds).toEqual([]);
+  }, 20_000);
+
+  it('kills a harness that spawns after an interruption began', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const { coordinator } = await daemonFor(dbPath, root, async () => OK, []);
+    (coordinator as unknown as { beginInterruption(kind: string): void }).beginInterruption(
+      'abort',
+    );
+    const started = Date.now();
+    const result = await coordinator.processSupervisor.spawnProcess({
+      command: 'sleep',
+      args: ['30'],
+      cwd: root,
+    });
+    expect(result.signal).toBe('SIGKILL');
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 20_000);
+
+  it('runs default harness adapters under the coordinator supervisor', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const bin = path.join(directory!, 'bin');
+    await fs.mkdir(bin);
+    for (const name of ['claude', 'codex', 'opencode']) {
+      await fs.writeFile(path.join(bin, name), '#!/bin/sh\nexec sleep 30\n');
+      await fs.chmod(path.join(bin, name), 0o755);
+    }
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${bin}:${originalPath}`;
+    try {
+      const db = createDatabaseManager({ dbPath });
+      const multiplexer = new TerminalMultiplexer();
+      const haltSupervisor = new HaltSupervisor({ multiplexer });
+      const coordinator = new DrainCoordinator({ db, multiplexer, haltSupervisor });
+      const daemon = createDaemonServer({
+        db,
+        dbPath,
+        port: 0,
+        multiplexer,
+        haltSupervisor,
+        drainCoordinator: coordinator,
+      });
+      daemons.push(daemon);
+      await daemon.start();
+      const projectId = await registerAndStage(daemon, root, ['A1']);
+      expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+      await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
+      const [harness] = coordinator.processSupervisor.getActiveProcesses();
+      expect(['claude', 'codex', 'opencode']).toContain(harness.command);
+
+      const aborted = await resolve(daemon, { action: 'abort' });
+      expect(aborted.statusCode).toBe(200);
+      expect(isProcessAlive(harness.pid!)).toBe(false);
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  }, 20_000);
+
+  it('cancels an orphaned process group after its leader has exited', async () => {
+    const child = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let output = '';
+    child.stdout!.on('data', (chunk: Buffer) => (output += chunk.toString()));
+    await new Promise((resolve) => child.on('close', resolve));
+    const grandchild = Number(output.trim());
+    expect(isProcessAlive(child.pid!)).toBe(false);
+    expect(isProcessAlive(grandchild)).toBe(true);
+
+    const result = await cancelProcess(child.pid!, { signal: 'SIGTERM', gracePeriodMs: 1_000 });
+    expect(result.success).toBe(true);
+    await waitFor(() => !isProcessAlive(grandchild), 2_000);
+  }, 10_000);
+});
+
+describe('stopOnTerminationSignals', () => {
+  const fakeProcess = () => {
+    const target = new EventEmitter() as EventEmitter & { exit: ReturnType<typeof vi.fn> };
+    target.exit = vi.fn();
+    return target;
+  };
+
+  it('stops the daemon before exiting on SIGTERM', async () => {
+    const target = fakeProcess();
+    const order: string[] = [];
+    const daemon = {
+      stop: vi.fn(async () => {
+        order.push('stop');
+      }),
+    };
+    target.exit.mockImplementation(() => order.push('exit'));
+    stopOnTerminationSignals(daemon, target as unknown as NodeJS.Process, 1_000);
+    target.emit('SIGTERM');
+    await waitFor(() => target.exit.mock.calls.length > 0);
+    expect(order).toEqual(['stop', 'exit']);
+    expect(target.exit).toHaveBeenCalledWith(143);
+  });
+
+  it('exits at once on a second signal during a slow stop', async () => {
+    const target = fakeProcess();
+    const daemon = { stop: vi.fn(() => new Promise<void>(() => undefined)) };
+    stopOnTerminationSignals(daemon, target as unknown as NodeJS.Process, 60_000);
+    target.emit('SIGINT');
+    expect(target.exit).not.toHaveBeenCalled();
+    target.emit('SIGINT');
+    expect(target.exit).toHaveBeenCalledWith(130);
+    expect(daemon.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('exits after the timeout when the stop hangs', async () => {
+    const target = fakeProcess();
+    const daemon = { stop: vi.fn(() => new Promise<void>(() => undefined)) };
+    stopOnTerminationSignals(daemon, target as unknown as NodeJS.Process, 50);
+    target.emit('SIGINT');
+    await waitFor(() => target.exit.mock.calls.length > 0, 1_000);
+    expect(target.exit).toHaveBeenCalledWith(130);
+    expect(daemon.stop).toHaveBeenCalledTimes(1);
+  });
+});

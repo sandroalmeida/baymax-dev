@@ -1,4 +1,5 @@
 import type { HarnessAdapter, HarnessExecuteOptions } from '../../supervisor/types.js';
+import type { ProcessSupervisor } from '../../supervisor/supervisor.js';
 import { ClaudeCodeAdapter } from '../../supervisor/adapters/claude.js';
 import { CodexAdapter } from '../../supervisor/adapters/codex.js';
 import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
@@ -31,6 +32,7 @@ export class UnsupportedHarnessError extends Error {
 export function resolveHarnessAdapter(
   stageConfig?: PipelineStageConfig,
   _workingDirectory?: string,
+  supervisor?: ProcessSupervisor,
 ): HarnessAdapter {
   const harness = (stageConfig?.harness ?? 'claude-code').toLowerCase();
   const model = stageConfig?.model;
@@ -43,6 +45,7 @@ export function resolveHarnessAdapter(
       ...params,
       model,
       reasoningEffort: effort,
+      supervisor,
     });
   }
 
@@ -59,12 +62,14 @@ export function resolveHarnessAdapter(
         ...params,
         endpointUrl: endpoint,
         model,
+        supervisor,
       });
     }
 
     return new OpenCodeAdapter({
       ...params,
       model,
+      supervisor,
     });
   }
 
@@ -72,6 +77,7 @@ export function resolveHarnessAdapter(
     return new ClaudeCodeAdapter({
       ...params,
       model,
+      supervisor,
     });
   }
 

@@ -61,6 +61,7 @@ describe('serial drain coordinator API', () => {
     renamePhase?: string,
     writeupSymlinkPhase?: string,
     declaredPhase?: string,
+    commitPhase?: string,
   ) {
     directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-drain-'));
     const first = await repository('first', ['A1', 'A2']);
@@ -140,6 +141,11 @@ describe('serial drain coordinator API', () => {
             await fs.mkdir(writeups, { recursive: true });
             await fs.writeFile(external, '<html>content from another repository</html>');
             await fs.symlink(external, path.join(writeups, `${id}-pr-writeup.html`));
+          }
+          if (phase === commitPhase) {
+            await fs.writeFile(path.join(first.root, 'committed.txt'), 'committed by a harness');
+            git(first.root, ['add', 'committed.txt']);
+            git(first.root, ['commit', '-q', '-m', 'unexpected harness commit']);
           }
           if (phase === registrationPhase) {
             const projects = new ProjectStore(db.getDatabase());
@@ -636,5 +642,295 @@ describe('serial drain coordinator API', () => {
       expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('REWORK_CAP_EXCEEDED');
       expect(events).toEqual([]);
     }, 15_000);
+  });
+  it('halts before the next phase when a harness commits during refine', async () => {
+    const { first, firstId, events } = await setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'refine',
+    );
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('HEAD moved outside the active task');
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+    expect(events).toEqual(['A1:refine']);
+    const subjects = git(first.root, ['log', '--format=%s', 'main']).toString().trim();
+    expect(subjects.split('\n')[0]).toBe('unexpected harness commit');
+  }, 15_000);
+
+  describe('finalize publishing against origin', () => {
+    const hook = async (file: string, body: string) => {
+      await fs.writeFile(file, `#!/bin/sh\n${body}\n`);
+      await fs.chmod(file, 0o755);
+    };
+
+    async function publishing(reviewHook?: (root: string, remote: string) => void) {
+      directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-drain-'));
+      const flag = path.join(directory, 'fail.flag');
+      const remote = path.join(directory, 'remote.git');
+      await fs.mkdir(remote);
+      git(remote, ['init', '-q', '--bare', '-b', 'main']);
+      const root = path.join(directory, 'repo');
+      const tasks = path.join(root, 'docs', 'tasks');
+      await fs.mkdir(tasks, { recursive: true });
+      await fs.writeFile(
+        path.join(tasks, 'index.html'),
+        '<a class="task" href="A1.html"><span class="tid">A1</span><span class="badge tstatus">Ready</span></a>',
+      );
+      await fs.writeFile(path.join(tasks, 'A1.html'), report('A1', 'In Review'));
+      git(root, ['init', '-q', '-b', 'main']);
+      // The coordinator's own commits use the repository identity, not the test env.
+      git(root, ['config', 'user.name', 'Test']);
+      git(root, ['config', 'user.email', 'test@example.com']);
+      git(root, ['add', '.']);
+      git(root, ['commit', '-q', '-m', 'initial']);
+      git(root, ['remote', 'add', 'origin', remote]);
+      git(root, ['push', '-q', '-u', 'origin', 'main']);
+
+      const db = createDatabaseManager({ dbPath: path.join(directory, 'baymax.db') });
+      const multiplexer = new TerminalMultiplexer();
+      const haltSupervisor = new HaltSupervisor({ multiplexer });
+      coordinator = new DrainCoordinator({
+        db,
+        multiplexer,
+        haltSupervisor,
+        adapterFactory: (): HarnessAdapter => ({
+          kind: 'codex',
+          name: 'test reviewer',
+          async execute(prompt) {
+            const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+            const writeups = path.join(root, 'docs', 'pr-writeups');
+            await fs.mkdir(writeups, { recursive: true });
+            await fs.writeFile(
+              path.join(writeups, 'A1-pr-writeup.html'),
+              '<div class="meta-row"><span><b>Status</b> <span class="badge">Approved · QA</span></span></div>' +
+                '<h3><span class="file">src.txt</span></h3>',
+            );
+            await fs.writeFile(path.join(root, 'src.txt'), 'task change\n');
+            await fs.writeFile(taskFile, report('A1', 'QA', PASSING_REVIEW));
+            reviewHook?.(root, remote);
+            return { exitCode: 0, stdout: '', stderr: '', durationMs: 1 };
+          },
+        }),
+      });
+      daemon = createDaemonServer({
+        db,
+        dbPath: path.join(directory, 'baymax.db'),
+        port: 0,
+        multiplexer,
+        haltSupervisor,
+        drainCoordinator: coordinator,
+      });
+      await daemon.start();
+      const registered = await daemon.app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { path: root },
+      });
+      expect(registered.statusCode).toBe(201);
+      const projectId = registered.json().data.id as string;
+      const staged = await daemon.app.inject({
+        method: 'POST',
+        url: '/api/queue/stage',
+        payload: {
+          projectId,
+          tasks: [{ id: 'A1', href: 'A1.html', milestoneId: 'm1', milestoneTitle: 'M1' }],
+        },
+      });
+      expect(staged.statusCode).toBe(201);
+      const start = async () => {
+        haltSupervisor.reset();
+        const response = await daemon!.app.inject({
+          method: 'POST',
+          url: '/api/queue/start',
+          payload: { projectId },
+        });
+        return { response, final: await coordinator!.waitForCompletion() };
+      };
+      const subjects = (repo: string) =>
+        git(repo, ['log', '--format=%s', 'main']).toString().trim().split('\n');
+      return { root, remote, tasks, flag, start, subjects, haltSupervisor };
+    }
+
+    it('pushes the existing task commit on the next run after a push failure', async () => {
+      const { root, remote, flag, start, subjects, haltSupervisor } = await publishing();
+      await hook(path.join(remote, 'hooks', 'pre-receive'), `[ -f "${flag}" ] && exit 1\nexit 0`);
+      await fs.writeFile(flag, '');
+
+      const failed = await start();
+      expect(failed.response.statusCode).toBe(202);
+      expect(failed.final.state).toBe('halted');
+      expect(haltSupervisor.currentHalt?.reason).toBe('GIT_PUSH_FAILED');
+      expect(failed.final.message).toContain('unpushed commit(s)');
+      expect(subjects(remote)).toEqual(['initial']);
+      const taskCommit = git(root, ['rev-parse', 'HEAD']).toString().trim();
+      expect(subjects(root)).toEqual(['task: Task A1', 'initial']);
+
+      await fs.rm(flag);
+      const resumed = await start();
+      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.final.state).toBe('completed');
+      const published = subjects(remote);
+      expect(published.filter((subject) => subject.startsWith('task:'))).toEqual(['task: Task A1']);
+      expect(published[0]).toMatch(/^docs\(tasks\): mark .* as done$/);
+      expect(git(remote, ['rev-parse', 'main~1']).toString().trim()).toBe(taskCommit);
+    }, 30_000);
+
+    const pushFromSecondClone = (remote: string) => {
+      const clone = path.join(directory!, 'second-clone');
+      execFileSync('git', ['clone', '-q', remote, clone]);
+      git(clone, ['commit', '-q', '--allow-empty', '-m', 'pushed elsewhere']);
+      git(clone, ['push', '-q', 'origin', 'main']);
+    };
+
+    it('finishes the Done step after the failed task push was pushed by hand', async () => {
+      const { root, remote, flag, start, subjects } = await publishing();
+      await hook(path.join(remote, 'hooks', 'pre-receive'), `[ -f "${flag}" ] && exit 1\nexit 0`);
+      await fs.writeFile(flag, '');
+      expect((await start()).final.state).toBe('halted');
+      const taskCommit = git(root, ['rev-parse', 'HEAD']).toString().trim();
+
+      await fs.rm(flag);
+      git(root, ['push', '-q', 'origin', 'main']);
+      const resumed = await start();
+      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.final.state).toBe('completed');
+      const published = subjects(remote);
+      expect(published.filter((subject) => subject.startsWith('task:'))).toHaveLength(1);
+      expect(published[0]).toMatch(/^docs\(tasks\): mark .* as done$/);
+      expect(git(remote, ['rev-parse', 'main~1']).toString().trim()).toBe(taskCommit);
+    }, 30_000);
+
+    it('clears a record whose commit was removed by hand and names it once', async () => {
+      const { root, remote, flag, start } = await publishing();
+      await hook(path.join(remote, 'hooks', 'pre-receive'), `[ -f "${flag}" ] && exit 1\nexit 0`);
+      await fs.writeFile(flag, '');
+      expect((await start()).final.state).toBe('halted');
+      const taskCommit = git(root, ['rev-parse', '--short', 'HEAD']).toString().trim();
+
+      git(root, ['reset', '-q', '--hard', 'origin/main']);
+      const refused = await start();
+      expect(refused.response.statusCode).toBe(409);
+      expect(refused.response.json().error.message).toContain(
+        `Recorded finalize commit ${taskCommit}`,
+      );
+      const next = await start();
+      expect(next.response.statusCode).toBe(202);
+    }, 30_000);
+
+    it('refuses to start while local main is behind origin/main', async () => {
+      const { remote, start } = await publishing();
+      pushFromSecondClone(remote);
+      const { response } = await start();
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.message).toContain('1 commit(s) behind origin/main');
+    }, 15_000);
+
+    it('halts finalize before committing when origin/main moved during review', async () => {
+      const { root, start, subjects, haltSupervisor } = await publishing((_root, remote) =>
+        pushFromSecondClone(remote),
+      );
+      const { final } = await start();
+      expect(final.state).toBe('halted');
+      expect(haltSupervisor.currentHalt?.reason).toBe('REMOTE_DIVERGED');
+      expect(subjects(root)).toEqual(['initial']);
+    }, 15_000);
+
+    it('refuses to push when an extra commit lands after the task commit', async () => {
+      const { root, remote, flag, start, subjects, haltSupervisor } = await publishing();
+      await hook(
+        path.join(root, '.git', 'hooks', 'post-commit'),
+        `if [ -f "${flag}" ]; then rm "${flag}"; git commit -q --allow-empty -m 'extra after task'; fi`,
+      );
+      await fs.writeFile(flag, '');
+      const { final } = await start();
+      expect(final.state).toBe('halted');
+      expect(haltSupervisor.currentHalt?.reason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+      expect(final.message).toContain('Refusing to push');
+      expect(subjects(remote)).toEqual(['initial']);
+      expect(subjects(root).slice(0, 2)).toEqual(['extra after task', 'task: Task A1']);
+    }, 15_000);
+
+    it('refuses to start while local main is ahead of origin/main', async () => {
+      const { root, remote, start, subjects } = await publishing();
+      git(root, ['commit', '-q', '--allow-empty', '-m', 'local only']);
+      const sha = git(root, ['rev-parse', '--short', 'HEAD']).toString().trim();
+      const { response } = await start();
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.message).toContain(`unpushed commit(s) ${sha}`);
+      expect(subjects(remote)).toEqual(['initial']);
+    }, 15_000);
+
+    it('halts before any push when a commit appears during review', async () => {
+      const { remote, start, subjects, haltSupervisor } = await publishing((root) => {
+        git(root, ['commit', '-q', '--allow-empty', '-m', 'commit during review']);
+      });
+      const { response, final } = await start();
+      expect(response.statusCode).toBe(202);
+      expect(final.state).toBe('halted');
+      expect(haltSupervisor.currentHalt?.reason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+      expect(subjects(remote)).toEqual(['initial']);
+    }, 15_000);
+
+    it('keeps the report in QA when the Done commit fails and retries only the Done step', async () => {
+      const { root, remote, tasks, flag, start, subjects, haltSupervisor } = await publishing();
+      await hook(
+        path.join(root, '.git', 'hooks', 'commit-msg'),
+        `[ -f "${flag}" ] && grep -q '^docs(tasks)' "$1" && exit 1\nexit 0`,
+      );
+      await fs.writeFile(flag, '');
+
+      const failed = await start();
+      expect(failed.final.state).toBe('halted');
+      expect(haltSupervisor.currentHalt?.reason).toBe('GIT_COMMIT_FAILED');
+      expect(failed.final.message).toContain('Done edits restored');
+      expect(await fs.readFile(path.join(tasks, 'A1.html'), 'utf8')).toContain('>QA<');
+      expect(git(root, ['status', '--porcelain']).toString()).toBe('');
+      expect(subjects(remote)).toEqual(['task: Task A1', 'initial']);
+
+      await fs.rm(flag);
+      const resumed = await start();
+      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.final.state).toBe('completed');
+      const published = subjects(remote);
+      expect(published[0]).toMatch(/^docs\(tasks\): mark .* as done$/);
+      expect(published.filter((subject) => subject.startsWith('task:'))).toHaveLength(1);
+    }, 30_000);
+
+    it('pushes a Done commit whose push failed on the next run', async () => {
+      const { root, remote, tasks, flag, start, subjects, haltSupervisor } = await publishing();
+      await hook(
+        path.join(remote, 'hooks', 'pre-receive'),
+        `while read old new ref; do\n  if [ -f "${flag}" ] && git log -1 --format=%s "$new" | grep -q '^docs(tasks)'; then exit 1; fi\ndone\nexit 0`,
+      );
+      await fs.writeFile(flag, '');
+
+      const failed = await start();
+      expect(failed.final.state).toBe('halted');
+      expect(haltSupervisor.currentHalt?.reason).toBe('GIT_PUSH_FAILED');
+      expect(await fs.readFile(path.join(tasks, 'A1.html'), 'utf8')).toContain('>Done<');
+      expect(subjects(remote)).toEqual(['task: Task A1', 'initial']);
+
+      await fs.rm(flag);
+      const resumed = await start();
+      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.final.state).toBe('completed');
+      expect(subjects(remote)[0]).toMatch(/^docs\(tasks\): mark .* as done$/);
+      expect(git(root, ['rev-parse', 'HEAD']).toString()).toBe(
+        git(remote, ['rev-parse', 'main']).toString(),
+      );
+    }, 30_000);
   });
 });

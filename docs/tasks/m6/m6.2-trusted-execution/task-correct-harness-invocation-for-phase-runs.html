@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Correct harness invocation for phase runs</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Correct harness invocation for phase runs</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M6.2·5</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Phase runners launch harnesses in ways that fail or hang against real CLIs. The review prompt names the <code>report-reviewer</code> agent instead of the <code>/review-report</code> skill. An unrecognised harness silently runs Claude Code. Phases have no timeout, stdin is left open, and a timeout signals only the direct child, so a grandchild holding stdout keeps the phase alive.</p>
+
+
+  <h2>Details</h2>
+  <p>Phase runners launch harnesses in ways that fail or hang against real CLIs. The review prompt names the <code>report-reviewer</code> agent instead of the <code>/review-report</code> skill. An unrecognised harness silently runs Claude Code. Phases have no timeout, stdin is left open, and a timeout signals only the direct child, so a grandchild holding stdout keeps the phase alive.</p>
+  <ul>
+    <li><b>Area touched —</b> src/orchestrator/phases/review.ts; src/orchestrator/phases/refine.ts (<code>resolveHarnessAdapter</code>); src/supervisor/supervisor.ts; src/supervisor/cancellation.ts; src/supervisor/adapters/.</li>
+    <li><b>Approach —</b><ul><li>Invoke the review-report skill from the review phase.</li><li>Make <code>resolveHarnessAdapter</code> reject unknown harness names, including <code>agy</code> until it has an adapter, before anything is spawned.</li><li>Give every phase a configurable default timeout.</li><li>Close stdin when no input is supplied.</li><li>Spawn harnesses in their own process group and terminate the group on timeout or cancel. Escalate to SIGKILL based on whether the process has exited, not on <code>child.killed</code>.</li></ul></li>
+    <li><b>Constraint —</b> Per-CLI headless flags and the compatibility matrix belong to #M6.4·2; this task fixes invocation defects visible in code. Keep the fake-adapter test seam.</li>
+    <li><b>Threat model —</b> As recorded in #M6.2·1: harnesses are trusted but fallible. Gates catch accidental and concurrent changes and fail closed; containing a deliberately hostile harness needs process sandboxing and is out of scope.</li>
+  </ul>
+
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">The review phase invokes the review-report skill with the report path.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A pipeline stage naming an unknown or adapter-less harness halts before any process is spawned.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A harness that exceeds its phase timeout is terminated and the phase halts within the grace period, including when a grandchild process holds stdout open.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A harness that reads stdin receives end-of-file immediately.</span></label></li>
+  </ul>
+
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>#M6.2·1</li>
+  </ul>
+
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-09-27</span>
+  </footer>
+</main>
+</body>
+</html>

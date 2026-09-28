@@ -10,8 +10,10 @@ import { haltResolutionRoutes } from './routes/haltResolution.js';
 import { costsRoutes } from './routes/costs.js';
 import { projectsRoutes } from './routes/projects.js';
 import { queueRoutes } from './routes/queue.js';
+import { queueExecutionRoutes } from './routes/queueExecution.js';
 import { uiRoutes } from './routes/ui.js';
 import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
+import { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
 
@@ -36,6 +38,13 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
     options.haltSupervisor.attachMultiplexer(multiplexer);
   }
   app.decorate('haltSupervisor', haltSupervisor);
+  if (options?.db) {
+    app.decorate(
+      'drainCoordinator',
+      options.drainCoordinator ??
+        new DrainCoordinator({ db: options.db, haltSupervisor, multiplexer }),
+    );
+  }
 
   // Register WebSocket plugin
   app.register(fastifyWebsocket);
@@ -107,6 +116,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.register(healthRoutes);
   app.register(projectsRoutes);
   app.register(queueRoutes);
+  app.register(queueExecutionRoutes);
   app.register(harnessesRoutes);
   app.register(terminalWsRoutes);
   app.register(staticDocsRoutes, { docsRoot: options?.docsRoot });

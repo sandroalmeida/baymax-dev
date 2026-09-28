@@ -173,10 +173,38 @@ export async function executeAtomicCommitAndPush(
     }
   }
 
-  // 4. Stage target files or whole tree
+  // 4. Stage target files or whole tree; an explicit empty list never widens to the whole tree
+  if (options.files && options.files.length === 0) {
+    return {
+      success: false,
+      shouldHalt: true,
+      haltReason: 'NOTHING_TO_COMMIT',
+      message: 'Explicit file list is empty; refusing to stage the whole working tree.',
+      stagedFiles: [],
+      retriesAttempted: 0,
+      durationMs: Date.now() - startTime,
+    };
+  }
   try {
     if (options.files && options.files.length > 0) {
-      await execGit(['add', '--', ...options.files], { cwd: repoRoot });
+      // Removed paths (rm, git rm, git mv sources) cannot be added; stage them as removals.
+      const present: string[] = [];
+      const removed: string[] = [];
+      for (const file of options.files) {
+        try {
+          await fs.lstat(path.resolve(repoRoot, file));
+          present.push(file);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          removed.push(file);
+        }
+      }
+      if (present.length > 0) await execGit(['add', '--', ...present], { cwd: repoRoot });
+      if (removed.length > 0) {
+        await execGit(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...removed], {
+          cwd: repoRoot,
+        });
+      }
     } else {
       await execGit(['add', '-A'], { cwd: repoRoot });
     }
@@ -197,13 +225,12 @@ export async function executeAtomicCommitAndPush(
   // 5. Verify staged changes exist
   let stagedFiles: string[];
   try {
-    const { stdout: stagedDiff } = await execGit(['diff', '--staged', '--name-only'], {
+    const stagedArgs = ['diff', '--staged', '--name-only', '--no-renames', '-z'];
+    if (options.files?.length) stagedArgs.push('--', ...options.files);
+    const { stdout: stagedDiff } = await execGit(stagedArgs, {
       cwd: repoRoot,
     });
-    stagedFiles = stagedDiff
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
+    stagedFiles = stagedDiff.split('\0').filter((line) => line.length > 0);
   } catch (err) {
     const durationMs = Date.now() - startTime;
     return {
@@ -267,6 +294,7 @@ export async function executeAtomicCommitAndPush(
   if (options.author?.name && options.author?.email) {
     commitArgs.push(`--author=${options.author.name} <${options.author.email}>`);
   }
+  if (options.files?.length) commitArgs.push('--only', '--', ...options.files);
 
   try {
     await execGit(commitArgs, { cwd: repoRoot });

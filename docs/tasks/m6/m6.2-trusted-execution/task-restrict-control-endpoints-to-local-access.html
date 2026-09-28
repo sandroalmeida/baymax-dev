@@ -17,30 +17,32 @@
       <span><b>ID</b> — #M6.2·4</span>
       <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>Queue controls can launch agents, but BAYMAX_HOST can bind beyond loopback. Enforce the architecture’s local-only boundary for HTTP mutations and WebSocket control.</p>
+  <p>Any web page the developer visits while the daemon runs can drive it. Nothing checks the Host or Origin header, so a DNS-rebinding page is treated as same-origin, and the terminal WebSocket accepts any origin. Pipeline stage <code>parameters</code> flow unfiltered into harness launch options, so an HTTP caller can choose the binary and arguments the next run executes. Close the local-only boundary and the pipeline-to-command path together.</p>
 
 
   <h2>Details</h2>
-  <p>Queue controls can launch agents, but BAYMAX_HOST can bind beyond loopback. Enforce the architecture’s local-only boundary for HTTP mutations and WebSocket control.</p>
+  <p>Any web page the developer visits while the daemon runs can drive it. Nothing checks the Host or Origin header, so a DNS-rebinding page is treated as same-origin, and the terminal WebSocket accepts any origin. Pipeline stage <code>parameters</code> flow unfiltered into harness launch options, so an HTTP caller can choose the binary and arguments the next run executes. Close the local-only boundary and the pipeline-to-command path together.</p>
   <ul>
-    <li><b>Area touched —</b> src/server/index.ts; src/server/app.ts; src/server/ws/terminal.ts.</li>
-    <li><b>Approach —</b> Reject public binding and enforce local request origins on control paths.</li>
-    <li><b>Constraint —</b> Keep supported localhost cockpit access working.</li>
+    <li><b>Area touched —</b> src/server/index.ts; src/server/app.ts; src/server/ws/terminal.ts; src/server/routes/pipelines.ts; src/server/routes/staticDocs.ts; src/orchestrator/phases/ (stage parameter handling).</li>
+    <li><b>Approach —</b><ul><li>Reject a non-loopback bind address at startup.</li><li>Require a loopback <code>Host</code> header on every request and on the WebSocket upgrade. Require a same-origin <code>Origin</code> on state-changing requests and on the upgrade. Narrow CORS from any <code>localhost</code> port to the daemon&#39;s own origin.</li><li>Replace free-form <code>stageConfig.parameters</code> with a per-harness allowlist of typed options. <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code> and <code>dangerouslySkipPermissions</code> cannot be set over HTTP, and parameters can no longer override <code>model</code>.</li><li>Return 409 for pipeline create, update, default and clone requests while a queue run is active, matching the existing queue-edit guard.</li><li>Resolve real paths in <code>/docs</code> and reject symlink escapes. Stop serving task documents with <code>allow-same-origin</code> on the API origin, so a script in a report cannot call the API.</li></ul></li>
+    <li><b>Constraint —</b> Keep localhost cockpit access and the built-in presets&#39; harness and model behavior working.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A public bind address fails startup.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Cross-origin requests cannot mutate queue, pipelines, or halt state.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Local cockpit requests and WebSocket connections still work.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A public bind address fails startup with a clear error.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A request with a foreign <code>Host</code> or <code>Origin</code> header cannot change projects, the queue, pipelines or halt state, and cannot open the terminal WebSocket.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Creating or updating a pipeline with <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code> or an unknown parameter returns 400. An already stored preset carrying one halts at dispatch before any process is spawned.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Pipeline edits during an active run return 409.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A symlink under <code>docs/</code> that points outside the repository returns 404, and a served task document cannot make same-origin API calls.</span></label></li>
   </ul>
 
 
@@ -62,7 +64,7 @@
 
   <footer class="doc-footer">
     <span>Task template · Window Tide</span>
-    <span>Filed 2026-09-25</span>
+    <span>Filed 2026-09-25 · Revised 2026-09-27</span>
   </footer>
 </main>
 </body>

@@ -89,6 +89,14 @@ export const projectsRoutes: FastifyPluginAsync = async (app) => {
   app.post(
     '/api/projects/:id/activate',
     async (request: FastifyRequest<{ Params: { id: string } }>, reply) => {
+      if (app.drainCoordinator?.isRunning) {
+        return sendError(
+          reply,
+          409,
+          'QUEUE_RUNNING',
+          'Cannot switch repositories during a queue run',
+        );
+      }
       const projects = store();
       if (!projects)
         return sendError(reply, 503, 'DATABASE_UNAVAILABLE', 'Database is unavailable');

@@ -22,7 +22,8 @@ export type HaltReason =
   | 'NOTHING_TO_COMMIT'
   | 'GIT_COMMIT_FAILED'
   | 'GIT_PUSH_FAILED'
-  | 'ENVIRONMENT_INTEGRITY_COMPROMISED';
+  | 'ENVIRONMENT_INTEGRITY_COMPROMISED'
+  | 'REVIEW_GATE_FAILED';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -171,6 +172,17 @@ export type ConfidenceEvaluationAction = 'promote' | 'rework' | 'halt';
 export type ConfidenceEvaluationRouting = 'QA' | 'rework' | 'halt';
 
 export type ConfidenceHaltReason = 'MISSING_CONFIDENCE_SCORE' | 'INVALID_CONFIDENCE_SCORE';
+
+export interface ReportReviewGateResult {
+  /** True only when the report is at QA and its newest review is a passing score at or above the threshold. */
+  authorized: boolean;
+  score: number | null;
+  threshold: number;
+  /** Heading text of the newest review verdict callout, when one exists. */
+  latestReview?: string;
+  haltReason?: ConfidenceHaltReason | 'REVIEW_GATE_FAILED';
+  message: string;
+}
 
 export interface ConfidenceEvaluatorOptions {
   threshold?: number;

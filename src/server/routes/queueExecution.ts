@@ -46,7 +46,9 @@ export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
               ? 'NOT_FOUND'
               : statusCode === 409
                 ? 'CONFLICT'
-                : 'INTERNAL_SERVER_ERROR',
+                : statusCode === 503
+                  ? 'SERVICE_UNAVAILABLE'
+                  : 'INTERNAL_SERVER_ERROR',
           message: error instanceof Error ? error.message : String(error),
           statusCode,
         },

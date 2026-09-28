@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·1</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -30,18 +30,19 @@
   <h2>Details</h2>
   <p>Phase runners and badge evaluation exist, but no service drives queued tasks through them. The queue table and project registry now persist planning state, while the phase runners and badge evaluator exist independently. Add one daemon-owned coordinator that starts from a selected project, evaluates the first unfinished queue item, awaits one phase, verifies its disk transition, and only then considers another phase or task.</p>
   <ul>
-    <li><b>Area touched —</b> New <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/orchestrator/index.ts</code>, new <code>src/server/routes/queueExecution.ts</code>, <code>src/server/app.ts</code>, <code>src/server/index.ts</code>, <code>src/server/types.ts</code>, <code>src/server/routes/projects.ts</code>, and coordinator/API integration tests in <code>test/</code>. Reuse <code>src/db/queue.ts</code>, <code>src/db/projects.ts</code>, <code>src/db/pipelines.ts</code>, <code>src/orchestrator/stateMachine.ts</code>, phase runners, <code>src/catalog/git.ts</code>, and <code>src/orchestrator/haltSupervisor.ts</code>.</li>
+    <li><b>Area touched —</b> New <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/orchestrator/repository.ts</code>, <code>src/server/routes/queue.ts</code>, <code>src/orchestrator/index.ts</code>, new <code>src/server/routes/queueExecution.ts</code>, <code>src/server/app.ts</code>, <code>src/server/index.ts</code>, <code>src/server/types.ts</code>, <code>src/server/routes/projects.ts</code>, and coordinator/API integration tests in <code>test/</code>. Reuse <code>src/db/queue.ts</code>, <code>src/db/projects.ts</code>, <code>src/db/pipelines.ts</code>, <code>src/orchestrator/stateMachine.ts</code>, phase runners, <code>src/catalog/git.ts</code>, and <code>src/orchestrator/haltSupervisor.ts</code>.</li>
     <li><b>Approach —</b> Expose <code>POST /api/queue/start</code> and a read-only execution-state route. Resolve the explicit project ID to its registered canonical Git root and snapshot that root for the run. Acquire one daemon-wide run lock, read queue items in saved order, skip <code>Done</code> reports, resolve each item's assigned pipeline, and dispatch the phase selected by <code>DrainStateMachine</code>. Await each runner, re-read the report badge, and continue only when the expected transition occurred. Surface phase and halt events through the existing terminal multiplexer.</li>
     <li><b>Constraint —</b> Before any harness or Git mutation, verify that the project is still registered, its canonical path is a Git root on <code>main</code>, the task file resolves within that project's <code>docs/tasks/</code> tree, and the working tree has no foreign changes. Keep the project root fixed for the run and pass it explicitly to every runner and Git call; never fall back to the daemon installation or launch directory. Permit only the current task's expected uncommitted bundle between implementation and finalization. A concurrent start or project activation during a run must fail without switching context.</li>
+    <li><b>Threat model (owner decision, 2026-09-27) —</b> Harnesses are trusted but fallible. They run with the developer's shell privileges, so a harness acting in bad faith could get around any check that runs after it. These gates must catch accidental and concurrent foreign changes, including stray or unclaimed files, human edits, a changed registration, and symlinks that escape the repository. They must fail closed before every harness dispatch and Git mutation. Containing a deliberately hostile harness, for example one that forges its own writeup declarations or tampers with <code>.git</code>, requires process sandboxing and is out of scope for this task. Review findings of that class become notes for a future sandboxing task, not rework blockers here.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Starting a nonempty queue through <code>POST /api/queue/start</code> invokes the configured harness for the first non-Done task using that task's assigned pipeline and the registered repository as cwd; no second phase or task runs concurrently.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Starting without a valid registered Git-root project, from a non-main branch, or with foreign working-tree changes fails before any harness or Git mutation. A second start or project activation while a run is active is rejected, and the original repository path remains fixed.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After each phase, the coordinator re-reads the report's disk badge and advances only on the expected transition; a missing or unchanged badge, harness failure, or state-machine HALT stops the run and emits a halt event.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The next queued task starts only after the prior task reaches <code>Done</code>; a failure or unsafe Git state halts before another task starts. Integration tests use fake harness adapters and two registered repositories to prove serial ordering and repository isolation.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Starting a nonempty queue through <code>POST /api/queue/start</code> invokes the configured harness for the first non-Done task using that task's assigned pipeline and the registered repository as cwd; no second phase or task runs concurrently.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Starting without a valid registered Git-root project, from a non-main branch, or with foreign working-tree changes fails before any harness or Git mutation. A second start or project activation while a run is active is rejected, and the original repository path remains fixed.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After each phase, the coordinator re-reads the report's disk badge and advances only on the expected transition; a missing or unchanged badge, harness failure, or state-machine HALT stops the run and emits a halt event.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The next queued task starts only after the prior task reaches <code>Done</code>; a failure or unsafe Git state halts before another task starts. Integration tests use fake harness adapters and two registered repositories to prove serial ordering and repository isolation.</span></label></li>
   </ul>
 
 
@@ -52,6 +53,74 @@
 
 
   <h2>Definition of done</h2>
+  <div class="callout callout--good"><b>Shipped 2026-09-27 after an approved fresh-context review (confidence 91); committed by Claude Code with owner approval. No separate manual QA was run.</b></div>
+  <div class="callout"><b>Ready for review.</b> Implementation and checks: <a href="../../../pr-writeups/connect-queue-to-serial-drain-coordinator-pr-writeup.html">PR writeup</a>. Local CI passed.</div>
+  <div class="callout callout--good">
+    <b>Review 2026-09-27 — confidence 91 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-27</b><p>Declared renames, deletions, and files without an extension now pass the bundle gate and commit correctly. Both cases have regressions. Local CI passes with 945 tests; awaiting re-review. See the PR writeup for inline replies.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-27 — confidence 86</b>
+    <ul>
+      <li>The default finalize path cannot commit a declared bundle that contains a staged rename or deletion. <code>git add --</code> fails for paths removed with <code>git mv</code> or <code>git rm</code>, and the run halts with GIT_COMMIT_FAILED after refine, implement, and review have all run. Stage only paths still in the working tree or index, let <code>git commit --only</code> record the removals, and add a default-finalize regression with a declared <code>git mv</code>.</li>
+      <li>The bundle gate never allows a declared path without an extension, so a declared change to <code>.gitignore</code>, <code>Makefile</code>, or <code>Dockerfile</code> halts as foreign. Exact path matching already keeps the gate safe. Drop the extension condition and add a regression.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-27</b><p>The Done mutation refuses symlinked task, writeup, and catalog documents, and the coordinator checks the catalog hub wherever it checks the writeup. A default-finalize regression runs against a bare remote. Local CI passes with 943 tests; awaiting re-review. See the PR writeup for inline replies.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-27 — confidence 84</b>
+    <ul>
+      <li>The post-push Done mutation does not check whether the catalog hub is a symlink that escapes the repository. If <code>docs/tasks/index.html</code> links to a file outside the repository, the Done commit replaces the link with that file's content and pushes it. This reproduces in the default finalize path and is in scope under the owner's threat model. Check the catalog hub wherever the writeup is checked, and add a regression that runs the default finalize path.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-27</b><p>The companion writeup must stay inside the registered repository before every read and before the post-push Done mutation. An explicit empty commit file list now fails closed instead of staging the whole tree. Both have regression cases. The owner recorded the threat model under Details, which bounds these gates to accidental and concurrent changes. Local CI passes with 941 tests; awaiting re-review. See the PR writeup for inline replies.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-25 — confidence 78</b>
+    <ul>
+      <li>A symlinked companion writeup can read content outside the registered repository and copy it into the post-push Done commit.</li>
+      <li>An explicit empty validated file list falls back to whole-tree staging and commit, allowing a later foreign file to be committed.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-25</b><p>Finalization now checks repository and task safety after the first push, and the Done commit includes only its explicit document paths. A staged foreign-file regression passes; full CI passes with 939 tests. Ready for re-review.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-25 — confidence 82</b>
+    <ul>
+      <li>Finalization does not recheck the working tree after the first commit and push. A foreign file staged during that interval is included in the post-push Done commit, which commits the entire index.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-25</b><p>Project registration is checked at phase and finalization boundaries, and staged rename sources are included in the dirty-bundle gate. Both have regression coverage. Local CI passes with 938 tests; ready for re-review.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-25 — confidence 78</b>
+    <ul>
+      <li>The coordinator does not recheck that the selected project remains registered before later phase dispatch or finalization.</li>
+      <li>A staged rename from an unrelated tracked file into an allowed task path hides the foreign source deletion from the dirty-bundle check and can be committed.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-25</b><p>Task path containment is checked before and after each phase, dirty paths require explicit declaration in the writeup, and both cases have integration coverage. Local CI passes with 936 tests; ready for re-review.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-25 — confidence 76</b>
+    <ul>
+      <li>The dirty-bundle gate still accepts unrelated changes to four blanket-allowed shared docs and six reuse-only source files named in this report, allowing them into the active task commit.</li>
+      <li>Task-directory containment is checked before the run, but not again between phases; a phase that replaces and commits <code>docs/tasks</code> as an external symlink can redirect the next phase to another repository's report.</li>
+      <li>The new serial integration test timed out once in the full local CI run; make its timing reliable under the parallel suite.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-25</b><p>Task-directory containment and active-task dirty-bundle validation are implemented and tested; ready for re-review. See the PR writeup for replies.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-25 — confidence 72</b>
+    <ul>
+      <li>Git checks after startup allow unrelated working-tree changes; finalization can commit and push them with the active task.</li>
+      <li>A symlinked <code>docs/tasks</code> directory can resolve queued reports outside the registered repository before harness dispatch.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
   <div class="callout callout--good">
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>

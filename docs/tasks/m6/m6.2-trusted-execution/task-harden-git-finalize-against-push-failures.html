@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Harden git finalize against push failures</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Harden git finalize against push failures</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M6.2·6</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Every finalize Git call shares a 5-second default timeout, which also has to cover commit hooks and the push. A failed push leaves a local task commit that a retry cannot recover, and a failed post-push Done commit is later treated as complete. <code>execGit</code> also falls back to the daemon&#39;s working directory when no <code>cwd</code> is given.</p>
+
+
+  <h2>Details</h2>
+  <p>Every finalize Git call shares a 5-second default timeout, which also has to cover commit hooks and the push. A failed push leaves a local task commit that a retry cannot recover, and a failed post-push Done commit is later treated as complete. <code>execGit</code> also falls back to the daemon&#39;s working directory when no <code>cwd</code> is given.</p>
+  <ul>
+    <li><b>Area touched —</b> src/catalog/git.ts; src/orchestrator/gitCommit.ts; src/orchestrator/doneMutator.ts; src/orchestrator/drainCoordinator.ts.</li>
+    <li><b>Approach —</b><ul><li>Give commit and push their own configurable timeouts, measured in minutes.</li><li>At start and at finalize, detect local <code>main</code> ahead of <code>origin/main</code>, then push the existing task commits or halt, instead of restaging. Record HEAD at task start and check that it has not moved outside the task&#39;s own commits before every phase, not only after implement and rework.</li><li>Make <code>execGit</code> require an explicit <code>cwd</code>.</li><li>Report catalog badge mutation failures instead of swallowing them.</li></ul></li>
+    <li><b>Constraint —</b> Never force-push or rewrite history. Halt instead of guessing when local and remote state disagree.</li>
+    <li><b>Threat model —</b> As recorded in #M6.2·1: harnesses are trusted but fallible. Gates catch accidental and concurrent changes and fail closed; containing a deliberately hostile harness needs process sandboxing and is out of scope.</li>
+  </ul>
+
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">A push that takes longer than 5 seconds succeeds.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After a push failure, a retry pushes the existing task commit without creating another one, or halts naming the unpushed commit.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A run cannot start or dispatch while local <code>main</code> is ahead of <code>origin/main</code> without resolving it first.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Finalize publishes only the active task&#39;s commits. A commit that appears during refine, review, or between phases halts the run before any push. (Found by the #M6.2·1 review, 2026-09-27.)</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Calling <code>execGit</code> without <code>cwd</code> throws.</span></label></li>
+  </ul>
+
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>#M6.2·1</li>
+  </ul>
+
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-09-27</span>
+  </footer>
+</main>
+</body>
+</html>

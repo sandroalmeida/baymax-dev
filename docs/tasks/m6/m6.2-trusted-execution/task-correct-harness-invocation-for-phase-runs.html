@@ -15,13 +15,31 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·5</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/correct-harness-invocation-for-phase-runs-pr-writeup.html"><code>pr-writeups/correct-harness-invocation-for-phase-runs-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
+
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-28</b><p>Termination signals on the daemon now exit it normally, so detached harness groups are killed. A real-process test and a live check verify this. Local CI passes with 993 tests; awaiting re-review. See the PR writeup for inline replies.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 80</b>
+    <ul>
+      <li>With <code>detached</code> on by default (<code>src/supervisor/supervisor.ts:164</code>), Ctrl-C no longer stops a running harness. Each harness now runs in its own session, and the daemon installs no SIGINT, SIGTERM or SIGHUP handler. Ctrl-C on the daemon therefore kills only the daemon, and the supervisor&#39;s <code>exit</code> handler never runs. I verified this: the harness and its grandchild keep running and editing the tree with no time limit, while at <code>HEAD</code> they die. Cockpit abort does not reach the harness either (#M6.2·3), so Ctrl-C was the only working stop. The writeup&#39;s claim that the <code>exit</code> handler still kills every group is incorrect. Fix: turn these signals into a normal exit so the existing handler runs (verified to work), pin it with a real-process test, and correct Focus area &#9312;. Alternatively, the operator can explicitly accept the gap until #M6.2·3, recorded in Dependencies and in the writeup.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Phase runners launch harnesses in ways that fail or hang against real CLIs. The review prompt names the <code>report-reviewer</code> agent instead of the <code>/review-report</code> skill. An unrecognised harness silently runs Claude Code. Phases have no timeout, stdin is left open, and a timeout signals only the direct child, so a grandchild holding stdout keeps the phase alive.</p>
@@ -50,12 +68,12 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The review phase invokes the harness with <code>/review-report &lt;report path&gt;</code>. The prompt test asserts the literal string, and reverting it fails the test.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A pipeline stage naming an unknown harness, or <code>agy</code>, makes <code>resolveHarnessAdapter</code> throw a typed error naming it. A coordinator or runner test shows the run halting before any process is spawned; restoring the Claude fallback fails the test.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">With no timeout configured, every phase passes <code>DEFAULT_PHASE_TIMEOUT_MS</code> to its harness. An explicit caller timeout or <code>parameters.timeoutMs</code> overrides it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A harness that exceeds its timeout is terminated, and <code>spawnProcess</code> resolves with <code>timedOut: true</code> within the grace period, including when a grandchild holds stdout open and when a grandchild ignores SIGTERM. Tests use a real <code>sh</code> child, and reverting the group kill or the escalation fails them.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A harness that reads stdin gets end-of-file immediately when no input is supplied. A test using a real <code>cat</code> child exits promptly, and removing the <code>end()</code> fails it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes on the pinned Node version (<code>.nvmrc</code>).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The review phase invokes the harness with <code>/review-report &lt;report path&gt;</code>. The prompt test asserts the literal string, and reverting it fails the test.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A pipeline stage naming an unknown harness, or <code>agy</code>, makes <code>resolveHarnessAdapter</code> throw a typed error naming it. A coordinator or runner test shows the run halting before any process is spawned; restoring the Claude fallback fails the test.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">With no timeout configured, every phase passes <code>DEFAULT_PHASE_TIMEOUT_MS</code> to its harness. An explicit caller timeout or <code>parameters.timeoutMs</code> overrides it.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A harness that exceeds its timeout is terminated, and <code>spawnProcess</code> resolves with <code>timedOut: true</code> within the grace period, including when a grandchild holds stdout open and when a grandchild ignores SIGTERM. Tests use a real <code>sh</code> child, and reverting the group kill or the escalation fails them.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A harness that reads stdin gets end-of-file immediately when no input is supplied. A test using a real <code>cat</code> child exits promptly, and removing the <code>end()</code> fails it.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes on the pinned Node version (<code>.nvmrc</code>).</span></label></li>
   </ul>
 
 
@@ -67,7 +85,13 @@
   </ul>
 
 
+  <h2>Findings</h2>
+  <ul>
+    <li><b>2026-09-28 · [SAME-CLASS] <code>cancelProcess</code> misses a grandchild once the harness leader has exited.</b> In <code>src/supervisor/cancellation.ts</code>, <code>cancelProcess</code> returns early when <code>isProcessAlive(pid)</code> is false, and <code>killProcessTree</code> gates its <code>process.kill(-pid)</code> on the same check. A grandchild left in the group is therefore never signalled. Nothing calls it today; it should be fixed when #M6.2·3 wires abort to it. Raised in the <a href="../../../pr-writeups/correct-harness-invocation-for-phase-runs-pr-writeup.html">PR writeup</a> review. Recorded as a note; no task created.</li>
+  </ul>
+
   <h2>Definition of done</h2>
+  <div class="callout callout--good"><b>Shipped 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b></div>
   <div class="callout callout--good">
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>

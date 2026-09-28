@@ -16,8 +16,7 @@ import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
-
-export const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+import { isDaemonOrigin, localAccessViolation } from './localAccess.js';
 
 export function buildApp(options?: ServerOptions): FastifyInstance {
   const app = Fastify({
@@ -49,10 +48,20 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   // Register WebSocket plugin
   app.register(fastifyWebsocket);
 
-  // Localhost CORS headers and OPTIONS preflight handling
+  // Local-only boundary: loopback Host on every request, the daemon's own Origin on writes and
+  // WebSocket upgrades. Then CORS headers for that same origin only.
   app.addHook('onRequest', async (request, reply) => {
+    const violation = localAccessViolation(request, options?.port);
+    if (violation) {
+      return reply.code(403).send({
+        error: { code: 'FORBIDDEN_ORIGIN', message: violation, statusCode: 403 },
+      });
+    }
+
     const origin = request.headers.origin;
-    if (origin && LOCALHOST_ORIGIN_REGEX.test(origin)) {
+    const port = request.socket?.localPort ?? options?.port;
+    const trustedOrigin = origin !== undefined && isDaemonOrigin(origin, port);
+    if (trustedOrigin) {
       reply.header('Access-Control-Allow-Origin', origin);
       reply.header('Access-Control-Allow-Credentials', 'true');
       reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -60,7 +69,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
     }
 
     if (request.method === 'OPTIONS') {
-      if (origin && LOCALHOST_ORIGIN_REGEX.test(origin)) {
+      if (trustedOrigin) {
         reply.header('Access-Control-Max-Age', '86400');
       }
       return reply.code(204).send();

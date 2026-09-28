@@ -101,7 +101,7 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       expect(res.statusCode).toBe(400);
       const body = JSON.parse(res.payload);
       expect(body.error.code).toBe('BAD_REQUEST');
-      expect(body.error.message).toContain("Must be 'retry', 'skip', or 'abort'");
+      expect(body.error.message).toContain("Must be 'retry', 'skip', 'abort', or 'clarify'");
     });
 
     it('returns 400 Bad Request if taskId is not a string', async () => {
@@ -118,6 +118,29 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       const body = JSON.parse(res.payload);
       expect(body.error.code).toBe('BAD_REQUEST');
       expect(body.error.message).toContain('taskId');
+    });
+
+    it('returns 400 Bad Request if answers is not an array of strings', async () => {
+      for (const answers of ['x', [1], ['ok', null]]) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/queue/resolve',
+          payload: { action: 'clarify', answers },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json().error.message).toContain('"answers" must be an array of strings');
+      }
+    });
+
+    it('refuses clarify with 409 when there is no queue run to write answers to', async () => {
+      haltSupervisor.triggerHalt({ reason: 'NEEDS_CLARIFICATION', message: 'Which database?' });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'clarify', answers: ['SQLite'] },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(haltSupervisor.isHalted).toBe(true);
     });
 
     it('returns 400 Bad Request if note is not a string', async () => {

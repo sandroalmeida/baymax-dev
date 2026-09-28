@@ -750,13 +750,14 @@ describe('serial drain coordinator API', () => {
         },
       });
       expect(staged.statusCode).toBe(201);
+      // A halted run resumes through the operator's retry; anything else starts a new run.
       const start = async () => {
-        haltSupervisor.reset();
-        const response = await daemon!.app.inject({
-          method: 'POST',
-          url: '/api/queue/start',
-          payload: { projectId },
-        });
+        const halted = coordinator!.getStatus().state === 'halted';
+        const response = await daemon!.app.inject(
+          halted
+            ? { method: 'POST', url: '/api/queue/resolve', payload: { action: 'retry' } }
+            : { method: 'POST', url: '/api/queue/start', payload: { projectId } },
+        );
         return { response, final: await coordinator!.waitForCompletion() };
       };
       const subjects = (repo: string) =>
@@ -780,7 +781,7 @@ describe('serial drain coordinator API', () => {
 
       await fs.rm(flag);
       const resumed = await start();
-      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.response.statusCode).toBe(200);
       expect(resumed.final.state).toBe('completed');
       const published = subjects(remote);
       expect(published.filter((subject) => subject.startsWith('task:'))).toEqual(['task: Task A1']);
@@ -805,7 +806,7 @@ describe('serial drain coordinator API', () => {
       await fs.rm(flag);
       git(root, ['push', '-q', 'origin', 'main']);
       const resumed = await start();
-      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.response.statusCode).toBe(200);
       expect(resumed.final.state).toBe('completed');
       const published = subjects(remote);
       expect(published.filter((subject) => subject.startsWith('task:'))).toHaveLength(1);
@@ -827,7 +828,7 @@ describe('serial drain coordinator API', () => {
         `Recorded finalize commit ${taskCommit}`,
       );
       const next = await start();
-      expect(next.response.statusCode).toBe(202);
+      expect(next.response.statusCode).toBe(200);
     }, 30_000);
 
     it('refuses to start while local main is behind origin/main', async () => {
@@ -902,7 +903,7 @@ describe('serial drain coordinator API', () => {
 
       await fs.rm(flag);
       const resumed = await start();
-      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.response.statusCode).toBe(200);
       expect(resumed.final.state).toBe('completed');
       const published = subjects(remote);
       expect(published[0]).toMatch(/^docs\(tasks\): mark .* as done$/);
@@ -925,7 +926,7 @@ describe('serial drain coordinator API', () => {
 
       await fs.rm(flag);
       const resumed = await start();
-      expect(resumed.response.statusCode).toBe(202);
+      expect(resumed.response.statusCode).toBe(200);
       expect(resumed.final.state).toBe('completed');
       expect(subjects(remote)[0]).toMatch(/^docs\(tasks\): mark .* as done$/);
       expect(git(root, ['rev-parse', 'HEAD']).toString()).toBe(

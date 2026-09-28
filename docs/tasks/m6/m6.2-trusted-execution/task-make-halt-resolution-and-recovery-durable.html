@@ -24,22 +24,25 @@
   </header>
 
   <h2>Summary</h2>
-  <p>The active halt lives in memory, while the UI can claim retry or skip locally. Persist the run position and let server actions control retry, skip, abort, and clarification.</p>
+  <p>The active halt lives in memory, and the halt controls do not reach the drain. Abort calls a supervisor the daemon never creates, so it returns 200 while the harness keeps running. The coordinator ignores halts raised elsewhere, retry cannot restart because start requires a clean tree, and skip re-runs the same task. Persist the run position and let server actions control retry, skip, abort, and clarification.</p>
 
 
   <h2>Details</h2>
-  <p>The active halt lives in memory, while the UI can claim retry or skip locally. Persist the run position and let server actions control retry, skip, abort, and clarification.</p>
+  <p>The active halt lives in memory, and the halt controls do not reach the drain. Abort calls a supervisor the daemon never creates, so it returns 200 while the harness keeps running. The coordinator ignores halts raised elsewhere, retry cannot restart because start requires a clean tree, and skip re-runs the same task. Persist the run position and let server actions control retry, skip, abort, and clarification.</p>
   <ul>
-    <li><b>Area touched —</b> src/orchestrator/haltSupervisor.ts; src/server/routes/haltResolution.ts; ui/src/components/HaltModal.tsx.</li>
-    <li><b>Approach —</b> Restore run context at startup and make resolution responses authoritative.</li>
+    <li><b>Area touched —</b> src/orchestrator/haltSupervisor.ts; src/orchestrator/drainCoordinator.ts; src/server/routes/haltResolution.ts; src/server/index.ts; src/start.ts; src/supervisor/adapters/; ui/src/components/HaltModal.tsx.</li>
+    <li><b>Approach —</b><ul><li>Restore run context at startup and make resolution responses authoritative.</li><li>Give the coordinator ownership of the harness processes it launches, so abort terminates them.</li><li>Stop dispatching whenever the halt supervisor is halted, whatever raised the halt.</li><li>Retry resumes from the current disk badge with the task&#39;s uncommitted bundle intact. Skip advances past the halted item without dispatching it.</li><li>Daemon <code>stop()</code>, SIGINT and SIGTERM stop the coordinator and terminate child processes before closing the database.</li></ul></li>
     <li><b>Constraint —</b> Record explicit operator action before advancing a blocked task.</li>
+    <li><b>Threat model —</b> As recorded in #M6.2·1: harnesses are trusted but fallible. Gates catch accidental and concurrent changes and fail closed; containing a deliberately hostile harness needs process sandboxing and is out of scope.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
     <li><label><input type="checkbox" /> <span class="label-text">Restart restores the halted task and reason.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Retry, skip, and abort affect the server run and appear accurately in the cockpit.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Retry, skip, and abort affect the server run and appear accurately in the cockpit. Abort terminates the running harness process.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Retry after a mid-task halt resumes with the uncommitted bundle intact, and skip never re-dispatches the skipped item.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Stopping the daemon or sending SIGTERM leaves no harness process running and no further Git mutation.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Clarification is written to the report before execution resumes.</span></label></li>
   </ul>
 
@@ -62,7 +65,7 @@
 
   <footer class="doc-footer">
     <span>Task template · Window Tide</span>
-    <span>Filed 2026-09-25</span>
+    <span>Filed 2026-09-25 · Revised 2026-09-27</span>
   </footer>
 </main>
 </body>

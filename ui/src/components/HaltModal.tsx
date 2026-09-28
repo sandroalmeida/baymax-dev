@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort';
+export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify';
 
 export interface HaltModalData {
   taskId?: string;
@@ -21,7 +21,14 @@ export interface HaltModalProps {
   isOpen: boolean;
   haltData?: HaltModalData | null;
   isResolving?: boolean;
-  onResolve?: (action: HaltResolutionAction, note?: string) => Promise<void> | void;
+  /** Resolves `false` when the server refused the action; the note is then kept for a retry. */
+  onResolve?: (
+    action: HaltResolutionAction,
+    note?: string,
+    answers?: string[],
+  ) => Promise<boolean | void> | boolean | void;
+  /** Why the server refused the last resolution; the halt stays open while this is shown. */
+  resolveError?: string | null;
   onClose?: () => void;
   className?: string;
 }
@@ -62,12 +69,30 @@ export function HaltModal({
   haltData,
   isResolving = false,
   onResolve,
+  resolveError = null,
   onClose,
   className = '',
 }: HaltModalProps): React.JSX.Element | null {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [resolutionNote, setResolutionNote] = useState<string>('');
   const [internalResolving, setInternalResolving] = useState<boolean>(false);
+  // A clarification halt without a <!-- CLARIFY --> list (a review's "Needs human input") still
+  // takes one free-text answer.
+  const listedQuestions = haltData?.clarificationQuestions ?? [];
+  const questions =
+    listedQuestions.length > 0
+      ? listedQuestions
+      : haltData?.reason === 'NEEDS_CLARIFICATION'
+        ? ['Answer for the report']
+        : [];
+  const [answers, setAnswers] = useState<string[]>([]);
+
+  // A new halt never inherits the previous halt's answers.
+  useEffect(() => {
+    setAnswers([]);
+  }, [haltData]);
+  const answersComplete =
+    questions.length > 0 && questions.every((_q, idx) => (answers[idx] ?? '').trim().length > 0);
 
   const effectiveResolving = isResolving || internalResolving;
 
@@ -125,13 +150,20 @@ export function HaltModal({
     if (effectiveResolving) return;
 
     setInternalResolving(true);
+    let applied: boolean | void = true;
     try {
       if (onResolve) {
-        await onResolve(action, resolutionNote.trim() || undefined);
+        applied = await onResolve(
+          action,
+          resolutionNote.trim() || undefined,
+          action === 'clarify'
+            ? questions.map((_q, idx) => (answers[idx] ?? '').trim())
+            : undefined,
+        );
       }
     } finally {
       setInternalResolving(false);
-      setResolutionNote('');
+      if (applied !== false) setResolutionNote('');
     }
   };
 
@@ -230,16 +262,28 @@ export function HaltModal({
           )}
 
           {/* Clarification Questions */}
-          {haltData?.clarificationQuestions && haltData.clarificationQuestions.length > 0 && (
+          {questions.length > 0 && (
             <div
               className="halt-modal-section halt-modal-clarifications"
               data-testid="halt-modal-clarifications"
             >
               <h4 className="halt-modal-section-title">Clarification Needed</h4>
               <ul className="halt-modal-question-list">
-                {haltData.clarificationQuestions.map((q, idx) => (
+                {questions.map((q, idx) => (
                   <li key={idx} className="halt-modal-question-item">
-                    {q}
+                    <label htmlFor={`halt-clarification-answer-${idx}`}>{q}</label>
+                    <textarea
+                      id={`halt-clarification-answer-${idx}`}
+                      className="baymax-input halt-modal-answer-input"
+                      data-testid={`halt-modal-answer-${idx}`}
+                      value={answers[idx] ?? ''}
+                      onChange={(e) => {
+                        const next = [...answers];
+                        next[idx] = e.target.value;
+                        setAnswers(next);
+                      }}
+                      disabled={effectiveResolving}
+                    />
                   </li>
                 ))}
               </ul>
@@ -281,6 +325,16 @@ export function HaltModal({
           </div>
         </div>
 
+        {resolveError && (
+          <p
+            className="halt-modal-resolve-error"
+            role="alert"
+            data-testid="halt-modal-resolve-error"
+          >
+            {resolveError}
+          </p>
+        )}
+
         {/* Modal Actions Footer */}
         <div className="halt-modal-footer">
           <div className="halt-modal-actions-right">
@@ -305,6 +359,19 @@ export function HaltModal({
             >
               Skip Task
             </button>
+
+            {questions.length > 0 && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--primary"
+                data-testid="halt-resolve-clarify-btn"
+                onClick={() => handleAction('clarify')}
+                disabled={effectiveResolving || !answersComplete}
+                title="Write the answers into the report and resume"
+              >
+                Submit Answers
+              </button>
+            )}
 
             <button
               type="button"

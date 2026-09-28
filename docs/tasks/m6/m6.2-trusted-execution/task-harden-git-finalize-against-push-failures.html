@@ -15,13 +15,41 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·6</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-28</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/harden-git-finalize-against-push-failures-pr-writeup.html"><code>pr-writeups/harden-git-finalize-against-push-failures-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 92 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 66</b>
+    <ul>
+      <li>The new <code>finalize publishing against origin</code> suite commits through the coordinator with the host's global Git identity, because its fixture never sets <code>user.name</code> or <code>user.email</code>. On a machine without one, three of its five cases fail with <code>GIT_COMMIT_FAILED</code> (reproduced; the pre-change suites pass in the same environment). GitHub's <code>ubuntu-latest</code> runner has no identity configured, so CI would very likely turn red once this is pushed. Set an identity in the fixture's repository, as every other suite that commits does.</li>
+      <li>The in-memory <code>FinalizeProgress</code> record is never reconciled with the repository. After a failed task push or Done push, pushing the commit by hand (the recovery the README documents) makes every later start on the same daemon return 409. The message says <code>main</code> is ahead of <code>origin/main</code> but lists no unpushed commits, and names one that is already published (reproduced). Only a daemon restart clears it. Treat recorded commits already reachable from <code>origin/main</code> as published, halt once and clear a record whose commits are gone, and add a regression for the push-by-hand case.</li>
+      <li>Acceptance criterion 10 is ticked, but two guards the spec names have no test of their own. With either one disabled, no test fails (checked by mutation): the <code>origin/main..main</code> exactness check in <code>publish()</code>, and finalize's own remote-state check before the task commit. Add a test that isolates each guard, and record both mutations in the writeup.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Every finalize Git call shares a 5-second default timeout, which also has to cover commit hooks and the push. A failed push leaves a local task commit that a retry cannot recover, and a failed post-push Done commit is later treated as complete. <code>execGit</code> also falls back to the daemon&#39;s working directory when no <code>cwd</code> is given.</p>
@@ -62,17 +90,17 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A push that takes longer than 5 seconds succeeds. Tested with a local bare remote whose <code>pre-receive</code> (or a local <code>pre-push</code>) hook sleeps longer than 5 s; the test fails if the push timeout is reverted to 5 s.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Commit and push timeouts are configurable per call, and their defaults are at least one minute.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After a push failure, a retry pushes the existing task commit without creating another one, or halts naming the unpushed commit. A test fails the first push, reruns finalize, and asserts that <code>origin/main</code> gains exactly one task commit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A run cannot start or dispatch while local <code>main</code> is ahead of <code>origin/main</code> without resolving it first. The start preflight returns 409 naming the unpushed SHA(s).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Finalize publishes only the active task&#39;s commits. A commit that appears during refine, review, or between phases halts the run before any push. (Found by the #M6.2·1 review, 2026-09-27.) A test adds a foreign commit during a stubbed refine or review phase and asserts a halt with the remote unchanged.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A failed Done docs commit or push is not later treated as complete: a rerun either publishes the Done update or halts naming what is outstanding.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A writeup or catalog badge mutation that throws (for example, an unreadable or unwritable file) makes <code>mutatePostPushDone</code> return a halt result carrying the error, instead of <code>success: true</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Calling <code>execGit</code> without <code>cwd</code> throws. So does <code>findGitRoot</code>, and no <code>process.cwd()</code> fallback remains in <code>src/catalog/git.ts</code> (checked with grep).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">No code path force-pushes or rewrites history (grep for <code>--force</code>, <code>reset</code>, <code>rebase</code> and <code>--amend</code> across the touched files finds none).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Each new guard is checked by mutation: disable it, watch its test fail, then restore it. The writeup records this.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A push that takes longer than 5 seconds succeeds. Tested with a local bare remote whose <code>pre-receive</code> (or a local <code>pre-push</code>) hook sleeps longer than 5 s; the test fails if the push timeout is reverted to 5 s.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Commit and push timeouts are configurable per call, and their defaults are at least one minute.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After a push failure, a retry pushes the existing task commit without creating another one, or halts naming the unpushed commit. A test fails the first push, reruns finalize, and asserts that <code>origin/main</code> gains exactly one task commit.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A run cannot start or dispatch while local <code>main</code> is ahead of <code>origin/main</code> without resolving it first. The start preflight returns 409 naming the unpushed SHA(s).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Finalize publishes only the active task&#39;s commits. A commit that appears during refine, review, or between phases halts the run before any push. (Found by the #M6.2·1 review, 2026-09-27.) A test adds a foreign commit during a stubbed refine or review phase and asserts a halt with the remote unchanged.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A failed Done docs commit or push is not later treated as complete: a rerun either publishes the Done update or halts naming what is outstanding.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A writeup or catalog badge mutation that throws (for example, an unreadable or unwritable file) makes <code>mutatePostPushDone</code> return a halt result carrying the error, instead of <code>success: true</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Calling <code>execGit</code> without <code>cwd</code> throws. So does <code>findGitRoot</code>, and no <code>process.cwd()</code> fallback remains in <code>src/catalog/git.ts</code> (checked with grep).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">No code path force-pushes or rewrites history (grep for <code>--force</code>, <code>reset</code>, <code>rebase</code> and <code>--amend</code> across the touched files finds none).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Each new guard is checked by mutation: disable it, watch its test fail, then restore it. The writeup records this.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
   </ul>
 
 

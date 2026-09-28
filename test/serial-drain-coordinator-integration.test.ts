@@ -11,9 +11,12 @@ import { createDaemonServer } from '../src/server/index.js';
 import { TerminalMultiplexer } from '../src/server/ws/terminal.js';
 import type { HarnessAdapter } from '../src/supervisor/types.js';
 
-function report(id: string, status: string): string {
-  return `<html><body><div class="eyebrow">Issue · Task</div><h1>Task ${id}</h1><div class="meta-row"><span><b>ID</b> — #${id}</span><span><b>Status</b> <span class="badge">${status}</span></span></div></body></html>`;
+function report(id: string, status: string, extra = ''): string {
+  return `<html><body><div class="eyebrow">Issue · Task</div><h1>Task ${id}</h1><div class="meta-row"><span><b>ID</b> — #${id}</span><span><b>Status</b> <span class="badge">${status}</span></span></div>${extra}</body></html>`;
 }
+
+const PASSING_REVIEW =
+  '<div class="callout callout--good"><b>Review 2026-09-28 — confidence 95 — promoted to QA</b></div>';
 
 describe('serial drain coordinator API', () => {
   let directory: string | undefined;
@@ -106,7 +109,7 @@ describe('serial drain coordinator API', () => {
                 : phase === 'review'
                   ? 'QA'
                   : 'In Review';
-          await fs.writeFile(taskFile, report(id, next));
+          await fs.writeFile(taskFile, report(id, next, next === 'QA' ? PASSING_REVIEW : ''));
           if (phase === swapPhase) {
             await fs.rm(first.tasks, { recursive: true });
             await fs.symlink(second.tasks, first.tasks, 'dir');
@@ -474,7 +477,7 @@ describe('serial drain coordinator API', () => {
             path.join(writeups, 'A1-pr-writeup.html'),
             '<div class="meta-row"><span><b>Status</b> <span class="badge">Approved · QA</span></span></div>',
           );
-          await fs.writeFile(taskFile, report('A1', 'QA'));
+          await fs.writeFile(taskFile, report('A1', 'QA', PASSING_REVIEW));
           return { exitCode: 0, stdout: '', stderr: '', durationMs: 1 };
         },
       }),
@@ -545,4 +548,93 @@ describe('serial drain coordinator API', () => {
     expect(events).toContain('A1:finalize');
     expect(events).toContain('A2:finalize');
   }, 15_000);
+
+  describe('review confidence gate before finalize', () => {
+    const startAt = async (content: string) => {
+      const { first, firstId, events } = await setup();
+      await fs.writeFile(path.join(first.tasks, 'A1.html'), content);
+      git(first.root, ['commit', '-qam', 'A1 reviewed']);
+      const head = git(first.root, ['rev-parse', 'HEAD']).toString();
+      const start = await daemon!.app.inject({
+        method: 'POST',
+        url: '/api/queue/start',
+        payload: { projectId: firstId },
+      });
+      expect(start.statusCode).toBe(202);
+      const final = await coordinator!.waitForCompletion();
+      return { final, events, head, first };
+    };
+
+    it.each([
+      ['no review verdict', report('A1', 'QA'), 'MISSING_CONFIDENCE_SCORE'],
+      [
+        'an &mdash;-spelled failing review above an older pass',
+        report(
+          'A1',
+          'QA',
+          '<div class="callout callout--bad"><b>Review 2026-09-28 &mdash; confidence 80</b></div>' +
+            PASSING_REVIEW,
+        ),
+        'REVIEW_GATE_FAILED',
+      ],
+      [
+        'an out-of-range score',
+        report(
+          'A1',
+          'QA',
+          '<div class="callout callout--good"><b>Review 2026-09-28 — confidence 999 — promoted to QA</b></div>',
+        ),
+        'INVALID_CONFIDENCE_SCORE',
+      ],
+      [
+        'a high score that does not promote to QA',
+        report('A1', 'QA', '<div class="callout"><b>Review 2026-09-28 — confidence 95</b></div>'),
+        'REVIEW_GATE_FAILED',
+      ],
+      [
+        'a latest review below 90',
+        report(
+          'A1',
+          'QA',
+          '<div class="callout callout--bad"><b>Review 2026-09-28 — confidence 85</b></div>' +
+            PASSING_REVIEW,
+        ),
+        'REVIEW_GATE_FAILED',
+      ],
+    ])(
+      'halts a QA report with %s before finalize and any Git mutation',
+      async (_label, content, reason) => {
+        const { final, events, head, first } = await startAt(content);
+        expect(final.state).toBe('halted');
+        expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe(reason);
+        expect(events).toEqual([]);
+        expect(git(first.root, ['rev-parse', 'HEAD']).toString()).toBe(head);
+      },
+      15_000,
+    );
+
+    it('finalizes a QA report whose newest review passes', async () => {
+      const content = report(
+        'A1',
+        'QA',
+        PASSING_REVIEW +
+          '<div class="callout callout--bad"><b>Review 2026-09-27 — confidence 70</b></div>',
+      );
+      const { events } = await startAt(content);
+      expect(events[0]).toBe('A1:finalize');
+    }, 15_000);
+
+    it('halts at the rework cap after three failed review rounds', async () => {
+      const failed = [70, 75, 80]
+        .map(
+          (n) =>
+            `<div class="callout callout--bad"><b>Review 2026-09-28 — confidence ${n}</b></div>`,
+        )
+        .join('');
+      const { final, events } = await startAt(report('A1', 'In progress', failed));
+      expect(final.state).toBe('halted');
+      expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('REWORK_CAP_EXCEEDED');
+      expect(events).toEqual([]);
+    }, 15_000);
+  });
 });

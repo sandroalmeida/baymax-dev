@@ -74,9 +74,10 @@ describe('TaskIframeViewer Component & Sandboxed Preview (#M4.4·1)', () => {
       );
     });
 
-    it('strictly applies sandbox="allow-scripts allow-forms allow-same-origin" without allow-top-navigation', () => {
+    it('strictly applies sandbox="allow-scripts allow-forms" without allow-same-origin or allow-top-navigation', () => {
       const html = renderToString(React.createElement(TaskIframeViewer, { task: defaultTask }));
-      expect(html).toContain('sandbox="allow-scripts allow-forms allow-same-origin"');
+      expect(html).toContain('sandbox="allow-scripts allow-forms"');
+      expect(html).not.toContain('allow-same-origin');
       expect(html).not.toContain('allow-top-navigation');
     });
 
@@ -291,8 +292,9 @@ describe('TaskIframeViewer Component & Sandboxed Preview (#M4.4·1)', () => {
         }),
       );
 
-      // Must explicitly have allow-scripts allow-forms allow-same-origin
-      expect(html).toMatch(/sandbox="allow-scripts\s+allow-forms\s+allow-same-origin"/);
+      // Must have exactly allow-scripts allow-forms: same-origin access would expose the daemon API
+      expect(html).toMatch(/sandbox="allow-scripts\s+allow-forms"/);
+      expect(html).not.toMatch(/allow-same-origin/);
 
       // Must NEVER have allow-top-navigation or allow-top-navigation-by-user-activation
       expect(html).not.toMatch(/allow-top-navigation/);

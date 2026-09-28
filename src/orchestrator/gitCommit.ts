@@ -1,6 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execGit, findGitRoot, inspectGitEnvironment } from '../catalog/git.js';
+import {
+  DEFAULT_GIT_COMMIT_TIMEOUT_MS,
+  DEFAULT_GIT_PUSH_TIMEOUT_MS,
+  execGit,
+  findGitRoot,
+  inspectGitEnvironment,
+} from '../catalog/git.js';
 import { parseTaskDocument } from '../catalog/parser.js';
 import { requireRepositoryDirectory } from './repository.js';
 import type { AtomicCommitAndPushOptions, AtomicCommitAndPushResult } from './types.js';
@@ -77,6 +83,45 @@ export function formatTaskCommitMessage(options: FormatCommitMessageOptions): st
   return fullMessage;
 }
 
+export interface PushBranchOptions {
+  remote?: string;
+  branch?: string;
+  /** Commit to publish as the branch tip; defaults to the local branch itself. */
+  source?: string;
+  retries?: number;
+  retryDelayMs?: number;
+  timeoutMs?: number;
+}
+
+/**
+ * Pushes `branch` to `remote` with bounded retries. Never forces: a rejected push stays rejected.
+ */
+export async function pushBranch(
+  repoRoot: string,
+  options: PushBranchOptions = {},
+): Promise<{ success: boolean; attempts: number; error?: string }> {
+  const remote = options.remote ?? 'origin';
+  const branch = options.branch ?? 'main';
+  const maxRetries = Math.max(1, options.retries ?? 3);
+  const retryDelayMs = options.retryDelayMs ?? 500;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_PUSH_TIMEOUT_MS;
+  let lastError: string | undefined;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const refspec = options.source ? `${options.source}:refs/heads/${branch}` : branch;
+      await execGit(['push', remote, refspec], { cwd: repoRoot, timeoutMs });
+      return { success: true, attempts: attempt };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < maxRetries) {
+        const delay = retryDelayMs * Math.pow(2, attempt - 1);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+  return { success: false, attempts: maxRetries, error: lastError };
+}
+
 /**
  * Executes atomic git staging, commit creation directly on main, and push to remote.
  */
@@ -84,7 +129,6 @@ export async function executeAtomicCommitAndPush(
   options: AtomicCommitAndPushOptions = {},
 ): Promise<AtomicCommitAndPushResult> {
   const startTime = Date.now();
-  let retriesAttempted = 0;
 
   // 1. Locate repository root
   let repoRoot: string;
@@ -297,7 +341,10 @@ export async function executeAtomicCommitAndPush(
   if (options.files?.length) commitArgs.push('--only', '--', ...options.files);
 
   try {
-    await execGit(commitArgs, { cwd: repoRoot });
+    await execGit(commitArgs, {
+      cwd: repoRoot,
+      timeoutMs: options.commitTimeoutMs ?? DEFAULT_GIT_COMMIT_TIMEOUT_MS,
+    });
   } catch (err) {
     const durationMs = Date.now() - startTime;
     return {
@@ -351,25 +398,16 @@ export async function executeAtomicCommitAndPush(
     };
   }
 
-  const maxRetries = Math.max(1, options.pushRetries ?? 3);
-  const retryDelayMs = options.pushRetryDelayMs ?? 500;
-  let pushSuccess = false;
-  let lastPushError: string | undefined;
-
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    retriesAttempted = attempt;
-    try {
-      await execGit(['push', targetRemote, targetBranch], { cwd: repoRoot });
-      pushSuccess = true;
-      break;
-    } catch (err) {
-      lastPushError = err instanceof Error ? err.message : String(err);
-      if (attempt < maxRetries) {
-        const delay = retryDelayMs * Math.pow(2, attempt - 1);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    }
-  }
+  const pushed = await pushBranch(repoRoot, {
+    remote: targetRemote,
+    branch: targetBranch,
+    retries: options.pushRetries,
+    retryDelayMs: options.pushRetryDelayMs,
+    timeoutMs: options.pushTimeoutMs,
+  });
+  const retriesAttempted = pushed.attempts;
+  const pushSuccess = pushed.success;
+  const lastPushError = pushed.error;
 
   if (!pushSuccess) {
     const durationMs = Date.now() - startTime;

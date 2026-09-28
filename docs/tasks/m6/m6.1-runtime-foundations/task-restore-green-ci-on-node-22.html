@@ -15,38 +15,50 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.1·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — S</span>
+      <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
 
   <h2>Summary</h2>
-  <p>GitHub Actions CI has failed on every push since 2026-09-23 (66 runs), unnoticed because the drain loop checks only local CI, which runs on Node 25. The workflow runs on Node 22, the <code>engines</code> minimum. There, <code>CloseEvent</code> is undefined in the WebSocket hook tests, a UI route test reads <code>ui/dist</code> before <code>npm run build</code> has produced it, and a finalize verification test times out on the slower runner.</p>
+  <p>GitHub Actions CI has failed on every push since 2026-09-23 (66 runs), unnoticed because the drain loop checks only local CI, which runs on Node 25. Three tests fail on the Node 22 runner: two from test-only use of <code>CloseEvent</code>, one from build order, and one from a real finalize defect. Make <code>main</code> green on Node 22 by fixing each cause, and pin local CI to the same Node version.</p>
 
 
   <h2>Details</h2>
-  <p>GitHub Actions CI has failed on every push since 2026-09-23 (66 runs), unnoticed because the drain loop checks only local CI, which runs on Node 25. The workflow runs on Node 22, the <code>engines</code> minimum. There, <code>CloseEvent</code> is undefined in the WebSocket hook tests, a UI route test reads <code>ui/dist</code> before <code>npm run build</code> has produced it, and a finalize verification test times out on the slower runner.</p>
+  <p>Evidence: failed run <code>36370969130</code> on <code>280c9a6</code> (Node 22, ubuntu-latest) and the 66-run failure streak since <code>e6fac44</code>, the last green run on 2026-09-23. Local <code>npm run ci</code> passes on Node 25.2.1.</p>
   <ul>
-    <li><b>Area touched —</b> .github/workflows/; test/ui-websocket-hooks.test.ts; test/ui-routes.test.ts; test/finalize-phase-runner.test.ts; package.json.</li>
-    <li><b>Approach —</b><ul><li>Make the failing tests independent of Node-25-only globals, build order, and runner speed.</li><li>Pin a local Node version file (for example <code>.nvmrc</code>) to the CI version so local CI matches the gate the workflow enforces.</li><li>Document in the README that local CI must run on the pinned Node version.</li></ul></li>
-    <li><b>Constraint —</b> Do not lower the <code>engines</code> floor or skip tests to get green; fix the causes.</li>
+    <li><b>Area touched —</b><ul>
+      <li><code>test/ui-websocket-hooks.test.ts</code>. The <code>MockWebSocket</code> dispatches <code>new CloseEvent(...)</code> at lines 44 and 53. <code>CloseEvent</code> became a Node global in Node 23, so on Node 22 the two backoff tests throw <code>ReferenceError: CloseEvent is not defined</code>. <code>grep -rnE "new (CloseEvent|MessageEvent|ErrorEvent|CustomEvent)\(" test src ui/src</code> finds only these two sites plus <code>MessageEvent</code> at line 35, which is global since Node 15. <code>ui/src/hooks/useTerminalSocket.ts</code> uses <code>CloseEvent</code> only as a type, and browsers supply it at runtime.</li>
+      <li><code>test/ui-routes.test.ts:222-246</code> (<i>contains real built UI assets in ui/dist</i>) stats <code>ui/dist/index.html</code>, but the workflow runs <code>npm test</code> before <code>npm run build</code>, and <code>ui/dist</code> is untracked. The test passes locally only because a previous build left artifacts behind. Line 56 only resolves the path and is unaffected.</li>
+      <li><code>src/orchestrator/phases/finalize.ts</code> <code>executeVerificationCommand</code> (lines 80-147). A command containing a space is spawned with <code>shell: true</code>. On timeout the code signals only the shell (<code>child.kill</code>), and the SIGKILL fallback is guarded by <code>if (!child.killed)</code>, which is already true after SIGTERM, so it never fires. On Ubuntu, <code>/bin/sh</code> is dash, which forks <code>sleep 5</code> as a grandchild that keeps stdout open. <code>close</code> therefore fires only after 5 s and the test (<code>test/finalize-phase-runner.test.ts:289</code>, <i>handles verification command timeouts gracefully</i>) exceeds Vitest&#39;s 5 s limit. macOS <code>/bin/sh</code> is bash, which execs a single command and hides the defect. This is the only <code>shell: true</code> spawn in <code>src/</code>.</li>
+      <li>New <code>.nvmrc</code>; <code>README.md</code> (Prerequisites and Testing Guide).</li>
+    </ul></li>
+    <li><b>Approach —</b><ul>
+      <li>In the hook test, construct close events without relying on a Node 23+ global (for example, a minimal local event object or a guarded polyfill in the test file), keeping the manager&#39;s behavior under test unchanged.</li>
+      <li>Make the real-artifact UI test independent of leftover local builds: either run the workflow&#39;s build before the tests, or have the test skip with a clear reason when <code>ui/dist</code> is absent and add a CI step that runs it after the build. The workflow must still prove that the built SPA is served.</li>
+      <li>In <code>executeVerificationCommand</code>, spawn in a new process group (<code>detached: true</code>) and signal the group (<code>process.kill(-pid, ...)</code>) on timeout. Escalate to SIGKILL based on whether the process has exited, not on <code>child.killed</code>.</li>
+      <li>Add <code>.nvmrc</code> pinning Node 22 and state in the README that local CI must run on it. Keep the workflow on Node 22.</li>
+    </ul></li>
+    <li><b>Constraint —</b> Do not lower the <code>engines</code> floor, skip tests, or raise timeouts to get green; fix the causes. Harness process-group handling in <code>src/supervisor/</code> belongs to #M6.2·5; this task covers only the finalize verification spawn, which is the instance CI exercises.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The CI workflow passes on <code>main</code> on Node 22.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes on the pinned Node version from a clean checkout without a prior build.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The UI route test either builds its own fixture or is ordered after the build, and it does not depend on leftover local artifacts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The CI workflow passes on <code>main</code> on Node 22 (link the green run in the writeup).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes under Node 22 from a clean checkout with no <code>ui/dist</code> present (<code>git clean -xfd ui/dist</code> first, with dependencies rebuilt for Node 22).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The hook tests pass on Node 22 without a global <code>CloseEvent</code>, verified by running them with <code>globalThis.CloseEvent</code> deleted.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The finalize timeout test completes well under Vitest&#39;s 5 s limit when the command&#39;s grandchild holds stdout open. A regression runs <code>sh -c &quot;sleep 5; true&quot;</code>, which forces a grandchild even under bash, and fails if the group kill is reverted.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>.nvmrc</code> pins Node 22, and the README says local CI runs on it.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>—</li>
+    <li>None. #M6.2·5 later applies the same process-group handling to harness spawns in <code>src/supervisor/</code>.</li>
   </ul>
 
 
@@ -55,7 +67,7 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed (<code>README.md</code> Prerequisites and Testing Guide).</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

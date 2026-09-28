@@ -110,7 +110,9 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(m6.weeks).toBe('after M5');
       expect(m6.status).toBe('Open');
       expect(m6.groups).toHaveLength(4);
-      expect(m6.groups.flatMap((group) => group.tasks)).toHaveLength(13);
+      const declaredM6 = Number(/M6: (\d+)/.exec(hub.reportCountSummary ?? '')?.[1]);
+      expect(declaredM6).toBeGreaterThan(0);
+      expect(m6.groups.flatMap((group) => group.tasks)).toHaveLength(declaredM6);
     });
 
     it('extracts all task groups and task rows with accurate properties', () => {
@@ -161,7 +163,9 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
         (sum, m) => sum + m.groups.reduce((gSum, g) => gSum + g.tasks.length, 0),
         0,
       );
-      expect(totalTasks).toBe(82);
+      const declaredTotal = Number(/(\d+) total/.exec(hub.reportCountSummary ?? '')?.[1]);
+      expect(declaredTotal).toBeGreaterThan(0);
+      expect(totalTasks).toBe(declaredTotal);
     });
   });
 

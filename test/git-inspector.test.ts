@@ -33,7 +33,7 @@ describe('Git Inspector Branch Verification (M2.1·1)', () => {
   });
 
   it('finds git root and current branch in active project', async () => {
-    const root = await findGitRoot();
+    const root = await findGitRoot(process.cwd());
     expect(root).toBeDefined();
     expect(typeof root).toBe('string');
     expect(root.length).toBeGreaterThan(0);
@@ -43,11 +43,11 @@ describe('Git Inspector Branch Verification (M2.1·1)', () => {
     expect(subDirRoot).toBe(root);
 
     // Active branch in project should be 'main'
-    const branch = await getGitBranch();
+    const branch = await getGitBranch(process.cwd());
     expect(branch).toBe('main');
 
     // inspectGitEnvironment in project
-    const info = await inspectGitEnvironment();
+    const info = await inspectGitEnvironment(process.cwd());
     expect(info.root).toBe(root);
     expect(info.currentBranch).toBe('main');
     expect(info.isMain).toBe(true);
@@ -57,7 +57,7 @@ describe('Git Inspector Branch Verification (M2.1·1)', () => {
     expect(info.behindCount).toBeGreaterThanOrEqual(0);
 
     // assertMainBranch succeeds without throwing
-    const asserted = await assertMainBranch();
+    const asserted = await assertMainBranch(process.cwd());
     expect(asserted.isMain).toBe(true);
   });
 
@@ -185,7 +185,16 @@ describe('Git Inspector Branch Verification (M2.1·1)', () => {
   });
 
   it('execGit helper executes git commands with timeout protection', async () => {
-    const { stdout } = await execGit(['version']);
+    const { stdout } = await execGit(['version'], { cwd: tempDir });
     expect(stdout).toContain('git version');
+  });
+
+  it('execGit and findGitRoot refuse to fall back to the daemon working directory', async () => {
+    const missing = undefined as unknown as { cwd: string };
+    await expect(execGit(['version'], missing)).rejects.toThrow('requires an explicit cwd');
+    await expect(execGit(['version'], { cwd: '' })).rejects.toThrow('requires an explicit cwd');
+    await expect(findGitRoot(undefined as unknown as string)).rejects.toThrow(
+      'requires an explicit cwd',
+    );
   });
 });

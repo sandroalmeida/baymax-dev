@@ -311,5 +311,34 @@ describe('Finalize Phase Handler & Working-Tree Verifier (M3.4·1)', () => {
       expect(result.testOutput?.exitCode).toBe(-1);
       expect(result.testOutput?.stderr).toContain('timed out');
     });
+
+    it.each([
+      ['a grandchild that keeps stdout open', 'sh -c "sleep 5; true"'],
+      ['a grandchild that ignores SIGTERM', `sh -c "trap '' TERM; sleep 5; true"`],
+    ])('terminates the whole process group on timeout for %s', async (_label, verifyCommand) => {
+      await initGitRepo(tempDir);
+
+      const taskPath = path.join(tempDir, 'docs', 'tasks', 'task-sample.html');
+      const writeupPath = path.join(tempDir, 'docs', 'pr-writeups', 'sample-pr-writeup.html');
+      await fs.mkdir(path.dirname(taskPath), { recursive: true });
+      await fs.mkdir(path.dirname(writeupPath), { recursive: true });
+      await fs.writeFile(taskPath, '<h1>Task</h1>', 'utf-8');
+      await fs.writeFile(writeupPath, '<h1>Writeup</h1>', 'utf-8');
+
+      const started = Date.now();
+      const result = await runFinalizeVerification({
+        taskFilePath: 'docs/tasks/task-sample.html',
+        writeupFilePath: 'docs/pr-writeups/sample-pr-writeup.html',
+        workingDirectory: tempDir,
+        repoRoot: tempDir,
+        verifyCommand,
+        verifyTimeoutMs: 150,
+      });
+
+      expect(Date.now() - started).toBeLessThan(3000);
+      expect(result.success).toBe(false);
+      expect(result.haltReason).toBe('VERIFICATION_TEST_FAILED');
+      expect(result.testOutput?.exitCode).toBe(-1);
+    });
   });
 });

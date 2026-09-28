@@ -118,7 +118,8 @@ describe('Fastify Static Docs Route Handler', () => {
       const csp = res.headers['content-security-policy'] as string;
       expect(csp).toBeDefined();
       expect(csp).toContain("frame-ancestors 'self' http://localhost:* http://127.0.0.1:*");
-      expect(csp).toContain('sandbox allow-scripts allow-forms allow-same-origin');
+      expect(csp).toContain('sandbox allow-scripts allow-forms;');
+      expect(csp).not.toContain('allow-same-origin');
       // Crucial security invariant: allow-top-navigation MUST NOT be present
       expect(csp).not.toContain('allow-top-navigation');
 
@@ -225,6 +226,34 @@ describe('Fastify Static Docs Route Handler', () => {
       expect(cssRes.statusCode).toBe(200);
       expect(cssRes.headers['content-type']).toBe('text/css; charset=utf-8');
       expect(cssRes.payload).toContain('body { background: #fff; }');
+    });
+
+    it('does not follow symlinks that leave the docs root', async () => {
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-static-docs-outside-'));
+      try {
+        await fs.writeFile(path.join(outside, 'secret.txt'), 'private key material', 'utf-8');
+        await fs.symlink(
+          path.join(outside, 'secret.txt'),
+          path.join(tempDir, 'tasks', 'leak.html'),
+        );
+        await fs.symlink(outside, path.join(tempDir, 'linked-dir'), 'dir');
+
+        for (const url of ['/docs/tasks/leak.html', '/docs/linked-dir/secret.txt']) {
+          const res = await app.inject({ method: 'GET', url });
+          expect(res.statusCode, url).toBe(404);
+          expect(res.payload).not.toContain('private key material');
+        }
+
+        await fs.symlink(
+          path.join(tempDir, 'tasks', 'task-1.html'),
+          path.join(tempDir, 'alias.html'),
+        );
+        const inside = await app.inject({ method: 'GET', url: '/docs/alias.html' });
+        expect(inside.statusCode).toBe(200);
+        expect(inside.payload).toContain('Task 1 in Sandbox');
+      } finally {
+        await fs.rm(outside, { recursive: true, force: true });
+      }
     });
   });
 });

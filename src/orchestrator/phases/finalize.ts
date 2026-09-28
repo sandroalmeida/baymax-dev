@@ -270,8 +270,8 @@ export async function runFinalizeVerification(
   }
 
   // 5. Execute verification command if requested
-  const verifyCommand =
-    options.verifyCommand ?? (options.stageConfig?.parameters?.verifyCommand as string | undefined);
+  // Only an explicit caller option may run a shell command; pipeline parameters never can.
+  const verifyCommand = options.verifyCommand;
 
   let testOutput: FinalizeTestExecutionOutput | undefined;
 

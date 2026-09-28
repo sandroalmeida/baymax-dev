@@ -54,7 +54,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
     let catalogPath: string;
 
     beforeEach(async () => {
-      repoRoot = await findGitRoot();
+      repoRoot = await findGitRoot(process.cwd());
       catalogPath = path.join(repoRoot, 'docs', 'tasks', 'index.html');
       catalogHtml = await fs.readFile(catalogPath, 'utf-8');
     });
@@ -266,7 +266,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
   describe('Filesystem Milestone Discovery (discoverMilestones)', () => {
     it('discovers and parses a catalog at an explicit repository path', async () => {
       const hub = await discoverMilestones(
-        path.join(await findGitRoot(), 'docs', 'tasks', 'index.html'),
+        path.join(await findGitRoot(process.cwd()), 'docs', 'tasks', 'index.html'),
       );
       expect(hub.milestones.length).toBe(6);
       expect(hub.title).toBe('Implementation tasks — Baymax');

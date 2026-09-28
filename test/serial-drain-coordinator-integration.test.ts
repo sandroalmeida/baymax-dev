@@ -1,0 +1,548 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createDatabaseManager } from '../src/db/connection.js';
+import { ProjectStore } from '../src/db/projects.js';
+import { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
+import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
+import { createDaemonServer } from '../src/server/index.js';
+import { TerminalMultiplexer } from '../src/server/ws/terminal.js';
+import type { HarnessAdapter } from '../src/supervisor/types.js';
+
+function report(id: string, status: string): string {
+  return `<html><body><div class="eyebrow">Issue · Task</div><h1>Task ${id}</h1><div class="meta-row"><span><b>ID</b> — #${id}</span><span><b>Status</b> <span class="badge">${status}</span></span></div></body></html>`;
+}
+
+describe('serial drain coordinator API', () => {
+  let directory: string | undefined;
+  let daemon: ReturnType<typeof createDaemonServer> | undefined;
+  let coordinator: DrainCoordinator | undefined;
+
+  afterEach(async () => {
+    await coordinator?.waitForCompletion();
+    await daemon?.stop();
+    if (directory) await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const git = (root: string, args: string[]) =>
+    execFileSync('git', ['-C', root, ...args], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    });
+
+  async function repository(name: string, ids: string[]) {
+    const root = path.join(directory!, name);
+    const tasks = path.join(root, 'docs', 'tasks');
+    await fs.mkdir(tasks, { recursive: true });
+    await fs.writeFile(path.join(tasks, 'index.html'), '<html>Catalog</html>');
+    for (const id of ids) await fs.writeFile(path.join(tasks, `${id}.html`), report(id, 'Open'));
+    git(root, ['init', '-q', '-b', 'main']);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-q', '-m', 'initial']);
+    return { root, tasks };
+  }
+
+  async function setup(
+    failPhase?: string,
+    foreignPhase?: string,
+    sharedDocPhase?: string,
+    swapPhase?: string,
+    registrationPhase?: string,
+    renamePhase?: string,
+    writeupSymlinkPhase?: string,
+    declaredPhase?: string,
+  ) {
+    directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-drain-'));
+    const first = await repository('first', ['A1', 'A2']);
+    const second = await repository('second', ['B1']);
+    if (renamePhase) {
+      await fs.writeFile(path.join(first.root, 'foreign.txt'), '<html>foreign source</html>');
+      git(first.root, ['add', '.']);
+      git(first.root, ['commit', '-q', '-m', 'tracked foreign file']);
+    }
+    const db = createDatabaseManager({ dbPath: path.join(directory, 'baymax.db') });
+    const multiplexer = new TerminalMultiplexer();
+    const haltSupervisor = new HaltSupervisor({ multiplexer });
+    const events: string[] = [];
+    let concurrent = 0;
+    let maximumConcurrent = 0;
+    coordinator = new DrainCoordinator({
+      db,
+      multiplexer,
+      haltSupervisor,
+      adapterFactory: (phase): HarnessAdapter => ({
+        kind: 'codex',
+        name: 'test harness',
+        async execute(prompt, cwd) {
+          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const id = path.basename(taskFile, '.html');
+          expect(cwd).toBe(await fs.realpath(first.root));
+          events.push(`${id}:${phase}`);
+          concurrent += 1;
+          maximumConcurrent = Math.max(maximumConcurrent, concurrent);
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          concurrent -= 1;
+          if (phase === foreignPhase) {
+            await fs.writeFile(path.join(first.root, 'foreign.txt'), 'outside active task bundle');
+          }
+          if (phase === sharedDocPhase) {
+            await fs.writeFile(path.join(first.tasks, 'index.html'), '<html>Unclaimed edit</html>');
+          }
+          if (phase === failPhase) {
+            return { exitCode: 1, stdout: '', stderr: 'harness failed', durationMs: 15 };
+          }
+          const next =
+            phase === 'refine'
+              ? 'Ready'
+              : phase === 'implement'
+                ? 'In Review'
+                : phase === 'review'
+                  ? 'QA'
+                  : 'In Review';
+          await fs.writeFile(taskFile, report(id, next));
+          if (phase === swapPhase) {
+            await fs.rm(first.tasks, { recursive: true });
+            await fs.symlink(second.tasks, first.tasks, 'dir');
+            git(first.root, ['add', '-A']);
+            git(first.root, ['commit', '-q', '-m', 'replace task directory']);
+          }
+          if (phase === renamePhase) {
+            const writeups = path.join(first.root, 'docs', 'pr-writeups');
+            await fs.mkdir(writeups, { recursive: true });
+            await fs.rename(
+              path.join(first.root, 'foreign.txt'),
+              path.join(writeups, `${id}-pr-writeup.html`),
+            );
+            git(first.root, ['add', '-A']);
+          }
+          if (phase === declaredPhase) {
+            const writeups = path.join(first.root, 'docs', 'pr-writeups');
+            await fs.mkdir(writeups, { recursive: true });
+            await fs.writeFile(
+              path.join(writeups, `${id}-pr-writeup.html`),
+              '<h3><span class="file">.gitignore</span></h3>',
+            );
+            await fs.writeFile(path.join(first.root, '.gitignore'), `${id}.log\n`);
+          }
+          if (phase === writeupSymlinkPhase) {
+            const writeups = path.join(first.root, 'docs', 'pr-writeups');
+            const external = path.join(second.root, 'external-writeup.html');
+            await fs.mkdir(writeups, { recursive: true });
+            await fs.writeFile(external, '<html>content from another repository</html>');
+            await fs.symlink(external, path.join(writeups, `${id}-pr-writeup.html`));
+          }
+          if (phase === registrationPhase) {
+            const projects = new ProjectStore(db.getDatabase());
+            const registered = projects.listProjects().find((project) => project.path === cwd);
+            expect(registered).toBeDefined();
+            projects.removeProject(registered!.id);
+          }
+          return { exitCode: 0, stdout: '', stderr: '', durationMs: 15 };
+        },
+      }),
+      async finalize(taskFile, cwd) {
+        expect(cwd).toBe(await fs.realpath(first.root));
+        const id = path.basename(taskFile, '.html');
+        events.push(`${id}:finalize`);
+        await fs.writeFile(taskFile, report(id, 'Done'));
+        git(first.root, ['add', '.']);
+        git(first.root, ['commit', '-q', '-m', `finalize ${id}`]);
+      },
+    });
+    daemon = createDaemonServer({
+      db,
+      dbPath: path.join(directory, 'baymax.db'),
+      port: 0,
+      multiplexer,
+      haltSupervisor,
+      drainCoordinator: coordinator,
+    });
+    await daemon.start();
+    const register = async (root: string) => {
+      const response = await daemon!.app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { path: root },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json().data.id as string;
+    };
+    const firstId = await register(first.root);
+    const secondId = await register(second.root);
+    const stage = async (projectId: string, id: string) => {
+      const response = await daemon!.app.inject({
+        method: 'POST',
+        url: '/api/queue/stage',
+        payload: {
+          projectId,
+          tasks: [{ id, href: `${id}.html`, milestoneId: 'm1', milestoneTitle: 'M1' }],
+        },
+      });
+      expect(response.statusCode).toBe(201);
+    };
+    await stage(firstId, 'A1');
+    await stage(firstId, 'A2');
+    await stage(secondId, 'B1');
+    return { first, second, firstId, secondId, events, maximumConcurrent: () => maximumConcurrent };
+  }
+
+  it('runs one task phase at a time and keeps the registered repository fixed', async () => {
+    const { firstId, secondId, events, maximumConcurrent } = await setup();
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    expect(
+      (
+        await daemon!.app.inject({
+          method: 'POST',
+          url: '/api/queue/start',
+          payload: { projectId: firstId },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (await daemon!.app.inject({ method: 'POST', url: `/api/projects/${secondId}/activate` }))
+        .statusCode,
+    ).toBe(409);
+    expect(
+      (await daemon!.app.inject({ method: 'DELETE', url: `/api/queue?projectId=${firstId}` }))
+        .statusCode,
+    ).toBe(409);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('completed');
+    expect(final.completedTasks).toBe(2);
+    expect(maximumConcurrent()).toBe(1);
+    expect(events).toEqual([
+      'A1:refine',
+      'A1:implement',
+      'A1:review',
+      'A1:finalize',
+      'A2:refine',
+      'A2:implement',
+      'A2:review',
+      'A2:finalize',
+    ]);
+    const status = await daemon!.app.inject({ method: 'GET', url: '/api/queue/execution' });
+    expect(status.json().data.state).toBe('completed');
+    const other = await daemon!.app.inject({
+      method: 'GET',
+      url: `/api/queue?projectId=${secondId}`,
+    });
+    expect(other.json().data.items[0].status).toBe('Open');
+  }, 15_000);
+
+  it('rejects unsafe starts before harness work and halts on failure before the next task', async () => {
+    const { first, firstId, events } = await setup('implement');
+    expect(
+      (
+        await daemon!.app.inject({
+          method: 'POST',
+          url: '/api/queue/start',
+          payload: { projectId: 'missing' },
+        })
+      ).statusCode,
+    ).toBe(404);
+    git(first.root, ['checkout', '-q', '-b', 'feature']);
+    expect(
+      (
+        await daemon!.app.inject({
+          method: 'POST',
+          url: '/api/queue/start',
+          payload: { projectId: firstId },
+        })
+      ).statusCode,
+    ).toBe(409);
+    git(first.root, ['checkout', '-q', 'main']);
+    await fs.writeFile(path.join(first.root, 'foreign.txt'), 'uncommitted');
+    expect(
+      (
+        await daemon!.app.inject({
+          method: 'POST',
+          url: '/api/queue/start',
+          payload: { projectId: firstId },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(events).toEqual([]);
+    await fs.unlink(path.join(first.root, 'foreign.txt'));
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(events).toEqual(['A1:refine', 'A1:implement']);
+    expect(daemon!.haltSupervisor!.isHalted).toBe(true);
+  }, 15_000);
+
+  it('skips reports already Done and dispatches the first unfinished item', async () => {
+    const { first, firstId, events } = await setup();
+    await fs.writeFile(path.join(first.tasks, 'A1.html'), report('A1', 'Done'));
+    git(first.root, ['add', '.']);
+    git(first.root, ['commit', '-q', '-m', 'complete A1']);
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('completed');
+    expect(final.completedTasks).toBe(1);
+    expect(events[0]).toBe('A2:refine');
+    expect(events.some((event) => event.startsWith('A1:'))).toBe(false);
+  }, 15_000);
+
+  it('rejects a task directory symlinked to a different repository', async () => {
+    const { first, second, firstId, events } = await setup();
+    await fs.rm(first.tasks, { recursive: true });
+    await fs.symlink(second.tasks, first.tasks, 'dir');
+    git(first.root, ['add', '-A']);
+    git(first.root, ['commit', '-q', '-m', 'link external tasks']);
+    const stage = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/stage',
+      payload: {
+        projectId: firstId,
+        tasks: [{ id: 'B1', href: 'B1.html', milestoneId: 'm1', milestoneTitle: 'M1' }],
+      },
+    });
+    expect(stage.statusCode).toBe(400);
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(409);
+    expect(start.json().error.message).toContain('Task directory escapes');
+    expect(events).toEqual([]);
+  }, 15_000);
+
+  it('halts before the next phase when a foreign file appears during a harness phase', async () => {
+    const { firstId, events } = await setup(undefined, 'refine');
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('foreign.txt');
+    expect(events).toEqual(['A1:refine']);
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+  }, 15_000);
+
+  it('halts when a phase edits an unclaimed shared document', async () => {
+    const { firstId, events } = await setup(undefined, undefined, 'refine');
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('docs/tasks/index.html');
+    expect(events).toEqual(['A1:refine']);
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+  }, 15_000);
+
+  it('halts before another phase when the task directory changes to an external symlink', async () => {
+    const { firstId, second, events } = await setup(undefined, undefined, undefined, 'refine');
+    await fs.writeFile(path.join(second.tasks, 'A1.html'), report('A1', 'Ready'));
+    git(second.root, ['add', '.']);
+    git(second.root, ['commit', '-q', '-m', 'external task']);
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('Task directory escapes');
+    expect(events).toEqual(['A1:refine']);
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+  }, 15_000);
+
+  it('halts before another phase when the selected project is removed from the registry', async () => {
+    const { firstId, events } = await setup(undefined, undefined, undefined, undefined, 'refine');
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('registration changed');
+    expect(events).toEqual(['A1:refine']);
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+  }, 15_000);
+
+  it('halts when a staged rename deletes an unclaimed tracked source', async () => {
+    const { firstId, events } = await setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'refine',
+    );
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('foreign.txt');
+    expect(events).toEqual(['A1:refine']);
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+  }, 15_000);
+
+  it('halts before finalization when the companion writeup is a symlink outside the repository', async () => {
+    const { firstId, events } = await setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'review',
+    );
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('Task document containment failed');
+    expect(events).toEqual(['A1:refine', 'A1:implement', 'A1:review']);
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+  }, 15_000);
+
+  it('halts before the default finalize path pushes when the catalog is symlinked outside the repository', async () => {
+    directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-drain-'));
+    const remote = path.join(directory, 'remote.git');
+    const external = path.join(directory, 'external-catalog.html');
+    await fs.mkdir(remote);
+    git(remote, ['init', '-q', '--bare', '-b', 'main']);
+    const root = path.join(directory, 'repo');
+    const tasks = path.join(root, 'docs', 'tasks');
+    await fs.mkdir(tasks, { recursive: true });
+    await fs.writeFile(external, '<html>catalog content from outside the repository</html>');
+    await fs.symlink(external, path.join(tasks, 'index.html'));
+    await fs.writeFile(path.join(tasks, 'A1.html'), report('A1', 'In Review'));
+    git(root, ['init', '-q', '-b', 'main']);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-q', '-m', 'initial']);
+    git(root, ['remote', 'add', 'origin', remote]);
+    git(root, ['push', '-q', 'origin', 'main']);
+
+    const db = createDatabaseManager({ dbPath: path.join(directory, 'baymax.db') });
+    const multiplexer = new TerminalMultiplexer();
+    const haltSupervisor = new HaltSupervisor({ multiplexer });
+    coordinator = new DrainCoordinator({
+      db,
+      multiplexer,
+      haltSupervisor,
+      adapterFactory: (): HarnessAdapter => ({
+        kind: 'codex',
+        name: 'test reviewer',
+        async execute(prompt) {
+          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const writeups = path.join(root, 'docs', 'pr-writeups');
+          await fs.mkdir(writeups, { recursive: true });
+          await fs.writeFile(
+            path.join(writeups, 'A1-pr-writeup.html'),
+            '<div class="meta-row"><span><b>Status</b> <span class="badge">Approved · QA</span></span></div>',
+          );
+          await fs.writeFile(taskFile, report('A1', 'QA'));
+          return { exitCode: 0, stdout: '', stderr: '', durationMs: 1 };
+        },
+      }),
+    });
+    daemon = createDaemonServer({
+      db,
+      dbPath: path.join(directory, 'baymax.db'),
+      port: 0,
+      multiplexer,
+      haltSupervisor,
+      drainCoordinator: coordinator,
+    });
+    await daemon.start();
+    const registered = await daemon.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { path: root },
+    });
+    expect(registered.statusCode).toBe(201);
+    const projectId = registered.json().data.id as string;
+    const staged = await daemon.app.inject({
+      method: 'POST',
+      url: '/api/queue/stage',
+      payload: {
+        projectId,
+        tasks: [{ id: 'A1', href: 'A1.html', milestoneId: 'm1', milestoneTitle: 'M1' }],
+      },
+    });
+    expect(staged.statusCode).toBe(201);
+
+    const start = await daemon.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(final.message).toContain('Task document containment failed');
+    expect(daemon.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+    expect((await fs.lstat(path.join(tasks, 'index.html'))).isSymbolicLink()).toBe(true);
+    const published = git(remote, ['ls-tree', 'main', 'docs/tasks/index.html']).toString();
+    expect(published.startsWith('120000')).toBe(true);
+    const messages = git(remote, ['log', '--format=%s', 'main']).toString().trim().split('\n');
+    expect(messages).toEqual(['initial']);
+  }, 15_000);
+
+  it('accepts a declared change to a file without an extension', async () => {
+    const { firstId, events } = await setup(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'implement',
+    );
+    const start = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/start',
+      payload: { projectId: firstId },
+    });
+    expect(start.statusCode).toBe(202);
+    const final = await coordinator!.waitForCompletion();
+    expect(final.message).not.toContain('Foreign working-tree changes');
+    expect(final.state).toBe('completed');
+    expect(events).toContain('A1:finalize');
+    expect(events).toContain('A2:finalize');
+  }, 15_000);
+});

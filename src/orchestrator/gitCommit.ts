@@ -91,6 +91,8 @@ export interface PushBranchOptions {
   retries?: number;
   retryDelayMs?: number;
   timeoutMs?: number;
+  /** Aborting kills an in-flight push and stops further attempts. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -107,9 +109,14 @@ export async function pushBranch(
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_PUSH_TIMEOUT_MS;
   let lastError: string | undefined;
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    if (options.signal?.aborted) return { success: false, attempts: attempt - 1, error: 'aborted' };
     try {
       const refspec = options.source ? `${options.source}:refs/heads/${branch}` : branch;
-      await execGit(['push', remote, refspec], { cwd: repoRoot, timeoutMs });
+      await execGit(['push', remote, refspec], {
+        cwd: repoRoot,
+        timeoutMs,
+        signal: options.signal,
+      });
       return { success: true, attempts: attempt };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);

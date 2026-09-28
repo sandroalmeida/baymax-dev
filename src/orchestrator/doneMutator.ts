@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { findGitRoot } from '../catalog/git.js';
 import { mutateCatalogTaskBadgeOnDisk, mutateTaskDocumentBadgeOnDisk } from '../catalog/mutator.js';
+import { BadgeMutationError } from '../catalog/types.js';
 import { parseTaskDocument } from '../catalog/parser.js';
 import { executeAtomicCommitAndPush } from './gitCommit.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
@@ -16,31 +17,37 @@ const WRITEUP_STATUS_REGEX =
   /(<b>\s*Status\s*<\/b>\s*(?:[-—–]|&mdash;)?\s*<span\s+(?:[^>]*?\s+)?class=["'])([^"']*)(["'](?:\s+[^>]*?)?>)([^<]*)(<\/span>)/i;
 
 /**
- * Atomically mutates a PR writeup's status badge to "Shipped".
+ * Atomically mutates a PR writeup's status badge to "Shipped". Returns false when the writeup has
+ * no status badge or already reads Shipped; read and write failures propagate to the caller.
  */
 async function mutateWriteupStatusToShipped(filePath: string): Promise<boolean> {
-  try {
-    const rawContent = await fs.readFile(filePath, 'utf-8');
-    if (!WRITEUP_STATUS_REGEX.test(rawContent)) {
-      return false;
-    }
-    const updatedContent = rawContent.replace(
-      WRITEUP_STATUS_REGEX,
-      '$1badge badge--good$3Shipped$5',
-    );
-    if (updatedContent === rawContent) {
-      return false;
-    }
-    const tempFile = path.join(
-      path.dirname(filePath),
-      `.${path.basename(filePath)}.${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`,
-    );
-    await fs.writeFile(tempFile, updatedContent, 'utf-8');
-    await fs.rename(tempFile, filePath);
-    return true;
-  } catch {
+  const rawContent = await fs.readFile(filePath, 'utf-8');
+  if (!WRITEUP_STATUS_REGEX.test(rawContent)) {
     return false;
   }
+  const updatedContent = rawContent.replace(WRITEUP_STATUS_REGEX, '$1badge badge--good$3Shipped$5');
+  if (updatedContent === rawContent) {
+    return false;
+  }
+  const tempFile = path.join(
+    path.dirname(filePath),
+    `.${path.basename(filePath)}.${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`,
+  );
+  try {
+    await fs.writeFile(tempFile, updatedContent, 'utf-8');
+    await fs.rename(tempFile, filePath);
+  } catch (err) {
+    await fs.rm(tempFile, { force: true });
+    throw err;
+  }
+  return true;
+}
+
+function isMissingFile(err: unknown): boolean {
+  return (
+    (err as NodeJS.ErrnoException)?.code === 'ENOENT' ||
+    (err instanceof BadgeMutationError && err.code === 'FILE_NOT_FOUND')
+  );
 }
 
 /**
@@ -166,25 +173,44 @@ export async function mutatePostPushDone(
     };
   }
 
-  // 5. Mutate companion writeup badge to Shipped if present
+  // 5. Mutate companion writeup badge to Shipped if present. A missing writeup is only a warning;
+  // any other failure halts, so a Done commit never ships with a stale writeup badge.
+  const warnings: string[] = [];
+  const documentFailure = (label: string, err: unknown): PostPushDoneResult => {
+    const error = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      shouldHalt: true,
+      haltReason: 'UNEXPECTED_STATUS',
+      message: `Failed to mutate ${label} badge: ${error}`,
+      taskFilePath: options.taskFilePath,
+      taskId,
+      taskTitle,
+      updatedFiles,
+      warnings,
+      eventEmitted: false,
+      durationMs: Date.now() - startTime,
+      error,
+    };
+  };
   let resolvedWriteupPath: string | undefined;
   try {
-    await fs.access(candidateWriteupPath);
     const writeupChanged = await mutateWriteupStatusToShipped(candidateWriteupPath);
     if (writeupChanged) {
       resolvedWriteupPath = candidateWriteupPath;
       updatedFiles.push(path.relative(repoRoot, candidateWriteupPath));
     }
-  } catch {
-    // Writeup does not exist; continue
+  } catch (err) {
+    if (!isMissingFile(err)) return documentFailure('companion writeup', err);
+    warnings.push(`No companion writeup at ${path.relative(repoRoot, candidateWriteupPath)}`);
   }
 
-  // 6. Mutate catalog index row if present
+  // 6. Mutate catalog index row if present. A missing catalog or row is only a warning; a
+  // catalog that exists but cannot be read or rewritten halts.
   let resolvedCatalogPath: string | undefined;
 
   if (taskId) {
     try {
-      await fs.access(candidateCatalogPath);
       const catalogMutation = await mutateCatalogTaskBadgeOnDisk(
         candidateCatalogPath,
         taskId,
@@ -194,8 +220,15 @@ export async function mutatePostPushDone(
         resolvedCatalogPath = candidateCatalogPath;
         updatedFiles.push(path.relative(repoRoot, candidateCatalogPath));
       }
-    } catch {
-      // Catalog hub does not exist or task ID not in catalog; continue
+    } catch (err) {
+      const catalogRelative = path.relative(repoRoot, candidateCatalogPath);
+      if (err instanceof BadgeMutationError && err.code === 'TASK_NOT_FOUND') {
+        warnings.push(`Task ${taskId} has no row in ${catalogRelative}`);
+      } else if (isMissingFile(err)) {
+        warnings.push(`No catalog at ${catalogRelative}`);
+      } else {
+        return documentFailure('catalog', err);
+      }
     }
   }
 
@@ -217,6 +250,8 @@ export async function mutatePostPushDone(
       skipPush: options.skipPush,
       pushRetries: options.pushRetries,
       pushRetryDelayMs: options.pushRetryDelayMs,
+      commitTimeoutMs: options.commitTimeoutMs,
+      pushTimeoutMs: options.pushTimeoutMs,
     });
 
     if (!commitResult.success) {
@@ -230,6 +265,9 @@ export async function mutatePostPushDone(
         taskTitle,
         taskFilePath: options.taskFilePath,
         updatedFiles,
+        warnings,
+        commitSha: commitResult.commitSha,
+        shortSha: commitResult.shortSha,
         eventEmitted: false,
         durationMs,
         error: commitResult.error,
@@ -281,11 +319,12 @@ export async function mutatePostPushDone(
   return {
     success: true,
     shouldHalt: false,
-    message: `Successfully promoted task to Done on disk${commitSha ? ` with doc commit ${shortSha}` : ''}.`,
+    message: `Successfully promoted task to Done on disk${commitSha ? ` with doc commit ${shortSha}` : ''}.${warnings.length ? ` Warnings: ${warnings.join('; ')}.` : ''}`,
     taskId,
     taskTitle,
     taskFilePath: options.taskFilePath,
     updatedFiles,
+    warnings,
     commitSha,
     shortSha,
     pushedRemote,

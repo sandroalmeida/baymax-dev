@@ -1,5 +1,5 @@
 import type { HarnessExecuteOptions } from '../../supervisor/types.js';
-import { parseStageParameters } from '../stageParameters.js';
+import { DEFAULT_PHASE_TIMEOUT_MS, parseStageParameters } from '../stageParameters.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
@@ -10,7 +10,7 @@ import type { ReviewPhaseOptions, ReviewPhaseResult } from '../types.js';
  * Builds the canonical review prompt for the target task document.
  */
 export function buildReviewPrompt(taskFilePath: string): string {
-  return `/report-reviewer ${taskFilePath}`;
+  return `/review-report ${taskFilePath}`;
 }
 
 /**
@@ -48,7 +48,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
   const parameters = parseStageParameters(options.stageConfig?.parameters);
   const executeOptions: HarnessExecuteOptions = {
     ...parameters,
-    timeoutMs: options.timeoutMs ?? parameters.timeoutMs,
+    timeoutMs: options.timeoutMs ?? parameters.timeoutMs ?? DEFAULT_PHASE_TIMEOUT_MS,
     onStdoutChunk: options.onStdoutChunk,
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,

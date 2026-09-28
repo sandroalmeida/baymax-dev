@@ -5,12 +5,25 @@ import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
 import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { requireRepositoryDirectory } from '../repository.js';
-import { parseStageParameters } from '../stageParameters.js';
+import { DEFAULT_PHASE_TIMEOUT_MS, parseStageParameters } from '../stageParameters.js';
 import type {
   PipelineStageConfig,
   RefinementPhaseOptions,
   RefinementPhaseResult,
 } from '../types.js';
+
+const SUPPORTED_HARNESSES = ['claude', 'claude-code', 'codex', 'opencode', 'homelab'];
+
+/** A pipeline stage names a harness Baymax has no adapter for; dispatch must stop, not guess. */
+export class UnsupportedHarnessError extends Error {
+  constructor(readonly harness: string) {
+    super(
+      harness === 'agy'
+        ? 'Harness "agy" (Antigravity) is detected but has no adapter yet; choose another harness for this stage'
+        : `Unsupported harness "${harness}"; supported harnesses: ${SUPPORTED_HARNESSES.join(', ')}`,
+    );
+  }
+}
 
 /**
  * Resolves or instantiates the appropriate harness adapter according to the stage configuration.
@@ -55,11 +68,14 @@ export function resolveHarnessAdapter(
     });
   }
 
-  // Default: claude-code or claude
-  return new ClaudeCodeAdapter({
-    ...params,
-    model,
-  });
+  if (harness === 'claude-code' || harness === 'claude') {
+    return new ClaudeCodeAdapter({
+      ...params,
+      model,
+    });
+  }
+
+  throw new UnsupportedHarnessError(harness);
 }
 
 /**
@@ -108,7 +124,7 @@ export async function runRefinementPhase(
   const parameters = parseStageParameters(options.stageConfig?.parameters);
   const executeOptions: HarnessExecuteOptions = {
     ...parameters,
-    timeoutMs: options.timeoutMs ?? parameters.timeoutMs,
+    timeoutMs: options.timeoutMs ?? parameters.timeoutMs ?? DEFAULT_PHASE_TIMEOUT_MS,
     onStdoutChunk: options.onStdoutChunk,
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,

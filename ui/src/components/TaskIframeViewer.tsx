@@ -261,7 +261,7 @@ export function TaskIframeViewer({
             <iframe
               ref={iframeRef}
               src={computedSrc}
-              sandbox="allow-scripts allow-forms allow-same-origin"
+              sandbox="allow-scripts allow-forms"
               className="task-iframe-element"
               title={`Task Document Preview - ${effectiveId || 'Window Tide'}`}
               aria-label="Task document preview iframe"

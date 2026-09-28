@@ -14,6 +14,7 @@ export type HaltReason =
   | 'STATUS_UNCHANGED'
   | 'UNAUTHORIZED_COMMITS_DETECTED'
   | 'REMOTE_DIVERGED'
+  | 'DAEMON_STOPPED'
   | 'MISSING_CONFIDENCE_SCORE'
   | 'INVALID_CONFIDENCE_SCORE'
   | 'FOREIGN_GIT_CONFLICT'
@@ -211,6 +212,8 @@ export interface HaltEventPayload {
   clarificationQuestions?: string[];
   foreignFiles?: string[];
   metadata?: Record<string, unknown>;
+  /** Set only when re-raising a recorded halt; a new halt is stamped with the current time. */
+  timestamp?: string;
 }
 
 export interface HaltEvent extends HaltEventPayload {
@@ -225,7 +228,7 @@ export interface HaltSupervisorOptions {
   };
 }
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort';
+export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify';
 
 export interface HaltResolutionOptions {
   action: HaltResolutionAction;

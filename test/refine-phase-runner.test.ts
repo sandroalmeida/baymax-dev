@@ -344,7 +344,7 @@ describe('Refinement Phase Runner', () => {
         harness: 'codex',
         model: 'gpt-4o',
         effort: 'high',
-        parameters: { maxTokens: 4096 },
+        parameters: { endpoint: 'http://llm-server:8080', timeoutMs: 60000 },
       },
     });
 
@@ -354,7 +354,8 @@ describe('Refinement Phase Runner', () => {
       expect.objectContaining({
         model: 'gpt-4o',
         reasoningEffort: 'high',
-        maxTokens: 4096,
+        endpoint: 'http://llm-server:8080',
+        timeoutMs: 60000,
       }),
     );
   });

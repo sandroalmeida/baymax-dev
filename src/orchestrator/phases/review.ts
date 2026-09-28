@@ -1,4 +1,6 @@
 import type { HarnessExecuteOptions } from '../../supervisor/types.js';
+import fs from 'node:fs/promises';
+import { evaluateReportReviewGate } from '../evaluator.js';
 import { DEFAULT_PHASE_TIMEOUT_MS, parseStageParameters } from '../stageParameters.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
@@ -137,14 +139,33 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     };
   }
 
-  // If promoted to QA (approved with confidence >= threshold)
+  // A QA badge counts only when the report's newest review is a passing score >= 90
   if (postDecision.taskStatus === 'QA') {
+    const gate = evaluateReportReviewGate(await fs.readFile(options.taskFilePath, 'utf-8'), {
+      threshold: options.confidenceThreshold,
+    });
+    if (!gate.authorized) {
+      return {
+        success: false,
+        taskStatus: 'QA',
+        shouldHalt: true,
+        haltReason: gate.haltReason,
+        confidence: gate.score ?? undefined,
+        verdict: gate.latestReview ?? verdict,
+        commentsCount,
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        error: gate.message,
+      };
+    }
     return {
       success: true,
       taskStatus: 'QA',
       shouldHalt: false,
-      confidence,
-      verdict: verdict ?? 'Promoted to QA',
+      confidence: gate.score ?? undefined,
+      verdict: 'Promoted to QA',
       commentsCount,
       exitCode: 0,
       stdout: executionResult.stdout,

@@ -15,13 +15,30 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/enforce-review-confidence-before-qa-pr-writeup.html"><code>pr-writeups/enforce-review-confidence-before-qa-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-09-28</b><p>Verdict headings are now parsed in any spelling by one shared parser, used by the gate and by the rework-cap counter, and an unparseable newest review blocks. Local CI passes with 1017 tests; awaiting re-review. See the PR writeup for inline replies.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 84</b>
+    <ul>
+      <li>The gate can authorize finalize from a stale review (<code>src/orchestrator/evaluator.ts:103</code>). It only recognizes a verdict heading written exactly as <code>&lt;b&gt;Review YYYY-MM-DD — …&lt;/b&gt;</code>. A newer heading written any other way is skipped, and the gate evaluates the next older one instead. Examples are <code>&amp;mdash;</code> for the dash, inline markup, or <code>&lt;strong&gt;</code>. In a reproduction, a QA report had a failing 80 written with <code>&amp;mdash;</code> above an older passing 93. It was finalized and committed through the coordinator. That breaks AC 3 and the spec&#39;s fail-closed rule, and one existing report already uses <code>&amp;mdash;</code>. Required fix: find the newest review heading regardless of its formatting, evaluate only that heading, and fail closed when it doesn&#39;t parse. Add unit and coordinator regressions.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>The drain finalizes any report whose badge reads QA, and nothing checks the review score behind it: <code>runReviewPhase</code> accepts a QA badge, and the coordinator dispatches finalize from the badge alone. Add one review gate, the latest review in the report must be a pass with confidence of at least 90, and enforce it after the review phase and again immediately before finalization.</p>
@@ -45,13 +62,13 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A report at <code>QA</code> whose latest review callout is missing, has no parseable confidence, is below 90, or is not a pass makes the coordinator halt before finalize, with the gate&#39;s reason and no Git mutation. Covered by coordinator tests, and removing the pre-finalize gate call fails them.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A report at <code>QA</code> whose newest review callout is <code>— confidence ≥ 90 — promoted to QA</code> finalizes, even when older failed rounds sit below it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Latest means newest-first. A report with a passing 93 callout placed <em>below</em> a failing 80 callout is blocked, and a test proves this ordering rule by failing when the gate reads the last callout instead of the first.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>runReviewPhase</code> returns a halt, not success, when the reviewer sets <code>QA</code> without a qualifying latest review.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Failed rounds route to rework, and the third failed round halts with <code>REWORK_CAP_EXCEEDED</code> through the coordinator; a coordinator-level test covers it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A report whose Companions link points to an external writeup showing confidence 99, while its own latest review callout is below 90, is blocked. The gate never reads the linked file.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes on the pinned Node version (<code>.nvmrc</code>).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A report at <code>QA</code> whose latest review callout is missing, has no parseable confidence, is below 90, or is not a pass makes the coordinator halt before finalize, with the gate&#39;s reason and no Git mutation. Covered by coordinator tests, and removing the pre-finalize gate call fails them.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A report at <code>QA</code> whose newest review callout is <code>— confidence ≥ 90 — promoted to QA</code> finalizes, even when older failed rounds sit below it.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Latest means newest-first. A report with a passing 93 callout placed <em>below</em> a failing 80 callout is blocked, and a test proves this ordering rule by failing when the gate reads the last callout instead of the first.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>runReviewPhase</code> returns a halt, not success, when the reviewer sets <code>QA</code> without a qualifying latest review.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Failed rounds route to rework, and the third failed round halts with <code>REWORK_CAP_EXCEEDED</code> through the coordinator; a coordinator-level test covers it.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A report whose Companions link points to an external writeup showing confidence 99, while its own latest review callout is below 90, is blocked. The gate never reads the linked file.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes on the pinned Node version (<code>.nvmrc</code>).</span></label></li>
   </ul>
 
 
@@ -63,6 +80,7 @@
 
 
   <h2>Definition of done</h2>
+  <div class="callout callout--good"><b>Shipped 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b></div>
   <div class="callout callout--good">
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>

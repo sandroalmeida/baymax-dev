@@ -13,6 +13,40 @@ import type {
   SupervisorSpawnOptions,
 } from './types.js';
 
+/**
+ * Signals the child's whole process group (it is spawned detached, so its pid is the group id),
+ * falling back to the child alone when it is not a group leader or the group is gone.
+ */
+function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): boolean {
+  if (!child.pid) return false;
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, signal);
+      return true;
+    } catch {
+      // Not a group leader (spawned with detached: false) or already exited.
+    }
+  }
+  return child.kill(signal);
+}
+
+const TERMINATION_SIGNALS: Record<'SIGINT' | 'SIGTERM' | 'SIGHUP', number> = {
+  SIGHUP: 129,
+  SIGINT: 130,
+  SIGTERM: 143,
+};
+
+/**
+ * Harnesses run in their own process groups, so a terminal's Ctrl-C or a service manager's
+ * SIGTERM reaches only the daemon. Turning those signals into a normal exit runs the supervisors'
+ * `exit` handler, which SIGKILLs every registered harness group. Installed once per process.
+ */
+export function exitOnTerminationSignals(target: NodeJS.Process = process): void {
+  for (const [signal, code] of Object.entries(TERMINATION_SIGNALS)) {
+    target.once(signal, () => target.exit(code));
+  }
+}
+
 export class ProcessSupervisor extends EventEmitter {
   readonly options: SupervisorOptions;
   private activeProcesses = new Map<
@@ -74,7 +108,7 @@ export class ProcessSupervisor extends EventEmitter {
     if (!entry || !entry.child.pid) {
       return false;
     }
-    return entry.child.kill(signal);
+    return signalProcessGroup(entry.child, signal);
   }
 
   killAll(signal: NodeJS.Signals = 'SIGTERM'): void {
@@ -143,7 +177,8 @@ export class ProcessSupervisor extends EventEmitter {
           cwd,
           env: options.env ? { ...process.env, ...options.env } : process.env,
           stdio: ['pipe', 'pipe', 'pipe'],
-          detached: options.detached,
+          // Own process group by default, so timeouts and kills reach grandchildren too.
+          detached: options.detached ?? true,
         });
       } catch (err: unknown) {
         const errorMsg = err instanceof Error ? err.message : String(err);
@@ -168,7 +203,7 @@ export class ProcessSupervisor extends EventEmitter {
         startedAt: startTime,
         kill: (sig = 'SIGTERM') => {
           if (!child.pid) return false;
-          return child.kill(sig);
+          return signalProcessGroup(child, sig);
         },
         cancel: (opts) => this.cancelProcess(processId, opts),
       };
@@ -181,20 +216,23 @@ export class ProcessSupervisor extends EventEmitter {
       this.activeProcesses.set(processId, entry);
       this.emit('spawn', activeInfo);
 
+      // Harness CLIs read piped stdin; without input they must see end-of-file, not wait on it.
       if (options.stdin && child.stdin) {
         child.stdin.write(options.stdin);
         child.stdin.end();
+      } else {
+        child.stdin?.end();
       }
 
       if (timeoutMs && timeoutMs > 0) {
         timer = setTimeout(() => {
           timedOut = true;
           this.emit('timeout', processId);
-          child.kill('SIGTERM');
+          signalProcessGroup(child, 'SIGTERM');
 
           forceKillTimer = setTimeout(() => {
             if (!hasClosed) {
-              child.kill('SIGKILL');
+              signalProcessGroup(child, 'SIGKILL');
             }
           }, 500);
           entry.forceKillTimer = forceKillTimer;

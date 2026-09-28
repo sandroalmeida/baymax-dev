@@ -1,4 +1,9 @@
-import type { ConfidenceEvaluationResult, ConfidenceEvaluatorOptions } from './types.js';
+import type {
+  ConfidenceEvaluationResult,
+  ConfidenceEvaluatorOptions,
+  ReportReviewGateResult,
+} from './types.js';
+import { extractReviewVerdictHeadings } from './reviewHeadings.js';
 
 export const DEFAULT_CONFIDENCE_THRESHOLD = 90;
 
@@ -90,4 +95,78 @@ export function evaluateReviewConfidence(
         : undefined;
 
   return evaluateConfidenceScore(confidence, options);
+}
+
+const STATUS_BADGE_REGEX =
+  /<span>\s*<b>Status<\/b>\s*<span class="badge[^"]*">\s*([^<]+?)\s*<\/span>\s*<\/span>/i;
+
+/**
+ * The finalize gate. review-report injects each verdict callout near the top of the report,
+ * so the first verdict heading in the report is the newest review. Only the report is read:
+ * its path is already contained in the registered repository, and no writeup link is followed.
+ */
+export function evaluateReportReviewGate(
+  reportHtml: string,
+  options?: ConfidenceEvaluatorOptions,
+): ReportReviewGateResult {
+  const threshold = options?.threshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
+  const deny = (
+    haltReason: NonNullable<ReportReviewGateResult['haltReason']>,
+    message: string,
+    score: number | null = null,
+    latestReview?: string,
+  ): ReportReviewGateResult => ({
+    authorized: false,
+    score,
+    threshold,
+    latestReview,
+    haltReason,
+    message,
+  });
+
+  const status = reportHtml.match(STATUS_BADGE_REGEX)?.[1];
+  if (status !== 'QA') {
+    return deny('REVIEW_GATE_FAILED', `Report status is "${status ?? 'unknown'}", not QA.`);
+  }
+
+  // Newest first: review-report injects each verdict above the previous ones. Whatever its
+  // spelling, only the newest heading is judged; an unparseable newest heading blocks.
+  const newest = extractReviewVerdictHeadings(reportHtml)[0];
+  if (!newest) {
+    return deny('MISSING_CONFIDENCE_SCORE', 'Report is at QA but carries no review verdict.');
+  }
+  const latestReview = newest.text;
+
+  const evaluation = evaluateConfidenceScore(newest.confidence, { threshold });
+  if (evaluation.haltReason) {
+    return deny(
+      evaluation.haltReason,
+      `Latest review "${latestReview}": ${evaluation.message}`,
+      null,
+      latestReview,
+    );
+  }
+  if (evaluation.action !== 'promote') {
+    return deny(
+      'REVIEW_GATE_FAILED',
+      `Latest review "${latestReview}" is below the ${threshold} threshold.`,
+      evaluation.score,
+      latestReview,
+    );
+  }
+  if (!newest.promotesToQa) {
+    return deny(
+      'REVIEW_GATE_FAILED',
+      `Latest review "${latestReview}" does not promote the report to QA.`,
+      evaluation.score,
+      latestReview,
+    );
+  }
+  return {
+    authorized: true,
+    score: evaluation.score,
+    threshold,
+    latestReview,
+    message: `Latest review "${latestReview}" authorizes finalization.`,
+  };
 }

@@ -5,6 +5,7 @@ import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
 import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { requireRepositoryDirectory } from '../repository.js';
+import { parseStageParameters } from '../stageParameters.js';
 import type {
   PipelineStageConfig,
   RefinementPhaseOptions,
@@ -21,19 +22,19 @@ export function resolveHarnessAdapter(
   const harness = (stageConfig?.harness ?? 'claude-code').toLowerCase();
   const model = stageConfig?.model;
   const effort = stageConfig?.effort;
+  // Only allowlisted parameters reach a constructor, and never after model or effort.
+  const params = parseStageParameters(stageConfig?.parameters);
 
   if (harness === 'codex') {
     return new CodexAdapter({
+      ...params,
       model,
       reasoningEffort: effort,
-      ...(stageConfig?.parameters as Record<string, unknown>),
     });
   }
 
   if (harness === 'opencode' || harness === 'homelab') {
-    const params = (stageConfig?.parameters as Record<string, unknown>) ?? {};
-    const endpoint = (params.endpoint ?? params.endpointUrl ?? params.baseUrl) as
-      string | undefined;
+    const endpoint = params.endpoint ?? params.endpointUrl ?? params.baseUrl;
     const isHomeLab =
       harness === 'homelab' ||
       Boolean(params.server) ||
@@ -42,22 +43,22 @@ export function resolveHarnessAdapter(
 
     if (isHomeLab) {
       return new HomeLabAdapter({
-        model,
-        endpointUrl: endpoint,
         ...params,
+        endpointUrl: endpoint,
+        model,
       });
     }
 
     return new OpenCodeAdapter({
-      model,
       ...params,
+      model,
     });
   }
 
   // Default: claude-code or claude
   return new ClaudeCodeAdapter({
+    ...params,
     model,
-    ...(stageConfig?.parameters as Record<string, unknown>),
   });
 }
 
@@ -104,13 +105,14 @@ export async function runRefinementPhase(
   const prompt = buildRefinementPrompt(options.taskFilePath);
 
   // Construct execute options
+  const parameters = parseStageParameters(options.stageConfig?.parameters);
   const executeOptions: HarnessExecuteOptions = {
-    timeoutMs: options.timeoutMs,
+    ...parameters,
+    timeoutMs: options.timeoutMs ?? parameters.timeoutMs,
     onStdoutChunk: options.onStdoutChunk,
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
-    ...(options.stageConfig?.parameters as Record<string, unknown>),
   };
 
   const startTime = Date.now();

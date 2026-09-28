@@ -113,6 +113,19 @@ group. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `
 callout (review-report places it first in the report) reads `confidence NN — promoted to QA`
 with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_CONFIDENCE_SCORE` or `INVALID_CONFIDENCE_SCORE`). Pipeline edits return `409` during a queue run.
 
+A queue run refuses to start while local `main` is behind `origin/main` or ahead of it with commits
+the run did not create; the `409` names the unpushed SHAs. HEAD may move only through the active
+task's own finalize commits, so a commit that appears during any phase halts the run
+(`UNAUTHORIZED_COMMITS_DETECTED`) before anything is pushed. Finalize commits (`commitTimeoutMs`,
+which also covers commit hooks) and pushes (`pushTimeoutMs`) each default to five minutes. It never
+force-pushes or rewrites history. A failed push leaves the commit local and halts
+(`GIT_PUSH_FAILED`). The next queue run from the same daemon pushes that same commit instead of
+creating another one. A failed Done commit restores the report to QA, so the Done step is retried
+rather than read as complete. On a running daemon, pushing the recorded commits by hand
+is also fine: the next start sees them on `origin/main` and finishes only the remaining Done step.
+Removing them by hand makes the next start refuse once, naming the commit, and clear the record.
+After a daemon restart, unpushed commits block the start until they are pushed or removed by hand.
+
 The default SQLite database is a file on disk, and daemon restarts reopen that file. For a future
 Docker installation, mount the entire data directory (for example, set `BAYMAX_HOME=/var/lib/baymax`
 and mount `/var/lib/baymax` as a persistent volume). Reuse that volume when a container is replaced.
@@ -209,7 +222,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (77 test files, 1017 tests; run `npm run build` first, or use `npm run ci`)
+# Run all tests (77 test files, 1035 tests; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -232,7 +245,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1017 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1035 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/` and `test/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

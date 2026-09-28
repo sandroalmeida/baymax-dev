@@ -6,6 +6,7 @@ import { parseTaskDocument } from '../../catalog/parser.js';
 import { PipelineStore } from '../../db/pipelines.js';
 import { ProjectStore } from '../../db/projects.js';
 import { QueueStore, type QueueItemRecord, type StageQueueItemInput } from '../../db/queue.js';
+import { resolveRepositoryTaskRoot } from '../../orchestrator/repository.js';
 
 const stageTaskSchema = z.object({
   id: z.string().trim().min(1),
@@ -51,7 +52,7 @@ async function taskFile(
   if (path.isAbsolute(href) || href.includes('\\') || href.split('/').includes('..')) {
     throw new Error(`Invalid task path: ${href}`);
   }
-  const root = await fs.realpath(path.join(projectPath, 'docs', 'tasks'));
+  const root = await resolveRepositoryTaskRoot(projectPath);
   const file = await fs.realpath(path.resolve(root, href));
   const relative = path.relative(root, file);
   if (
@@ -83,6 +84,12 @@ async function withDiskStatus(projectPath: string, items: QueueItemRecord[]) {
 }
 
 export const queueRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.method !== 'GET' && app.drainCoordinator?.isRunning) {
+      return error(reply, 409, 'Cannot edit the queue during an active run');
+    }
+  });
+
   app.get<{ Querystring: { projectId?: string } }>('/api/queue', async (request, reply) => {
     const project = projectFor(app, request.query.projectId);
     if (!project) return error(reply, 404, 'Project not found or no active project');

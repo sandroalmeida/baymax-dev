@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Harden git finalize against push failures</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Harden git finalize against push failures</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.2-trusted-execution/task-harden-git-finalize-against-push-failures.html"><code>task-harden-git-finalize-against-push-failures.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 14 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+962</span> / <span style="color:var(--bad)">−108</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Commit and push now have their own five-minute timeouts. Read-only Git calls keep the 5 s default. The coordinator records HEAD at task start and halts <code>UNAUTHORIZED_COMMITS_DETECTED</code> if it moves during any phase. A queue refuses to start while <code>main</code> is behind <code>origin/main</code> or ahead of it with commits the run did not make. Finalize now commits first, checks that <code>origin/main..main</code> is exactly the task&#39;s commit, and only then pushes. The coordinator remembers every commit whose push failed, so the next run pushes that same commit instead of restaging. A failed Done commit restores the Done edits, so the report stays QA. The Done mutator returns a halt when a writeup or catalog read or write fails. A missing writeup or catalog row becomes a warning. <code>execGit</code> and <code>findGitRoot</code> require an explicit <code>cwd</code>. Look hardest at the in-memory <code>FinalizeProgress</code> record and at the <code>git checkout HEAD -- …</code> restore.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>A push slower than 5 s, whether from a slow network or a remote hook, was killed and retried until it failed. The task commit was then left local, and a rerun found nothing to stage and halted <code>NOTHING_TO_COMMIT</code>.</li>
+    <li><code>mutatePostPushDone</code> writes <code>Done</code> to disk before committing. If that commit failed, the next run read the task as complete.</li>
+    <li>HEAD was only checked around implement and rework. A commit made during refine or review, or between phases, would have been pushed together with the task commit (found by the #M6.2·1 review).</li>
+    <li>With no <code>cwd</code>, <code>execGit</code> ran against the daemon&#39;s own directory.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.2-trusted-execution/task-harden-git-finalize-against-push-failures.html"><code>task-harden-git-finalize-against-push-failures.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Every Git call had a 5 s timeout, commit hooks and push included.</li>
+        <li>A failed push left an orphaned local commit that no rerun could recover.</li>
+        <li>A failed Done commit left <code>Done</code> on disk, which the next run counted as complete.</li>
+        <li>Nothing compared <code>main</code> with <code>origin/main</code>, so foreign commits could be pushed.</li>
+        <li>Writeup and catalog mutation errors were swallowed.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Commit and push each default to five minutes and can be configured per call.</li>
+        <li>An unpushed task commit or Done commit is pushed by the next run, with no new commit.</li>
+        <li>A failed Done commit restores QA, so only the Done step is retried.</li>
+        <li>Start, every dispatch, and every push check that HEAD and <code>origin/main..main</code> hold only the task&#39;s own commits.</li>
+        <li>Mutation failures halt, and a missing writeup or catalog row appears in <code>warnings</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/catalog/git.ts</span></h3>
+      <p><code>execGit</code> requires <code>cwd</code> and uses the named default <code>DEFAULT_GIT_TIMEOUT_MS</code>. There are new <code>DEFAULT_GIT_COMMIT_TIMEOUT_MS</code> and <code>DEFAULT_GIT_PUSH_TIMEOUT_MS</code> defaults of five minutes each. <code>findGitRoot</code>, <code>getGitBranch</code>, <code>inspectGitEnvironment</code> and <code>assertMainBranch</code> take a required <code>cwd</code>. The new <code>getRemoteDivergence</code> fetches when asked and returns the ahead SHAs (oldest first) and the behind count. With no <code>origin</code> remote it returns <code>hasRemote: false</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">16</span>  export async function execGit(
+<span class="ln">17</span>    args: string[],
+<span class="ln">18</span>  <span class="del">  options?: ExecGitOptions,</span>
+<span class="ln">19</span>  ): Promise&lt;{ stdout: string; stderr: string }&gt; {
+<span class="ln">20</span>  <span class="del">  const cwd = options?.cwd ? path.resolve(options.cwd) : process.cwd();</span>
+<span class="ln">21</span>  <span class="del">  const timeoutMs = options?.timeoutMs ?? 5000;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">23</span>  export async function execGit(
+<span class="ln">24</span>    args: string[],
+<span class="ln">25</span>  <span class="add">  options: ExecGitOptions,</span>
+<span class="ln">26</span>  ): Promise&lt;{ stdout: string; stderr: string }&gt; {
+<span class="ln">27</span>  <span class="add">  if (typeof options?.cwd !== 'string' || options.cwd.trim() === '') {</span>
+<span class="ln">28</span>  <span class="add">    throw new Error('execGit requires an explicit cwd');</span>
+<span class="ln">29</span>  <span class="add">  }</span>
+<span class="ln">30</span>  <span class="add">  const cwd = path.resolve(options.cwd);</span>
+<span class="ln">31</span>  <span class="add">  const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/git.ts:27-31, 60-64</span></div>
+        <p><code>execGit</code> and <code>findGitRoot</code> both reject a missing or blank <code>cwd</code> at runtime as well as in the type, so an <code>as any</code> caller cannot slip back to the daemon's directory. <code>grep process.cwd src/catalog/git.ts</code> finds nothing (exit 1). Removing the <code>findGitRoot</code> check makes the new inspector case fail, because <code>path.resolve(undefined)</code> throws a different error.</p>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/git.ts:168-186 (called from drainCoordinator.ts:180)</span></div>
+        <p>Optional. The start preflight now fetches inside the <code>POST /api/queue/start</code> request, and <code>fetchTimeoutMs</code> defaults to the five-minute push timeout. An unreachable remote can hold that request open for up to five minutes, and a queue can no longer start offline, even for work that only refines. A shorter fetch timeout at start (tens of seconds) would bound the request. The doc comment also says "a configured remote without the branch counts every local commit as ahead", but with <code>fetch: true</code> the fetch fails first: <code>git fetch origin main</code> against an <code>origin</code> with no <code>main</code> exits 128 with <code>couldn't find remote ref main</code> (checked). So a new repository whose remote is still empty is refused with a raw Git error. Failing closed is fine, but the comment should describe what actually happens.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>drainCoordinator.ts</code> passes <code>START_FETCH_TIMEOUT_MS</code> (30 s) to the start and finalize fetch. <code>getRemoteDivergence</code> now runs <code>git fetch --quiet --prune origin</code> instead of <code>fetch origin main</code>, so an empty remote no longer throws. It returns every local commit as ahead, and the start refuses with the SHAs named. The doc comment now describes that behavior.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>This file holds the core of the change. <code>readHead</code> and <code>assertHeadUnchanged</code> run before every dispatch and after every phase. <code>assertRemoteState</code> runs at start (with a fetch) and before a fresh finalize commit. <code>publish</code> refuses unless <code>origin/main..main</code> equals exactly the commits it was given. <code>publishPendingCommits</code> runs at the start of a run and pushes commits that an earlier run left local. <code>FinalizeProgress</code> is an in-memory record per repository, which the finalize resume path reads. A failed Done step restores the Done edits with <code>git checkout HEAD -- &lt;files&gt;</code>. The uncommitted-changes preflight error now lists the dirty files.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">408</span>  <span class="del">    const committed = await executeAtomicCommitAndPush({</span>
+<span class="ln">409</span>  <span class="del">      taskFilePath,</span>
+<span class="ln">410</span>  <span class="del">      workingDirectory: repositoryPath,</span>
+<span class="ln">411</span>  <span class="del">      files,</span>
+<span class="ln">412</span>  <span class="del">    });</span>
+<span class="ln">413</span>  <span class="del">    if (!committed.success) {</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">627</span>  <span class="add">      const committed = await executeAtomicCommitAndPush({</span>
+<span class="ln">628</span>  <span class="add">        taskFilePath,</span>
+<span class="ln">629</span>  <span class="add">        workingDirectory: repositoryPath,</span>
+<span class="ln">630</span>  <span class="add">        files,</span>
+<span class="ln">631</span>  <span class="add">        skipPush: true,</span>
+<span class="ln">632</span>  <span class="add">      });</span>
+<span class="ln">&nbsp;</span>  <span class="com">…</span>
+<span class="ln">636</span>  <span class="add">      progress = { taskFilePath, taskCommitSha: committed.commitSha, taskPushed: false };</span>
+<span class="ln">&nbsp;</span>  <span class="com">…</span>
+<span class="ln">639</span>  <span class="add">    if (!progress.taskPushed) {</span>
+<span class="ln">640</span>  <span class="add">      await this.publish(repositoryPath, [progress.taskCommitSha!]);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:450-480 (also 509-519)</span></div>
+        <p><b>A stale <code>FinalizeProgress</code> record wedges the queue until the daemon restarts.</b> The record is never checked against the repository. <code>assertRemoteState</code> requires <code>origin/main..main</code> to equal the recorded unpushed commits <em>exactly</em>. Once those commits reach <code>origin</code> by another route, local and remote agree, but every start is still refused. I reproduced this in a scratch copy with the suite's own fixture. I failed the task push with the <code>pre-receive</code> flag, removed the flag, and ran <code>git push origin main</code> by hand, so local <code>main</code> equalled the remote. Every later start on the same daemon returned <code>409 Queue preflight failed: Local main is ahead of origin/main with unpushed commit(s) ; only this queue's own commit(s) 3ee40f8 may be published</code>. That message contradicts itself: the unpushed list is empty, and the commit it names is already on <code>origin</code>. A failed Done push followed by a manual push ends the same way. Pushing by hand is the recovery the README documents ("until they are pushed or removed by hand"). Other routes reach the same state: removing the commits by hand, a remote that moved followed by <code>git pull --rebase</code> and a push, and a push the server applied after the client gave up, which is the failure class this change hardens. Only a daemon restart clears the record, and nothing tells the user to restart. <b>Required:</b> before comparing, reconcile the record against the fetched remote. Treat a recorded commit already reachable from <code>origin/main</code> (<code>git merge-base --is-ancestor</code>) as published: set <code>taskPushed</code>, and drop the record once the Done commit is on <code>origin</code>. A recorded commit that is on neither <code>origin/main</code> nor local <code>main</code> (history rewritten by hand) must not block forever: halt once, name it, and clear the record, so the next start follows the normal ahead rules. Never report "ahead" with an empty list. Add a regression that fails the push, pushes by hand, starts again, and asserts that the run finishes the Done step with exactly one task commit on <code>origin</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The new <code>reconcileFinalizeProgress</code> runs inside <code>assertRemoteState</code> after the fetch and before the comparison. A recorded commit already reachable from <code>origin/main</code> (<code>merge-base --is-ancestor</code>) counts as published: the task commit sets <code>taskPushed</code>, and the Done commit drops the record. A recorded commit that is on neither <code>main</code> nor <code>origin/main</code> clears the record and throws once, naming it. The "ahead" message never has an empty list: with nothing ahead it says "Local main is not ahead of origin/main". There are two regressions. <code>finishes the Done step after the failed task push was pushed by hand</code> asserts completion with exactly one <code>task:</code> commit on origin (at <code>main~1</code>). <code>clears a record whose commit was removed by hand and names it once</code> asserts a 409 naming the SHA, followed by a 202. Mutation check: dropping the reconcile call turns 2 tests red, and dropping the removed-commit branch turns 1 red. The README paragraph now covers the manual push and removal on a running daemon.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:498</span></div>
+        <p>Optional. <code>publish()</code> checks <code>origin/main..main</code> and then pushes the branch by name (<code>git push origin main</code>). A commit that lands between the <code>rev-list</code> and the push would be published unchecked. The window is milliseconds, but pushing the SHA you verified closes it: <code>git push origin &lt;last verified sha&gt;:refs/heads/main</code>. <code>pushBranch</code> could take an optional source ref.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>pushBranch</code> takes an optional <code>source</code> and pushes <code>&lt;sha&gt;:refs/heads/main</code>. <code>publish()</code> passes the last verified SHA, so a commit that lands after the check stays local. The Done-push resume test asserts that local HEAD equals remote <code>main</code> afterwards, which shows the SHA refspec still updates <code>origin/main</code>.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:239</span></div>
+        <p>Optional. <code>expectedHead</code> is read again at the start of every task. A commit that lands between one task's final check and the next task's <code>readHead</code> therefore becomes that task's baseline. Its refine, implement and review then dispatch while <code>main</code> is ahead, and only finalize's remote check stops it. Take the baseline once per run, after <code>publishPendingCommits</code>, and advance it only from finalize's return value. That closes the gap and costs nothing.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>expectedHead</code> is now read once per run, after <code>publishPendingCommits</code>, and it advances only from finalize&#39;s return value. A commit that lands between tasks is caught before the next task dispatches.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:221-224, 466-469</span></div>
+        <p>Optional. Two halts carry the wrong reason. If <code>publishPendingCommits</code> refuses because <code>origin/main..main</code> no longer matches, the <code>UnauthorizedCommitError</code> is reported as <code>GIT_PUSH_FAILED</code>. And a <code>main</code> that is <em>behind</em> <code>origin</code> halts finalize as <code>UNAUTHORIZED_COMMITS_DETECTED</code>, though no local commit is unauthorized: the remote moved. Map the first to <code>UNAUTHORIZED_COMMITS_DETECTED</code>, and give the behind case its own reason, so the halt points the user at the right fix. The messages themselves are accurate.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The new <code>gitSafetyReason</code> maps <code>UnauthorizedCommitError</code> to <code>UNAUTHORIZED_COMMITS_DETECTED</code> in all three halt sites, including the <code>publishPendingCommits</code> one. A <code>main</code> behind the remote throws the new <code>RemoteDivergedError</code>, which halts as <code>REMOTE_DIVERGED</code> (added to <code>HaltReason</code>). The start preflight, finalize, and <code>publish()</code> all use it.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:531-536</span></div>
+        <p>Optional, and part of the same record lifecycle as the blocker above. A leftover record for task A is found only when a different task B reaches finalize. That happens when A's task commit is published, its Done step is still outstanding, and A is no longer queued. By then B's refine, implement and review have all run, and its bundle is left uncommitted. The next start is then refused for a dirty tree, and B cannot finalize on this daemon until A's record clears. Refusing at start, or in <code>run()</code> before the first dispatch, and naming A's report would fail before any harness time is spent.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Not changed. With reconciliation in place, a leftover record for task A exists only when A&#39;s task commit is published, its Done step is outstanding, and A was then removed from the queue. Refusing at start would mean matching the record against the queue, and the queue can legitimately change between runs. The existing guard fails closed, names A&#39;s report, and pushes nothing. The cost is harness time spent on B, not correctness. I kept the narrower guard rather than add a second queue-coupled check to an in-memory record that #M6.2·7 replaces with durable halt state.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:473-543</span></div>
+        <p>The reconciliation has the right shape. It runs after the fetch and before the comparison. A commit already on <code>origin</code> relaxes the check, and a commit removed by hand halts once and clears the record. After reconciling, a non-empty expected list always comes with a non-empty ahead list, so last round's "ahead" message with an empty list cannot come back. I re-ran the recorded mutations myself in a scratch copy with no host Git identity. Each one turned red as the Test plan says: reconcile call (2), removed-commit branch (1), task-commit-on-origin branch (1), <code>publish()</code> exactness (1), finalize remote check (1), behind refusal (2), start remote check (4), <code>publishPendingCommits</code> (1), HEAD check (1) and Done restore (1).</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:499-505</span></div>
+        <p>Optional, but worth adding before this ships. Nothing tests the branch that drops the record once the <b>Done</b> commit is already on <code>origin</code>. Deleting lines 499-505 leaves the coordinator suite green (30 of 30). Without that branch, last round's wedge returns for the Done-push variant, which that blocker named ("A failed Done push followed by a manual push ends the same way"). I checked both sides in a scratch copy with the suite's own fixture. I failed the Done push with the existing <code>docs(tasks)</code> <code>pre-receive</code> hook, removed the flag, and ran <code>git push origin main</code> by hand. With the current code, the next start answers <code>409 Queue has no unfinished tasks</code>, which is correct because the record is gone. With the branch deleted, every start answers <code>409 Queue preflight failed: Local main is not ahead of origin/main; only this queue's own commit(s) 020d92f may be published</code> until the daemon restarts. The regression takes about 15 lines. Copy <code>pushes a Done commit whose push failed on the next run</code>, replace the resume with the manual push, and assert that message. Staging a second task and asserting <code>202</code> would make it stronger. Then add the mutation to the Test plan. The code is correct today, so this does not block.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:653-658 (emitted at doneMutator.ts:304-316)</span></div>
+        <p>Optional. Finalize now passes <code>skipPush: true</code> together with the multiplexer. <code>mutatePostPushDone</code> therefore broadcasts <code>task:completed</code>, carrying the Done <code>commitSha</code>, as soon as the local Done commit exists. That is before <code>publish()</code> pushes it. Before this change the event fired only after a successful push, which is the order the #M3.4·3 spec gives (commit, push, then emit). In a scratch run with the Done push rejected, the frames were <code>task:stage_start, task:completed, task:halt, task:halted</code>. The rerun that later publishes the Done commit emits no completion. Nothing in <code>ui/src</code> consumes <code>task:completed</code> today, so this is not a live defect. Emitting it from the coordinator after the Done publish would restore the order. So would keeping the multiplexer out of <code>mutatePostPushDone</code> on this path.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/gitCommit.ts</span></h3>
+      <p>The push loop is now the exported <code>pushBranch(repoRoot, {remote, branch, retries, retryDelayMs, timeoutMs})</code>, which the coordinator reuses. <code>git commit</code> uses <code>commitTimeoutMs</code> and push uses <code>pushTimeoutMs</code>, both defaulting to five minutes. The result shape is unchanged.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/doneMutator.ts</span></h3>
+      <p><code>mutateWriteupStatusToShipped</code> now lets read and write errors propagate and cleans up its temp file. A missing writeup (ENOENT), a missing catalog, or <code>TASK_NOT_FOUND</code> goes into the new <code>warnings</code> list and is appended to the message. Any other writeup or catalog error returns <code>success: false, shouldHalt: true</code> with the error. On a failed commit, the result now carries <code>warnings</code> and any <code>commitSha</code>.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/doneMutator.ts:46-51, 203-232</span></div>
+        <p>The error mapping is exact and lines up with the catalog mutator's codes. <code>ENOENT</code> and <code>FILE_NOT_FOUND</code> become warnings, and <code>TASK_NOT_FOUND</code> becomes a warning that names the task. <code>READ_FAILED</code> and <code>WRITE_FAILED</code>, like any other writeup error, halt with the error attached. The temp file is removed when a write fails. The halt result keeps <code>updatedFiles</code>, which is what lets the coordinator restore exactly those files.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span></h3>
+      <p>Added <code>commitTimeoutMs</code> and <code>pushTimeoutMs</code> to <code>AtomicCommitAndPushOptions</code> and <code>PostPushDoneOptions</code>, and <code>warnings</code> to <code>PostPushDoneResult</code>. No fields were removed or renamed.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/cleanliness.ts</span></h3>
+      <p><code>getWorkingTreeStatus(cwd)</code>, <code>checkWorkingTreeCleanliness(options)</code> and <code>assertWorkingTreeCleanliness(options)</code> now take required arguments. The <code>repoRoot</code> branch narrows on <code>!== undefined</code>.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/cleanliness.ts:126-129</span></div>
+        <p>Optional. The switch from a truthiness check to <code>options.repoRoot !== undefined</code> means <code>{ repoRoot: '' }</code> now resolves to <code>path.resolve('')</code>, which is <code>process.cwd()</code>. Before, it fell through to <code>findGitRoot(cwd)</code>. The only caller in <code>src</code> (<code>haltSupervisor.ts:197</code>) validates with <code>requireRepositoryDirectory</code> first, so nothing reaches this today. Rejecting an empty <code>repoRoot</code>, as <code>execGit</code> rejects an empty <code>cwd</code>, would make this change's "never the daemon's directory" rule hold for the whole helper set.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>checkWorkingTreeCleanliness</code> now throws on an empty or blank <code>repoRoot</code>, so no member of the helper set can resolve to the daemon&#39;s directory.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/cleanliness.ts:126-128</span></div>
+        <p>Optional. The new empty-<code>repoRoot</code> rejection has no test. With its condition replaced by <code>false</code>, the three suites that exercise this helper still pass (<code>working-tree-cleanliness</code>, <code>git-status-parsing</code> and <code>halt-supervisor</code>: 39 of 39). No caller in <code>src</code> passes an empty string today, so this is hardening beyond the spec. It is still a new guard under criterion 10, and one <code>rejects.toThrow('non-empty repoRoot')</code> case would pin it.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/types.ts</span></h3>
+      <p><code>WorkingTreeCleanlinessOptions</code> is now a union that requires either <code>repoRoot</code> or <code>cwd</code>, so the type cannot express neither.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>One new paragraph documents the start refusal, the HEAD guard, the timeouts, the no-force rule, and the retry and restart behavior.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:223, 246</span></div>
+        <p>Optional. The README still says <code>77 test files, 1017 tests</code> in two places. This change brings the suite to 1029, and the previous task (<code>1f93c95</code>) kept the count current. Once the stale-record fix lands, the new paragraph should also say what pushing or removing the commits by hand does on a running daemon, not only after a restart.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Both counts now read 1035 tests (77 files), and the paragraph covers what pushing or removing the commits by hand does on a running daemon.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/serial-drain-coordinator-integration.test.ts</span></h3>
+      <p>Adds a <code>commitPhase</code> hook (a commit during refine halts <code>UNAUTHORIZED_COMMITS_DETECTED</code>) and a <code>finalize publishing against origin</code> suite. That suite runs the real default finalize against a local bare remote and covers five cases: a push failure followed by a resume that adds exactly one task commit; a refused start when local <code>main</code> is ahead; a commit during review, which halts before any push; a failed Done commit, which stays QA and is retried; and a failed Done push, which the next run pushes.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/serial-drain-coordinator-integration.test.ts:679-697</span></div>
+        <p><b>The new <code>publishing</code> suite depends on the host's global Git identity, so it will very likely fail in GitHub CI.</b> The fixture never sets <code>user.name</code> or <code>user.email</code> in its repository. The file's <code>git()</code> helper injects <code>GIT_AUTHOR_*</code> and <code>GIT_COMMITTER_*</code> for the test's own commits. The coordinator's task and Done commits, however, run through <code>execGit</code> with the plain <code>process.env</code>, so they fall back to whatever identity the machine has. On macOS, Git guesses a valid <code>user@host.local</code> address, so the suite passes here. A machine with no configured identity cannot commit, and GitHub's <code>ubuntu-latest</code> runner (<code>.github/workflows/ci.yml</code>) configures none. I reproduced it with <code>GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1</code> and <code>user.useConfigOnly=true</code>. Three of the five new cases then fail with <code>GIT_COMMIT_FAILED</code>: the push-failure resume, the Done-commit retry and the Done-push retry. Under the same environment, the pre-change coordinator, executor and Done-mutator suites pass (45 of 45). Every other suite whose production code commits sets an identity in its temporary repository (<code>git-commit-executor</code>, <code>done-mutator</code>, <code>finalize-phase-runner</code>, and others). <b>Required:</b> do the same here. After <code>git init</code>, add <code>git(root, ['config', 'user.name', 'Test'])</code> and <code>git(root, ['config', 'user.email', 'test@example.com'])</code>. Then re-run the suite with the identity-less environment above to confirm.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>publishing()</code> sets <code>user.name</code>/<code>user.email</code> in the fixture repository. I re-ran the coordinator, executor and Done-mutator suites with <code>GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1</code> and <code>user.useConfigOnly=true</code> (via <code>GIT_CONFIG_COUNT</code>): 62 of 62 pass. Mutation check: with the <code>user.email</code> line removed under that environment, 6 tests fail.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/serial-drain-coordinator-integration.test.ts:764-807</span></div>
+        <p>Testing against a real bare remote with real hooks is the right level for this change. Asserting that <code>origin/main~1</code> is the original task SHA pins "no second task commit" more tightly than counting subjects would. I confirmed two of the writeup's recorded mutations independently: disabling <code>assertHeadUnchanged</code> fails the refine case, and skipping the Done restore fails the Done-commit case.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/git-commit-executor.test.ts</span></h3>
+      <p>A <code>pre-receive</code> hook that sleeps 6 s must still push, and a configured 500 ms <code>pushTimeoutMs</code> must bound the push.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/done-mutator.test.ts</span></h3>
+      <p>An unreadable writeup halts, an unreadable catalog halts, and a missing writeup or catalog row produces the exact warnings.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/git-inspector.test.ts</span></h3>
+      <p>Passes <code>process.cwd()</code> explicitly and adds a test that <code>execGit</code> (with a missing or empty cwd) and <code>findGitRoot</code> reject.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/catalog-parser.test.ts</span></h3>
+      <p><code>findGitRoot()</code> becomes <code>findGitRoot(process.cwd())</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/task-document-parser.test.ts</span></h3>
+      <p>Same change: an explicit <code>process.cwd()</code>.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Resume state lives in memory</h3>
+      <p><code>FinalizeProgress</code> is kept on the coordinator instance, not in SQLite. A resume within the same daemon pushes the recorded commit. After a restart, the start preflight refuses and names the unpushed SHAs, which satisfies the "or halts naming the unpushed commit" branch of the criterion. Durable halt state is #M6.2·7&#39;s scope. Resuming from commit trailers would mean guessing, which the Constraint forbids.</p>
+    </div>
+    <div class="card">
+      <h3>② Restoring the Done edits</h3>
+      <p>When the Done commit fails, the coordinator runs <code>git checkout HEAD -- &lt;updatedFiles&gt;</code>. It touches only the files <code>mutatePostPushDone</code> reported changing, which were clean after the task commit. This restores the working tree and index; it does not rewrite history. Without it, a Done left on disk would be read as complete. The behind check at start is a small scope extension: a <code>main</code> that is behind would fail its push anyway, so the run now refuses up front.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Push slower than 5 s (<code>pre-receive</code> sleeps 6 s)</td><td>Push succeeds on the first attempt.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Configured <code>pushTimeoutMs: 500</code> against a 3 s hook</td><td><code>GIT_PUSH_FAILED</code>, and the commit SHA is still reported.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Push fails, hook cleared, queue restarted</td><td>First run: halts <code>GIT_PUSH_FAILED</code> naming the SHA, and the remote is untouched. Second run: completes, the remote has exactly one <code>task:</code> commit (the original SHA), and the Done commit is on top.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local commit not on origin before start</td><td><code>409</code> naming the short SHA, with the remote untouched.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Harness commits during refine</td><td>Halts <code>UNAUTHORIZED_COMMITS_DETECTED</code> after refine, and no further phase runs.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Harness commits during review</td><td>Halts <code>UNAUTHORIZED_COMMITS_DETECTED</code>, and the remote still holds only <code>initial</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Done commit rejected by a <code>commit-msg</code> hook</td><td>Halts <code>GIT_COMMIT_FAILED</code> with the report back at QA and a clean tree. The rerun publishes the Done commit with one task commit.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Done push rejected</td><td>Halts <code>GIT_PUSH_FAILED</code>. The rerun is accepted even though the only task is Done, pushes the Done commit, and local equals remote.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unreadable writeup or catalog</td><td>Halt result that carries the error. A missing writeup or row gives warnings only.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>execGit</code> / <code>findGitRoot</code> with no cwd</td><td>Rejects with "requires an explicit cwd". <code>grep process.cwd src/catalog/git.ts</code> finds nothing.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No force or history rewrite</td><td>A grep for <code>--force|'reset'|'rebase'|--amend|process\.cwd</code> across git.ts, gitCommit.ts, doneMutator.ts and drainCoordinator.ts finds nothing (exit 1). The same pattern matches <code>push --force</code> (count 1), so the grep can fire.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (each guard disabled, suite re-run, restored from a saved copy)</td><td>Each went red: push default at 5 000 ms → git-commit-executor 1 failed; <code>publishPendingCommits</code> no-op → coordinator 1 failed; start <code>assertRemoteState</code> removed → 1 failed; <code>assertHeadUnchanged</code> disabled → 1 failed (the review case is still caught by the finalize ahead check); Done restore skipped → 1 failed; writeup error swallowed → done-mutator 1 failed; catalog error made a warning → 1 failed; <code>execGit</code> cwd check removed → git-inspector 1 failed. All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (typecheck, lint, format, build, test)</td><td>Green: 77 files, 1029 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: manual push after a failed task push</td><td>The next start reconciles the record, finishes the Done step, and origin has one <code>task:</code> commit at <code>main~1</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: recorded commit removed by hand</td><td>409 naming the recorded SHA once, then a 202 on the next start.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: main behind origin at start, or origin moving during review</td><td>Start: 409 "1 commit(s) behind origin/main". Finalize: halts <code>REMOTE_DIVERGED</code> with no local task commit.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: extra commit after the task commit (<code>post-commit</code> hook)</td><td>Halts <code>UNAUTHORIZED_COMMITS_DETECTED</code> with "Refusing to push", and the remote stays at <code>initial</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: commit hook slower than 5 s</td><td>A 6 s <code>pre-commit</code> hook commits successfully.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: no host git identity (<code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code>, <code>user.useConfigOnly=true</code>)</td><td>Coordinator, executor and Done-mutator suites: 62 of 62 pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework mutation checks (run under the identity-less environment, restored from a saved copy)</td><td>Each went red: fixture <code>user.email</code> removed → 6 failed; <code>publish()</code> exactness disabled → 1 failed; finalize <code>assertRemoteState</code> removed → 1 failed; reconcile call removed → 2 failed; removed-commit branch disabled → 1 failed; commit timeout default at 5 s → 1 failed; start behind refusal disabled → 2 failed. All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after rework</td><td>Green: 77 files, 1035 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>. All three first-round blockers are fixed and independently verified, and local CI is green on Node 25 and on the pinned Node 22. Three optional nits are inline, and one [ADJACENT] finding is under General comments.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 66 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Acceptance criterion 10 is ticked but not met for two guards the spec names.</b> In a scratch copy, I disabled each guard on its own and re-ran the coordinator, executor and Done-mutator suites. No test failed for either. (1) The pre-push exactness check in <code>publish()</code> (<code>drainCoordinator.ts:491</code>). This is the spec's "check that the commits being pushed (<code>origin/main..HEAD</code>) are exactly the task's own commits", and the most direct guard behind criterion 5. (2) Finalize's own <code>assertRemoteState(repositoryPath, true)</code> before a fresh commit (<code>drainCoordinator.ts:538</code>), which is the "at finalize" half of the ahead check. Each only backs up an earlier check. The review-commit case is caught first by <code>assertHeadUnchanged</code>; with that disabled, by (2); with (2) also disabled, by (1). Only with all three disabled does the foreign commit reach the remote and the test fail. So both guards work, but no test pins either one, and the writeup's mutation list leaves both out. <b>Required:</b> a test that isolates each guard, and a record of both mutations in the Test plan. For (1): a local <code>post-commit</code> hook adds one extra commit while a flag file exists, then assert <code>UNAUTHORIZED_COMMITS_DETECTED</code> with the remote still at <code>initial</code>. For (2): the review stub pushes a commit to the bare remote from a second clone, then assert the halt comes before any local <code>task:</code> commit. Optional, same method: three more guards are also uncovered. Setting <code>DEFAULT_GIT_COMMIT_TIMEOUT_MS</code> to 5 s fails nothing (criterion 2 has a push test only). Nothing pins the <code>behind</code> refusal or the other-task guard at <code>drainCoordinator.ts:532</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. Each guard now has its own test. (1) <code>refuses to push when an extra commit lands after the task commit</code>: a <code>post-commit</code> hook adds one commit while the flag exists, and the test asserts <code>UNAUTHORIZED_COMMITS_DETECTED</code> with "Refusing to push" and the remote still at <code>initial</code>. Disabling the exactness check turns it red. (2) <code>halts finalize before committing when origin/main moved during review</code>: the review stub pushes from a second clone, and the test asserts <code>REMOTE_DIVERGED</code> with no local <code>task:</code> commit. Removing finalize&#39;s <code>assertRemoteState</code> turns it red. The optional ones are covered too. A 6 s <code>pre-commit</code> hook test turns red with the commit default at 5 s. <code>refuses to start while local main is behind origin/main</code> covers the behind refusal, and disabling it turns 2 tests red. The other-task guard is answered on its own note. All mutation results are recorded in the Test plan.</p>
+    </div>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified.</b> I ran <code>npm run ci</code> on this working tree. Typecheck, lint, format and build pass, and all 77 files and 1029 tests pass, matching the writeup. That run used Node v25.2.1. The pinned Node 22 (<code>.nvmrc</code>) is not installed on this machine, and switching would mean rebuilding <code>better-sqlite3</code> inside <code>node_modules</code>, so GitHub CI will be the first Node 22 run of this change. That is one reason the identity blocker matters. The acceptance greps are clean: there is no <code>process.cwd</code> in <code>src/catalog/git.ts</code>, and no <code>--force</code>, <code>reset</code>, <code>rebase</code> or <code>--amend</code> in any touched <code>src</code> file (both exit 1). The criteria I checked hold: the slow-push test, the configurable timeouts, the resume without a second task commit, the 409 naming the SHA, the halts for refine and review commits, the Done commit and push retries, the mutation halts, and the <code>cwd</code> requirement. All probes and mutations ran in a disposable copy in the session scratchpad. I did not modify the working tree under review.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the spec.</b> (a) Running <code>git checkout HEAD -- &lt;updatedFiles&gt;</code> after a failed Done commit is not a history rewrite under the Constraint. It moves no ref. It touches only the files <code>mutatePostPushDone</code> reported, and runs right after a clean-tree assertion, so it can only discard the coordinator's own Done edits. If the restore itself fails, the dirty Done edits block the next start and the 409 names them, which is the spec's "halts naming what is outstanding". Accepted. (b) Refusing a <code>main</code> that is behind <code>origin/main</code> is halting, which the Out of scope line allows, so I accept the scope extension. (c) Keeping resume state in memory, and halting after a restart with the SHAs named, satisfies criterion 3's "or halts" branch. The exception is the stale-record defect noted inline. (d) Out-of-scope scan. The two remaining <code>process.cwd()</code> fallbacks in <code>src</code> have no live Git or harness path. <code>reviewParser.ts:412</code> only resolves a document href. <code>supervisor.ts:74</code> cannot be reached from the drain, because <code>HarnessAdapter.execute</code> requires <code>cwd</code> and all four phase runners validate it with <code>requireRepositoryDirectory</code>. So I recorded no FINDING.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review: what I verified.</b> All three first-round blockers are fixed. (1) Identity: the <em>full</em> suite passes with no host Git identity (<code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code>, <code>user.useConfigOnly=true</code>): 77 files, 1035 tests. (2) Stale record: the task-push-by-hand and removed-by-hand paths have regressions. I confirmed the Done-push-by-hand path with a probe (see the inline nit about its missing test). (3) Criterion 10: the <code>publish()</code> exactness check and finalize's remote check each turn their own test red when disabled. <code>npm run ci</code> on this working tree is green on Node 25.2.1: typecheck, lint, format, build, and 77 files with 1035 tests. This round I also ran the pinned Node 22 (v22.23.3 through <code>npx node@22</code>, in a scratch copy with its own rebuilt <code>better-sqlite3</code>). Typecheck, lint, format and build pass, and the full suite passes with no Git identity: 77 files, 1035 tests. That closes the first round's "GitHub CI will be the first Node 22 run" gap. The acceptance greps all exit 1: <code>process.cwd</code> in <code>src/catalog/git.ts</code>, and <code>--force</code>, <code>reset</code>, <code>rebase</code>, <code>--amend</code>, <code>-f</code> or a <code>+</code> refspec across the touched <code>src</code> files. An empty bare remote no longer throws: <code>getRemoteDivergence</code> returns every local commit as ahead, oldest first. Two new guards are still unpinned. The cleanliness check is noted inline. The other is the other-task guard at <code>drainCoordinator.ts:601</code>: all 30 coordinator tests still pass without it. I traced what happens without it. The pre-Done clean-tree check (<code>assertSafeGit(…, true)</code> at line 646) still halts before any Done edit or push, because the other task's uncommitted bundle keeps the tree dirty. If that bundle was already committed and pushed by hand, marking that task Done is the right outcome anyway. So the gap costs a clear halt message, not safety, and I keep last round's "optional" rating. Every probe and mutation ran in a scratch copy. The reviewed tree was byte-identical before and after (<code>git diff HEAD | shasum</code>).</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review: assumptions I resolved.</b> (a) I accept the author's decision not to refuse a leftover finalize record at start. "Skip" (<code>server/routes/haltResolution.ts</code>) only clears the halt flag and never removes queue items. A record therefore outlives its task only if the operator removes the task from the queue or marks it Done by hand. The guard then fails closed and names the report. (b) <code>FinalizeProgress</code> stays in memory, as the Out of scope line allows (#M6.2·7). That task's text ("Restore run context at startup", "Persist the run position") does not name the finalize record, though, so whoever implements it should persist <code>FinalizeProgress</code> as well. Otherwise, after a restart, a failed push still ends in a halt, a push by hand and a Done by hand. (c) <code>getRemoteDivergence</code> runs <code>git fetch --prune origin</code>, which fetches every branch and prunes stale <code>origin/*</code> tracking refs, instead of the spec's "fetch origin/main". It moves no local ref, the Constraint allows it, and it is what makes an empty remote work. Accepted. (d) Same-class sweep. No other <code>commit</code>, <code>push</code> or <code>fetch</code> call in <code>src</code> goes through <code>execGit</code>. The only direct <code>git</code> spawn (<code>server/routes/projects.ts:30</code>) passes an explicit <code>cwd</code>. The remaining bare <code>catch</code> blocks in <code>src/catalog</code> and <code>src/orchestrator</code> are cleanup or validation paths, not swallowed mutations, and <code>atomicWriteFile</code> removes its temp file and rethrows. There is no [SAME-CLASS] finding.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] Git network calls can wait on an interactive credential prompt, now for up to about 15 minutes.</b></p>
+    <p><code>execGit</code> (<code>src/catalog/git.ts</code>) passes the daemon's environment to Git unchanged. It never sets <code>GIT_TERMINAL_PROMPT=0</code>, and it has no SSH batch-mode equivalent. Take a daemon started in a terminal (<code>npm start</code>) whose remote needs a credential that no helper supplies, such as an expired HTTPS token or an SSH key whose passphrase is not in the agent. Git prompts on that terminal and waits. Before this change, the 5 s timeout ended such a push after about 16 s over three attempts. Now <code>publish()</code> waits up to five minutes per attempt, about 15 minutes in total, while the cockpit shows finalize as running. The new start-preflight fetch holds <code>POST /api/queue/start</code> for its full 30 s and then returns a timeout error that does not mention credentials. I did not reproduce this, because the review shell has no terminal. It follows from Git's documented default, which is to prompt unless <code>GIT_TERMINAL_PROMPT=0</code>. Setting that variable, plus an SSH equivalent such as <code>BatchMode=yes</code>, in <code>execGit</code>'s environment (while respecting an operator override) would make both calls fail fast with Git's own authentication error. No task or milestone note covers this. I searched <code>docs/tasks</code> for <code>GIT_TERMINAL_PROMPT</code>, <code>BatchMode</code>, <code>credential</code>, <code>git fetch</code> and <code>src/catalog/git.ts</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

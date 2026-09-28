@@ -131,14 +131,17 @@ export interface WorkingTreeStatus {
   dirtyFiles: GitFileStatus[];
 }
 
-export interface WorkingTreeCleanlinessOptions {
-  /** Target working directory or repo path to inspect. Defaults to process.cwd() */
-  cwd?: string;
-  /** Optional explicit repository root. If omitted, discovered via findGitRoot */
-  repoRoot?: string;
+/** Either an explicit repository root or a working directory to discover it from; never neither. */
+export type WorkingTreeCleanlinessOptions = (
+  | { /** Explicit repository root. */ repoRoot: string; cwd?: string }
+  | {
+      /** Working directory the repository root is discovered from. */ cwd: string;
+      repoRoot?: undefined;
+    }
+) & {
   /** Allowed paths, globs, or RegExp patterns for dirty files */
   allowedPatterns?: (string | RegExp)[];
-}
+};
 
 export interface WorkingTreeCleanlinessResult {
   /** True if there are zero dirty files or all dirty files match allowedPatterns */

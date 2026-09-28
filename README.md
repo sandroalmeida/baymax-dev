@@ -186,6 +186,8 @@ You can also interact with and script the daemon directly using `curl` or any HT
     -d '{"projectId":"PROJECT_ID","tasks":[{"id":"M1.1·1","href":"m1/task-example.html","milestoneId":"m1","milestoneTitle":"M1"}]}' | jq .
   ```
   The queue is stored per project in SQLite. `GET /api/queue` reads each task's current status from its HTML report. `PUT /api/queue/reorder` accepts every queued `queueId` exactly once; `PUT /api/queue/:queueId/pipeline` changes an assignment, `DELETE /api/queue/:queueId?projectId=…` removes an item, and `DELETE /api/queue?projectId=…` clears the project's queue.
+
+  Start serial execution with `POST /api/queue/start` and a JSON body such as `{ "projectId": "PROJECT_ID" }`. The daemon returns `202` with a run ID; `GET /api/queue/execution` reports the current run, task, phase, and halt or completion message. A start requires a registered Git root on `main` with a clean working tree. During a run, the daemon halts with `FOREIGN_GIT_CONFLICT` if a changed file is missing from the task writeup's file-by-file tour, or if the companion writeup or `docs/tasks/index.html` is a symlink. Queue edits, another start, and project activation return `409` while a run is active. Phase output and halt events stream through the terminal WebSocket.
 - **WebSocket Terminal Stream**:
   Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.
 
@@ -196,7 +198,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (68 test files, 912 tests)
+# Run all tests (74 test files, 945 tests)
 npm test
 
 # Run tests in interactive watch mode
@@ -219,7 +221,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, all 912 tests, and build. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, all 945 tests, and build. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/` and `test/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

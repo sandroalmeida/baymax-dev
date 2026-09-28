@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -28,27 +28,45 @@
 
 
   <h2>Details</h2>
-  <p>Any web page the developer visits while the daemon runs can drive it. Nothing checks the Host or Origin header, so a DNS-rebinding page is treated as same-origin, and the terminal WebSocket accepts any origin. Pipeline stage <code>parameters</code> flow unfiltered into harness launch options, so an HTTP caller can choose the binary and arguments the next run executes. Close the local-only boundary and the pipeline-to-command path together.</p>
+  <p>Evidence from code (2026-09-27): <code>BAYMAX_HOST</code> is honored without a check (<code>src/server/index.ts:36</code>). The CORS hook trusts any <code>localhost</code>/<code>127.0.0.1</code> port with credentials (<code>LOCALHOST_ORIGIN_REGEX</code>, <code>src/server/app.ts:20,53-67</code>), and no route checks <code>Host</code>. <code>/ws/terminal</code> and <code>/api/ws/terminal</code> accept any <code>Origin</code> (<code>src/server/ws/terminal.ts:279-284</code>). <code>/docs/*</code> is served with <code>sandbox allow-scripts allow-forms allow-same-origin</code> (<code>src/server/routes/staticDocs.ts:128</code>), and the cockpit iframe uses the same sandbox (<code>ui/src/components/TaskIframeViewer.tsx:264</code>). The path check in <code>/docs</code> is lexical, so symlinks escape it (<code>staticDocs.ts:89-105</code>).</p>
   <ul>
-    <li><b>Area touched —</b> src/server/index.ts; src/server/app.ts; src/server/ws/terminal.ts; src/server/routes/pipelines.ts; src/server/routes/staticDocs.ts; src/orchestrator/phases/ (stage parameter handling).</li>
-    <li><b>Approach —</b><ul><li>Reject a non-loopback bind address at startup.</li><li>Require a loopback <code>Host</code> header on every request and on the WebSocket upgrade. Require a same-origin <code>Origin</code> on state-changing requests and on the upgrade. Narrow CORS from any <code>localhost</code> port to the daemon&#39;s own origin.</li><li>Replace free-form <code>stageConfig.parameters</code> with a per-harness allowlist of typed options. <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code> and <code>dangerouslySkipPermissions</code> cannot be set over HTTP, and parameters can no longer override <code>model</code>.</li><li>Return 409 for pipeline create, update, default and clone requests while a queue run is active, matching the existing queue-edit guard.</li><li>Resolve real paths in <code>/docs</code> and reject symlink escapes. Stop serving task documents with <code>allow-same-origin</code> on the API origin, so a script in a report cannot call the API.</li></ul></li>
-    <li><b>Constraint —</b> Keep localhost cockpit access and the built-in presets&#39; harness and model behavior working.</li>
+    <li><b>Area touched —</b><ul>
+      <li>Bind: <code>src/server/index.ts</code> (<code>resolveServerConfig</code> / <code>startServer</code>).</li>
+      <li>Request boundary: <code>src/server/app.ts</code> (the <code>onRequest</code> CORS hook and <code>LOCALHOST_ORIGIN_REGEX</code>) and <code>src/server/ws/terminal.ts</code> (<code>terminalWsRoutes</code>). The Vite dev proxy in <code>ui/vite.config.ts</code> forwards the browser&#39;s <code>Origin: http://localhost:5173</code> unchanged today.</li>
+      <li>Pipeline-to-command path: the whole set. Schema entry points in <code>src/server/routes/pipelines.ts</code>: <code>stageConfigSchema.parameters</code> (line 9), <code>updateStageConfigSchema.parameters</code> (line 16), and <code>stageOverrides</code> in <code>createPipelineSchema</code> (line 26) and <code>updatePipelineSchema</code> (line 39). Spread sites, from <code>grep -n "parameters" src/orchestrator/phases/*.ts</code>: <code>refine.ts:29,34,60,113</code> (<code>resolveHarnessAdapter</code> and the refine runner), <code>implement.ts:66</code>, <code>review.ts:53</code> and <code>rework.ts:68</code>. Each spreads parameters after <code>model</code>, so parameters also override it. <code>finalize.ts:274</code> reads <code>parameters.verifyCommand</code> into a <code>shell: true</code> spawn. The adapter option types that make the keys reachable are in <code>src/supervisor/types.ts</code> (<code>binaryPath</code>, <code>extraArgs</code>, <code>dangerouslySkipPermissions</code>, <code>apiKey</code>) plus <code>env</code> from <code>HarnessExecuteOptions</code>.</li>
+      <li>Run lock: the pipeline mutations in <code>src/server/routes/pipelines.ts</code>, namely <code>POST /api/pipelines</code> (line 111), <code>PUT /api/pipelines/:id</code> (148), <code>DELETE</code> (200), and the default/clone <code>POST</code>s (252, 291).</li>
+      <li>Docs: <code>src/server/routes/staticDocs.ts</code> and <code>ui/src/components/TaskIframeViewer.tsx</code>.</li>
+    </ul></li>
+    <li><b>Approach —</b><ul>
+      <li>Reject a non-loopback bind address at startup. Accept <code>127.0.0.1</code>, <code>::1</code> and <code>localhost</code>; anything else throws before <code>listen</code> with a clear message.</li>
+      <li>Require every HTTP request and WebSocket upgrade to carry a loopback <code>Host</code> hostname (<code>localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code>, any port). A DNS-rebinding page sends its own hostname, so this stops it. Otherwise return 403 (HTTP) or reject the upgrade.</li>
+      <li>When an <code>Origin</code> header is present on a state-changing request (any method other than GET/HEAD/OPTIONS) or on the WebSocket upgrade, require it to equal the daemon&#39;s own origin (<code>http://&lt;loopback host&gt;:&lt;bound port&gt;</code>). Requests without <code>Origin</code> (curl, <code>inject</code>, server-side clients) stay allowed. Replace <code>LOCALHOST_ORIGIN_REGEX</code> with that exact-origin rule for CORS headers as well.</li>
+      <li>Keep <code>npm run dev</code> working: in <code>ui/vite.config.ts</code>, set <code>changeOrigin</code> and rewrite <code>Origin</code> on proxied <code>/api</code>, <code>/docs</code> and <code>/ws</code> requests to the daemon origin. The Vite dev server&#39;s own host check stays the guard for port 5173.</li>
+      <li>Replace free-form <code>parameters</code> and <code>stageOverrides</code> with one strict zod schema shared by the routes and dispatch. The allowed keys are <code>endpoint</code>, <code>endpointUrl</code> and <code>baseUrl</code> (http(s) URLs), <code>server</code> (string) and <code>timeoutMs</code> (positive integer). Unknown keys are rejected, including <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code>, <code>dangerouslySkipPermissions</code>, <code>apiKey</code> and <code>verifyCommand</code>. At each spread site, spread only the parsed allowlist and apply <code>model</code>/<code>effort</code> after it, so parameters cannot override them. Validate at dispatch too, so a preset already stored with a forbidden key halts before spawn.</li>
+      <li>Return 409 <code>QUEUE_RUNNING</code> for every pipeline mutation while <code>app.drainCoordinator?.isRunning</code>, matching <code>src/server/routes/queue.ts</code> and <code>projects.ts</code>.</li>
+      <li>In <code>/docs</code>, <code>realpath</code> the target and require it to stay inside the real docs root. Drop <code>allow-same-origin</code> from both the CSP <code>sandbox</code> directive and the iframe <code>sandbox</code> attribute. The iframe never reads <code>contentDocument</code> (<code>grep -rn "contentDocument\|contentWindow" ui/src</code> finds nothing).</li>
+    </ul></li>
+    <li><b>Constraint —</b> Keep localhost cockpit access (<code>npm start</code> at <code>http://127.0.0.1:4000</code> and <code>npm run dev</code> through the Vite proxy) and the built-in presets&#39; harness and model behavior working. The seeded <code>Economy Local</code> preset uses <code>parameters.endpoint</code>, which stays allowed.</li>
+    <li><b>Threat model —</b> As recorded in #M6.2·1: harnesses are trusted but fallible. This task closes the boundary against other web origins and network peers, not against the harness itself.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A public bind address fails startup with a clear error.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A request with a foreign <code>Host</code> or <code>Origin</code> header cannot change projects, the queue, pipelines or halt state, and cannot open the terminal WebSocket.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Creating or updating a pipeline with <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code> or an unknown parameter returns 400. An already stored preset carrying one halts at dispatch before any process is spawned.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Pipeline edits during an active run return 409.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A symlink under <code>docs/</code> that points outside the repository returns 404, and a served task document cannot make same-origin API calls.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Starting with <code>BAYMAX_HOST=0.0.0.0</code> (or any non-loopback address) fails before listening with a clear error; <code>127.0.0.1</code>, <code>::1</code> and <code>localhost</code> start normally.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A request with a non-loopback <code>Host</code> (for example <code>Host: attacker.example:4000</code>) gets 403 on HTTP and cannot open the terminal WebSocket. A state-changing request or upgrade whose <code>Origin</code> is not the daemon&#39;s own origin, including <code>http://localhost:5173</code> sent directly and <code>http://localhost:3000</code>, is rejected. Requests without <code>Origin</code> still work.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Creating or updating a pipeline with <code>binaryPath</code>, <code>extraArgs</code>, <code>env</code>, <code>dangerouslySkipPermissions</code>, <code>apiKey</code>, <code>verifyCommand</code> or any unknown key in <code>parameters</code> or <code>stageOverrides</code> returns 400. A preset already stored with one halts at dispatch before any process is spawned. <code>parameters.model</code> can no longer override the stage model.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Pipeline create, update, delete, default and clone return 409 while a queue run is active.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A symlink under <code>docs/</code> that points outside the docs root returns 404 (or 403). Served task documents and the cockpit iframe no longer carry <code>allow-same-origin</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new guard has a test that fails when the guard is removed: a mutation check recorded in the writeup for the Host check, the Origin check, the parameter allowlist, the dispatch-time check and the run lock.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Local cockpit flows still pass: the existing route, WebSocket, and UI tests pass unchanged, or with only the Host/Origin headers they need added.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·1</li>
+    <li>#M6.2·1 (Done): <code>app.drainCoordinator.isRunning</code> provides the run lock.</li>
+    <li>No other prerequisites. #M6.2·5 changes <code>resolveHarnessAdapter</code> for unknown harness names; this task changes only how its parameters are spread.</li>
   </ul>
 
 
@@ -57,7 +75,7 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed (<code>README.md</code>: <code>BAYMAX_HOST</code> row and the note on remote access).</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

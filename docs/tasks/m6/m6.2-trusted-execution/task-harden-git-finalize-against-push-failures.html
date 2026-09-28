@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.2·6</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -25,31 +25,60 @@
 
   <h2>Summary</h2>
   <p>Every finalize Git call shares a 5-second default timeout, which also has to cover commit hooks and the push. A failed push leaves a local task commit that a retry cannot recover, and a failed post-push Done commit is later treated as complete. <code>execGit</code> also falls back to the daemon&#39;s working directory when no <code>cwd</code> is given.</p>
+  <p><b>Outcome:</b> finalize survives slow hooks and pushes, never loses or duplicates a task commit after a push failure, publishes only the active task&#39;s commits, and never runs Git against the daemon&#39;s own directory by accident.</p>
 
 
   <h2>Details</h2>
   <p>Every finalize Git call shares a 5-second default timeout, which also has to cover commit hooks and the push. A failed push leaves a local task commit that a retry cannot recover, and a failed post-push Done commit is later treated as complete. <code>execGit</code> also falls back to the daemon&#39;s working directory when no <code>cwd</code> is given.</p>
+  <p>Grounding (read 2026-09-28):</p>
   <ul>
-    <li><b>Area touched —</b> src/catalog/git.ts; src/orchestrator/gitCommit.ts; src/orchestrator/doneMutator.ts; src/orchestrator/drainCoordinator.ts.</li>
-    <li><b>Approach —</b><ul><li>Give commit and push their own configurable timeouts, measured in minutes.</li><li>At start and at finalize, detect local <code>main</code> ahead of <code>origin/main</code>, then push the existing task commits or halt, instead of restaging. Record HEAD at task start and check that it has not moved outside the task&#39;s own commits before every phase, not only after implement and rework.</li><li>Make <code>execGit</code> require an explicit <code>cwd</code>.</li><li>Report catalog badge mutation failures instead of swallowing them.</li></ul></li>
-    <li><b>Constraint —</b> Never force-push or rewrite history. Halt instead of guessing when local and remote state disagree.</li>
+    <li><code>src/catalog/git.ts</code> <code>execGit</code>: <code>timeoutMs ?? 5000</code> and <code>options?.cwd ? … : process.cwd()</code>. <code>findGitRoot(cwd?)</code> has the same <code>process.cwd()</code> fallback, and <code>getGitBranch</code>, <code>inspectGitEnvironment</code>, <code>assertMainBranch</code> (git.ts) and <code>getWorkingTreeStatus</code>, <code>checkWorkingTreeCleanliness</code> (<code>src/catalog/cleanliness.ts</code>) inherit it through their optional <code>cwd</code>.</li>
+    <li><code>src/orchestrator/gitCommit.ts</code> <code>executeAtomicCommitAndPush</code>: <code>git commit</code> (step 8) and <code>git push</code> (step 10, retried up to 3 times) both use the 5 s default. When every push attempt fails, it returns <code>GIT_PUSH_FAILED</code> with the local commit left on <code>main</code>. A rerun then finds the task still at <code>QA</code> with nothing to stage and halts with <code>NOTHING_TO_COMMIT</code>, so the orphaned commit can only be recovered by hand.</li>
+    <li><code>src/orchestrator/doneMutator.ts</code> <code>mutatePostPushDone</code>: it rewrites the report badge to <code>Done</code> on disk <em>before</em> committing. If that docs commit or push fails, the next run&#39;s <code>DrainStateMachine</code> sees <code>Done</code> and treats the task as <code>complete</code>. <code>mutateWriteupStatusToShipped</code> returns <code>false</code> on any error, and the catalog step (<code>mutateCatalogTaskBadgeOnDisk</code>) sits in a bare <code>catch {}</code>, so read/write failures are silently dropped.</li>
+    <li><code>src/orchestrator/drainCoordinator.ts</code>: <code>assertSafeGit</code> checks branch, conflicts and cleanliness, but never checks ahead/behind against <code>origin/main</code>. The only HEAD-movement checks live inside <code>phases/implement.ts</code> and <code>phases/rework.ts</code>, which compare <code>rev-parse HEAD</code> before and after the harness. Refine, review, the gaps between phases, and <code>git push origin main</code> in finalize are unguarded, so a push can publish commits that are not the task&#39;s.</li>
+    <li>Scope check. <code>grep -rnE "(findGitRoot|getGitBranch|inspectGitEnvironment|assertMainBranch)\(\)" src test</code> finds no call in <code>src/</code> that omits <code>cwd</code>. The cwd-less calls are only in <code>test/git-inspector.test.ts</code>, <code>test/task-document-parser.test.ts</code> and <code>test/catalog-parser.test.ts</code>. Making <code>execGit</code> alone strict would leave the fallback in place through <code>findGitRoot(process.cwd())</code>, so the whole helper set becomes cwd-required.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched —</b> <code>src/catalog/git.ts</code> (<code>execGit</code>, <code>findGitRoot</code>, <code>getGitBranch</code>, <code>inspectGitEnvironment</code>, <code>assertMainBranch</code>); <code>src/catalog/cleanliness.ts</code> (<code>getWorkingTreeStatus</code>, <code>checkWorkingTreeCleanliness</code> signatures only); <code>src/orchestrator/gitCommit.ts</code>; <code>src/orchestrator/doneMutator.ts</code>; <code>src/orchestrator/drainCoordinator.ts</code>; <code>src/orchestrator/types.ts</code> (option fields); tests <code>test/git-commit-executor.test.ts</code>, <code>test/done-mutator.test.ts</code>, <code>test/serial-drain-coordinator-integration.test.ts</code>, <code>test/git-inspector.test.ts</code>, plus the two parser tests that call <code>findGitRoot()</code> without an argument.</li>
+    <li><b>Approach —</b><ul>
+      <li>Give commit and push their own configurable timeouts, measured in minutes. Add <code>commitTimeoutMs</code> and <code>pushTimeoutMs</code> to <code>AtomicCommitAndPushOptions</code>, default each to several minutes, and pass them to the commit and push <code>execGit</code> calls. Read-only calls keep the short default.</li>
+      <li>At start and at finalize, detect local <code>main</code> ahead of <code>origin/main</code>, then push the existing task commits or halt, instead of restaging. Record HEAD at task start and check that it has not moved outside the task&#39;s own commits before every phase, not only after implement and rework.
+        <ul>
+          <li>Fetch <code>origin/main</code>, then read ahead/behind (<code>rev-list --left-right --count main...origin/main</code>).</li>
+          <li>At queue start, when ahead &gt; 0, refuse the run with a message naming the unpushed commit SHAs. A run only resumes a finalize push for commits it recorded itself.</li>
+          <li>The coordinator records <code>taskStartHead</code> when it begins each task. Before every dispatch, HEAD must equal <code>taskStartHead</code> or the task&#39;s own recorded commit SHA(s). Otherwise halt <code>UNAUTHORIZED_COMMITS_DETECTED</code> with both SHAs.</li>
+          <li>Finalize resume: if the task commit already exists locally and is not on <code>origin/main</code>, and HEAD is exactly that commit, push it without restaging or creating a new commit. Any other ahead state halts and names the unpushed commit(s).</li>
+          <li>Before the task push and the Done push, check that the commits being pushed (<code>origin/main..HEAD</code>) are exactly the task&#39;s own commits.</li>
+        </ul></li>
+      <li>Make <code>execGit</code> require an explicit <code>cwd</code>. It rejects when <code>cwd</code> is missing or empty. <code>findGitRoot</code> and the helpers that delegate to it take a required <code>cwd</code>, with no <code>process.cwd()</code> fallback anywhere in <code>src/catalog/git.ts</code>.</li>
+      <li>Report catalog badge mutation failures instead of swallowing them. In <code>mutatePostPushDone</code>, a thrown writeup or catalog mutation error returns a halt result that carries the error. A missing writeup file (ENOENT) and a task ID absent from the catalog stay non-fatal, but they are named in the result <code>message</code>.</li>
+      <li>Make the Done step retryable. If the Done docs commit or push fails, the run halts with the commit state named. A rerun that finds the report <code>Done</code> on disk but the Done doc commit not on <code>origin/main</code> (local ahead, or the Done edits still uncommitted) must not count the task as complete. It either pushes the existing Done commit, commits the pending Done edits, or halts naming what is outstanding.</li>
+    </ul></li>
+    <li><b>Constraint —</b> Never force-push or rewrite history (no <code>--force</code>, <code>reset</code>, <code>rebase</code> or <code>commit --amend</code> in any code path). Halt instead of guessing when local and remote state disagree. The public result shapes (<code>AtomicCommitAndPushResult</code>, <code>PostPushDoneResult</code>) may gain fields but must not lose or rename any.</li>
     <li><b>Threat model —</b> As recorded in #M6.2·1: harnesses are trusted but fallible. Gates catch accidental and concurrent changes and fail closed; containing a deliberately hostile harness needs process sandboxing and is out of scope.</li>
+    <li><b>Out of scope —</b> Durable halt records and the recovery UI (#M6.2·7). Remote-behind reconciliation beyond halting (no automatic pull or merge).</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A push that takes longer than 5 seconds succeeds.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After a push failure, a retry pushes the existing task commit without creating another one, or halts naming the unpushed commit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A run cannot start or dispatch while local <code>main</code> is ahead of <code>origin/main</code> without resolving it first.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Finalize publishes only the active task&#39;s commits. A commit that appears during refine, review, or between phases halts the run before any push. (Found by the #M6.2·1 review, 2026-09-27.)</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Calling <code>execGit</code> without <code>cwd</code> throws.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A push that takes longer than 5 seconds succeeds. Tested with a local bare remote whose <code>pre-receive</code> (or a local <code>pre-push</code>) hook sleeps longer than 5 s; the test fails if the push timeout is reverted to 5 s.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Commit and push timeouts are configurable per call, and their defaults are at least one minute.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After a push failure, a retry pushes the existing task commit without creating another one, or halts naming the unpushed commit. A test fails the first push, reruns finalize, and asserts that <code>origin/main</code> gains exactly one task commit.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A run cannot start or dispatch while local <code>main</code> is ahead of <code>origin/main</code> without resolving it first. The start preflight returns 409 naming the unpushed SHA(s).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Finalize publishes only the active task&#39;s commits. A commit that appears during refine, review, or between phases halts the run before any push. (Found by the #M6.2·1 review, 2026-09-27.) A test adds a foreign commit during a stubbed refine or review phase and asserts a halt with the remote unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A failed Done docs commit or push is not later treated as complete: a rerun either publishes the Done update or halts naming what is outstanding.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A writeup or catalog badge mutation that throws (for example, an unreadable or unwritable file) makes <code>mutatePostPushDone</code> return a halt result carrying the error, instead of <code>success: true</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Calling <code>execGit</code> without <code>cwd</code> throws. So does <code>findGitRoot</code>, and no <code>process.cwd()</code> fallback remains in <code>src/catalog/git.ts</code> (checked with grep).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">No code path force-pushes or rewrites history (grep for <code>--force</code>, <code>reset</code>, <code>rebase</code> and <code>--amend</code> across the touched files finds none).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new guard is checked by mutation: disable it, watch its test fail, then restore it. The writeup records this.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·1</li>
+    <li>#M6.2·1 (Done; its threat model applies).</li>
   </ul>
 
 
@@ -60,6 +89,7 @@
       <li>Tests added or updated where applicable.</li>
       <li>Docs / runbook updated if behavior changed.</li>
       <li>No regression in the signals we care about.</li>
+      <li>README / docs note the new commit and push timeout options and the ahead-of-origin preflight.</li>
     </ul>
   </div>
 

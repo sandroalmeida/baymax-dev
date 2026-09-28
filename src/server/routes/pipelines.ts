@@ -1,19 +1,20 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PipelineStore } from '../../db/pipelines.js';
+import { stageOverridesSchema, stageParametersSchema } from '../../orchestrator/stageParameters.js';
 
 export const stageConfigSchema = z.object({
   harness: z.string().trim().min(1, 'Harness is required'),
   model: z.string().trim().min(1, 'Model is required'),
   effort: z.string().trim().min(1).optional(),
-  parameters: z.record(z.unknown()).optional(),
+  parameters: stageParametersSchema.optional(),
 });
 
 export const updateStageConfigSchema = z.object({
   harness: z.string().trim().min(1).optional(),
   model: z.string().trim().min(1).optional(),
   effort: z.string().trim().min(1).optional(),
-  parameters: z.record(z.unknown()).optional(),
+  parameters: stageParametersSchema.optional(),
 });
 
 export const createPipelineSchema = z.object({
@@ -23,7 +24,7 @@ export const createPipelineSchema = z.object({
   implement: stageConfigSchema,
   review: stageConfigSchema,
   rework: stageConfigSchema,
-  stageOverrides: z.record(z.record(z.unknown())).optional(),
+  stageOverrides: stageOverridesSchema.optional(),
   isDefault: z.boolean().optional(),
   isBuiltin: z.boolean().optional(),
 });
@@ -36,7 +37,7 @@ export const updatePipelineSchema = z
     implement: updateStageConfigSchema.optional(),
     review: updateStageConfigSchema.optional(),
     rework: updateStageConfigSchema.optional(),
-    stageOverrides: z.record(z.record(z.unknown())).optional(),
+    stageOverrides: stageOverridesSchema.optional(),
     isDefault: z.boolean().optional(),
   })
   .strict();
@@ -50,6 +51,19 @@ interface PipelineParams {
 }
 
 export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
+  // A running drain reads each item's pipeline when it starts; edits must not retarget it.
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.method !== 'GET' && app.drainCoordinator?.isRunning) {
+      return reply.status(409).send({
+        error: {
+          code: 'QUEUE_RUNNING',
+          message: 'Cannot change pipelines during an active queue run',
+          statusCode: 409,
+        },
+      });
+    }
+  });
+
   const getStore = (reply: FastifyReply): PipelineStore | null => {
     if (!app.db) {
       reply.status(500).send({

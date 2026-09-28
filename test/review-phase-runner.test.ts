@@ -208,7 +208,7 @@ describe('Review Phase Runner', () => {
     expect(result.commentsCount).toBe(1);
   });
 
-  it('supports explicit writeupFilePath option', async () => {
+  it("gates on the report's own latest review, never on a writeup's confidence", async () => {
     const writeupPath = await createSampleWriteup('custom-writeup.html', 98, 'Approved → QA');
     const taskPath = await createSampleTask('task-rev-4.html', 'In Review');
 
@@ -216,13 +216,12 @@ describe('Review Phase Runner', () => {
       kind: 'claude',
       name: 'Mock Claude',
       execute: vi.fn().mockImplementation(async () => {
-        await createSampleTask('task-rev-4.html', 'QA');
-        return {
-          exitCode: 0,
-          stdout: '',
-          stderr: '',
-          durationMs: 100,
-        };
+        await createSampleTask(
+          'task-rev-4.html',
+          'QA',
+          '<div class="callout callout--bad"><b>Review 2026-09-28 — confidence 80</b></div>',
+        );
+        return { exitCode: 0, stdout: '', stderr: '', durationMs: 100 };
       }),
     };
 
@@ -233,9 +232,80 @@ describe('Review Phase Runner', () => {
       workingDirectory: tempDir,
     });
 
-    expect(result.success).toBe(true);
-    expect(result.taskStatus).toBe('QA');
-    expect(result.confidence).toBe(98);
+    expect(result.success).toBe(false);
+    expect(result.shouldHalt).toBe(true);
+    expect(result.haltReason).toBe('REVIEW_GATE_FAILED');
+    expect(result.confidence).toBe(80);
+  });
+
+  it('honors confidenceThreshold when gating QA', async () => {
+    const taskPath = await createSampleTask('task-rev-threshold.html', 'In Review');
+    const mockAdapter: HarnessAdapter = {
+      kind: 'claude',
+      name: 'Mock Claude',
+      execute: vi.fn().mockImplementation(async () => {
+        await createSampleTask(
+          'task-rev-threshold.html',
+          'QA',
+          '<div class="callout callout--good"><b>Review 2026-09-28 — confidence 85 — promoted to QA</b></div>',
+        );
+        return { exitCode: 0, stdout: '', stderr: '', durationMs: 100 };
+      }),
+    };
+    const lenient = await runReviewPhase({
+      taskFilePath: taskPath,
+      adapter: mockAdapter,
+      workingDirectory: tempDir,
+      confidenceThreshold: 80,
+    });
+    expect(lenient.success).toBe(true);
+    expect(lenient.confidence).toBe(85);
+
+    await createSampleTask('task-rev-threshold.html', 'In Review');
+    const strict = await runReviewPhase({
+      taskFilePath: taskPath,
+      adapter: mockAdapter,
+      workingDirectory: tempDir,
+    });
+    expect(strict.success).toBe(false);
+    expect(strict.haltReason).toBe('REVIEW_GATE_FAILED');
+  });
+
+  it('ignores a Companions link to an external writeup when gating QA', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-external-writeup-'));
+    try {
+      const external = path.join(outside, 'external-pr-writeup.html');
+      await fs.writeFile(
+        external,
+        '<div class="callout callout--good"><b>Review 2026-09-28 — confidence 99 — Approved → QA</b></div>',
+      );
+      const taskPath = await createSampleTask('task-rev-ext.html', 'In Review');
+      const mockAdapter: HarnessAdapter = {
+        kind: 'claude',
+        name: 'Mock Claude',
+        execute: vi.fn().mockImplementation(async () => {
+          await createSampleTask(
+            'task-rev-ext.html',
+            'QA',
+            `<span><b>Companions</b> — <a href="${external}">writeup</a></span>` +
+              '<div class="callout callout--bad"><b>Review 2026-09-28 — confidence 80</b></div>',
+          );
+          return { exitCode: 0, stdout: '', stderr: '', durationMs: 100 };
+        }),
+      };
+
+      const result = await runReviewPhase({
+        taskFilePath: taskPath,
+        adapter: mockAdapter,
+        workingDirectory: tempDir,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.haltReason).toBe('REVIEW_GATE_FAILED');
+      expect(result.confidence).toBe(80);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
   });
 
   it('halts with NEEDS_CLARIFICATION when reviewer requests human clarification', async () => {

@@ -74,7 +74,8 @@ export class HaltSupervisor extends EventEmitter {
    * Triggers a hard halt, transitions state, stores the event, and broadcasts WebSocket frames.
    */
   triggerHalt(payload: HaltEventPayload): HaltEvent {
-    const timestamp = new Date().toISOString();
+    // A halt restored from disk keeps the time it was first raised.
+    const timestamp = payload.timestamp ?? new Date().toISOString();
     const haltEvent: HaltEvent = {
       ...payload,
       timestamp,
@@ -278,6 +279,10 @@ export class HaltSupervisor extends EventEmitter {
         message = `Queue execution aborted by developer.${options.note ? ` Note: ${options.note}` : ''}`;
         frameType = 'queue:aborted';
         break;
+      case 'clarify':
+        message = `Clarification recorded${taskId ? ` for task ${taskId}` : ''}; execution resuming.${options.note ? ` Note: ${options.note}` : ''}`;
+        frameType = 'task:resumed';
+        break;
     }
 
     if (this._multiplexer) {
@@ -308,7 +313,7 @@ export class HaltSupervisor extends EventEmitter {
 
     this.emit('resolve', result);
     this.emit(options.action, result);
-    if (options.action === 'retry') {
+    if (options.action === 'retry' || options.action === 'clarify') {
       this.emit('resume', result);
     }
 

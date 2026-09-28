@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { HaltSupervisor } from '../../orchestrator/haltSupervisor.js';
+import { DrainResolveError } from '../../orchestrator/drainCoordinator.js';
 import type { HaltResolutionAction } from '../../orchestrator/types.js';
 
 interface ResolveRequestBody {
@@ -7,6 +8,7 @@ interface ResolveRequestBody {
   taskId?: unknown;
   note?: unknown;
   force?: unknown;
+  answers?: unknown;
 }
 
 export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
@@ -58,9 +60,9 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
-      const { action, taskId, note, force } = body;
+      const { action, taskId, note, force, answers } = body;
 
-      const validActions: HaltResolutionAction[] = ['retry', 'skip', 'abort'];
+      const validActions: HaltResolutionAction[] = ['retry', 'skip', 'abort', 'clarify'];
       if (
         !action ||
         typeof action !== 'string' ||
@@ -69,7 +71,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(400).send({
           error: {
             code: 'BAD_REQUEST',
-            message: "Invalid resolution action. Must be 'retry', 'skip', or 'abort'.",
+            message: "Invalid resolution action. Must be 'retry', 'skip', 'abort', or 'clarify'.",
             statusCode: 400,
           },
         });
@@ -95,8 +97,72 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
+      if (
+        answers !== undefined &&
+        (!Array.isArray(answers) || answers.some((answer) => typeof answer !== 'string'))
+      ) {
+        return reply.status(400).send({
+          error: {
+            code: 'BAD_REQUEST',
+            message: 'Field "answers" must be an array of strings if provided.',
+            statusCode: 400,
+          },
+        });
+      }
+
       const resolutionAction = action as HaltResolutionAction;
       const isForce = Boolean(force);
+
+      // With a queue coordinator, the run is the authority: it records the action, applies it,
+      // and refuses what it cannot apply. The response reports what actually happened.
+      if (app.drainCoordinator) {
+        try {
+          const outcome = await app.drainCoordinator.resolve({
+            action: resolutionAction,
+            taskId: typeof taskId === 'string' ? taskId.trim() || undefined : undefined,
+            note: typeof note === 'string' ? note.trim() || undefined : undefined,
+            answers: answers as string[] | undefined,
+          });
+          return reply.status(200).send({
+            data: {
+              action: outcome.action,
+              resolved: true,
+              timestamp: new Date().toISOString(),
+              taskId: outcome.previousHalt?.taskId,
+              note: typeof note === 'string' ? note.trim() : undefined,
+              message: outcome.message,
+              previousHalt: outcome.previousHalt,
+              run: outcome.status,
+            },
+          });
+        } catch (error) {
+          const statusCode = error instanceof DrainResolveError ? error.statusCode : 500;
+          return reply.status(statusCode).send({
+            error: {
+              code:
+                statusCode === 400
+                  ? 'BAD_REQUEST'
+                  : statusCode === 409
+                    ? 'CONFLICT'
+                    : statusCode === 503
+                      ? 'SERVICE_UNAVAILABLE'
+                      : 'INTERNAL_SERVER_ERROR',
+              message: error instanceof Error ? error.message : String(error),
+              statusCode,
+            },
+          });
+        }
+      }
+
+      if (resolutionAction === 'clarify') {
+        return reply.status(409).send({
+          error: {
+            code: 'CONFLICT',
+            message: 'Clarification needs a queue run to write the answers to.',
+            statusCode: 409,
+          },
+        });
+      }
 
       // Check halt state: retry and skip require an active halt unless force is true
       if (!haltSup.isHalted && !isForce && resolutionAction !== 'abort') {

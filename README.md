@@ -119,12 +119,12 @@ task's own finalize commits, so a commit that appears during any phase halts the
 (`UNAUTHORIZED_COMMITS_DETECTED`) before anything is pushed. Finalize commits (`commitTimeoutMs`,
 which also covers commit hooks) and pushes (`pushTimeoutMs`) each default to five minutes. It never
 force-pushes or rewrites history. A failed push leaves the commit local and halts
-(`GIT_PUSH_FAILED`). The next queue run from the same daemon pushes that same commit instead of
-creating another one. A failed Done commit restores the report to QA, so the Done step is retried
-rather than read as complete. On a running daemon, pushing the recorded commits by hand
-is also fine: the next start sees them on `origin/main` and finishes only the remaining Done step.
-Removing them by hand makes the next start refuse once, naming the commit, and clear the record.
-After a daemon restart, unpushed commits block the start until they are pushed or removed by hand.
+(`GIT_PUSH_FAILED`). The commit is recorded in SQLite (`finalize_progress`), so the record survives
+a restart. Resolving the halt with `retry` pushes that same commit instead of creating another one.
+A failed Done commit restores the report to QA, so the Done step is retried rather than read as
+complete. Pushing the recorded commits by hand is also fine: the retry sees them on `origin/main`
+and finishes only the remaining Done step. Removing them by hand makes the retry refuse once,
+naming the commit, and clears the record.
 
 The default SQLite database is a file on disk, and daemon restarts reopen that file. For a future
 Docker installation, mount the entire data directory (for example, set `BAYMAX_HOME=/var/lib/baymax`
@@ -212,6 +212,8 @@ You can also interact with and script the daemon directly using `curl` or any HT
   The queue is stored per project in SQLite. `GET /api/queue` reads each task's current status from its HTML report. `PUT /api/queue/reorder` accepts every queued `queueId` exactly once; `PUT /api/queue/:queueId/pipeline` changes an assignment, `DELETE /api/queue/:queueId?projectId=…` removes an item, and `DELETE /api/queue?projectId=…` clears the project's queue.
 
   Start serial execution with `POST /api/queue/start` and a JSON body such as `{ "projectId": "PROJECT_ID" }`. The daemon returns `202` with a run ID; `GET /api/queue/execution` reports the current run, task, phase, and halt or completion message. A start requires a registered Git root on `main` with a clean working tree. During a run, the daemon halts with `FOREIGN_GIT_CONFLICT` if a changed file is missing from the task writeup's file-by-file tour, or if the companion writeup or `docs/tasks/index.html` is a symlink. Queue edits, another start, and project activation return `409` while a run is active. Phase output and halt events stream through the terminal WebSocket.
+
+  A halted run is resolved with `POST /api/queue/resolve` and `{ "action": "retry" | "skip" | "abort" | "clarify", "taskId"?, "note"?, "answers"? }`. The run records the action first and then applies it. An action it cannot apply returns `409` (`400` for malformed answers), and the halt stays in place. While the daemon is stopping, start and resolve return `503`. `retry` resumes the halted task from its disk status with its uncommitted bundle, which must still pass the bundle check. `skip` moves past the halted task for the rest of the run, and needs a clean working tree. `abort` kills the running harness's whole process group, then ends the run as `aborted` with the bundle left on disk. `clarify` is valid only for a `NEEDS_CLARIFICATION` halt. It writes the answers into a dated **Clarification** section of the report, marks the `<!-- CLARIFY -->` block as answered, and resets a `Needs clarification` status to `Open` so refine runs again. The run position, its halt, skipped tasks, operator actions, and any unpushed finalize commit are stored in SQLite (`drain_runs`, `finalize_progress`). After a restart, `GET /api/queue/halt-status` and `GET /api/queue/execution` report the same halt. A run cut off by a stop comes back halted as `DAEMON_STOPPED`. Stopping the daemon, or sending it SIGINT, SIGTERM or SIGHUP, stops the run before its next step: no new phase starts, an in-flight fetch or push is killed, and finalize takes no further Git step. It also kills harness process groups before the database closes. A retry resumes from the recorded finalize state. A second signal, or a stop that runs past 10 s, exits at once, and the exit handler SIGKILLs any remaining harness. `abort` interrupts a finalize the same way, so it never publishes a Done step.
 - **WebSocket Terminal Stream**:
   Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.
 
@@ -222,7 +224,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (77 test files, 1035 tests; run `npm run build` first, or use `npm run ci`)
+# Run all tests (80 test files, 1079 tests; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -245,7 +247,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1035 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1079 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/` and `test/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

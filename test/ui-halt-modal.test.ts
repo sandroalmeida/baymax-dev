@@ -3,6 +3,7 @@ import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { HaltModal, formatHaltReasonLabel, HaltModalData } from '../ui/src/components/HaltModal.js';
 import { App } from '../ui/src/App.js';
+import { submitHaltResolution } from '../ui/src/haltResolution.js';
 
 describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
   describe('formatHaltReasonLabel helper', () => {
@@ -230,5 +231,93 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
       expect(html).toContain('baymax-btn baymax-btn--secondary');
       expect(html).toContain('baymax-btn baymax-btn--danger');
     });
+  });
+});
+
+describe('Halt resolution against the server run (#M6.2·3)', () => {
+  const clarification: HaltModalData = {
+    taskId: 'A1',
+    reason: 'NEEDS_CLARIFICATION',
+    message: 'Halted: Task requires clarification (1 question(s) pending).',
+    clarificationQuestions: ['Which database?'],
+  };
+
+  it('renders an answer field per question and a Submit Answers action that starts disabled', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, { isOpen: true, haltData: clarification }),
+    );
+    expect(html).toContain('data-testid="halt-modal-answer-0"');
+    expect(html).toMatch(/<button[^>]*data-testid="halt-resolve-clarify-btn"[^>]*disabled=""/);
+  });
+
+  it('offers one free-text answer for a clarification halt without a question list', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, {
+        isOpen: true,
+        haltData: { reason: 'NEEDS_CLARIFICATION', message: 'Needs human input' },
+      }),
+    );
+    expect(html).toContain('data-testid="halt-modal-answer-0"');
+    expect(html).not.toContain('data-testid="halt-modal-answer-1"');
+    expect(html).toMatch(/<button[^>]*data-testid="halt-resolve-clarify-btn"[^>]*disabled=""/);
+  });
+
+  it('omits Submit Answers when the halt has no questions', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, {
+        isOpen: true,
+        haltData: { reason: 'HARNESS_EXECUTION_FAILED', message: 'boom' },
+      }),
+    );
+    expect(html).not.toContain('halt-resolve-clarify-btn');
+  });
+
+  it('shows the server refusal instead of closing', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, {
+        isOpen: true,
+        haltData: clarification,
+        resolveError: 'Resume preflight failed: stray.txt',
+      }),
+    );
+    expect(html).toContain('data-testid="halt-modal-resolve-error"');
+    expect(html).toContain('Resume preflight failed: stray.txt');
+  });
+
+  it('reports a refused resolution as not ok with the server message', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { message: 'No halted queue run to resolve' } }), {
+          status: 409,
+        }),
+    );
+    const outcome = await submitHaltResolution({ action: 'retry' }, fetchImpl as typeof fetch);
+    expect(outcome).toEqual({ ok: false, message: 'No halted queue run to resolve' });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      '/api/queue/resolve',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ action: 'retry' }) }),
+    );
+  });
+
+  it('reports an applied resolution with the server run', async () => {
+    const run = { state: 'running', taskId: 'A1', message: null, skippedTaskIds: [] };
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ data: { message: 'resumed', run } }), { status: 200 }),
+    );
+    const outcome = await submitHaltResolution(
+      { action: 'clarify', answers: ['SQLite'] },
+      fetchImpl as typeof fetch,
+    );
+    expect(outcome).toEqual({ ok: true, message: 'resumed', run });
+  });
+
+  it('reports an unreachable daemon as not ok', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('connection refused');
+    });
+    const outcome = await submitHaltResolution({ action: 'abort' }, fetchImpl as typeof fetch);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.message).toContain('connection refused');
   });
 });

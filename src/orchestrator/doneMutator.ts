@@ -5,7 +5,7 @@ import { mutateCatalogTaskBadgeOnDisk, mutateTaskDocumentBadgeOnDisk } from '../
 import { parseTaskDocument } from '../catalog/parser.js';
 import { executeAtomicCommitAndPush } from './gitCommit.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
-import { requireRepositoryDirectory } from './repository.js';
+import { assertRepositoryFileContained, requireRepositoryDirectory } from './repository.js';
 import type {
   PostPushDoneOptions,
   PostPushDoneResult,
@@ -56,8 +56,8 @@ export async function mutatePostPushDone(
   // 1. Locate repository root
   let repoRoot: string;
   try {
-    repoRoot = await findGitRoot(
-      requireRepositoryDirectory(options.workingDirectory ?? options.repoRoot),
+    repoRoot = await fs.realpath(
+      await findGitRoot(requireRepositoryDirectory(options.workingDirectory ?? options.repoRoot)),
     );
   } catch (err) {
     const durationMs = Date.now() - startTime;
@@ -78,6 +78,37 @@ export async function mutatePostPushDone(
   const resolvedTaskPath = path.isAbsolute(options.taskFilePath)
     ? options.taskFilePath
     : path.resolve(repoRoot, options.taskFilePath);
+
+  const rawWriteupPath =
+    options.writeupFilePath ?? resolveCompanionWriteupPath(options.taskFilePath, repoRoot);
+  const candidateWriteupPath = path.isAbsolute(rawWriteupPath)
+    ? rawWriteupPath
+    : path.resolve(repoRoot, rawWriteupPath);
+  const candidateCatalogPath = options.catalogPath
+    ? path.isAbsolute(options.catalogPath)
+      ? options.catalogPath
+      : path.resolve(repoRoot, options.catalogPath)
+    : path.resolve(repoRoot, 'docs/tasks/index.html');
+
+  // Every document read and rewritten below must be a regular file inside the repository,
+  // so the Done commit never publishes content reached through a symlink.
+  try {
+    for (const file of [resolvedTaskPath, candidateWriteupPath, candidateCatalogPath]) {
+      await assertRepositoryFileContained(repoRoot, file);
+    }
+  } catch (err) {
+    return {
+      success: false,
+      shouldHalt: true,
+      haltReason: 'ENVIRONMENT_INTEGRITY_COMPROMISED',
+      message: `Done document containment failed: ${err instanceof Error ? err.message : String(err)}`,
+      taskFilePath: options.taskFilePath,
+      updatedFiles: [],
+      eventEmitted: false,
+      durationMs: Date.now() - startTime,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 
   let taskContent: string;
   try {
@@ -137,32 +168,19 @@ export async function mutatePostPushDone(
 
   // 5. Mutate companion writeup badge to Shipped if present
   let resolvedWriteupPath: string | undefined;
-  const rawWriteupPath =
-    options.writeupFilePath ?? resolveCompanionWriteupPath(options.taskFilePath, repoRoot);
-
-  if (rawWriteupPath) {
-    const candidatePath = path.isAbsolute(rawWriteupPath)
-      ? rawWriteupPath
-      : path.resolve(repoRoot, rawWriteupPath);
-    try {
-      await fs.access(candidatePath);
-      const writeupChanged = await mutateWriteupStatusToShipped(candidatePath);
-      if (writeupChanged) {
-        resolvedWriteupPath = candidatePath;
-        updatedFiles.push(path.relative(repoRoot, candidatePath));
-      }
-    } catch {
-      // Writeup does not exist; continue
+  try {
+    await fs.access(candidateWriteupPath);
+    const writeupChanged = await mutateWriteupStatusToShipped(candidateWriteupPath);
+    if (writeupChanged) {
+      resolvedWriteupPath = candidateWriteupPath;
+      updatedFiles.push(path.relative(repoRoot, candidateWriteupPath));
     }
+  } catch {
+    // Writeup does not exist; continue
   }
 
   // 6. Mutate catalog index row if present
   let resolvedCatalogPath: string | undefined;
-  const candidateCatalogPath = options.catalogPath
-    ? path.isAbsolute(options.catalogPath)
-      ? options.catalogPath
-      : path.resolve(repoRoot, options.catalogPath)
-    : path.resolve(repoRoot, 'docs/tasks/index.html');
 
   if (taskId) {
     try {

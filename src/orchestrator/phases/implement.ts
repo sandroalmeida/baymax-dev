@@ -1,5 +1,5 @@
 import type { HarnessExecuteOptions } from '../../supervisor/types.js';
-import { parseStageParameters } from '../stageParameters.js';
+import { DEFAULT_PHASE_TIMEOUT_MS, parseStageParameters } from '../stageParameters.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -61,7 +61,7 @@ export async function runImplementationPhase(
   const parameters = parseStageParameters(options.stageConfig?.parameters);
   const executeOptions: HarnessExecuteOptions = {
     ...parameters,
-    timeoutMs: options.timeoutMs ?? parameters.timeoutMs,
+    timeoutMs: options.timeoutMs ?? parameters.timeoutMs ?? DEFAULT_PHASE_TIMEOUT_MS,
     onStdoutChunk: options.onStdoutChunk,
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,

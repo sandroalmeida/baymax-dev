@@ -20,6 +20,7 @@ export * from './app.js';
 export * from './routes/health.js';
 export * from './routes/projects.js';
 export * from './routes/queue.js';
+export * from './routes/queueExecution.js';
 export * from './routes/harnesses.js';
 export * from './routes/staticDocs.js';
 export * from './routes/catalogs.js';
@@ -71,6 +72,7 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
     db,
     supervisor: options?.supervisor,
     haltSupervisor: app.haltSupervisor,
+    drainCoordinator: app.drainCoordinator,
     config,
     isRunning: false,
     async start(): Promise<string> {

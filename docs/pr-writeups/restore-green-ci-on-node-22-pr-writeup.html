@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Restore green CI on Node 22</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Restore green CI on Node 22</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.1-runtime-foundations/task-restore-green-ci-on-node-22.html"><code>task-restore-green-ci-on-node-22.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+65</span> / <span style="color:var(--bad)">−15</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>GitHub Actions CI has been red since 2026-09-23 because four tests depend on things the Node 22 Ubuntu runner lacks. The hook test now builds its own close event instead of using the Node 23+ <code>CloseEvent</code> global. CI builds before testing, so the real-bundle UI test no longer depends on a leftover <code>ui/dist</code>. The finalize verification runner now kills the whole process group on timeout, fixing a real defect that macOS bash had been masking. <code>.nvmrc</code> pins Node 22 for both local runs and the workflow. Look hardest at the finalize process-group change.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The last green workflow run was on <code>e6fac44</code> (2026-09-23). Every one of the following 66 runs failed, including run <code>36370969130</code> on <code>280c9a6</code>. Nobody noticed because the drain loop gates only on local <code>npm run ci</code>, which runs on Node 25.2.1 on the developer machine.</p>
+  <ul>
+    <li><code>ReferenceError: CloseEvent is not defined</code> fails the two reconnect/backoff tests. <code>CloseEvent</code> became a Node global in Node 23.</li>
+    <li><code>ENOENT … ui/dist/index.html</code>: the workflow ran <code>npm test</code> before <code>npm run build</code>.</li>
+    <li><i>handles verification command timeouts gracefully</i> exceeded 5 s. Ubuntu&#39;s <code>/bin/sh</code> (dash) forks <code>sleep 5</code> as a grandchild. The timeout signalled only the shell, so the grandchild held stdout open and <code>close</code> waited the full 5 s. In production, the same defect would let a timed-out <code>npm test</code> verify command keep running and block finalize.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.1-runtime-foundations/task-restore-green-ci-on-node-22.html"><code>task-restore-green-ci-on-node-22.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>CI failed on every push for four days; local CI passed only on Node 25 with a stale <code>ui/dist</code>.</li>
+        <li>A finalize verify timeout killed only the shell. The SIGKILL fallback never fired because it checked <code>child.killed</code>, which is already true after SIGTERM.</li>
+        <li>Nothing pinned the Node version local CI should use.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>npm run ci</code> passes on Node 22 from a clean clone with no <code>ui/dist</code>, and on Node 25.</li>
+        <li>The verify command runs in its own process group; timeout signals the group and escalates to SIGKILL if output is still open a second later.</li>
+        <li><code>.nvmrc</code> pins Node 22; the workflow reads it and builds before testing.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">Excerpts are real <code>HEAD</code> and working-tree lines; line numbers derived with <code>grep -n</code>.</p>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/phases/finalize.ts</span></h3>
+      <p><code>executeVerificationCommand</code> spawns with <code>detached: true</code> in both branches and signals <code>-pid</code> (the process group). The SIGKILL escalation now fires unless <code>close</code> has cleared its timer, and both timers are cleared on <code>close</code> and <code>error</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">107</span>  <span class="del">    const timer = setTimeout(() => {</span>
+<span class="ln">108</span>        timedOut = true;
+<span class="ln">109</span>  <span class="del">      child.kill('SIGTERM');</span>
+<span class="ln">110</span>  <span class="del">      setTimeout(() => {</span>
+<span class="ln">111</span>  <span class="del">        if (!child.killed) child.kill('SIGKILL');</span>
+<span class="ln">112</span>  <span class="del">      }, 1000);</span>
+<span class="ln">113</span>      }, timeoutMs);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">111</span>  <span class="add">    const signalGroup = (signal: NodeJS.Signals) => {</span>
+<span class="ln">112</span>  <span class="add">      try {</span>
+<span class="ln">113</span>  <span class="add">        if (child.pid !== undefined) process.kill(-child.pid, signal);</span>
+<span class="ln">114</span>  <span class="add">      } catch {</span>
+<span class="ln">115</span>  <span class="add">        // The group is already gone.</span>
+<span class="ln">116</span>  <span class="add">      }</span>
+<span class="ln">117</span>  <span class="add">    };</span>
+<span class="ln">118</span>
+<span class="ln">119</span>  <span class="add">    let killTimer: NodeJS.Timeout | undefined;</span>
+<span class="ln">120</span>      const timer = setTimeout(() => {
+<span class="ln">121</span>        timedOut = true;
+<span class="ln">122</span>  <span class="add">      signalGroup('SIGTERM');</span>
+<span class="ln">123</span>  <span class="add">      // `close` clears this timer; if output is still open a second later, force the group down.</span>
+<span class="ln">124</span>  <span class="add">      killTimer = setTimeout(() => signalGroup('SIGKILL'), 1000);</span>
+<span class="ln">125</span>      }, timeoutMs);</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/finalize.ts:102-124</span></div>
+        <p>This fixes the actual cause, as the spec prescribes. I reproduced the CI failure in a <code>node:22</code> Linux container, where <code>/bin/sh</code> is dash. There, <code>sh -c "sleep 5"</code> forks <code>sleep</code> as a child of <code>sh</code>, and HEAD&#39;s code fails <i>handles verification command timeouts gracefully</i> at 5094 ms (CI run <code>36370969130</code>: 5012 ms). With this change, the same container passes all three timeout cases. The SIGKILL escalation is tied to <code>close</code>, where the spec says &quot;whether the process has exited&quot;. I read that as a deliberate strengthening that meets the criterion, because <code>exit</code> fires as soon as the shell dies while a grandchild can still hold the pipe.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/finalize-phase-runner.test.ts</span></h3>
+      <p>Two new cases run <code>sh -c "sleep 5; true"</code>, which forces a grandchild even under bash, and <code>sh -c "trap '' TERM; sleep 5; true"</code>, where the grandchild ignores SIGTERM. Both must halt with <code>VERIFICATION_TEST_FAILED</code> in under 3 s with a 150 ms timeout.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/finalize-phase-runner.test.ts:315-342</span></div>
+        <p>The regression cases catch the right mutants. I re-ran them myself under Node 22.23.3 in a scratch clone:</p>
+        <ul>
+          <li>Reverting <code>process.kill(-pid)</code> to <code>child.kill</code> fails both cases at about 5 s.</li>
+          <li>Making the SIGKILL timer a no-op fails only the <code>trap &#39;&#39; TERM</code> case.</li>
+          <li>Restoring HEAD&#39;s whole <code>finalize.ts</code> fails both cases, while the original <code>sleep 5</code> case still passes on macOS bash. That is exactly how the defect stayed hidden locally.</li>
+        </ul>
+        <p>With the fix, the cases take about 0.2 s and 1.2 s, well inside the 3 s bound, and no <code>sleep</code> process is left behind.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-websocket-hooks.test.ts</span></h3>
+      <p>The mock socket builds close events with a local <code>closeEvent(code, reason)</code> helper (an <code>Event</code> carrying <code>code</code>, <code>reason</code>, and <code>wasClean</code>) instead of the Node 23+ <code>CloseEvent</code> constructor at old lines 44 and 53. The manager under test reads only <code>event.code</code> (<code>ui/src/hooks/useTerminalSocket.ts:192</code>).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">44</span>  <span class="del">    this.onclose?.(new CloseEvent('close', { code, reason }));</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">13</span>  <span class="add">function closeEvent(code: number, reason: string): CloseEvent {</span>
+<span class="ln">14</span>  <span class="add">  return Object.assign(new Event('close'), { code, reason, wasClean: code === 1000 }) as CloseEvent;</span>
+<span class="ln">15</span>  <span class="add">}</span>
+<span class="ln">49</span>  <span class="add">    this.onclose?.(closeEvent(code, reason));</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-websocket-hooks.test.ts:13-15</span></div>
+        <p>A minimal change that leaves the manager&#39;s behavior under test untouched. I verified AC3 as written on Node 25.2.1, with <code>globalThis.CloseEvent</code> deleted in every vitest worker through a <code>NODE_OPTIONS=--import</code> preload. A probe test confirmed <code>typeof CloseEvent === &#39;undefined&#39;</code> inside the worker, and all 15 hook tests pass. As a control, HEAD&#39;s version of this file under the same preload reproduces CI&#39;s two <code>ReferenceError: CloseEvent is not defined</code> failures. Node 22.23.3 has no <code>CloseEvent</code> global at all.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">package.json</span></h3>
+      <p><code>ci</code> now runs <code>build</code> before <code>test</code>, so the real-bundle UI route test always serves a freshly built <code>ui/dist</code>. The test itself is unchanged and still strict.</p>
+    </li>
+    <li>
+      <h3><span class="file">.github/workflows/ci.yml</span></h3>
+      <p>The build step moves ahead of the unit tests to match <code>npm run ci</code>, and <code>setup-node</code> reads <code>node-version-file: .nvmrc</code> instead of a literal <code>22</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">.nvmrc</span> <span class="badge badge--dark">new</span></h3>
+      <p>Pins Node 22 for local runs and the workflow.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Prerequisites name the pinned version, and note that <code>better-sqlite3</code> must be rebuilt after switching Node versions. The quickstart and scripts table describe the build-then-test order, and the test count is 947.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Process-group kill in finalize</h3>
+      <p><code>detached: true</code> puts the verify command in its own group, so <code>process.kill(-pid)</code> reaches grandchildren. The escalation is tied to <code>close</code> rather than <code>exit</code>, because the shell can exit while a grandchild holds the pipe. Harness spawns in <code>src/supervisor/</code> are deliberately left to #M6.2·5.</p>
+    </div>
+    <div class="card">
+      <h3>② Build-then-test ordering</h3>
+      <p>The UI test keeps checking the real bundle and is not skipped. Ordering the build first in both <code>npm run ci</code> and the workflow is what makes it deterministic. A bare <code>npm test</code> on a fresh clone still needs a prior build, and the README Testing Guide now says so.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Node 22, clean clone, no <code>ui/dist</code></td><td><code>git clone</code> of <code>HEAD</code> plus this diff, <code>npm ci</code> and <code>npm run ci</code> under Node v22.23.3: typecheck, lint, format, build, 74 files / 947 tests pass. No <code>CloseEvent</code> global exists on Node 22, so this also proves the hook tests run without it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Node 25 local CI</td><td><code>npm run ci</code> on Node v25.2.1: 74 files / 947 tests pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Grandchild holds stdout open</td><td>Halts in under 3 s. <b>Mutation:</b> with <code>process.kill(-pid)</code> reverted to <code>child.kill</code>, both new cases fail at about 5 s; after restoring, the file is byte-identical and the cases pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Grandchild ignores SIGTERM</td><td>Halts in under 3 s through SIGKILL escalation. <b>Mutation:</b> with the SIGKILL timer made a no-op, this case fails at about 5 s; after restoring, the file is byte-identical and the case passes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>GitHub Actions on <code>main</code></td><td>Green on Node 22 after this bundle is pushed. It can only be verified after the commit, so the run link will be added once it is available.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-09-27 after the approved review; manual QA waived by the drain-task-catalog loop.</p>
+  <div class="callout callout--good">
+    <b>Review 2026-09-27 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Independent verification.</b> I re-checked every ticked criterion outside the implementing session.</p>
+    <ul>
+      <li><b>Local CI in this checkout (Node 25.2.1):</b> typecheck, lint, format, build, then tests passed, 74 files / 947 tests.</li>
+      <li><b>AC2:</b> I cloned HEAD, applied this diff and <code>.nvmrc</code>, and ran <code>npm ci</code> under Node 22.23.3 on macOS. I read &quot;dependencies rebuilt for Node 22&quot; as a fresh <code>npm ci</code> under Node 22, and <code>better-sqlite3</code> loads there. <code>ui/dist</code> was absent after <code>git clean -xfd ui/dist</code>. <code>npm run ci</code> passed, 74 / 947.</li>
+      <li><b>Closest pre-push proxy for AC1:</b> the same clean clone in a <code>node:22</code> Linux container (Debian, <code>/bin/sh</code> is dash, aarch64, non-root user). <code>npm ci</code> and <code>npm run ci</code> passed, 74 / 947.</li>
+      <li><b>Failure set:</b> the failing run <code>36370969130</code> had exactly four failed tests in three files: the two <code>CloseEvent</code> tests, the finalize timeout test, and the <code>ui/dist</code> ENOENT test (941 / 945 passed). This bundle addresses each one.</li>
+      <li><b>AC3 and AC4:</b> see the inline notes.</li>
+      <li><b>AC5:</b> <code>.nvmrc</code> is <code>22</code>. README Prerequisites and Quickstart say local CI runs on it.</li>
+      <li><b>Constraints:</b> they hold. The <code>engines</code> floor is unchanged (<code>&gt;=22.0.0</code>), nothing is skipped, no timeout was raised, and <code>src/supervisor/</code> is untouched. The writeup&#39;s header stats (7 files, +65 / −15) and excerpt line numbers match the tree.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>AC1 is pending, not blocking.</b> The first criterion (Actions green on <code>main</code>) is correctly unticked, because it can only be checked after the push. I did not block on it, since the gate blocks only on ticked criteria without supporting code. After <code>/commit-push-task</code>:</p>
+    <ul>
+      <li>Confirm the workflow run for the pushed commit is green.</li>
+      <li>Link the run in the Test plan&#39;s last row.</li>
+      <li>Tick AC1.</li>
+    </ul>
+    <p>A small gap remains: the runner is x86_64 Ubuntu, while my proxy was aarch64 Debian with the same dash shell and Node 22.23.3.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Risk scan: the detach trade-off is latent today.</b> With <code>detached: true</code>, the verify command runs in its own session, so a terminal Ctrl-C on the daemon no longer reaches it. The daemon has no SIGINT or SIGTERM handler that would terminate it (<code>src/start.ts</code>, <code>src/server/index.ts</code>). No production path is affected yet:</p>
+    <ul>
+      <li>The only production caller, <code>src/orchestrator/drainCoordinator.ts:387</code>, passes neither <code>verifyCommand</code> nor <code>stageConfig</code>.</li>
+      <li>Pipelines have no finalize stage entry.</li>
+      <li>So <code>executeVerificationCommand</code> currently runs only in tests.</li>
+    </ul>
+    <p>Terminating children on daemon shutdown is already scoped by #M6.2·3 (<code>task-make-halt-resolution-and-recovery-durable.html</code>). This spawn is not supervisor-tracked, so that work would need to include it if a verify command is ever wired in. The same trade-off reaches live harness spawns when #M6.2·5 applies process groups there.</p>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Prose accuracy (optional).</b></p>
+    <ul>
+      <li>The report Summary says &quot;Three tests fail on the Node 22 runner&quot; and then lists four. The TL;DR above also says &quot;three tests&quot;. Run <code>36370969130</code> shows four failed tests in three files.</li>
+      <li>The Why bullet &quot;In production, the same defect would let a timed-out <code>npm test</code> verify command keep running&quot; reads as a live path. No production caller passes a verify command today (see the risk scan), so &quot;latent&quot; is more accurate.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The drain loop still gets no signal when GitHub Actions goes red, and the Node 22 pin is only advisory.</b></p>
+    <p>The report attributes the 66-run silent streak to two things: the loop gates only on local CI, and local CI runs on Node 25. This bundle fixes the four failures and documents the pin in <code>.nvmrc</code> and the README, but nothing enforces the pin or watches Actions. This checkout&#39;s native modules are built for Node 25, so this review&#39;s in-repo gate ran on Node 25.2.1, and Node 22 had to be checked in a separate clone. <code>~/.claude/skills/commit-push-task/SKILL.md</code> step 6 pushes to <code>main</code> and stops, and none of the commit-push or drain skills calls <code>gh run</code>. A future Node-22-only regression, such as another Node 23+ global, would again pass the loop and fail unseen on Actions. There are two cheap options, and the owner can take either or both. One is to have <code>commit-push-task</code> wait on the pushed commit&#39;s run (<code>gh run watch --exit-status</code>) and halt the loop on red. The other is to have the local-CI gate compare <code>node --version</code> with <code>.nvmrc</code> and fail on a major-version mismatch. I checked coverage by searching <code>docs/tasks</code> reports and all <code>notes.md</code> files for <code>.nvmrc</code>, <code>engine-strict</code>, <code>gh run</code>, <code>workflows/ci.yml</code> and <code>GitHub Actions</code>. Only M1.0·3 (the original workflow setup, Done) and this report match, and neither covers checking status after a push.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup · Window Tide</span>
+    <span>Written 2026-09-27</span>
+  </footer>
+</main>
+</body>
+</html>

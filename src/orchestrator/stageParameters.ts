@@ -24,6 +24,9 @@ export const stageParametersSchema = z
 
 export type StageParameters = z.infer<typeof stageParametersSchema>;
 
+/** Phase time limit when neither the caller nor `parameters.timeoutMs` sets one. */
+export const DEFAULT_PHASE_TIMEOUT_MS = 60 * 60 * 1000;
+
 export const STAGE_OVERRIDE_PHASES = ['refine', 'implement', 'review', 'rework'] as const;
 
 export const stageOverridesSchema = z

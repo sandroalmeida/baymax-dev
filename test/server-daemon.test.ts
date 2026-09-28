@@ -17,7 +17,9 @@ import {
   resolveServerConfig,
   startServer,
   stopServer,
-  LOCALHOST_ORIGIN_REGEX,
+  assertLoopbackBindHost,
+  isDaemonOrigin,
+  isLoopbackHost,
 } from '../src/server/index.js';
 
 describe('Server Daemon & Gateway (M1.3·1)', () => {
@@ -138,66 +140,121 @@ describe('Server Daemon & Gateway (M1.3·1)', () => {
     });
   });
 
-  describe('Localhost CORS handling', () => {
-    it('matches valid localhost and 127.0.0.1 origins', () => {
-      expect(LOCALHOST_ORIGIN_REGEX.test('http://localhost:3000')).toBe(true);
-      expect(LOCALHOST_ORIGIN_REGEX.test('http://127.0.0.1:5173')).toBe(true);
-      expect(LOCALHOST_ORIGIN_REGEX.test('http://localhost')).toBe(true);
-      expect(LOCALHOST_ORIGIN_REGEX.test('https://localhost:8443')).toBe(true);
-      expect(LOCALHOST_ORIGIN_REGEX.test('http://example.com')).toBe(false);
-      expect(LOCALHOST_ORIGIN_REGEX.test('http://malicious-localhost.com')).toBe(false);
+  describe('Local-only access boundary', () => {
+    it('accepts only loopback bind hosts', () => {
+      for (const host of ['127.0.0.1', '::1', 'localhost']) {
+        expect(() => assertLoopbackBindHost(host)).not.toThrow();
+      }
+      for (const host of ['0.0.0.0', '::', '192.168.1.20', 'baymax.local']) {
+        expect(() => assertLoopbackBindHost(host)).toThrow(/only loopback/);
+      }
+      expect(() => resolveServerConfig({ host: '0.0.0.0', port: 4200 })).toThrow(/only loopback/);
+      process.env.BAYMAX_HOST = '0.0.0.0';
+      expect(() => resolveServerConfig({ port: 4200 })).toThrow(/only loopback/);
     });
 
-    it('sets CORS headers for localhost origins', async () => {
-      const app = buildApp();
+    it('recognizes loopback Host headers and the exact daemon origin', () => {
+      expect(isLoopbackHost('localhost:4000')).toBe(true);
+      expect(isLoopbackHost('127.0.0.1')).toBe(true);
+      expect(isLoopbackHost('[::1]:4000')).toBe(true);
+      expect(isLoopbackHost('attacker.example:4000')).toBe(false);
+      expect(isLoopbackHost('localhost.attacker.example')).toBe(false);
+      expect(isLoopbackHost(undefined)).toBe(false);
+
+      expect(isDaemonOrigin('http://127.0.0.1:4000', 4000)).toBe(true);
+      expect(isDaemonOrigin('http://localhost:4000', 4000)).toBe(true);
+      expect(isDaemonOrigin('http://[::1]:4000', 4000)).toBe(true);
+      expect(isDaemonOrigin('http://localhost:5173', 4000)).toBe(false);
+      expect(isDaemonOrigin('http://localhost:3000', 4000)).toBe(false);
+      expect(isDaemonOrigin('https://localhost:4000', 4000)).toBe(false);
+      expect(isDaemonOrigin('http://attacker.example:4000', 4000)).toBe(false);
+      expect(isDaemonOrigin('null', 4000)).toBe(false);
+      expect(isDaemonOrigin('http://localhost:4000', undefined)).toBe(false);
+    });
+
+    it('sets CORS headers only for the daemon origin', async () => {
+      const app = buildApp({ port: 4000 });
       app.get('/api/test', async () => ({ status: 'ok' }));
 
-      const response = await app.inject({
+      const trusted = await app.inject({
         method: 'GET',
         url: '/api/test',
-        headers: {
-          origin: 'http://localhost:5173',
-        },
+        headers: { origin: 'http://127.0.0.1:4000' },
       });
+      expect(trusted.statusCode).toBe(200);
+      expect(trusted.headers['access-control-allow-origin']).toBe('http://127.0.0.1:4000');
+      expect(trusted.headers['access-control-allow-credentials']).toBe('true');
 
-      expect(response.statusCode).toBe(200);
-      expect(response.headers['access-control-allow-origin']).toBe('http://localhost:5173');
-      expect(response.headers['access-control-allow-credentials']).toBe('true');
-      expect(response.headers['access-control-allow-methods']).toContain('GET');
-      expect(response.headers['access-control-allow-headers']).toContain('Content-Type');
+      const otherPort = await app.inject({
+        method: 'GET',
+        url: '/api/test',
+        headers: { origin: 'http://localhost:3000' },
+      });
+      expect(otherPort.statusCode).toBe(200);
+      expect(otherPort.headers['access-control-allow-origin']).toBeUndefined();
       await app.close();
     });
 
-    it('handles preflight OPTIONS requests for localhost', async () => {
-      const app = buildApp();
-      const response = await app.inject({
+    it('answers preflight with allow headers only for the daemon origin', async () => {
+      const app = buildApp({ port: 4000 });
+      const trusted = await app.inject({
         method: 'OPTIONS',
         url: '/api/test',
-        headers: {
-          origin: 'http://localhost:3000',
-        },
+        headers: { origin: 'http://localhost:4000' },
       });
+      expect(trusted.statusCode).toBe(204);
+      expect(trusted.headers['access-control-allow-origin']).toBe('http://localhost:4000');
+      expect(trusted.headers['access-control-max-age']).toBe('86400');
 
-      expect(response.statusCode).toBe(204);
-      expect(response.headers['access-control-allow-origin']).toBe('http://localhost:3000');
-      expect(response.headers['access-control-max-age']).toBe('86400');
+      const foreign = await app.inject({
+        method: 'OPTIONS',
+        url: '/api/test',
+        headers: { origin: 'http://localhost:3000' },
+      });
+      expect(foreign.statusCode).toBe(204);
+      expect(foreign.headers['access-control-allow-origin']).toBeUndefined();
       await app.close();
     });
 
-    it('does not set CORS headers for untrusted non-localhost origins', async () => {
-      const app = buildApp();
+    it('rejects a non-loopback Host header on every request, including reads', async () => {
+      const app = buildApp({ port: 4000 });
       app.get('/api/test', async () => ({ status: 'ok' }));
-
       const response = await app.inject({
         method: 'GET',
         url: '/api/test',
-        headers: {
-          origin: 'http://untrusted-site.example.com',
-        },
+        headers: { host: 'attacker.example:4000' },
       });
+      expect(response.statusCode).toBe(403);
+      expect(response.json().error.code).toBe('FORBIDDEN_ORIGIN');
+      await app.close();
+    });
 
-      expect(response.statusCode).toBe(200);
-      expect(response.headers['access-control-allow-origin']).toBeUndefined();
+    it('rejects writes from any origin but the daemon and allows writes without Origin', async () => {
+      const app = buildApp({ port: 4000 });
+      app.post('/api/test', async () => ({ status: 'written' }));
+      for (const origin of [
+        'http://localhost:3000',
+        'http://localhost:5173',
+        'http://evil.example',
+      ]) {
+        const rejected = await app.inject({
+          method: 'POST',
+          url: '/api/test',
+          headers: { origin },
+          payload: {},
+        });
+        expect(rejected.statusCode).toBe(403);
+        expect(rejected.json().error.code).toBe('FORBIDDEN_ORIGIN');
+      }
+      const sameOrigin = await app.inject({
+        method: 'POST',
+        url: '/api/test',
+        headers: { origin: 'http://127.0.0.1:4000' },
+        payload: {},
+      });
+      expect(sameOrigin.statusCode).toBe(200);
+      const noOrigin = await app.inject({ method: 'POST', url: '/api/test', payload: {} });
+      expect(noOrigin.statusCode).toBe(200);
       await app.close();
     });
   });

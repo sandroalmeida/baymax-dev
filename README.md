@@ -106,7 +106,10 @@ upgrades whose `Origin` is not its own. A gateway or tunnel in front of it must 
 present a loopback `Host` and, for browser writes, the daemon's own origin including the port
 (for example, an `ssh -L 4000:127.0.0.1:4000` forward opened at `http://127.0.0.1:4000`); a proxy
 that keeps its external hostname gets `403` on every request. Pipeline stage `parameters` accept only `endpoint`,
-`endpointUrl`, `baseUrl`, `server`, and `timeoutMs`. Pipeline edits return `409` during a queue run.
+`endpointUrl`, `baseUrl`, `server`, and `timeoutMs`. Each harness phase runs with a 60-minute default
+time limit (`timeoutMs` overrides it). On timeout, Baymax terminates the harness's whole process
+group. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
+`homelab`); `agy` is detected but has no adapter yet. Pipeline edits return `409` during a queue run.
 
 The default SQLite database is a file on disk, and daemon restarts reopen that file. For a future
 Docker installation, mount the entire data directory (for example, set `BAYMAX_HOME=/var/lib/baymax`
@@ -204,7 +207,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (76 test files, 976 tests; run `npm run build` first, or use `npm run ci`)
+# Run all tests (77 test files, 993 tests; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -227,7 +230,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 976 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 993 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/` and `test/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

@@ -106,7 +106,7 @@ export function parsePorcelainStatus(output: string, repoRoot: string): GitFileS
 /**
  * Retrieve the current working-tree cleanliness status and list of dirty files.
  */
-export async function getWorkingTreeStatus(cwd?: string): Promise<WorkingTreeStatus> {
+export async function getWorkingTreeStatus(cwd: string): Promise<WorkingTreeStatus> {
   const root = await findGitRoot(cwd);
   const { stdout } = await execGit(['status', '--porcelain=v1', '-uall'], { cwd: root });
   const dirtyFiles = parsePorcelainStatus(stdout, root);
@@ -121,9 +121,15 @@ export async function getWorkingTreeStatus(cwd?: string): Promise<WorkingTreeSta
  * Evaluates whether dirty files in the working tree are confined to allowed task patterns.
  */
 export async function checkWorkingTreeCleanliness(
-  options?: WorkingTreeCleanlinessOptions,
+  options: WorkingTreeCleanlinessOptions,
 ): Promise<WorkingTreeCleanlinessResult> {
-  const root = options?.repoRoot ? path.resolve(options.repoRoot) : await findGitRoot(options?.cwd);
+  if (options.repoRoot !== undefined && options.repoRoot.trim() === '') {
+    throw new Error('checkWorkingTreeCleanliness requires a non-empty repoRoot');
+  }
+  const root =
+    options.repoRoot !== undefined
+      ? path.resolve(options.repoRoot)
+      : await findGitRoot(options.cwd);
   const { dirtyFiles } = await getWorkingTreeStatus(root);
 
   if (dirtyFiles.length === 0) {
@@ -170,7 +176,7 @@ export async function checkWorkingTreeCleanliness(
  * Throws a GitSafetyError if foreign dirty files are detected.
  */
 export async function assertWorkingTreeCleanliness(
-  options?: WorkingTreeCleanlinessOptions,
+  options: WorkingTreeCleanlinessOptions,
 ): Promise<WorkingTreeCleanlinessResult> {
   const result = await checkWorkingTreeCleanliness(options);
 

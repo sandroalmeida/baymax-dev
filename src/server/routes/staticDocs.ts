@@ -110,6 +110,16 @@ export async function staticDocsRoutes(
         targetFilePath = path.join(targetFilePath, 'index.html');
         await fs.stat(targetFilePath);
       }
+      // The lexical check above cannot see symlinks; the real file must stay under the real root.
+      const [realRoot, realTarget] = await Promise.all([
+        fs.realpath(docsRoot),
+        fs.realpath(targetFilePath),
+      ]);
+      const realRelative = path.relative(realRoot, realTarget);
+      if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
+        throw new Error('Document resolves outside the docs root');
+      }
+      targetFilePath = realTarget;
     } catch {
       return reply.status(404).send({
         error: {
@@ -125,7 +135,7 @@ export async function staticDocsRoutes(
     reply.header('Content-Type', mimeType);
     reply.header(
       'Content-Security-Policy',
-      "default-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self' http://localhost:* http://127.0.0.1:*; sandbox allow-scripts allow-forms allow-same-origin;",
+      "default-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self' http://localhost:* http://127.0.0.1:*; sandbox allow-scripts allow-forms;",
     );
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'SAMEORIGIN');

@@ -14,7 +14,7 @@ describe('Window Tide Task Document Parser (M2.2·2)', () => {
   let repoRoot: string;
 
   beforeEach(async () => {
-    repoRoot = await findGitRoot();
+    repoRoot = await findGitRoot(process.cwd());
     const rawTemp = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-task-parser-test-'));
     tempDir = await fs.realpath(rawTemp);
   });

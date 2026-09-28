@@ -5,9 +5,11 @@ import type { DatabaseManager } from '../db/connection.js';
 import { ProjectStore } from '../db/projects.js';
 import { PipelineStore } from '../db/pipelines.js';
 import { QueueStore, type QueueItemRecord } from '../db/queue.js';
+import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
 import type { HarnessAdapter } from '../supervisor/types.js';
+import { ProcessSupervisor } from '../supervisor/supervisor.js';
 import { runRefinementPhase, resolveHarnessAdapter } from './phases/refine.js';
 import { runImplementationPhase } from './phases/implement.js';
 import { runReviewPhase } from './phases/review.js';
@@ -17,9 +19,16 @@ import { resolveCompanionWriteupPath } from './phases/finalize.js';
 import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
 import { DrainStateMachine } from './stateMachine.js';
+import { applyClarification } from './clarification.js';
 import { evaluateReportReviewGate } from './evaluator.js';
 import { assertRepositoryFileContained, resolveRepositoryTaskRoot } from './repository.js';
-import type { DrainPhase, PipelineStageConfig } from './types.js';
+import type {
+  DrainPhase,
+  HaltEvent,
+  HaltEventPayload,
+  HaltResolutionAction,
+  PipelineStageConfig,
+} from './types.js';
 import type { HaltSupervisor } from './haltSupervisor.js';
 import type { TerminalMultiplexer } from '../server/ws/terminal.js';
 
@@ -27,20 +36,29 @@ type HarnessPhase = Exclude<DrainPhase, 'finalize'>;
 
 export interface DrainRunStatus {
   runId: string | null;
-  state: 'idle' | 'running' | 'halted' | 'completed';
+  state: 'idle' | 'running' | 'halted' | 'completed' | 'aborted';
   projectId: string | null;
   repositoryPath: string | null;
   taskId: string | null;
   phase: DrainPhase | null;
   completedTasks: number;
   message: string | null;
+  /** Queue task IDs the operator skipped in this run; the run never dispatches them again. */
+  skippedTaskIds: string[];
+  /** Reason of the halt holding the run, when it is halted. */
+  haltReason: string | null;
 }
 
 export interface DrainCoordinatorOptions {
   db: DatabaseManager;
   haltSupervisor: HaltSupervisor;
   multiplexer?: TerminalMultiplexer;
-  adapterFactory?: (phase: HarnessPhase, stage: PipelineStageConfig) => HarnessAdapter;
+  /** Builds a phase's adapter; it must spawn through `supervisor` so abort and stop reach it. */
+  adapterFactory?: (
+    phase: HarnessPhase,
+    stage: PipelineStageConfig,
+    supervisor: ProcessSupervisor,
+  ) => HarnessAdapter;
   finalize?: (taskFilePath: string, repositoryPath: string) => Promise<void>;
 }
 
@@ -53,7 +71,34 @@ export class DrainStartError extends Error {
   }
 }
 
+/** An operator resolution the run cannot apply; carries the HTTP status to answer with. */
+export class DrainResolveError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: number,
+  ) {
+    super(message);
+  }
+}
+
+export interface DrainResolveInput {
+  action: HaltResolutionAction;
+  taskId?: string;
+  note?: string;
+  answers?: string[];
+}
+
+export interface DrainResolveOutcome {
+  action: HaltResolutionAction;
+  message: string;
+  previousHalt: HaltEvent | null;
+  status: DrainRunStatus;
+}
+
 class UnsafeBundleError extends Error {}
+
+/** An abort or daemon stop arrived; finalize stops before its next Git step. */
+class InterruptedError extends Error {}
 
 /** HEAD moved, or local main diverged from origin/main, outside the active task's own commits. */
 class UnauthorizedCommitError extends Error {}
@@ -71,7 +116,7 @@ function gitSafetyReason(error: unknown, fallback: string): string {
 /**
  * Commits finalize created for one task. Kept per repository so a failed push is resumed by
  * pushing the same commit on the next run instead of restaging, and never counted as complete.
- * Held in memory only: after a daemon restart the start preflight halts naming the commits.
+ * Persisted in `finalize_progress`, so the record survives a daemon restart.
  */
 interface FinalizeProgress {
   taskFilePath: string;
@@ -143,7 +188,7 @@ async function assertSafeGit(repositoryPath: string, requireClean: boolean): Pro
 }
 
 export class DrainCoordinator {
-  private status: DrainRunStatus = {
+  private status: Omit<DrainRunStatus, 'haltReason'> = {
     runId: null,
     state: 'idle',
     projectId: null,
@@ -152,19 +197,351 @@ export class DrainCoordinator {
     phase: null,
     completedTasks: 0,
     message: null,
+    skippedTaskIds: [],
   };
   private pending: Promise<void> | null = null;
   private starting = false;
+  private resolving = false;
   private readonly finalizeProgress = new Map<string, FinalizeProgress>();
+  private haltEvent: HaltEvent | null = null;
+  private resolutions: DrainRunResolution[] = [];
+  /** Set while an abort or a daemon stop is taking the run down; the loop exits at its next check. */
+  private interruption: 'abort' | 'shutdown' | null = null;
+  /** Aborted with every interruption: kills in-flight fetches and pushes. */
+  private interruptController = new AbortController();
+  /** Set once the daemon is stopping; no run may start or resume after it. */
+  private stopped = false;
+  /** Every harness process the coordinator launches runs under this supervisor. */
+  readonly processSupervisor = new ProcessSupervisor();
 
-  constructor(private readonly options: DrainCoordinatorOptions) {}
+  constructor(private readonly options: DrainCoordinatorOptions) {
+    // A harness spawned in the gap between the loop's last check and an interruption is killed
+    // as soon as it appears, so abort and stop never wait on it.
+    this.processSupervisor.on('spawn', (info: { kill: (signal?: NodeJS.Signals) => boolean }) => {
+      if (this.interruption || this.stopped) info.kill('SIGKILL');
+    });
+  }
+
+  private beginInterruption(kind: 'abort' | 'shutdown'): void {
+    this.interruption = kind;
+    this.interruptController.abort();
+  }
+
+  private endInterruption(): void {
+    this.interruption = null;
+    this.interruptController = new AbortController();
+  }
+
+  private throwIfInterrupted(): void {
+    if (this.interruption)
+      throw new InterruptedError(`Queue run interrupted (${this.interruption})`);
+  }
 
   get isRunning(): boolean {
     return this.starting || this.status.state === 'running';
   }
 
   getStatus(): DrainRunStatus {
-    return { ...this.status };
+    return {
+      ...this.status,
+      skippedTaskIds: [...this.status.skippedTaskIds],
+      haltReason:
+        this.status.state === 'halted' && this.haltEvent ? String(this.haltEvent.reason) : null,
+    };
+  }
+
+  private get runs(): DrainRunStore {
+    return new DrainRunStore(this.options.db.getDatabase());
+  }
+
+  /** Writes the run position so a halt, a skip or an operator action survives a restart. */
+  private persist(): void {
+    const { runId, projectId, repositoryPath } = this.status;
+    if (!runId || !projectId || !repositoryPath || this.status.state === 'idle') return;
+    this.runs.save({
+      id: runId,
+      projectId,
+      repositoryPath,
+      state: this.status.state,
+      taskId: this.status.taskId,
+      phase: this.status.phase,
+      completedTasks: this.status.completedTasks,
+      message: this.status.message,
+      halt: this.haltEvent ? { ...this.haltEvent } : null,
+      skipped: [...this.status.skippedTaskIds],
+      resolutions: [...this.resolutions],
+    });
+  }
+
+  private setFinalizeProgress(repositoryPath: string, progress: FinalizeProgress | null): void {
+    if (progress) this.finalizeProgress.set(repositoryPath, progress);
+    else this.finalizeProgress.delete(repositoryPath);
+    this.runs.saveFinalizeProgress(repositoryPath, progress);
+  }
+
+  /**
+   * Restores the last run at daemon startup. A run left `running` means the daemon died mid-phase;
+   * it comes back halted (`DAEMON_STOPPED`) so nothing resumes without an operator action.
+   */
+  restore(): void {
+    for (const { repositoryPath, progress } of this.runs.listFinalizeProgress()) {
+      this.finalizeProgress.set(repositoryPath, progress as FinalizeProgress);
+    }
+    const run = this.runs.latest();
+    if (!run) return;
+    this.status = {
+      runId: run.id,
+      state: run.state,
+      projectId: run.projectId,
+      repositoryPath: run.repositoryPath,
+      taskId: run.taskId,
+      phase: run.phase as DrainPhase | null,
+      completedTasks: run.completedTasks,
+      message: run.message,
+      skippedTaskIds: [...run.skipped],
+    };
+    this.resolutions = [...run.resolutions];
+    this.haltEvent = (run.halt as HaltEvent | null) ?? null;
+    if (run.state === 'running') {
+      this.status.state = 'halted';
+      this.haltEvent = {
+        reason: 'DAEMON_STOPPED',
+        message: `The daemon stopped during ${run.phase ?? 'a phase'}${run.taskId ? ` of task ${run.taskId}` : ''}; resolve to resume`,
+        taskId: run.taskId ?? undefined,
+        timestamp: new Date().toISOString(),
+      };
+      this.status.message = this.haltEvent.message;
+      this.persist();
+    }
+    if (this.status.state === 'halted' && this.haltEvent) {
+      // Keeps the original halt time; the event is the one recorded before the restart.
+      this.options.haltSupervisor.triggerHalt(this.haltEvent);
+    }
+  }
+
+  /**
+   * Stops the run for a daemon shutdown: no new phase, the harness group killed, the run left
+   * halted on disk so a restart can resume it. Returns once no further Git mutation can happen.
+   */
+  async shutdown(): Promise<void> {
+    this.stopped = true;
+    // A start or resolve still in its preflight must not launch a run once the daemon stops.
+    this.interruptController.abort();
+    while (this.starting || this.resolving) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (this.status.state === 'running') {
+      this.beginInterruption('shutdown');
+      await this.processSupervisor.cancelAll({ signal: 'SIGTERM', gracePeriodMs: 2_000 });
+      await this.pending;
+      this.status.state = 'halted';
+      this.haltEvent = {
+        reason: 'DAEMON_STOPPED',
+        message: `The daemon stopped during ${this.status.phase ?? 'a phase'}${this.status.taskId ? ` of task ${this.status.taskId}` : ''}; resolve to resume`,
+        taskId: this.status.taskId ?? undefined,
+        timestamp: new Date().toISOString(),
+      };
+      this.status.message = this.haltEvent.message;
+      this.persist();
+    }
+    this.processSupervisor.destroy();
+  }
+
+  /**
+   * Applies an operator's halt resolution to the run. The action is recorded before the run
+   * advances; anything the run cannot apply is refused with a DrainResolveError.
+   */
+  async resolve(input: DrainResolveInput): Promise<DrainResolveOutcome> {
+    if (this.stopped) throw new DrainResolveError('The daemon is stopping', 503);
+    if (this.resolving || this.starting) {
+      throw new DrainResolveError('Another resolution is in progress', 409);
+    }
+    this.resolving = true;
+    try {
+      if (input.action === 'abort') return await this.abort(input);
+      const supervisor = this.options.haltSupervisor;
+      if (this.status.state !== 'halted') {
+        throw new DrainResolveError(
+          supervisor.isHalted
+            ? 'The halt was not raised by a queue run; there is no run to resume'
+            : 'No halted queue run to resolve',
+          409,
+        );
+      }
+      await this.pending;
+      const haltedTaskId = this.status.taskId;
+      if (input.taskId && haltedTaskId && input.taskId !== haltedTaskId) {
+        throw new DrainResolveError(`The halted task is ${haltedTaskId}, not ${input.taskId}`, 409);
+      }
+      const repositoryPath = this.status.repositoryPath!;
+      const items = new QueueStore(this.options.db.getDatabase()).list(this.status.projectId!);
+      const item = haltedTaskId ? items.find((candidate) => candidate.id === haltedTaskId) : null;
+      if (haltedTaskId && !item) {
+        throw new DrainResolveError(`Halted task ${haltedTaskId} is no longer queued`, 409);
+      }
+      const taskFilePath = item ? await resolveTaskFile(repositoryPath, item.href) : null;
+      if (input.action === 'skip' && !haltedTaskId) {
+        throw new DrainResolveError(
+          'This halt is not tied to a task; there is nothing to skip',
+          409,
+        );
+      }
+      if (input.action === 'clarify') {
+        if (this.haltEvent?.reason !== 'NEEDS_CLARIFICATION' || !taskFilePath) {
+          throw new DrainResolveError('Only a clarification halt accepts answers', 409);
+        }
+        const questions = this.haltEvent.clarificationQuestions ?? [];
+        if (
+          !input.answers ||
+          input.answers.length === 0 ||
+          (questions.length > 0 && input.answers.length !== questions.length) ||
+          input.answers.some((answer) => answer.trim() === '')
+        ) {
+          throw new DrainResolveError(
+            'Clarification needs a non-empty answer for each question',
+            400,
+          );
+        }
+      }
+
+      // Skip leaves the halted task behind, so its bundle cannot ride along into the next task.
+      await this.assertResumable(repositoryPath, input.action === 'skip' ? null : taskFilePath);
+
+      const previousHalt = this.haltEvent;
+      this.resolutions.push({
+        action: input.action,
+        taskId: haltedTaskId ?? undefined,
+        note: input.note,
+        answers: input.answers,
+        haltReason: previousHalt ? String(previousHalt.reason) : undefined,
+        haltTimestamp: previousHalt?.timestamp,
+        timestamp: new Date().toISOString(),
+      });
+      // The audit entry stays even if the stop fence below refuses; run state changes only after it.
+      this.persist();
+      if (this.stopped) throw new DrainResolveError('The daemon is stopping', 503);
+
+      if (input.action === 'clarify') {
+        const content = await fs.readFile(taskFilePath!, 'utf8');
+        const answered = applyClarification(
+          content,
+          input.answers!.map((answer) => answer.trim()),
+          new Date().toISOString().slice(0, 10),
+        );
+        await fs.writeFile(taskFilePath!, answered, 'utf8');
+        if (this.stopped) {
+          throw new DrainResolveError(
+            'The daemon is stopping; the answers were written to the report and a retry resumes with them',
+            503,
+          );
+        }
+      }
+
+      // Synchronous from here to the launch, so a stop cannot land between the skip and the run.
+      if (input.action === 'skip') this.status.skippedTaskIds.push(haltedTaskId!);
+
+      const resolution = supervisor.resolve({
+        action: input.action,
+        taskId: haltedTaskId ?? undefined,
+        note: input.note,
+      });
+      this.haltEvent = null;
+      this.status.state = 'running';
+      this.status.message = null;
+      this.persist();
+      this.pending = this.run(items, repositoryPath).catch((error: unknown) => {
+        this.halt(error instanceof Error ? error.message : String(error), 'UNEXPECTED_STATUS');
+      });
+      return {
+        action: input.action,
+        message: resolution.message ?? '',
+        previousHalt,
+        status: this.getStatus(),
+      };
+    } finally {
+      this.resolving = false;
+    }
+  }
+
+  /** Retry and clarify keep the halted task's bundle; anything else must leave a clean tree. */
+  private async assertResumable(
+    repositoryPath: string,
+    taskFilePath: string | null,
+  ): Promise<void> {
+    try {
+      await this.assertProjectStillRegistered(repositoryPath);
+      await assertSafeGit(repositoryPath, taskFilePath === null);
+      if (taskFilePath) await this.validateDirtyBundle(taskFilePath, repositoryPath);
+      await this.assertRemoteState(repositoryPath, true);
+    } catch (error) {
+      // A preflight cut short by a stop (a killed fetch) answers as the stop, not a conflict.
+      if (this.stopped) throw new DrainResolveError('The daemon is stopping', 503);
+      throw new DrainResolveError(
+        `Resume preflight failed: ${error instanceof Error ? error.message : String(error)}`,
+        409,
+      );
+    }
+  }
+
+  /** Kills the running harness group and ends the run; the bundle stays on disk. */
+  private async abort(input: DrainResolveInput): Promise<DrainResolveOutcome> {
+    const supervisor = this.options.haltSupervisor;
+    const hasRun = this.status.state === 'running' || this.status.state === 'halted';
+    if (!hasRun && !supervisor.isHalted) {
+      throw new DrainResolveError('No queue run or halt to abort', 409);
+    }
+    const previousHalt = this.haltEvent ?? supervisor.currentHalt ?? null;
+    if (hasRun) {
+      this.resolutions.push({
+        action: 'abort',
+        taskId: this.status.taskId ?? undefined,
+        note: input.note,
+        haltReason: previousHalt ? String(previousHalt.reason) : undefined,
+        haltTimestamp: previousHalt?.timestamp,
+        timestamp: new Date().toISOString(),
+      });
+      this.persist();
+      this.beginInterruption('abort');
+      try {
+        await this.processSupervisor.cancelAll({ signal: 'SIGTERM', gracePeriodMs: 2_000 });
+        await this.pending;
+      } finally {
+        this.endInterruption();
+      }
+      this.status.state = 'aborted';
+      this.status.phase = null;
+      this.status.message = 'Queue run aborted by the operator';
+      this.haltEvent = null;
+      this.persist();
+    }
+    const resolution = supervisor.resolve({
+      action: 'abort',
+      taskId: this.status.taskId ?? undefined,
+      note: input.note,
+    });
+    return {
+      action: 'abort',
+      message: resolution.message ?? '',
+      previousHalt,
+      status: this.getStatus(),
+    };
+  }
+
+  /**
+   * True when the loop must stop before its next step: an abort or stop is in progress, or a
+   * halt was raised elsewhere, which the run adopts as its own.
+   */
+  private shouldStop(): boolean {
+    if (this.interruption) return true;
+    const supervisor = this.options.haltSupervisor;
+    if (supervisor.isHalted && this.status.state === 'running') {
+      this.status.state = 'halted';
+      this.haltEvent = supervisor.currentHalt ?? null;
+      this.status.message = this.haltEvent?.message ?? 'Halted by the halt supervisor';
+      this.persist();
+      return true;
+    }
+    return this.status.state !== 'running';
   }
 
   async waitForCompletion(): Promise<DrainRunStatus> {
@@ -173,8 +550,9 @@ export class DrainCoordinator {
   }
 
   async start(projectId: string): Promise<DrainRunStatus> {
+    if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
     if (this.isRunning) throw new DrainStartError('A queue run is already active', 409);
-    if (this.options.haltSupervisor.isHalted) {
+    if (this.options.haltSupervisor.isHalted || this.status.state === 'halted') {
       throw new DrainStartError('Resolve the current halt before starting a queue', 409);
     }
     this.starting = true;
@@ -198,7 +576,10 @@ export class DrainCoordinator {
             unfinished++;
         }
         if (unfinished === 0) throw new Error('Queue has no unfinished tasks');
+        if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
       } catch (error) {
+        if (error instanceof DrainStartError) throw error;
+        if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
         throw new DrainStartError(
           `Queue preflight failed: ${error instanceof Error ? error.message : String(error)}`,
           409,
@@ -214,7 +595,11 @@ export class DrainCoordinator {
         phase: null,
         completedTasks: 0,
         message: null,
+        skippedTaskIds: [],
       };
+      this.haltEvent = null;
+      this.resolutions = [];
+      this.persist();
       const snapshot = this.getStatus();
       this.pending = this.run(items, repositoryPath).catch((error: unknown) => {
         this.halt(error instanceof Error ? error.message : String(error), 'UNEXPECTED_STATUS');
@@ -240,6 +625,7 @@ export class DrainCoordinator {
     // Taken once per run: HEAD may only move through the active task's own finalize commits.
     let expectedHead = await readHead(repositoryPath);
     for (const item of items) {
+      if (this.status.skippedTaskIds.includes(item.id)) continue;
       const taskFilePath = await resolveTaskFile(repositoryPath, item.href);
       if ((await new DrainStateMachine().evaluateFile(taskFilePath)).action === 'complete')
         continue;
@@ -250,7 +636,9 @@ export class DrainCoordinator {
       }
       const machine = new DrainStateMachine({ repoRoot: repositoryPath, pipeline });
       this.status.taskId = item.id;
+      this.persist();
       while (true) {
+        if (this.shouldStop()) return;
         try {
           await this.assertProjectStillRegistered(repositoryPath);
           await this.assertTaskFileStillContained(repositoryPath, item.href, taskFilePath);
@@ -267,7 +655,9 @@ export class DrainCoordinator {
         }
         const decision = await machine.evaluateFile(taskFilePath);
         if (decision.action === 'halt') {
-          this.halt(decision.message, decision.reason, item.id);
+          this.halt(decision.message ?? `Halted: ${decision.reason}`, decision.reason, item.id, {
+            clarificationQuestions: decision.clarificationQuestions,
+          });
           return;
         }
         if (decision.action === 'complete') {
@@ -285,7 +675,9 @@ export class DrainCoordinator {
             return;
           }
         }
+        if (this.shouldStop()) return;
         this.status.phase = phase;
+        this.persist();
         this.options.multiplexer?.broadcast({
           type: 'task:stage_start',
           timestamp: new Date().toISOString(),
@@ -303,6 +695,7 @@ export class DrainCoordinator {
             expectedHead =
               (await this.finalize(taskFilePath, repositoryPath, item.href)) ??
               (await readHead(repositoryPath));
+            if (this.shouldStop()) return;
           } else {
             const result = await this.executePhase(
               phase,
@@ -310,6 +703,7 @@ export class DrainCoordinator {
               repositoryPath,
               decision.stageConfig,
             );
+            if (this.shouldStop()) return;
             if (!result.success || result.shouldHalt) {
               this.halt(
                 result.error ?? `Phase ${phase} failed`,
@@ -356,10 +750,12 @@ export class DrainCoordinator {
         }
       }
     }
+    if (this.shouldStop()) return;
     this.status.state = 'completed';
     this.status.taskId = null;
     this.status.phase = null;
     this.status.message = `Completed ${this.status.completedTasks} queued task(s)`;
+    this.persist();
   }
 
   private async assertProjectStillRegistered(repositoryPath: string): Promise<void> {
@@ -408,7 +804,8 @@ export class DrainCoordinator {
     if (!stageConfig) throw new Error(`No pipeline stage configured for ${phase}`);
     await this.assertProjectStillRegistered(repositoryPath);
     const adapter =
-      this.options.adapterFactory?.(phase, stageConfig) ?? resolveHarnessAdapter(stageConfig);
+      this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??
+      resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor);
     const taskId = this.status.taskId ?? undefined;
     const options = {
       taskFilePath,
@@ -489,10 +886,10 @@ export class DrainCoordinator {
       if (!sha) continue;
       if (await contains('refs/remotes/origin/main', sha)) continue;
       if (!(await contains('refs/heads/main', sha))) {
-        this.finalizeProgress.delete(repositoryPath);
+        this.setFinalizeProgress(repositoryPath, null);
         throw new UnauthorizedCommitError(
           `Recorded finalize commit ${short(sha)} for ${progress.taskFilePath} is on neither main nor origin/main;` +
-            ' the record is cleared and the next start follows the normal rules',
+            ' the record is cleared and the next retry or start follows the normal rules',
         );
       }
     }
@@ -500,7 +897,7 @@ export class DrainCoordinator {
       progress.doneCommitSha &&
       (await contains('refs/remotes/origin/main', progress.doneCommitSha))
     ) {
-      this.finalizeProgress.delete(repositoryPath);
+      this.setFinalizeProgress(repositoryPath, null);
       return;
     }
     if (
@@ -508,7 +905,7 @@ export class DrainCoordinator {
       !progress.taskPushed &&
       (await contains('refs/remotes/origin/main', progress.taskCommitSha))
     ) {
-      progress.taskPushed = true;
+      this.setFinalizeProgress(repositoryPath, { ...progress, taskPushed: true });
     }
   }
 
@@ -520,6 +917,7 @@ export class DrainCoordinator {
     const divergence = await getRemoteDivergence(repositoryPath, {
       fetch,
       fetchTimeoutMs: START_FETCH_TIMEOUT_MS,
+      signal: this.interruptController.signal,
     });
     if (!divergence.hasRemote) return;
     if (divergence.behind > 0) {
@@ -544,6 +942,7 @@ export class DrainCoordinator {
 
   /** Pushes exactly `commits` (origin/main..main must equal them) and nothing else. */
   private async publish(repositoryPath: string, commits: string[]): Promise<void> {
+    this.throwIfInterrupted();
     const divergence = await getRemoteDivergence(repositoryPath);
     if (!divergence.hasRemote) {
       throw new FinalizeStepError(
@@ -564,7 +963,10 @@ export class DrainCoordinator {
       );
     }
     // Push the verified SHA, not the branch name, so a commit landing after the check stays local.
-    const pushed = await pushBranch(repositoryPath, { source: commits[commits.length - 1] });
+    const pushed = await pushBranch(repositoryPath, {
+      source: commits[commits.length - 1],
+      signal: this.interruptController.signal,
+    });
     if (!pushed.success) {
       throw new FinalizeStepError(
         `Git push failed after ${pushed.attempts} attempt(s); unpushed commit(s) ${commits.map(short).join(', ')}` +
@@ -580,11 +982,10 @@ export class DrainCoordinator {
     if (pending.length === 0) return;
     const progress = this.finalizeProgress.get(repositoryPath)!;
     await this.publish(repositoryPath, pending);
-    if (progress.doneCommitSha) {
-      this.finalizeProgress.delete(repositoryPath);
-    } else {
-      progress.taskPushed = true;
-    }
+    this.setFinalizeProgress(
+      repositoryPath,
+      progress.doneCommitSha ? null : { ...progress, taskPushed: true },
+    );
   }
 
   private async finalize(
@@ -604,6 +1005,7 @@ export class DrainCoordinator {
       );
     }
     if (!progress?.taskCommitSha) {
+      this.throwIfInterrupted();
       await this.assertRemoteState(repositoryPath, true);
       const verification = await runFinalizeVerification({
         taskFilePath,
@@ -624,6 +1026,7 @@ export class DrainCoordinator {
           'NOTHING_TO_COMMIT',
         );
       }
+      this.throwIfInterrupted();
       const committed = await executeAtomicCommitAndPush({
         taskFilePath,
         workingDirectory: repositoryPath,
@@ -634,11 +1037,12 @@ export class DrainCoordinator {
         throw new FinalizeStepError(committed.message, committed.haltReason ?? 'GIT_COMMIT_FAILED');
       }
       progress = { taskFilePath, taskCommitSha: committed.commitSha, taskPushed: false };
-      this.finalizeProgress.set(repositoryPath, progress);
+      this.setFinalizeProgress(repositoryPath, progress);
     }
     if (!progress.taskPushed) {
       await this.publish(repositoryPath, [progress.taskCommitSha!]);
-      progress.taskPushed = true;
+      progress = { ...progress, taskPushed: true };
+      this.setFinalizeProgress(repositoryPath, progress);
     }
     try {
       await this.assertProjectStillRegistered(repositoryPath);
@@ -650,6 +1054,7 @@ export class DrainCoordinator {
         `Post-push repository safety check failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    this.throwIfInterrupted();
     const done = await mutatePostPushDone({
       taskFilePath,
       workingDirectory: repositoryPath,
@@ -668,10 +1073,10 @@ export class DrainCoordinator {
       );
     }
     if (done.commitSha) {
-      progress.doneCommitSha = done.commitSha;
+      this.setFinalizeProgress(repositoryPath, { ...progress, doneCommitSha: done.commitSha });
       await this.publish(repositoryPath, [done.commitSha]);
     }
-    this.finalizeProgress.delete(repositoryPath);
+    this.setFinalizeProgress(repositoryPath, null);
     return readHead(repositoryPath);
   }
 
@@ -738,10 +1143,17 @@ export class DrainCoordinator {
     }
   }
 
-  private halt(message: string, reason: string, taskId?: string): void {
-    if (this.status.state === 'halted') return;
+  private halt(
+    message: string,
+    reason: string,
+    taskId?: string,
+    extra: Partial<HaltEventPayload> = {},
+  ): void {
+    // An abort or stop owns the run's end state; a phase failing because it was killed is no halt.
+    if (this.interruption || this.status.state !== 'running') return;
     this.status.state = 'halted';
     this.status.message = message;
-    this.options.haltSupervisor.triggerHalt({ message, reason, taskId });
+    this.haltEvent = this.options.haltSupervisor.triggerHalt({ ...extra, message, reason, taskId });
+    this.persist();
   }
 }

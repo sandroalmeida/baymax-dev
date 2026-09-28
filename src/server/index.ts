@@ -3,6 +3,7 @@
  */
 
 import type { FastifyInstance } from 'fastify';
+import { assertLoopbackBindHost } from './localAccess.js';
 import { createDatabaseManager, type DatabaseManager } from '../db/connection.js';
 import { MigrationRunner } from '../db/migrator.js';
 import {
@@ -29,11 +30,13 @@ export * from './routes/pipelines.js';
 export * from './routes/haltResolution.js';
 export * from './routes/ui.js';
 export * from './ws/terminal.js';
+export * from './localAccess.js';
 
 export const SERVER_SUBSYSTEM = 'server';
 
 export function resolveServerConfig(options?: ServerOptions): DaemonConfig {
   const host = options?.host ?? process.env.BAYMAX_HOST ?? '127.0.0.1';
+  assertLoopbackBindHost(host);
   let port = options?.port;
   if (port === undefined && process.env.BAYMAX_PORT) {
     const parsed = parseInt(process.env.BAYMAX_PORT, 10);

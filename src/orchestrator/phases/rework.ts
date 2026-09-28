@@ -1,4 +1,5 @@
 import type { HarnessExecuteOptions } from '../../supervisor/types.js';
+import { parseStageParameters } from '../stageParameters.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -59,13 +60,14 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
   const prompt = buildReworkPrompt(options.taskFilePath);
 
   // Construct execute options
+  const parameters = parseStageParameters(options.stageConfig?.parameters);
   const executeOptions: HarnessExecuteOptions = {
-    timeoutMs: options.timeoutMs,
+    ...parameters,
+    timeoutMs: options.timeoutMs ?? parameters.timeoutMs,
     onStdoutChunk: options.onStdoutChunk,
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
-    ...(options.stageConfig?.parameters as Record<string, unknown>),
   };
 
   const startTime = Date.now();

@@ -14,6 +14,7 @@ The project architecture and design are maintained in the companion documentatio
 - [**System Architecture**](docs/architecture.html) (`docs/architecture.html`) — Component boundaries, data model, and home-lab endpoint topologies.
 - [**Implementation Plan**](docs/implementation-plan.html) (`docs/implementation-plan.html`) — 6 milestones spanning 85 PR-sized delivery steps.
 - [**Task Catalog**](docs/tasks/index.html) (`docs/tasks/index.html`) — The authoritative disk-backed state machine tracking all active and completed tasks.
+- [**Harness Compatibility**](docs/harness-compatibility.html) (`docs/harness-compatibility.html`) — Which seeded pipeline stages run with the installed CLIs, from the last `npm run smoke:harnesses`.
 
 ---
 
@@ -116,7 +117,11 @@ with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_C
 A queue run refuses to start while local `main` is behind `origin/main` or ahead of it with commits
 the run did not create; the `409` names the unpushed SHAs. HEAD may move only through the active
 task's own finalize commits, so a commit that appears during any phase halts the run
-(`UNAUTHORIZED_COMMITS_DETECTED`) before anything is pushed. Finalize commits (`commitTimeoutMs`,
+(`UNAUTHORIZED_COMMITS_DETECTED`) before anything is pushed. A start also refuses, with a `409`
+naming the phase, harness, flag and CLI version, when a queued pipeline stage would invoke a CLI
+that is not on `PATH` or pass a flag that CLI's `--help` does not list (`codex exec --help` for
+Codex). This preflight runs only `--help` and `--version`, so it cannot tell whether a model is
+available to your account. Finalize commits (`commitTimeoutMs`,
 which also covers commit hooks) and pushes (`pushTimeoutMs`) each default to five minutes. It never
 force-pushes or rewrites history. A failed push leaves the commit local and halts
 (`GIT_PUSH_FAILED`). The commit is recorded in SQLite (`finalize_progress`), so the record survives
@@ -228,7 +233,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (83 test files, 1147 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
+# Run all tests (85 test files, 1175 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -251,12 +256,13 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1147 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1175 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/`, `test/` and `ui/src/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |
 | `npm run format:fix` | Automatically formats TypeScript files in place using Prettier. |
 | `npm test` | Runs the Vitest test suite. |
+| `npm run smoke:harnesses` | **Opt-in, spends tokens.** With `BAYMAX_HARNESS_SMOKE=1`, runs each seeded pipeline stage's exact harness command once with a trivial prompt, plus a `/baymax-probe` slash-command probe per CLI, in a temporary Git repository it creates and deletes. Writes `docs/harness-compatibility.html` and `.json`. Without the flag it refuses and exits 2. `BAYMAX_SMOKE_PROBE_MODEL_<CLI>` (for example `BAYMAX_SMOKE_PROBE_MODEL_CODEX=gpt-5.5`) sets the probe's model when a CLI's default model is unavailable. `npm run ci` never runs it. |
 
 ---
 

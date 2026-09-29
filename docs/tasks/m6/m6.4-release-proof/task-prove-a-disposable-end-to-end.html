@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.4·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,31 +25,95 @@
 
   <h2>Summary</h2>
   <p>Component tests pass but no test proves a queued report completes the real lifecycle. Establish a release gate using a disposable Git repository and controlled harness executable.</p>
+  <p>Outcome: <code>npm run ci</code> runs one release-gate suite. It drives the real daemon (HTTP and WebSocket), the default coordinator, the default adapters and a disposable Git repository with a local bare remote. A queued report goes from <code>Open</code> to <code>Done</code> on disk and on <code>origin/main</code>. The only double is the harness executable itself: fake <code>claude</code> and <code>codex</code> CLIs that play each phase's disk effects.</p>
 
 
   <h2>Details</h2>
   <p>Component tests pass but no test proves a queued report completes the real lifecycle. Establish a release gate using a disposable Git repository and controlled harness executable.</p>
   <ul>
-    <li><b>Area touched —</b> test/; src/server/; ui/src/; src/orchestrator/.</li>
-    <li><b>Approach —</b> Exercise startup, queue persistence, transitions, review gate, halt recovery, cost recording, and finalization together.</li>
-    <li><b>Constraint —</b> Never push this test to a real remote.</li>
+    <li><b>Grounding (read 2026-09-29).</b>
+      <ul>
+        <li>Every lifecycle piece is already tested, but each suite replaces a different part:
+          <ul>
+            <li><code>test/serial-drain-coordinator-integration.test.ts</code> and <code>test/halt-recovery-integration.test.ts</code> inject an <code>adapterFactory</code> or a harness callback, so no adapter builds a real command line.</li>
+            <li><code>test/e2e-supervisor-smoke.test.ts</code> streams a process over the WebSocket but runs no queue.</li>
+            <li>Only "runs default harness adapters under the coordinator supervisor" (<code>test/halt-recovery-integration.test.ts</code>) spawns the default adapters, and its fake CLIs just <code>sleep</code>.</li>
+          </ul>
+          No test takes a report through refine, implement, review, rework and finalize with the adapters the daemon ships.</li>
+        <li>Phase prompts are slash commands with the report path: <code>/refine-report</code>, <code>/implement-report</code>, <code>/review-report</code> and <code>/address-report-review</code> (<code>src/orchestrator/phases/*.ts</code>). The default preset, Triple-Check, runs <code>claude</code> for refine and rework and <code>codex</code> for implement and review. Since #M6.4·2, a start first reads each CLI's <code>--help</code> and <code>--version</code>.</li>
+        <li><code>createDaemonServer</code> (<code>src/server/app.ts</code>) builds the default <code>DrainCoordinator</code> when none is passed. The harness inherits the daemon's environment (<code>src/supervisor/supervisor.ts</code>), so a fake CLI can read its script from an environment variable.</li>
+        <li>The cost parser recognises <code>Total tokens: N (input: I, output: O)</code> and <code>tokens used: I input, O output</code> (<code>src/cost/tokenParser.ts</code>). The coordinator records one <code>cost_ledger</code> row per execution (#M6.4·1).</li>
+        <li>The rework cap is <code>DEFAULT_MAX_REWORK_ROUNDS</code> = 3 (<code>src/orchestrator/stateMachine.ts</code>).</li>
+      </ul>
+    </li>
+    <li><b>Area touched —</b>
+      <ul>
+        <li>A new <code>test/release-gate-e2e.test.ts</code>.</li>
+        <li>A new controlled harness, <code>test/helpers/fakeHarnessCli.mjs</code>, installed as <code>claude</code> and <code>codex</code> on a test-only <code>PATH</code>.</li>
+        <li>README (a Release gate section).</li>
+        <li><code>src/server/</code> or <code>src/orchestrator/</code> only if the gate exposes a real defect. Fix that defect in scope and name it in the writeup.</li>
+      </ul>
+      <code>ui/src/</code> is out of scope: its live-data paths already have DOM tests against a fake daemon (#M6.3·1–#M6.3·3). This gate covers the daemon's HTTP and WebSocket contract that the UI consumes.</li>
+    <li><b>Approach —</b>
+      <ol>
+        <li><b>Disposable world.</b> Create a temp directory with the following:
+          <ul>
+            <li>A Git repository on <code>main</code> with <code>docs/tasks/index.html</code> and one <code>Open</code> report.</li>
+            <li>A bare repository as <code>origin</code>.</li>
+            <li>A <code>BAYMAX_HOME</code> or <code>dbPath</code> in the temp directory.</li>
+            <li>A <code>bin/</code> directory holding the fake CLIs. <code>PATH</code> is limited to that <code>bin/</code> plus the system directories, and restored only after the daemon stops.</li>
+          </ul></li>
+        <li><b>Controlled harness.</b> One Node script, reached through the <code>claude</code> and <code>codex</code> shims:
+          <ul>
+            <li>It answers <code>--help</code> and <code>--version</code> with the flags the adapters emit.</li>
+            <li>It parses <code>&lt;slash-command&gt; &lt;report&gt;</code> from its final argument and writes what that phase's skill would write: the next status badge, the PR writeup with a file-by-file tour, a code change, and review callouts with a confidence score.</li>
+            <li>It prints a usage line the cost parser recognises.</li>
+            <li>A per-test JSON script chooses its behaviour per invocation: the review confidence, or blocking until a marker file appears.</li>
+          </ul></li>
+        <li><b>Happy path with a low-confidence round.</b> Start the daemon on port 0 with <code>startServer</code> or <code>createDaemonServer</code>, then:
+          <ol>
+            <li>Register the project and stage the report over HTTP.</li>
+            <li>Connect a <code>/ws/terminal</code> client, then <code>POST /api/queue/start</code>.</li>
+            <li>The first review scores 70, which triggers a rework round; the second scores 95 and promotes the report to QA.</li>
+            <li>Finalize commits and pushes, and the run completes.</li>
+          </ol></li>
+        <li><b>Restart path.</b> Stop the daemon while a phase is running (the harness blocks on its marker). A new daemon on the same database then reports the run halted as <code>DAEMON_STOPPED</code> over HTTP. <code>retry</code> resumes from the disk status, and the report reaches <code>Done</code> on <code>origin</code>.</li>
+        <li><b>Rework cap.</b> Reviews that never pass halt the run with <code>REWORK_LIMIT_EXCEEDED</code> after the third failed round. Nothing is committed or pushed, and the bundle stays on disk.</li>
+      </ol></li>
+    <li><b>Constraint —</b> Never push this test to a real remote: the test asserts that <code>origin</code> is the local bare repository inside the temp directory before starting. Never run an installed agent CLI: the <code>PATH</code> holds only the fake CLIs and the system tools. The suite runs inside <code>npm test</code> and must stay fast (target under 30 s) and deterministic, with no fixed sleeps, only condition waits.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A queued report reaches Done through actual disk badge transitions.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Low-confidence review and restart paths halt or recover as specified.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Terminal events, cost records, and the final Git state are verified.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A queued report reaches Done through actual disk badge transitions. Through the real daemon and default adapters, with only the harness executable faked, the report's own Status goes <code>Open → Ready → In progress/In Review → QA → Done</code>, and the test records each status it observed on disk.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Low-confidence review and restart paths halt or recover as specified.
+      <ul>
+        <li>A review at confidence 70 leads to a rework round, then a passing review at 95.</li>
+        <li>A daemon stopped mid-phase comes back halted as <code>DAEMON_STOPPED</code> in a new daemon, and <code>retry</code> finishes the report.</li>
+        <li>Three failed reviews halt with <code>REWORK_LIMIT_EXCEEDED</code>, with nothing committed or pushed.</li>
+      </ul></span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Terminal events, cost records, and the final Git state are verified.
+      <ul>
+        <li>The <code>/ws/terminal</code> client receives each phase's harness output and the run's completion or halt.</li>
+        <li><code>cost_ledger</code> holds one attributed row per harness execution, with the tokens the fake CLI printed.</li>
+        <li><code>origin/main</code> (the bare repository) has the finalize commits, the working tree is clean, and the report is <code>Done</code> on <code>origin</code>.</li>
+      </ul></span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The gate can fail. Break the lifecycle one way at a time and watch the suite go red, then restore it:
+      <ul>
+        <li>raise or bypass the review threshold;</li>
+        <li>skip the finalize push;</li>
+        <li>drop the cost write;</li>
+        <li>drop the restart restore.</li>
+      </ul>
+      The writeup records each result. <code>npm run ci</code> is green, and no installed CLI or real remote is touched (asserted).</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·2</li>
-    <li>#M6.2·3</li>
-    <li>#M6.3·3</li>
-    <li>#M6.4·1</li>
+    <li>#M6.2·2, #M6.2·3, #M6.3·3, #M6.4·1: all Done.</li>
+    <li>#M6.4·2 (Done): the fake CLIs must pass its start preflight.</li>
   </ul>
 
 
@@ -60,6 +124,7 @@
       <li>Tests added or updated where applicable.</li>
       <li>Docs / runbook updated if behavior changed.</li>
       <li>No regression in the signals we care about.</li>
+      <li>README documents the release gate (what it proves, how to run it alone).</li>
     </ul>
   </div>
 

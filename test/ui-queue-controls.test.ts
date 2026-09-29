@@ -1,9 +1,20 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { QueueControls, QueueControlManager } from '../ui/src/components/QueueControls.js';
 import { QueuedTaskItem } from '../ui/src/components/QueueTable.js';
-import { App } from '../ui/src/App.js';
+import { waitFor } from '@testing-library/react';
+import {
+  IDLE_RUN,
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('Queue Controls Component & Manager (M4.2·3)', () => {
   const sampleTasks: QueuedTaskItem[] = [
@@ -194,13 +205,12 @@ describe('Queue Controls Component & Manager (M4.2·3)', () => {
       expect(html).not.toContain('role="toolbar-invalid"');
     });
 
-    it('integrates seamlessly in App component with QueueControls rendered in queue tab', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'queue',
-          initialQueueCount: 3,
-        }),
-      );
+    it('integrates seamlessly in App component with QueueControls rendered in queue tab', async () => {
+      const daemon = installFakeDaemon({ items: stagedItems(3) });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'queue' });
+      await waitFor(() => expect(container.innerHTML).toContain('queue-start-btn'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="view-queue"');
       expect(html).toContain('data-testid="queue-management-card"');
@@ -209,14 +219,15 @@ describe('Queue Controls Component & Manager (M4.2·3)', () => {
       expect(html).toContain('data-testid="queue-clear-btn"');
     });
 
-    it('updates global Header badge when initialExecuting is true in App', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'queue',
-          initialQueueCount: 3,
-          initialExecuting: true,
-        }),
-      );
+    it('updates global Header badge when the server run is running', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(3),
+        run: { ...IDLE_RUN, state: 'running', projectId: 'p1', taskId: 'M4.2·1', phase: 'refine' },
+      });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'queue' });
+      await waitFor(() => expect(container.innerHTML).toContain('header-execution-badge'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="header-execution-badge"');
       expect(html).toContain('baymax-queue-badge--executing');
@@ -224,14 +235,12 @@ describe('Queue Controls Component & Manager (M4.2·3)', () => {
       expect(html).toContain('data-testid="queue-pause-btn"');
     });
 
-    it('does not render header execution badge when App queue is idle', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'queue',
-          initialQueueCount: 3,
-          initialExecuting: false,
-        }),
-      );
+    it('does not render header execution badge when App queue is idle', async () => {
+      const daemon = installFakeDaemon({ items: stagedItems(3) });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'queue' });
+      await waitFor(() => expect(container.innerHTML).toContain('queue-start-btn'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).not.toContain('data-testid="header-execution-badge"');
       expect(html).not.toContain('baymax-queue-badge--executing');

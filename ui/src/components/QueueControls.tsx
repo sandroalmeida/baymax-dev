@@ -9,6 +9,11 @@ export interface QueueControlManagerOptions {
   currentTaskIndex?: number;
   activeTask?: QueuedTaskItem | null;
   onStart?: () => void;
+  /**
+   * When set, Start only asks for a run: the manager's state stays put until the server confirms
+   * the run and it is applied through `syncFromServer`.
+   */
+  onRequestStart?: () => void;
   onPause?: () => void;
   onResume?: () => void;
   onClear?: () => void;
@@ -29,6 +34,7 @@ export class QueueControlManager {
   private isClearConfirmOpen = false;
   private haltReason: string | null = null;
   private onStart?: () => void;
+  private onRequestStart?: () => void;
   private onPause?: () => void;
   private onResume?: () => void;
   private onClear?: () => void;
@@ -50,6 +56,7 @@ export class QueueControlManager {
       this.activeTask = options.activeTask;
     }
     this.onStart = options.onStart;
+    this.onRequestStart = options.onRequestStart;
     this.onPause = options.onPause;
     this.onResume = options.onResume;
     this.onClear = options.onClear;
@@ -81,6 +88,7 @@ export class QueueControlManager {
     let hasChanged = false;
 
     if (options.onStart !== undefined) this.onStart = options.onStart;
+    if (options.onRequestStart !== undefined) this.onRequestStart = options.onRequestStart;
     if (options.onPause !== undefined) this.onPause = options.onPause;
     if (options.onResume !== undefined) this.onResume = options.onResume;
     if (options.onClear !== undefined) this.onClear = options.onClear;
@@ -126,6 +134,11 @@ export class QueueControlManager {
   public start(): boolean {
     if (this.totalTasks === 0) return false;
     if (this.state === 'running') return false;
+    if (this.onRequestStart) {
+      this.isClearConfirmOpen = false;
+      this.onRequestStart();
+      return true;
+    }
 
     if (this.state === 'completed') {
       this.currentTaskIndex = 0;
@@ -182,6 +195,25 @@ export class QueueControlManager {
     this.notifyListeners();
     this.onHalt?.(this.haltReason);
     return true;
+  }
+
+  /** Mirrors the server run: its state, the active task's index, and that task. */
+  public syncFromServer(
+    state: QueueExecutionState,
+    currentTaskIndex: number,
+    activeTask: QueuedTaskItem | null,
+  ): void {
+    if (
+      state === this.state &&
+      currentTaskIndex === this.currentTaskIndex &&
+      activeTask === this.activeTask
+    ) {
+      return;
+    }
+    this.state = state;
+    this.currentTaskIndex = currentTaskIndex;
+    this.activeTask = activeTask;
+    this.notifyListeners();
   }
 
   public getHaltReason(): string | null {

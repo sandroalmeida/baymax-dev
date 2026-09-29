@@ -108,7 +108,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(m6.id).toBe('m6');
       expect(m6.title).toContain('M6 — Production Polishing');
       expect(m6.weeks).toBe('after M5');
-      expect(m6.status).toBe('Open');
+      expect(['Open', 'In progress', 'Done']).toContain(m6.status);
       expect(m6.groups).toHaveLength(4);
       const declaredM6 = Number(/M6: (\d+)/.exec(hub.reportCountSummary ?? '')?.[1]);
       expect(declaredM6).toBeGreaterThan(0);

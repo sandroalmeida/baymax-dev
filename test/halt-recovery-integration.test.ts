@@ -6,6 +6,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseManager } from '../src/db/connection.js';
 import { DrainRunStore } from '../src/db/drainRuns.js';
+import { PipelineStore } from '../src/db/pipelines.js';
+import { QueueStore } from '../src/db/queue.js';
 import { CostLedgerStore } from '../src/db/costLedger.js';
 import { recordExecutionCost } from '../src/cost/ledger.js';
 import { parseTokenUsage } from '../src/cost/tokenParser.js';
@@ -81,11 +83,15 @@ describe('durable halt resolution and recovery', () => {
   let directory: string | undefined;
   const daemons: ReturnType<typeof createDaemonServer>[] = [];
 
+  let fakePathSaved: string | undefined;
+
   afterEach(async () => {
     for (const daemon of daemons.splice(0)) {
       await daemon.drainCoordinator?.waitForCompletion();
       await daemon.stop();
     }
+    if (fakePathSaved !== undefined) process.env.PATH = fakePathSaved;
+    fakePathSaved = undefined;
     if (directory) await fs.rm(directory, { recursive: true, force: true });
     directory = undefined;
   });
@@ -1430,7 +1436,11 @@ describe('durable halt resolution and recovery', () => {
     const bin = path.join(directory!, 'bin');
     await fs.mkdir(bin);
     for (const name of ['claude', 'codex', 'opencode']) {
-      await fs.writeFile(path.join(bin, name), '#!/bin/sh\nexec sleep 30\n');
+      // Answers the harness preflight's --help/--version like the real CLIs, then runs "the agent".
+      await fs.writeFile(
+        path.join(bin, name),
+        '#!/bin/sh\ncase " $* " in *" --help "*) echo "  -m, --model <MODEL>"; echo "  -c, --config"; echo "  --effort <level>"; echo "  -p, --print"; exit 0;; *" --version "*) echo "fake 1.0"; exit 0;; esac\nexec sleep 30\n',
+      );
       await fs.chmod(path.join(bin, name), 0o755);
     }
     const originalPath = process.env.PATH;
@@ -1462,6 +1472,112 @@ describe('durable halt resolution and recovery', () => {
     } finally {
       process.env.PATH = originalPath;
     }
+  }, 20_000);
+
+  /** A CLI that answers --help and --version like the real ones, then runs "the agent". */
+  async function fakeCli(bin: string, name: string, help: string) {
+    await fs.writeFile(
+      path.join(bin, name),
+      `#!/bin/sh\ncase " $* " in *" --help "*) printf '${help}\\n'; exit 0;; *" --version "*) echo "${name} 9.9.9"; exit 0;; esac\nexec sleep 30\n`,
+    );
+    await fs.chmod(path.join(bin, name), 0o755);
+  }
+
+  async function preflightRefusal(
+    bins: Record<string, string>,
+    tasks: Record<string, string> = { A1: report('A1', 'Open') },
+    pipelineOf: Record<string, string> = {},
+  ) {
+    const { root, dbPath } = await repository(tasks);
+    const bin = path.join(directory!, 'bin');
+    await fs.mkdir(bin);
+    for (const [name, help] of Object.entries(bins)) await fakeCli(bin, name, help);
+    // Only the fake CLIs and the system tools: an installed claude or codex must not leak in.
+    // Restored by afterEach once the daemon is stopped, so no harness spawns under the real PATH.
+    fakePathSaved ??= process.env.PATH;
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    {
+      const db = createDatabaseManager({ dbPath });
+      const multiplexer = new TerminalMultiplexer();
+      const haltSupervisor = new HaltSupervisor({ multiplexer });
+      const coordinator = new DrainCoordinator({ db, multiplexer, haltSupervisor });
+      const daemon = createDaemonServer({
+        db,
+        dbPath,
+        port: 0,
+        multiplexer,
+        haltSupervisor,
+        drainCoordinator: coordinator,
+      });
+      daemons.push(daemon);
+      await daemon.start();
+      const projectId = await registerAndStage(daemon, root, Object.keys(tasks));
+      const queue = new QueueStore(db.getDatabase());
+      for (const [id, name] of Object.entries(pipelineOf)) {
+        const item = queue.list(projectId).find((entry) => entry.id === id)!;
+        queue.assignPipeline(
+          projectId,
+          item.queueId,
+          new PipelineStore(db.getDatabase()).getPipelineByName(name)!.id,
+        );
+      }
+      const started = await startQueue(daemon, projectId);
+      return { started, coordinator, daemon, projectId, bin };
+    }
+  }
+
+  const FULL_HELP = '  -m, --model <MODEL>\\n  -c, --config\\n  --effort <level>\\n  -p, --print';
+
+  it('refuses a start whose pipeline needs a CLI that is not installed', async () => {
+    const { started, coordinator } = await preflightRefusal({
+      claude: FULL_HELP,
+      opencode: FULL_HELP,
+    });
+    expect(started.statusCode).toBe(409);
+    expect(started.json().error.message).toContain(
+      '"codex" is not installed or not on PATH (harness codex)',
+    );
+    expect(coordinator.processSupervisor.getActiveProcesses()).toHaveLength(0);
+    expect(coordinator.getStatus().state).toBe('idle');
+  }, 20_000);
+
+  it('accepts the next start once the missing CLI is installed, without a restart', async () => {
+    const { started, coordinator, daemon, projectId, bin } = await preflightRefusal({
+      claude: FULL_HELP,
+    });
+    expect(started.statusCode).toBe(409);
+    expect(started.json().error.message).toContain('"codex" is not installed');
+
+    await fakeCli(bin, 'codex', FULL_HELP);
+    const again = await startQueue(daemon, projectId);
+    expect(again.statusCode).toBe(202);
+    await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
+    await coordinator.resolve({ action: 'abort' });
+  }, 20_000);
+
+  it('does not refuse a start for the pipeline of an item that is already finished', async () => {
+    const { started, coordinator } = await preflightRefusal(
+      { claude: FULL_HELP, codex: FULL_HELP },
+      { A1: report('A1', 'Done'), A2: report('A2', 'Open') },
+      { A1: 'Economy Local' },
+    );
+    expect(started.statusCode).toBe(202);
+    await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
+    expect(coordinator.processSupervisor.getActiveProcesses()[0].command).toBe('claude');
+    await coordinator.resolve({ action: 'abort' });
+  }, 20_000);
+
+  it('refuses a start whose adapter would pass a flag the installed CLI does not list', async () => {
+    const { started } = await preflightRefusal({
+      claude: FULL_HELP,
+      codex: '  -m, --model <MODEL>\\n  --full-auto',
+      opencode: FULL_HELP,
+    });
+    expect(started.statusCode).toBe(409);
+    expect(started.json().error.message).toMatch(
+      /implement: codex codex 9\.9\.9 does not accept -c \(harness codex\)/,
+    );
+    expect(started.json().error.message).not.toContain('claude');
   }, 20_000);
 
   it('cancels an orphaned process group after its leader has exited', async () => {

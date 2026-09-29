@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import {
@@ -7,7 +8,17 @@ import {
   EMERGENCY_HALT_REASONS,
   EmergencyToast,
 } from '../ui/src/components/EmergencyControls.js';
-import { App } from '../ui/src/App.js';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import {
+  IDLE_RUN,
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('EmergencyControls Component & Safety Safeguards (M4.3·3)', () => {
   describe('createEmergencyToast helper', () => {
@@ -253,67 +264,80 @@ describe('EmergencyControls Component & Safety Safeguards (M4.3·3)', () => {
   });
 
   describe('App Component Cockpit Integration', () => {
-    it('integrates EmergencyControls into the Cockpit tab in standby mode by default', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialExecuting: false,
-        }),
-      );
+    it('integrates EmergencyControls into the Cockpit tab in standby mode by default', async () => {
+      const daemon = installFakeDaemon();
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).toContain('data-testid="emergency-controls-container"');
       expect(html).toContain('data-testid="emergency-pill-idle"');
       expect(html).toContain('data-testid="emergency-halt-btn"');
     });
 
-    it('activates running controls in Cockpit when initialExecuting is true', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialExecuting: true,
-          initialQueueCount: 3,
-        }),
-      );
+    it('activates running controls in Cockpit when the server run is running', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(3),
+        run: { ...IDLE_RUN, state: 'running', projectId: 'p1', taskId: 'M4.2·1', phase: 'refine' },
+      });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      await waitFor(() => expect(container.innerHTML).toContain('emergency-pill-running'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).toContain('data-testid="emergency-controls-container"');
       expect(html).toContain('data-testid="emergency-pill-running"');
       expect(html).toContain('data-testid="emergency-pause-btn"');
       expect(html).toContain('data-testid="emergency-halt-btn"');
     });
 
-    it('renders halted banner in Cockpit when initialHalted is true', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialHalted: true,
-          initialHaltReason: 'Developer emergency halt triggered',
-        }),
-      );
+    it('renders halted banner in Cockpit when the server run is halted', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(1),
+        run: {
+          ...IDLE_RUN,
+          state: 'halted',
+          projectId: 'p1',
+          taskId: 'M4.2·1',
+          phase: 'implement',
+        },
+        halt: {
+          taskId: 'M4.2·1',
+          reason: 'MANUAL_HALT',
+          message: 'Developer emergency halt triggered',
+          timestamp: '2026-09-28T10:00:00.000Z',
+        },
+      });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      await waitFor(() => expect(container.innerHTML).toContain('emergency-controls-halted'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).toContain('data-testid="emergency-controls-halted"');
       expect(html).toContain('data-testid="emergency-status-halted"');
       expect(html).toContain('Developer emergency halt triggered');
       expect(html).toContain('data-testid="emergency-reset-btn"');
     });
 
-    it('renders paused status pill in CockpitHeader and resume button in EmergencyControls when initialPaused is true', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialPaused: true,
-          initialQueueCount: 3,
-        }),
-      );
+    it('renders paused status pill in CockpitHeader and resume button in EmergencyControls after Pause', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(3),
+        run: { ...IDLE_RUN, state: 'running', projectId: 'p1', taskId: 'M4.2·1', phase: 'refine' },
+      });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      await waitFor(() => expect(screen.getByTestId('emergency-pause-btn')).toBeTruthy());
+      fireEvent.click(screen.getByTestId('emergency-pause-btn'));
+      await waitFor(() => expect(container.innerHTML).toContain('emergency-pill-paused'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).toContain('data-testid="cockpit-status-paused"');
       expect(html).toContain('data-testid="emergency-pill-paused"');
       expect(html).toContain('data-testid="emergency-resume-btn"');
       expect(html).not.toContain('data-testid="cockpit-status-staged"');
     });
 
-    it('does not display EmergencyControls when browsing outside cockpit (e.g. queue view)', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'queue',
-          initialExecuting: false,
-        }),
-      );
+    it('does not display EmergencyControls when browsing outside cockpit (e.g. queue view)', async () => {
+      const daemon = installFakeDaemon();
+      const { container } = await renderLiveApp(daemon, { initialTab: 'queue' });
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).not.toContain('data-testid="emergency-controls-container"');
     });
   });

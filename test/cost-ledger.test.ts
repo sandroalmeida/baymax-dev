@@ -193,6 +193,31 @@ describe('Cost Computation and Ledger Appender (#M5.2·3)', () => {
     });
   });
 
+  describe('execution identity (#M6.4·1)', () => {
+    it('keeps the first row when the same execution ID is inserted again', () => {
+      const first = costLedgerStore.insert({
+        id: 'exec-1',
+        taskFile: 'docs/tasks/A1.html',
+        phase: 'refine',
+        harness: 'claude',
+        model: 'claude-3-opus-latest',
+        inputTokens: 10,
+        totalCostUsd: 1,
+      });
+      const second = costLedgerStore.insert({
+        id: 'exec-1',
+        taskFile: 'docs/tasks/A1.html',
+        phase: 'refine',
+        harness: 'claude',
+        model: 'claude-3-opus-latest',
+        inputTokens: 99,
+        totalCostUsd: 99,
+      });
+      expect(second).toEqual(first);
+      expect(costLedgerStore.getAll()).toHaveLength(1);
+    });
+  });
+
   describe('recordExecutionCost integration', () => {
     it('computes, stores, and broadcasts cost telemetry', () => {
       const broadcastSpy = vi.fn();
@@ -212,7 +237,7 @@ describe('Cost Computation and Ledger Appender (#M5.2·3)', () => {
         isEstimated: false,
       };
 
-      const { record, calculation } = recordExecutionCost({
+      const { record, calculation: priced } = recordExecutionCost({
         taskFile: 'docs/tasks/m5/m5.2/task-cli-token-usage-output-parser.html',
         milestone: 'M5.2',
         projectId: 'proj-baymax',
@@ -225,6 +250,7 @@ describe('Cost Computation and Ledger Appender (#M5.2·3)', () => {
         multiplexer,
         emitEvent: emitEventSpy,
       });
+      const calculation = priced!;
 
       expect(record.id).toBeDefined();
       expect(record.taskFile).toBe('docs/tasks/m5/m5.2/task-cli-token-usage-output-parser.html');
@@ -262,7 +288,7 @@ describe('Cost Computation and Ledger Appender (#M5.2·3)', () => {
         isEstimated: false,
       };
 
-      const { record, calculation } = recordExecutionCost({
+      const { record, calculation: priced } = recordExecutionCost({
         taskFile: 'docs/tasks/m5/m5.1/task-home-lab-probe.html',
         milestone: 'M5.1',
         phase: 'implement',
@@ -271,6 +297,7 @@ describe('Cost Computation and Ledger Appender (#M5.2·3)', () => {
         tokens,
         db,
       });
+      const calculation = priced!;
 
       expect(calculation.isHomelab).toBe(true);
       expect(calculation.apiCostUsd).toBe(0.0);

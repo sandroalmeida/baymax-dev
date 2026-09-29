@@ -109,7 +109,7 @@ describe('Queue Controls Component & Manager (M4.2·3)', () => {
       expect(html).toContain('queue-pulse-dot');
       expect(html).toContain('Running');
       expect(html).toContain('data-testid="queue-pause-btn"');
-      expect(html).toContain('⏸ Pause After Current Task');
+      expect(html).toContain('⏸ Pause After Current Phase');
       // Clear button is disabled during running state
       expect(html).toContain('data-testid="queue-clear-btn" disabled=""');
       // Progress telemetry displays active task

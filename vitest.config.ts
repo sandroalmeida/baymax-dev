@@ -15,6 +15,16 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // Only UI tests opt in to happy-dom (per-file pragma); they never load pages over the network.
+    environmentOptions: {
+      happyDOM: {
+        settings: {
+          disableIframePageLoading: true,
+          disableJavaScriptFileLoading: true,
+          disableCSSFileLoading: true,
+        },
+      },
+    },
     globals: true,
     include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
   },

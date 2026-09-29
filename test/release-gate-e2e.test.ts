@@ -302,8 +302,9 @@ describe('release gate: a disposable end-to-end drain', () => {
     expect((await start(instance, projectId)).statusCode).toBe(202);
     const run = await settled(instance);
     expect(run).toMatchObject({ state: 'halted', haltReason: 'REWORK_CAP_EXCEEDED' });
-    expect(frames.some((frame) => frame.type === 'task:halted' || frame.type === 'task:halt')).toBe(
-      true,
+    // The halt frame travels over the socket, so it can land just after the run reads as halted.
+    await waitFor(() =>
+      frames.some((frame) => frame.type === 'task:halted' || frame.type === 'task:halt'),
     );
 
     const reportFile = path.join(root, 'docs', 'tasks', REPORT);

@@ -10,8 +10,9 @@ import {
   BAYMAX_TERMINAL_THEME,
 } from '../ui/src/components/TerminalConsole.js';
 import type { TerminalFrame } from '../ui/src/types/websocket.js';
-import { waitFor } from '@testing-library/react';
+import { act, waitFor } from '@testing-library/react';
 import {
+  FakeWebSocket,
   IDLE_RUN,
   installFakeDaemon,
   renderLiveApp,
@@ -283,6 +284,8 @@ describe('TerminalConsole Component & Streaming Logic (M4.3·2)', () => {
         run: { ...IDLE_RUN, state: 'running', projectId: 'p1', taskId: 'M4.2·1', phase: 'refine' },
       });
       const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      // The terminal reports the socket, not the run: connected once the daemon socket opens.
+      act(() => FakeWebSocket.latest()!.open());
       await waitFor(() => expect(container.innerHTML).toContain('terminal-status-connected'));
       const html = container.innerHTML;
       resetFakeDaemon();

@@ -36,6 +36,9 @@ export interface UseTerminalSocketResult {
   manager: TerminalSocketManager;
 }
 
+/** The most frames the manager keeps; older ones are dropped so a long run stays bounded. */
+export const MAX_TERMINAL_FRAMES = 1000;
+
 export function getDefaultWsUrl(): string {
   if (typeof window !== 'undefined' && window.location) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -61,7 +64,11 @@ export class TerminalSocketManager {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private isDisposed = false;
+  /** Set by `release()`; unlike disposal, a later `connect()` clears it. */
+  private released = false;
   private manualDisconnect = false;
+  private subscription: { processId?: string; taskId?: string } | null = null;
+  private detachResumeListeners: (() => void) | null = null;
 
   private statusListeners = new Set<
     (status: WebSocketConnectionStatus, attempts: number) => void
@@ -135,8 +142,11 @@ export class TerminalSocketManager {
 
   connect(): void {
     if (this.isDisposed) return;
+    // A StrictMode remount reconnects a manager its first cleanup released.
+    this.released = false;
     this.clearReconnectTimer();
     this.manualDisconnect = false;
+    this.attachResumeListeners();
 
     if (!this.WebSocketClass) {
       this.updateStatus('error');
@@ -144,12 +154,13 @@ export class TerminalSocketManager {
     }
 
     if (this.socket) {
+      const previous = this.socket;
+      this.socket = null;
       try {
-        this.socket.close(1000, 'Reconnecting');
+        previous.close(1000, 'Reconnecting');
       } catch {
         // Ignore
       }
-      this.socket = null;
     }
 
     this.updateStatus(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
@@ -158,20 +169,27 @@ export class TerminalSocketManager {
       const ws = new this.WebSocketClass(this.url);
       this.socket = ws;
 
+      // Events from a socket that has since been replaced must not touch the live connection.
+      const isCurrent = () => !this.isDisposed && !this.released && this.socket === ws;
+
       ws.onopen = (event: Event) => {
-        if (this.isDisposed) return;
+        if (!isCurrent()) return;
         this.reconnectAttempts = 0;
         this.updateStatus('connected');
+        if (this.subscription) this.sendSubscription(this.subscription);
         for (const l of this.openListeners) l(event);
       };
 
       ws.onmessage = (event: MessageEvent) => {
-        if (this.isDisposed) return;
+        if (!isCurrent()) return;
         try {
           const raw = typeof event.data === 'string' ? event.data : String(event.data);
           const frame = JSON.parse(raw) as TerminalFrame;
           this.latestFrame = frame;
           this.frames.push(frame);
+          if (this.frames.length > MAX_TERMINAL_FRAMES) {
+            this.frames.splice(0, this.frames.length - MAX_TERMINAL_FRAMES);
+          }
           for (const l of this.frameListeners) l(frame);
         } catch {
           // Ignore malformed frames
@@ -179,13 +197,13 @@ export class TerminalSocketManager {
       };
 
       ws.onerror = (event: Event) => {
-        if (this.isDisposed) return;
+        if (!isCurrent()) return;
         this.updateStatus('error');
         for (const l of this.errorListeners) l(event);
       };
 
       ws.onclose = (event: CloseEvent) => {
-        if (this.isDisposed) return;
+        if (!isCurrent()) return;
         this.socket = null;
         for (const l of this.closeListeners) l(event);
 
@@ -201,7 +219,7 @@ export class TerminalSocketManager {
 
           this.clearReconnectTimer();
           this.reconnectTimer = setTimeout(() => {
-            if (!this.isDisposed && !this.manualDisconnect) {
+            if (!this.isDisposed && !this.released && !this.manualDisconnect) {
               this.connect();
             }
           }, delay);
@@ -231,9 +249,32 @@ export class TerminalSocketManager {
     this.updateStatus('disconnected');
   }
 
+  /**
+   * Closes the socket and stops reconnecting, but keeps listeners, so a later `connect()` (a
+   * StrictMode remount) works again. `dispose()` also drops the listeners.
+   */
+  release(): void {
+    this.released = true;
+    this.clearReconnectTimer();
+    this.detachResumeListeners?.();
+    this.detachResumeListeners = null;
+    if (this.socket) {
+      const previous = this.socket;
+      this.socket = null;
+      try {
+        previous.close(1000, 'Released');
+      } catch {
+        // Ignore
+      }
+    }
+    this.status = 'disconnected';
+  }
+
   dispose(): void {
     this.isDisposed = true;
     this.clearReconnectTimer();
+    this.detachResumeListeners?.();
+    this.detachResumeListeners = null;
     this.statusListeners.clear();
     this.frameListeners.clear();
     this.openListeners.clear();
@@ -272,7 +313,20 @@ export class TerminalSocketManager {
     });
   }
 
+  /** Remembers the filter, so every reconnect subscribes again. */
   subscribe(filter: { processId?: string; taskId?: string }): boolean {
+    this.subscription = { ...filter };
+    return this.sendSubscription(filter);
+  }
+
+  unsubscribe(): boolean {
+    this.subscription = null;
+    return this.sendMessage({
+      action: 'unsubscribe',
+    });
+  }
+
+  private sendSubscription(filter: { processId?: string; taskId?: string }): boolean {
     return this.sendMessage({
       action: 'subscribe',
       processId: filter.processId,
@@ -280,10 +334,26 @@ export class TerminalSocketManager {
     });
   }
 
-  unsubscribe(): boolean {
-    return this.sendMessage({
-      action: 'unsubscribe',
-    });
+  /**
+   * After the reconnect attempts run out, a network or visibility change starts over, so a
+   * daemon that comes back later is reached without a page reload.
+   */
+  private attachResumeListeners(): void {
+    if (this.detachResumeListeners || typeof window === 'undefined') return;
+    const resume = () => {
+      if (this.isDisposed || this.released || this.manualDisconnect) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (this.status === 'connected' || this.status === 'connecting') return;
+      if (this.socket) return;
+      this.reconnectAttempts = 0;
+      this.connect();
+    };
+    window.addEventListener('online', resume);
+    document?.addEventListener?.('visibilitychange', resume);
+    this.detachResumeListeners = () => {
+      window.removeEventListener('online', resume);
+      document?.removeEventListener?.('visibilitychange', resume);
+    };
   }
 
   clearFrames(): void {
@@ -338,7 +408,8 @@ export function useTerminalSocket(options: UseTerminalSocketOptions = {}): UseTe
     return () => {
       unsubStatus();
       unsubFrame();
-      manager.dispose();
+      // Released, not disposed: StrictMode runs this cleanup and then the effect again.
+      manager.release();
     };
   }, [manager, options.autoConnect]);
 

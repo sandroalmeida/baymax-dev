@@ -152,6 +152,7 @@ When you navigate to **`http://127.0.0.1:4000`**, you have access to the complet
 1. **Cockpit Header & Lifecycle Controls**:
    - Live state badges: `Idle`, `Running`, `Paused`, `Halted`.
    - Visual phase progression bar (`Refining` → `Implementing` → `Reviewing` → `Finalizing`).
+   - Run state, active task, phase and halts come from the daemon. They load from `GET /api/queue/execution` and `GET /api/queue/halt-status` when the page opens and refresh every 2 s while a run is active. **Start** posts `POST /api/queue/start`, and the run appears only once the daemon reports it. A refused start shows its error, and nothing advances on a timer. Every snapshot sets the phase, so nothing carries over from an earlier run or another project. The header stays on standby until the run names a task. The queue rows reload when the run finishes a task or changes state. A failed refresh is shown in the cockpit until the daemon answers again.
    - Global emergency actions: **Pause**, **Resume**, and **Emergency Halt**.
 2. **Visual Planning Execution Queue**:
    - **Catalog Staging Drawer**: Browse and stage pending tasks from the project's Window Tide task catalogs (`docs/tasks/`).
@@ -224,7 +225,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (80 test files, 1079 tests; run `npm run build` first, or use `npm run ci`)
+# Run all tests (81 test files, 1092 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -247,9 +248,9 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1079 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1092 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
-| `npm run lint` | Runs ESLint across `src/` and `test/`. |
+| `npm run lint` | Runs ESLint across `src/`, `test/` and `ui/src/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |
 | `npm run format:fix` | Automatically formats TypeScript files in place using Prettier. |
 | `npm test` | Runs the Vitest test suite. |

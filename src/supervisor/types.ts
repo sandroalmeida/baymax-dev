@@ -83,6 +83,7 @@ export interface HarnessAdapter {
 export interface ClaudeAdapterOptions {
   binaryPath?: string;
   model?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high' | string;
   dangerouslySkipPermissions?: boolean;
   timeoutMs?: number;
   extraArgs?: string[];
@@ -92,6 +93,7 @@ export interface ClaudeAdapterOptions {
 export interface ClaudeExecuteOptions extends HarnessExecuteOptions {
   binaryPath?: string;
   model?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high' | string;
   dangerouslySkipPermissions?: boolean;
   extraArgs?: string[];
 }

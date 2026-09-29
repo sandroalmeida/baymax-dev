@@ -46,6 +46,11 @@ export class CostLedgerStore {
 
   insert(input: CreateCostLedgerInput): CostLedgerRecord {
     const id = input.id ?? crypto.randomUUID();
+    // An ID names one execution: writing it again (a retried write, a replay) keeps the first row.
+    if (input.id) {
+      const existing = this.getById(input.id);
+      if (existing) return existing;
+    }
     const inputTokens = input.inputTokens ?? 0;
     const outputTokens = input.outputTokens ?? 0;
     const cacheTokens = input.cacheTokens ?? 0;

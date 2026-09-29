@@ -227,7 +227,6 @@ export function TerminalConsole({
         fitAddonRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [maxBufferLines]);
 
   // Stream new frames into the terminal instance

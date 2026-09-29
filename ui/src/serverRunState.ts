@@ -7,7 +7,7 @@ export const RUN_POLL_INTERVAL_MS = 2_000;
 /** `GET /api/queue/execution`: the daemon's queue run, the only source of run progress. */
 export interface ServerRunStatus {
   runId: string | null;
-  state: 'idle' | 'running' | 'halted' | 'completed' | 'aborted';
+  state: 'idle' | 'running' | 'paused' | 'halted' | 'completed' | 'aborted';
   projectId: string | null;
   taskId: string | null;
   phase: string | null;

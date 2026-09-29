@@ -175,6 +175,32 @@ describe('durable halt resolution and recovery', () => {
   const startQueue = (daemon: ReturnType<typeof createDaemonServer>, projectId: string) =>
     daemon.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
 
+  it('does not carry the previous task phase over to the next task', async () => {
+    const { root, dbPath } = await repository({
+      A1: report('A1', 'Open'),
+      A2: report('A2', 'Needs clarification', '<!-- CLARIFY\n  1. Which database?\n-->'),
+    });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1', 'A2']);
+    await startQueue(daemon, projectId);
+    const final = await coordinator.waitForCompletion();
+    expect(events).toContain('A1:finalize');
+    expect(final.state).toBe('halted');
+    expect(final.taskId).toBe('A2');
+    expect(final.phase).toBeNull();
+    const persisted = new DrainRunStore(daemon.db.getDatabase()).latest()!;
+    expect(persisted.phase).toBeNull();
+  }, 20_000);
+
   it('restores the halted task and reason after a restart', async () => {
     const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
     const events: string[] = [];

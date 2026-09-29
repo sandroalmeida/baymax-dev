@@ -44,11 +44,6 @@ export interface AppProps {
   initialTab?: NavigationTab;
   initialProject?: string;
   projects?: ProjectOption[];
-  initialQueueCount?: number;
-  initialExecuting?: boolean;
-  initialPaused?: boolean;
-  initialHalted?: boolean;
-  initialHaltReason?: string;
   initialHaltModalOpen?: boolean;
   initialHaltData?: HaltModalData;
   initialPhase?: CockpitLifecyclePhase;
@@ -64,6 +59,26 @@ export interface AppProps {
   initialCostViewMode?: CostViewMode;
 }
 
+/** A saved pipeline preset as `GET /api/pipelines` returns it. */
+interface PipelinePreset {
+  id: string;
+  name: string;
+  description?: string;
+  isDefault?: boolean;
+  refine?: PipelineStage;
+  implement?: PipelineStage;
+  review?: PipelineStage;
+  rework?: PipelineStage;
+}
+
+interface PipelineStage {
+  harness: string;
+  model: string;
+  effort?: string;
+}
+
+const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
+
 async function responseError(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { error?: { message?: string } };
@@ -78,11 +93,6 @@ export function App({
   initialTab = 'cockpit',
   initialProject = '',
   projects,
-  initialQueueCount = 0,
-  initialExecuting = false,
-  initialPaused = false,
-  initialHalted = false,
-  initialHaltReason,
   initialHaltModalOpen = false,
   initialHaltData,
   initialPhase = 'refine',
@@ -121,21 +131,18 @@ export function App({
   const [queueReloadToken, setQueueReloadToken] = useState(0);
   const [queueBusy, setQueueBusy] = useState(false);
   const [pipelineOptions, setPipelineOptions] = useState<PipelineOption[]>([]);
+  const [pipelinePresets, setPipelinePresets] = useState<PipelinePreset[]>([]);
+  const [pipelineError, setPipelineError] = useState<string | null>(null);
+  const [pipelinesLoading, setPipelinesLoading] = useState(true);
+  // Bumped each time the catalog drawer opens, so it shows the badges as they are on disk now.
+  const [catalogReloadToken, setCatalogReloadToken] = useState(0);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
-  const [stagedTasks, setStagedTasks] = useState<QueuedTaskItem[]>(() => {
-    if (initialQueueCount > 0) {
-      return Array.from({ length: initialQueueCount }, (_, i) => ({
-        id: `M4.2·${i + 1}`,
-        title: `Staged Task ${i + 1}`,
-        status: 'Ready',
-        type: 'feature',
-        href: `m4/m4.2-visual-execution-queue-staging-manager/feature-task-${i + 1}.html`,
-        milestoneId: 'm4.2',
-        milestoneTitle: 'M4.2 — Visual execution queue & staging manager',
-      }));
-    }
-    return [];
-  });
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const openCatalogDrawer = () => {
+    setCatalogReloadToken((token) => token + 1);
+    setIsDrawerOpen(true);
+  };
+  const [stagedTasks, setStagedTasks] = useState<QueuedTaskItem[]>([]);
   const queueCount = stagedTasks.length;
 
   React.useEffect(() => {
@@ -144,11 +151,15 @@ export function App({
       try {
         const response = await fetch('/api/pipelines', { signal: controller.signal });
         if (!response.ok) throw new Error(await responseError(response));
-        const body = (await response.json()) as { data: PipelineOption[] };
+        const body = (await response.json()) as { data: PipelinePreset[] };
+        setPipelinePresets(body.data);
         setPipelineOptions(body.data.map((pipeline) => ({ id: pipeline.id, name: pipeline.name })));
+        setPipelineError(null);
       } catch (error) {
         if (!controller.signal.aborted)
-          setQueueError(error instanceof Error ? error.message : String(error));
+          setPipelineError(error instanceof Error ? error.message : String(error));
+      } finally {
+        if (!controller.signal.aborted) setPipelinesLoading(false);
       }
     })();
     return () => controller.abort();
@@ -211,11 +222,13 @@ export function App({
   React.useEffect(() => {
     if (!activeProjectId) {
       setCatalogMilestones([]);
+      setCatalogLoading(false);
       return;
     }
     const controller = new AbortController();
     setCatalogMilestones([]);
     setCatalogError(null);
+    setCatalogLoading(true);
     void (async () => {
       try {
         const response = await fetch(
@@ -266,32 +279,18 @@ export function App({
           setCatalogMilestones([]);
           setCatalogError(error instanceof Error ? error.message : String(error));
         }
+      } finally {
+        if (!controller.signal.aborted) setCatalogLoading(false);
       }
     })();
     return () => controller.abort();
-  }, [activeProjectId]);
+  }, [activeProjectId, catalogReloadToken]);
 
-  const [queueState, setQueueState] = useState<QueueExecutionState>(
-    initialHalted ? 'halted' : initialPaused ? 'paused' : initialExecuting ? 'running' : 'idle',
-  );
-  const [haltReason, setHaltReason] = useState<string | null>(
-    initialHaltReason || (initialHalted ? 'Initial halt state' : null),
-  );
-  const [isHaltModalOpen, setIsHaltModalOpen] = useState<boolean>(() =>
-    Boolean(initialHaltModalOpen || (initialHalted && initialHaltReason)),
-  );
-  const [haltModalData, setHaltModalData] = useState<HaltModalData | null>(() => {
-    if (initialHaltData) return initialHaltData;
-    if (initialHalted) {
-      return {
-        taskId: initialQueueCount > 0 ? 'M4.2·1' : 'M4.3·4',
-        reason: 'MANUAL_HALT',
-        message: initialHaltReason || 'Execution was halted by supervisor.',
-        timestamp: new Date().toISOString(),
-      };
-    }
-    return null;
-  });
+  // Run state starts idle; the daemon's snapshot is the only thing that moves it.
+  const [queueState, setQueueState] = useState<QueueExecutionState>('idle');
+  const [haltReason, setHaltReason] = useState<string | null>(null);
+  const [isHaltModalOpen, setIsHaltModalOpen] = useState<boolean>(initialHaltModalOpen);
+  const [haltModalData, setHaltModalData] = useState<HaltModalData | null>(initialHaltData ?? null);
   const [isResolvingHalt, setIsResolvingHalt] = useState<boolean>(false);
   const [haltResolveError, setHaltResolveError] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<
@@ -301,37 +300,14 @@ export function App({
   const [activeTaskIndex, setActiveTaskIndex] = useState<number>(0);
   const [currentPhase, setCurrentPhase] = useState<CockpitLifecyclePhase>(initialPhase);
   const [reworkRound, setReworkRound] = useState<number>(initialReworkRound);
-  const [terminalFrames, setTerminalFrames] = useState<TerminalFrame[]>(() => {
-    if (initialTerminalFrames) {
-      return initialTerminalFrames;
-    }
-    if (initialExecuting) {
-      return [
-        {
-          type: 'system',
-          data: 'Baymax daemon supervisor initialized. WebSocket multiplexer listening.',
-          timestamp: new Date().toISOString(),
-        },
-        {
-          type: 'stdout',
-          chunk: '\x1b[36m[baymax]\x1b[0m Dispatching task execution stream...\r\n',
-          timestamp: new Date().toISOString(),
-        },
-      ];
-    }
-    return [];
-  });
+  const [terminalFrames, setTerminalFrames] = useState<TerminalFrame[]>(
+    initialTerminalFrames ?? [],
+  );
 
   const queueControlManager = React.useMemo(
     () =>
       new QueueControlManager({
-        state: initialHalted
-          ? 'halted'
-          : initialPaused
-            ? 'paused'
-            : initialExecuting
-              ? 'running'
-              : 'idle',
+        state: 'idle',
         totalTasks: stagedTasks.length,
         currentTaskIndex: 0,
         activeTask: stagedTasks[0] || null,
@@ -814,7 +790,9 @@ export function App({
           <CockpitHeader
             activeTask={activeExecutingTask}
             pipelinePresetName={
-              activeExecutingTask?.assignedPipeline || 'Standard Autonomous Drain'
+              pipelineOptions.find(
+                (pipeline) => pipeline.id === activeExecutingTask?.assignedPipeline,
+              )?.name
             }
             currentPhase={currentPhase}
             reworkRound={reworkRound}
@@ -902,7 +880,7 @@ export function App({
                   type="button"
                   className="baymax-btn baymax-btn--sm"
                   data-testid="stage-demo-task-btn"
-                  onClick={() => setIsDrawerOpen(true)}
+                  onClick={openCatalogDrawer}
                 >
                   + Stage Task
                 </button>
@@ -966,7 +944,7 @@ export function App({
               items={stagedTasks}
               manager={queueControlManager}
               activeTaskId={activeExecutingTask?.id}
-              onStageTasks={() => setIsDrawerOpen(true)}
+              onStageTasks={openCatalogDrawer}
             />
           </div>
 
@@ -977,7 +955,7 @@ export function App({
             onReorder={handleReorderQueue}
             onPipelineChange={handlePipelineChange}
             onRemoveTask={handleRemoveQueueTask}
-            onOpenCatalogDrawer={() => setIsDrawerOpen(true)}
+            onOpenCatalogDrawer={openCatalogDrawer}
           />
           {catalogError && <p role="alert">Catalog: {catalogError}</p>}
           {queueError && <p role="alert">Queue: {queueError}</p>}
@@ -1001,14 +979,41 @@ export function App({
             </p>
           </div>
 
+          {pipelineError && <p role="alert">Pipelines: {pipelineError}</p>}
+          {pipelinesLoading && (
+            <p className="cockpit-card" data-testid="pipeline-presets-loading">
+              Loading pipeline presets…
+            </p>
+          )}
+          {!pipelinesLoading && !pipelineError && pipelinePresets.length === 0 && (
+            <p className="cockpit-card" data-testid="pipeline-presets-empty">
+              No pipeline presets are saved.
+            </p>
+          )}
           <div className="cockpit-grid">
-            <div className="cockpit-card" data-testid="pipeline-preset-card">
-              <h3>Standard Autonomous Drain</h3>
-              <p>
-                Refine &rarr; Implement &rarr; Review (Max Effort) &rarr; Rework &rarr; Finalize
-              </p>
-              <span className="status-pill status-pill--ready">Active Preset</span>
-            </div>
+            {pipelinePresets.map((preset) => (
+              <div
+                key={preset.id}
+                className="cockpit-card"
+                data-testid={`pipeline-preset-card-${preset.id}`}
+              >
+                <h3>{preset.name}</h3>
+                {preset.description && <p>{preset.description}</p>}
+                <ol className="pipeline-stage-list">
+                  {PIPELINE_STAGES.map((stage) =>
+                    preset[stage] ? (
+                      <li key={stage} data-testid={`pipeline-stage-${preset.id}-${stage}`}>
+                        {stage}: {preset[stage]!.harness} · {preset[stage]!.model}
+                        {preset[stage]!.effort ? ` · ${preset[stage]!.effort}` : ''}
+                      </li>
+                    ) : null,
+                  )}
+                </ol>
+                {preset.isDefault && (
+                  <span className="status-pill status-pill--ready">Default Preset</span>
+                )}
+              </div>
+            ))}
           </div>
         </section>
       )}
@@ -1067,6 +1072,8 @@ export function App({
         onClose={() => setIsDrawerOpen(false)}
         projectId={activeProjectId}
         milestones={catalogMilestones}
+        loading={catalogLoading}
+        error={catalogError}
         stagedTaskIds={stagedTasks.map((t) => t.id)}
         onStageTasks={(tasks) => void handleStageTasks(tasks)}
       />

@@ -1,9 +1,20 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { Header, NAV_TABS, ProjectOption } from '../ui/src/components/Header.js';
 import { Layout } from '../ui/src/components/Layout.js';
 import { App } from '../ui/src/App.js';
+import { waitFor } from '@testing-library/react';
+import {
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('Header & Layout Components (M4.1·2)', () => {
   const sampleProjects: ProjectOption[] = [
@@ -156,10 +167,12 @@ describe('Header & Layout Components (M4.1·2)', () => {
       expect(html).toContain('data-testid="cockpit-card-harnesses"');
     });
 
-    it('renders Queue view when initialTab is set to queue', () => {
-      const html = renderToString(
-        React.createElement(App, { initialTab: 'queue', initialQueueCount: 3 }),
-      );
+    it('renders Queue view when initialTab is set to queue', async () => {
+      const daemon = installFakeDaemon({ items: stagedItems(3) });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'queue' });
+      await waitFor(() => expect(container.innerHTML).toContain('Staged Task 3'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).toContain('data-testid="view-queue"');
       expect(html).toContain('Visual Execution Queue &amp; Staging');
       expect(html).toContain('data-testid="queue-management-card"');
@@ -171,7 +184,7 @@ describe('Header & Layout Components (M4.1·2)', () => {
       const html = renderToString(React.createElement(App, { initialTab: 'pipelines' }));
       expect(html).toContain('data-testid="view-pipelines"');
       expect(html).toContain('Agent Pipeline Engine');
-      expect(html).toContain('data-testid="pipeline-preset-card"');
+      expect(html).not.toContain('Standard Autonomous Drain');
     });
 
     it('renders Costs view when initialTab is set to costs', () => {

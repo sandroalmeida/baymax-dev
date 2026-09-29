@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Record costs from actual phase runs</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Record costs from actual phase runs</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.4-release-proof/task-record-costs-from-actual-phase-runs.html"><code>task-record-costs-from-actual-phase-runs.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+372</span> / <span style="color:var(--bad)">−7</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The drain coordinator now writes one <code>cost_ledger</code> row for every harness execution. Tokens are parsed from the harness output and priced by the model&#39;s rate card (home-lab stays at $0.00), and each row is attributed to the report file, milestone, project, phase, harness and model. The row&#39;s ID is the execution ID, so re-writing an execution is a no-op, and a retry adds rows only for the phases it re-runs. The dashboard summary for a project equals that project&#39;s rows. Look hardest at the deviation from the refined spec: this uses the ledger&#39;s primary key as the execution identity instead of adding migration 007.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The cost parser and ledger existed, but no phase run ever called them, so the cost dashboard stayed empty for real runs.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.4-release-proof/task-record-costs-from-actual-phase-runs.html"><code>task-record-costs-from-actual-phase-runs.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul><li>No ledger rows from queue runs.</li><li>No execution identity, so a repeated write would duplicate a row.</li></ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul><li>One attributed row per harness execution, failed ones included.</li><li>The execution ID is the row ID, so a repeated write is a no-op.</li></ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Each harness dispatch gets an execution ID. When the phase returns, whatever its outcome, <code>recordPhaseCost</code> parses the output with <code>parseTokenUsage</code> and writes one row through <code>recordExecutionCost</code>. The row carries the repo-relative report file, the queue item&#39;s milestone, the run&#39;s project, the phase, the harness mapped to a parser kind (<code>toHarnessKind</code>: <code>claude-code</code>→<code>claude</code>, <code>homelab</code>→<code>opencode</code>) and the stage model. A failed write is broadcast as <code>task:cost_error</code> and never fails the run.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">754</span>  <span class="del">            const result = await this.executePhase(</span>
+<span class="ln">760</span>  <span class="del">            if (this.shouldStop()) return;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">766</span>  <span class="add">            const executionId = crypto.randomUUID();</span>
+<span class="ln">&nbsp;</span>  <span class="com">…</span>
+<span class="ln">774</span>  <span class="add">            this.recordPhaseCost(</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:949</span></div>
+        <p><b>A failed ledger write is never logged, and the broadcast that stands in for the log reaches no one.</b> The spec&#39;s Approach says a write failure &ldquo;is logged and broadcast, but it never halts or fails the run&rdquo;. This <code>catch</code> only broadcasts <code>task:cost_error</code>. <code>TerminalMultiplexer.broadcast</code> (<code>src/server/ws/terminal.ts:223</code>) sends only to sockets open at that moment and keeps nothing. No UI code handles the frame type either: <code>App.tsx</code> forwards only <code>task:stdout</code>/<code>task:stderr</code> to the terminal, and <code>useDaemonEvents</code> and <code>CostBreakdownView</code> ignore it. During an unattended drain, a <code>SQLITE_BUSY</code>, a full disk or schema drift therefore drops that execution&#39;s cost without a trace, and the dashboard silently under-reports. Required: also log the failure, with the execution ID, queue task, phase and error, and keep the broadcast. The daemon&#39;s only logging today is <code>console.error</code> in <code>src/start.ts</code>, so that is the consistent choice.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The catch now also writes <code>console.error</code> with the execution ID, queue task, phase and error, and the broadcast carries the execution ID. <code>a failed ledger write is logged and broadcast, and the run still completes</code> installs a <code>BEFORE INSERT</code> trigger that raises "disk full". The run completes, with 3 <code>task:cost_error</code> frames, 3 logged lines and no rows. Downgrading the log to <code>console.debug</code> turns 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:137-138</span></div>
+        <p><b>No test pins the two aliases the spec names.</b> The Approach requires <code>claude-code</code> &rarr; <code>claude</code> and <code>homelab</code> &rarr; <code>opencode</code>. I removed both aliases, leaving only <code>name === &#39;claude&#39;</code> and <code>name === &#39;opencode&#39;</code>, and all 1144 tests still pass. The Test plan&#39;s &ldquo;<code>homelab</code>/<code>opencode</code> mapping removed (1)&rdquo; went red only because the whole line went, <code>opencode</code> included. The one failing test runs Economy Local, whose stages use <code>opencode</code>. Both names are live: <code>resolveHarnessAdapter</code> accepts them (<code>src/orchestrator/phases/refine.ts:52,76</code>). Without the aliases, such stages would be recorded as <code>codex</code> and parsed with the Codex parser. Required: pin both aliases and record the mutation. For example, export <code>toHarnessKind</code> and unit-test it, or drain one stage named <code>claude-code</code> and one named <code>homelab</code>.</p>
+        <p>Round 2: fixed in the tree. This note had no author reply, so I confirmed it here. <code>toHarnessKind</code> is now exported, and <code>maps pipeline harness names onto parser kinds</code> covers all six names. I removed each alias on its own and ran the full suite. Each time, exactly that test went red (1 of 1147), as the rework mutation row records.</p>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:773-783</span></div>
+        <p>Good placement. Recording sits between <code>executePhase</code> and <code>shouldStop()</code>, so failed, aborted and stopped executions all reach the ledger before the loop exits. <code>abort()</code> and <code>shutdown()</code> wait for it through <code>this.pending</code>, and <code>spawnProcess</code> resolves rather than rejects on a kill, so the partial stdout survives. Attribution comes from the stage config rather than the adapter, and the tests prove it: the fake adapter reports <code>kind: &#39;codex&#39;</code>, yet refine is recorded as <code>claude</code>/<code>claude-3-opus-latest</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:934</span></div>
+        <p>Optional. Rows are also written for executions that never started. When a phase runner&#39;s own pre-check halts, it returns <code>exitCode: -1</code> and an empty <code>stdout</code> without spawning the harness (the first return in <code>refine.ts</code>, <code>implement.ts</code>, <code>review.ts</code> and <code>rework.ts</code>). That result still gets a $0.00, 0-token row, because the estimator returns 0/0 for empty text. Totals are unaffected, but the row counts as an execution and can add a $0 task to the dashboard. The spec records a killed phase &ldquo;if it produced output&rdquo;. Skipping <code>exitCode === -1</code> would limit the ledger to executions that actually ran.</p>
+        <p>Round 2: fixed at line 936. This note had no author reply, so I confirmed it here. The guard is <code>result.exitCode === -1 &amp;&amp; !result.stdout</code>. In <code>src/</code>, only those four pre-check returns produce <code>-1</code>, and all four return an empty <code>stdout</code>. The adapters map a missing exit code to 124 or 1 (<code>claude.ts:92</code>, <code>codex.ts:91</code>, <code>opencode.ts:107</code>). So the guard drops only executions that never spawned, and a killed phase that printed output is still recorded. It has no test; see the next note.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:936</span></div>
+        <p>Optional. The pre-check skip is the one new behavior that nothing pins, and the Test plan does not mention it. When I deleted line 936, all 1147 tests stayed green. AC 5 asks for each new behavior to be checked by mutation and recorded. So either pin it, or record it as unpinned, the way the writeup already does for the ID plumbing. A drain test cannot easily reach a runner&#39;s pre-check halt. The cheap route is to extract the condition into a small exported predicate and unit-test it, as was done for <code>toHarnessKind</code>. I am not blocking on this; the reasoning is under General comments.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:921-924</span></div>
+        <p>Optional. The <code>recordPhaseCost</code> doc comment still says a failed write &ldquo;is broadcast and never fails the run&rdquo;. Since the rework, it is also logged (line 954). Say &ldquo;logged and broadcast&rdquo;, matching the code, the spec and the README.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/cost/ledger.ts</span></h3>
+      <p><code>recordExecutionCost</code> takes an <code>executionId</code>. When a row with that ID exists, it returns it with <code>created: false</code>, writing and broadcasting nothing. Otherwise it inserts with that ID and returns <code>created: true</code>.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/cost/ledger.ts:98-99</span></div>
+        <p>Optional. When <code>created</code> is <code>false</code>, the result pairs the stored row with a <code>calculation</code> priced from this call&#39;s tokens, so <code>calculation.totalCostUsd</code> can disagree with <code>record.totalCostUsd</code>. No caller reads it today. Moving the existence check above the pricing, or documenting the pairing on the return type, would stop a future caller from trusting the wrong figure.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>All blockers are addressed; see the inline replies.</p>
+        </div>
+        <p>Round 2: fixed in the tree, though the reply above does not say how. The existence check now runs before any pricing (lines 93&ndash;95). <code>calculation</code> is typed <code>CostCalculationResult | null</code>, and its doc comment says to read <code>record</code> for an execution already recorded. <code>recordExecutionCost</code> has no other production caller, so the nullable type breaks nothing. Removing the check turns the retry test red (1 of 1147), because <code>created</code> is then <code>true</code>.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/costLedger.ts</span></h3>
+      <p><code>insert</code> with an explicit <code>id</code> that already exists returns the existing row instead of raising a primary-key error.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/cost/types.ts</span></h3>
+      <p>Adds the optional <code>executionId</code> to <code>RecordExecutionCostOptions</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Describes per-execution cost recording, attribution, home-lab rows, and why an execution cannot be duplicated. The test counts are now 83 files and 1144 tests.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:167</span></div>
+        <p>Optional. &ldquo;Tokens are parsed from the harness output&rdquo; holds only when the output carries a usage line the parser recognises. Otherwise the row holds a character-count estimate that the ledger does not flag, which today means practically every real Claude Code run (see the first FINDING under General comments). A clause saying so would keep the README accurate.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The README now says a row holds a character-count estimate, unflagged, when the output has no recognizable usage line.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span></h3>
+      <p>Four tests. (1) A drained task gives one row per phase, attributed to the report file, milestone, project, harness, model and parsed tokens. (2) The failed refine is recorded; writing the same execution again changes nothing; a restart alone adds nothing; and a retry adds only the phases it re-runs. (3) Economy Local (home-lab) rows are $0.00 with tokens. (4) <code>/api/costs/summary?projectId=</code> equals the sum of that project&#39;s rows, and excludes another project&#39;s $9.50.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:432</span></div>
+        <p><b>Two behaviors the spec requires have no test.</b> I disabled each one and ran the full suite, and all 1144 tests still passed both times.</p>
+        <ul>
+          <li><b>A ledger failure never halts the run.</b> I made the <code>catch</code> at <code>drainCoordinator.ts:949</code> rethrow. A ledger error would then reach the <code>catch</code> at <code>:818</code> and halt the run as <code>HARNESS_EXECUTION_FAILED</code>, even though the harness succeeded. For an unattended drain this is the property that matters most. A drain test can force the failure without changing the schema: create a <code>BEFORE INSERT ON cost_ledger</code> trigger that calls <code>RAISE(ABORT, &hellip;)</code>. Then assert that the run completes and the failure is signalled, both broadcast and logged.</li>
+          <li><b>A phase killed by abort or stop is recorded.</b> I made <code>recordPhaseCost</code> return early whenever <code>this.interruption</code> is set, and nothing failed. The spec, Focus area &#9313; and the README all promise this row. Add a test that aborts or stops a phase after it has produced usage output, and assert its row.</li>
+        </ul>
+        <p>Record both mutations in the Test plan.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Write-failure isolation is covered by the trigger test above: making the catch rethrow turns it red, because the run halts. For an aborted phase, <code>records a phase killed by abort with the usage it printed</code> runs a real <code>sh</code> that prints usage and then sleeps. After the abort there is one refine row with 1000/200 tokens. Skipping recording while interrupted turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:549,553-602</span></div>
+        <p>Optional, but it makes AC 3 and AC 4 stand on their own tests. The dashboard test stays green when recording is disabled entirely: 0 equals 0, and 0 is below $9.50. Today only the other tests catch that. Assert that the project has its three rows, or a positive total. Also comparing <code>totals.totalCostUsd</code> would cover the figure the dashboard shows by default. Likewise, the home-lab test&#39;s <code>inputTokens + outputTokens &gt; 0</code> would pass on a fallback estimate; asserting 900/100 proves the tokens were parsed.</p>
+        <p>Round 2: fixed in the tree. This note had no author reply, so I confirmed it here. The dashboard test (now at line 554) asserts the project&#39;s 3 rows, a positive sum, and both <code>totalApiCostUsd</code> and <code>totalCostUsd</code>. The home-lab test asserts exactly 900/100 per row. With recording skipped entirely, both tests now go red, among 6 failures.</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:618-654</span></div>
+        <p>Round 2: the <code>BEFORE INSERT</code> trigger is a good way to force the failure. It drives SQLite&#39;s real error path through the unmodified store, with no mock and no schema change. The test asserts all three outcomes the spec asks for: the run completes, the failure is logged, and it is broadcast. Rethrowing from the <code>catch</code>, downgrading the log, or dropping the broadcast each turns it red.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/cost-ledger.test.ts</span></h3>
+      <p>A store-level test: inserting the same execution ID twice keeps the first row.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Execution identity without a migration</h3>
+      <p>The refined spec proposed a unique <code>execution_id</code> column (migration 007). The ledger&#39;s <code>id</code> is already a primary key, and nothing else assigns meaning to it, so the execution ID becomes the row ID. That gives the same uniqueness guarantee with no schema change. Rows written before this change keep their random IDs.</p>
+    </div>
+    <div class="card">
+      <h3>② Recording failed and interrupted executions</h3>
+      <p>A phase that fails, or is killed by an abort or stop, still consumed tokens, so it is recorded when it returns a result. Only a phase that throws before returning is not recorded. A retry is a new execution with a real cost, so it gets new rows. That is how "no duplicate" is read here.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>Attributed row per execution</td><td>Three rows, one each for refine, implement and review (finalize runs no harness). Each has <code>docs/tasks/A1.html</code>, milestone <code>m1</code>, the project, 1000/200 tokens and a positive cost. Refine is claude/claude-3-opus-latest and implement is codex/gpt-5-codex, matching the default preset.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Retry and restart</td><td>A halted run records its failed refine. Re-recording that execution ID returns <code>created: false</code> and leaves 1 row. A restart alone leaves 1 row. The retry adds refine, implement and review, for 4 rows in total.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Home-lab</td><td>All three Economy Local rows are opencode at $0.00, with non-zero tokens.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Dashboard totals</td><td>Project totals equal the sum of that project&#39;s rows. The other project&#39;s $9.50 is excluded.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (each change undone, suite re-run, restored from a saved copy)</td><td>Red: recording call skipped (3); ledger-level idempotency removed (1); store-level idempotency removed (1, cost-ledger suite); milestone attribution dropped (1). Corrected in the rework: the old "homelab/opencode mapping removed (1)" row removed the plain <code>opencode</code> name too, and the old "execution ID not passed (3)" row actually tested a shared ID per task. See the rework row for the accurate results. All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Green: 83 files, 1144 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: aliases, failure isolation, aborted phases</td><td>The mapping unit test covers all six names. A ledger insert that raises leaves the run completed, with 3 logged lines and 3 <code>task:cost_error</code> frames. An aborted refine that printed usage leaves one 1000/200 row. The dashboard test asserts 3 rows and both totals, and the home-lab test asserts 900/100.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework mutation checks</td><td>Red: <code>claude-code</code> alias alone removed (1); <code>homelab</code> alias alone removed (1); failure log downgraded to <code>console.debug</code> (1); catch rethrowing (1); recording skipped while interrupted (1); shared ID per task instead of a fresh one per dispatch (4). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after rework</td><td>Green: 83 files, 1147 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 80 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: no blockers. The three round-1 blockers are fixed, and I confirmed each fix by mutation on the full suite.</b></p>
+    <ul>
+      <li><b>A failed ledger write</b> is now logged with the execution ID, queue task, phase and error, and it is still broadcast. The trigger test pins the log, the broadcast, and the rule that a failed write never halts the run.</li>
+      <li><b>AC 5.</b> Every behavior the spec names now has a test that fails when the behavior is disabled. That covers both aliases, write-failure isolation, and recording of an aborted phase. Both inaccurate mutation rows are corrected.</li>
+      <li><b>All four optional round-1 nits</b> are addressed in code: the pre-check rows, the ledger&#39;s <code>calculation</code> pairing, the dashboard and home-lab assertions, and the README clause. Two of those notes had no author reply, and a third had a reply that does not describe the fix, so I confirmed all three in place.</li>
+    </ul>
+    <p>What remains is optional: the unpinned pre-check skip (line 936), a stale doc comment (lines 921&ndash;924), and some stale writeup text (below). I found nothing new worth a FINDING. Both round-1 FINDING notes still stand for a human decision. The resolved marker on the <code>[SAME-CLASS]</code> note records only that this report will not widen to cover it.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: AC 5&#39;s &ldquo;each new behavior&rdquo; means the behaviors the spec asks for.</b> The pre-check skip at line 936 is new production behavior with no test. Read literally, AC 5 would therefore be unmet. I read it more narrowly and do not block, for three reasons:</p>
+    <ul>
+      <li>The skip is not a spec behavior. It answers an optional round-1 nit.</li>
+      <li>Without it, the only effect is the $0.00, 0-token rows that round 1 already judged acceptable (&ldquo;Totals are unaffected&rdquo;).</li>
+      <li>Had the implementer declined that optional nit, there would be no gap at all.</li>
+    </ul>
+    <p>Every behavior the spec names is pinned. The nit at line 936 asks for the skip to be pinned, or recorded as unpinned.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified in round 2.</b></p>
+    <ul>
+      <li><b>Local CI (AC 6).</b> <code>npm run ci</code> is green in the working tree on Node v25.2.1. Typecheck, lint, format and build pass, then 83 files and 1147 tests, which match the README and the Test plan. It is also green on Node v22.23.3, the <code>.nvmrc</code> major, in a fresh clone of <code>HEAD</code> (<code>d133ea7</code>) with this diff applied and a fresh <code>npm ci</code>.</li>
+      <li><b>Mutations.</b> I ran 16 mutations, each on the full suite, in that scratch clone, so the working tree was never modified.
+        <ul>
+          <li><b>Rework claims.</b> Each matches the rework row exactly: the <code>claude-code</code> alias removed (1); the <code>homelab</code> alias removed (1); the failure log downgraded to <code>console.debug</code> (1); the <code>catch</code> rethrowing (1); recording skipped while interrupted (1); one shared ID per task (4: attribution, retry, home-lab and dashboard).</li>
+          <li><b>Earlier behaviors</b>, re-checked rather than taken from history:
+            <ul>
+              <li>Ledger-level idempotency removed (1); store-level idempotency removed (1); the <code>task:cost_error</code> broadcast removed (1).</li>
+              <li>Attribution: milestone dropped (1); project dropped (2); model dropped (2).</li>
+              <li>Tokens parsed from an empty string instead of <code>stdout</code> (4).</li>
+              <li>Recording skipped entirely now turns 6 tests red, not the &ldquo;(3)&rdquo; in the first mutation row, because the rework&#39;s tests depend on it too.</li>
+            </ul></li>
+          <li><b>Stayed green</b> (1147/1147):
+            <ul>
+              <li>the pre-check skip deleted (see the nit at line 936);</li>
+              <li>the coordinator not passing <code>executionId</code>. This is the ID plumbing the writeup already describes as unpinned.</li>
+            </ul></li>
+          <li><b>Flakiness.</b> Across these 16 runs and both CI runs, only mutated tests failed. The abort test&#39;s fixed 200&nbsp;ms wait, the same pattern as the neighboring abort test at line 415, never flaked.</li>
+        </ul></li>
+      <li><b>Independent read.</b>
+        <ul>
+          <li>Recording runs between <code>executePhase</code> and <code>shouldStop()</code>. <code>abort()</code> and <code>shutdown()</code> both await <code>this.pending</code>, and <code>stop()</code> closes the DB only after <code>shutdown()</code> returns (<code>src/server/index.ts:109&ndash;118</code>). So a phase killed by an abort or a stop is written while the DB is still open.</li>
+          <li><code>toHarnessKind</code> runs outside the <code>try</code>, but it cannot throw. Stage harness columns are <code>TEXT NOT NULL</code> (migration 002), and writes are validated as non-empty strings (<code>src/db/pipelines.ts:15</code>, <code>src/server/routes/pipelines.ts:7</code>).</li>
+          <li>The broadcast in the <code>catch</code> is unguarded, but <code>TerminalMultiplexer.broadcast</code> catches its own send errors.</li>
+        </ul></li>
+      <li><b>Writeup accuracy.</b> The header&#39;s 7 files and +372/&minus;7 match <code>git diff --stat</code> for code. The tour&#39;s line numbers (754/760 before, 766/774 after) and the alias lines (137&ndash;138) match the tree.</li>
+      <li><b>Unchanged tree.</b> The checksum of every changed file is the same after my runs as before.</li>
+      <li><b>Already covered, so no note.</b> <code>CodexAdapter.buildArgs</code> (<code>src/supervisor/adapters/codex.ts</code>) passes <code>--reasoning-effort</code>. The installed codex-cli 0.144.1 rejects it as an unexpected argument, and every seeded Codex stage sets an effort. #M6.2·5&#39;s Constraint assigns per-CLI flags to #M6.4·2 (Open), whose criteria include &ldquo;Unsupported flags or missing commands produce a preflight diagnostic&rdquo;.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Optional. Some writeup text predates the rework. None of it affects the code.</p>
+    <ul>
+      <li>The <code>drainCoordinator.ts</code> tour entry still says a failed write &ldquo;is broadcast&rdquo;, and doesn&#39;t mention that it is logged.</li>
+      <li>The test-file entry still says &ldquo;Four tests&rdquo;; there are now seven.</li>
+      <li>The <code>ledger.ts</code> entry doesn&#39;t mention that <code>calculation</code> is <code>null</code> for an execution already recorded.</li>
+      <li>The first mutation row&#39;s &ldquo;recording call skipped (3)&rdquo; now reads 6 against this suite.</li>
+      <li>The Test plan never mentions the pre-check skip.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>AC 5 is ticked but not met, and two rows of the mutation list are inaccurate.</b> AC 5 asks for every new behavior to be checked by mutation, with each result recorded here. Three behaviors the spec names have no test that fails when they are disabled: the <code>claude-code</code>/<code>homelab</code> aliases, write-failure isolation, and recording of aborted or stopped phases (see the inline notes above). Two of the recorded results are also wrong:</p>
+    <ul>
+      <li><b>&ldquo;Execution ID not passed (3)&rdquo; does not reproduce.</b> Removing <code>executionId</code> from the coordinator&#39;s <code>recordExecutionCost</code> call keeps both cost suites green (50/50), and so does removing <code>id: options.executionId</code> from the insert. Three tests fail only when every dispatch of a task shares one ID (<code>const executionId = item.id</code>). So the row actually checks &ldquo;a fresh ID per dispatch&rdquo;, and the plumbing of the ID is unpinned. That is acceptable, because nothing in this design writes an execution twice, but the label must say what was tested.</li>
+      <li><b>&ldquo;<code>homelab</code>/<code>opencode</code> mapping removed (1)&rdquo; overclaims.</b> See the note on <code>drainCoordinator.ts:137-138</code>.</li>
+    </ul>
+    <p>Required: add the missing tests, correct both rows, and record each new mutation. AC 5 should stay unticked until then.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. All three untested behaviors now have tests, and both inaccurate rows are corrected in the Test plan. The rework row records: each alias removed alone (1 each); the log downgraded (1); the catch rethrowing (1); recording skipped while interrupted (1); and a shared ID per task instead of a fresh one per dispatch (4). As you noted, the ID plumbing itself is not separately pinned, because nothing in this design writes an execution twice. The test that re-writes an execution ID covers the store and ledger idempotency directly.</p>
+    </div>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: the primary key can carry the execution ID instead of migration 007.</b> Area touched and the Approach name a unique <code>execution_id</code> column in migration 007, but the acceptance criteria are behavioral: &ldquo;Recording the same execution ID twice leaves one row.&rdquo; <code>cost_ledger.id</code> is already <code>TEXT PRIMARY KEY</code> (migration 003), and nothing assigns meaning to it. A grep of <code>src/</code> finds <code>recordExecutionCost</code> as the only production writer, so making <code>CostLedgerStore.insert</code> return the existing row instead of throwing breaks no caller. Older rows keep random UUIDs, which cannot collide with new IDs. The primary key therefore gives the same guarantee without a schema change. I accept the deviation described in Focus area &#9312;; no human decision is needed.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified.</b></p>
+    <ul>
+      <li><b>Local CI (AC 6):</b> <code>npm run ci</code> passes on Node 25.2.1 in the working tree. It also passes on Node 22.23.3, matching the <code>.nvmrc</code> major, in a scratch clone of <code>HEAD</code> on <code>main</code> with this diff applied and a fresh <code>npm ci</code>. On both, typecheck, lint, format and build are clean, and all 1144 tests in 83 files pass, matching the README.</li>
+      <li><b>AC 1:</b> each harness dispatch writes one row with the repo-relative report file, the queue item&#39;s milestone, the run&#39;s project, the phase, the harness kind and the model. The cost UI only displays and searches <code>taskFile</code>, so nothing needs to join on the <code>docs/tasks/&hellip;</code> form.</li>
+      <li><b>AC 2:</b> both the ledger and the store are idempotent on the ID. The retry adds refine, implement and review, and the restart adds nothing. A fresh ID per dispatch is pinned: three tests fail when the ID is shared.</li>
+      <li><b>AC 3:</b> the rate cards for Economy Local&#39;s <code>gemma-4-26b</code> and <code>qwen-3.8-27b</code> are <code>isHomelab</code>, so their rows are $0.00 whatever the harness kind.</li>
+      <li><b>AC 4:</b> <code>getFilteredRecords</code> scopes by <code>project_id = ?</code>, and the cockpit always passes the active project.</li>
+      <li><b>Mutations I ran</b> (full suite unless noted):
+        <ul>
+          <li>Stayed green: the <code>catch</code> rethrowing, both aliases removed, and recording skipped while interrupted (1144/1144 each); the coordinator omitting <code>executionId</code>, and the ledger omitting <code>id</code> (50/50 cost suites each).</li>
+          <li>Went red: the ID shared across a task&#39;s dispatches (3 failures), and recording skipped entirely (3 failures, with the dashboard test still green).</li>
+        </ul>
+        After each mutation I restored the files from a saved copy, and checksums confirm the working tree is byte-identical to what the implementer left.</li>
+      <li><b>Writeup accuracy:</b> 7 files and +280/&minus;3 match <code>git diff --stat</code>, and the line numbers (754/760 before, 766/774 after) match the tree. The mutation list is covered by the blocker above.</li>
+      <li><b>Risk:</b> there is no schema change. Recording adds a few synchronous SQLite statements per phase, which is negligible next to a harness run. The dependencies #M6.1·1 and #M6.2·1 are Done.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>After the rework: <code>npm run ci</code> is green, 83 files and 1147 tests.</p>
+    </div>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Real Claude Code runs will record a character-count estimate instead of parsed usage, and the ledger cannot tell the two apart.</b><br><code>ClaudeCodeAdapter.buildArgs</code> (<code>src/supervisor/adapters/claude.ts</code>) runs <code>claude --model &hellip; -p &lt;prompt&gt;</code> with no <code>--output-format</code>. The installed CLI&#39;s help lists <code>text</code> as the default, which prints only the final answer, with no usage line. <code>parseClaudeUsage</code> (<code>src/cost/tokenParser.ts</code>) matches nothing in that output, so <code>parseTokenUsage</code> falls back to <code>estimateTokensFromText</code>. That estimate treats 30% of the answer&#39;s characters as input and 70% as output, at 4 characters per token: a 2,000-character answer becomes 150 input and 350 output tokens, far below an agentic run&#39;s real input. The parser also reads any &ldquo;Input tokens: N&rdquo; the model writes in its answer as real usage. Adding <code>--output-format json</code> would not fix this on its own, because <code>parseClaudeUsage</code> does not read Claude&#39;s JSON keys <code>input_tokens</code>/<code>output_tokens</code> either. <code>isEstimated</code> is dropped when the row is written, since <code>cost_ledger</code> has no column for it, so these rows appear on the dashboard as measured spend. Codex runs as <code>codex exec</code> without <code>--json</code>, so no structured usage reaches its stdout either; I did not verify whether its text output carries a line the parser matches. This change is the first to write such rows from real runs, so the gap becomes visible when it lands. The fix (per-CLI output flags, parser support for those formats, and a persisted estimate flag) belongs with #M6.4·2&#39;s real-CLI checks and the parser, not with this report. Not covered: I searched <code>docs/tasks/**</code> and <code>docs/tasks/*/notes.md</code> for <code>tokenParser</code>, <code>parseTokenUsage</code>, <code>parseClaudeUsage</code>, <code>output-format</code> and <code>isEstimated</code>. Only this report and the Done #M5.2·2, which built the parser, match. #M6.4·2&#39;s criteria do not mention usage output.</p>
+    <p>Round 2 addendum, for whoever takes this up: <code>recordPhaseCost</code> parses only <code>result.stdout</code> (<code>drainCoordinator.ts:947</code>), but the adapters return <code>stderr</code> separately (<code>codex.ts:92&ndash;93</code>, <code>claude.ts:93&ndash;94</code>). The local <code>codex exec --help</code> (codex-cli 0.144.1) describes <code>--json</code> as &ldquo;Print events to stdout as JSONL&rdquo;. That suggests the default, human-readable event stream, where a <code>tokens used:</code> line would appear, is not written to stdout. If Codex prints its usage summary on stderr, the <code>tokens used:</code> pattern <code>parseCodexUsage</code> was written for can never match. I did not run a real Codex session, so this is unverified. The fix should look at both streams.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] Subscription apportionment exists but no run calls it, so every recorded row has <code>sub_split_usd</code> 0.</b><br>For the ledger, this report fixed &ldquo;cost modules exist but phase runners never call them&rdquo;. <code>apportionSubscriptionsForTask</code> (<code>src/cost/amortization.ts</code>, #M5.3·2) is 1 further instance. I counted by listing every exported function in <code>src/cost/*.ts</code> and counting references in <code>src/</code> and <code>ui/src/</code> outside tests and barrel files. Only this function has none; the rest of the amortization chain is reached only through it. <code>recordPhaseCost</code> passes no <code>subSplitUsd</code>, so <code>total_cost_usd</code> equals <code>api_cost_usd</code> on every real row, and the dashboard&#39;s default &ldquo;Total Spend&rdquo; view shows the same figure as &ldquo;Direct API Spend&rdquo;. <code>vision.html</code> lists &ldquo;itemized API token + subscription cost allocation&rdquo; as a v1 success metric. Wiring it up also means reconciling names: rows now store the harness kind <code>claude</code>, but the seeded Claude subscription covers <code>claude-code</code> (<code>src/db/seeds/subscriptions.ts</code>), the name #M5.3·2&#39;s matching expects. This is worth fixing before v1. <code>recordPhaseCost</code> already has <code>result.durationMs</code> and the stage harness, so widening this report would be the natural home. It needs decisions this spec does not make, though (the basis and window, and which harness name to match), so a human should choose between widening and a follow-up. Not covered: searching <code>docs/tasks/**</code> and the notes for <code>apportionSubscriptionsForTask</code>, <code>subSplitUsd</code>, <code>sub_split_usd</code> and <code>amortiz</code> finds only the Done #M5.3 and #M5.4 reports that built the engine, the aggregator and the view toggle.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Recorded as a note, not widened. As you point out, wiring apportionment needs decisions this spec does not make (the basis and window, and which harness name to match), so a human should choose between widening and a follow-up. The note names the <code>claude</code>/<code>claude-code</code> mismatch.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

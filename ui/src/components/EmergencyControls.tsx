@@ -39,9 +39,10 @@ export interface EmergencyControlsProps {
   haltReason?: string | null;
   activeTaskId?: string | null;
   activeTaskTitle?: string | null;
-  onPause?: () => void;
-  onResume?: () => void;
-  onHalt?: (reason?: string) => void | Promise<void>;
+  /** Each resolves `false` when the daemon refused; the toast then stays silent. */
+  onPause?: () => void | boolean | Promise<void | boolean>;
+  onResume?: () => void | boolean | Promise<void | boolean>;
+  onHalt?: (reason?: string) => void | boolean | Promise<void | boolean>;
   onResetHalt?: () => void;
   onOpenHaltModal?: () => void;
   initialToasts?: EmergencyToast[];
@@ -117,17 +118,18 @@ export function EmergencyControls({
     };
   }, []);
 
-  const handlePauseClick = () => {
-    onPause?.();
+  // Toasts announce only what the daemon accepted; a refusal is reported by the caller instead.
+  const handlePauseClick = async () => {
+    if ((await onPause?.()) === false) return;
     addToast(
       'warning',
-      'Execution Paused',
-      'Agent harness execution suspended. Background timers frozen.',
+      'Pause Requested',
+      'The run pauses after the current phase finishes; nothing is killed.',
     );
   };
 
-  const handleResumeClick = () => {
-    onResume?.();
+  const handleResumeClick = async () => {
+    if ((await onResume?.()) === false) return;
     addToast('success', 'Execution Resumed', 'Continuing active task execution and streaming.');
   };
 
@@ -152,7 +154,7 @@ export function EmergencyControls({
     }
   };
 
-  const handleConfirmHalt = () => {
+  const handleConfirmHalt = async () => {
     if (dialogRef.current) {
       if (typeof dialogRef.current.close === 'function') {
         dialogRef.current.close();
@@ -162,7 +164,7 @@ export function EmergencyControls({
     }
 
     const reason = selectedReason;
-    onHalt?.(reason);
+    if ((await onHalt?.(reason)) === false) return;
     addToast(
       'danger',
       'Execution Halted',

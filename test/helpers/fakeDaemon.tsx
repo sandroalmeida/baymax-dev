@@ -4,6 +4,48 @@ import { vi } from 'vitest';
 import { App, type AppProps } from '../../ui/src/App.js';
 import type { ServerRunStatus } from '../../ui/src/serverRunState.js';
 
+/** A controllable WebSocket: tests open it, push frames into it, and drop it. */
+export class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+  readyState = 0;
+  sent: string[] = [];
+  onopen: ((event: Event) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+
+  constructor(readonly url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+
+  static latest(): FakeWebSocket | undefined {
+    return FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  }
+
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.(new Event('open'));
+  }
+
+  push(frame: Record<string, unknown>): void {
+    this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(frame) }));
+  }
+
+  drop(code = 1006): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason: '', wasClean: false } as CloseEvent);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(code = 1000): void {
+    this.readyState = 3;
+    this.onclose?.({ code, reason: '', wasClean: true } as CloseEvent);
+  }
+}
+
 /** Queue items as `GET /api/queue` returns them. */
 export function stagedItems(count: number, status = 'Ready') {
   return Array.from({ length: count }, (_, index) => ({
@@ -93,6 +135,8 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     calls: [],
     ...overrides,
   };
+  FakeWebSocket.instances = [];
+  vi.stubGlobal('WebSocket', FakeWebSocket);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -114,6 +158,23 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         return json({ data: { isHalted: Boolean(daemon.halt), currentHalt: daemon.halt } });
       if (url === '/api/harnesses') return json(daemon.harnesses);
       if (url === '/api/homelab/health') return json({ servers: daemon.homelab });
+      if ((url === '/api/queue/pause' || url === '/api/queue/resume') && method === 'POST') {
+        const action = url.endsWith('pause') ? 'pause' : 'resume';
+        const from = action === 'pause' ? 'running' : 'paused';
+        if (daemon.run.state !== from)
+          return json({ error: { message: `No ${from} queue run to ${action}` } }, 409);
+        daemon.run = { ...daemon.run, state: action === 'pause' ? 'paused' : 'running' };
+        return json({ data: daemon.run });
+      }
+      if (url === '/api/queue/resolve' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { action?: string };
+        if (body.action === 'abort') {
+          daemon.run = { ...daemon.run, state: 'aborted' };
+          daemon.halt = null;
+          return json({ data: { message: 'aborted', run: daemon.run } });
+        }
+        return json({ error: { message: 'unsupported in fake' } }, 409);
+      }
       if (/^\/api\/queue\/[^/]+\/pipeline$/.test(url) && method === 'PUT')
         return json({ data: { items: daemon.items } });
       return json({ error: { message: `unexpected ${method} ${url}` } }, 404);

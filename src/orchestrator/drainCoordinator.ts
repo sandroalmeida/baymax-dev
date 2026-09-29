@@ -36,7 +36,7 @@ type HarnessPhase = Exclude<DrainPhase, 'finalize'>;
 
 export interface DrainRunStatus {
   runId: string | null;
-  state: 'idle' | 'running' | 'halted' | 'completed' | 'aborted';
+  state: 'idle' | 'running' | 'paused' | 'halted' | 'completed' | 'aborted';
   projectId: string | null;
   repositoryPath: string | null;
   taskId: string | null;
@@ -225,6 +225,8 @@ export class DrainCoordinator {
   private beginInterruption(kind: 'abort' | 'shutdown'): void {
     this.interruption = kind;
     this.interruptController.abort();
+    // A paused loop is waiting for resume; wake it so it sees the interruption and exits.
+    this.wakePausedLoop();
   }
 
   private endInterruption(): void {
@@ -238,7 +240,7 @@ export class DrainCoordinator {
   }
 
   get isRunning(): boolean {
-    return this.starting || this.status.state === 'running';
+    return this.starting || this.isActive();
   }
 
   getStatus(): DrainRunStatus {
@@ -302,7 +304,7 @@ export class DrainCoordinator {
     };
     this.resolutions = [...run.resolutions];
     this.haltEvent = (run.halt as HaltEvent | null) ?? null;
-    if (run.state === 'running') {
+    if (run.state === 'running' || run.state === 'paused') {
       this.status.state = 'halted';
       this.haltEvent = {
         reason: 'DAEMON_STOPPED',
@@ -319,6 +321,52 @@ export class DrainCoordinator {
     }
   }
 
+  /** Running, or paused between phases: either way the run owns the repository. */
+  private isActive(): boolean {
+    return this.status.state === 'running' || this.status.state === 'paused';
+  }
+
+  /**
+   * Pauses the run at its next phase boundary: the phase already running finishes, and nothing is
+   * killed. The loop then waits until `resume()`, an abort, or a daemon stop.
+   */
+  pause(): DrainRunStatus {
+    if (this.status.state !== 'running') {
+      throw new DrainResolveError('No running queue run to pause', 409);
+    }
+    this.status.state = 'paused';
+    this.persist();
+    return this.getStatus();
+  }
+
+  resume(): DrainRunStatus {
+    if (this.status.state !== 'paused') {
+      throw new DrainResolveError('No paused queue run to resume', 409);
+    }
+    this.status.state = 'running';
+    this.persist();
+    this.wakePausedLoop();
+    return this.getStatus();
+  }
+
+  private pausedWaiter: (() => void) | null = null;
+
+  private wakePausedLoop(): void {
+    const wake = this.pausedWaiter;
+    this.pausedWaiter = null;
+    wake?.();
+  }
+
+  /** Holds the loop at a phase boundary while the run is paused; true when it actually waited. */
+  private async waitWhilePaused(): Promise<boolean> {
+    let waited = false;
+    while (this.status.state === 'paused' && !this.interruption) {
+      waited = true;
+      await new Promise<void>((resolve) => (this.pausedWaiter = resolve));
+    }
+    return waited;
+  }
+
   /**
    * Stops the run for a daemon shutdown: no new phase, the harness group killed, the run left
    * halted on disk so a restart can resume it. Returns once no further Git mutation can happen.
@@ -330,7 +378,7 @@ export class DrainCoordinator {
     while (this.starting || this.resolving) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    if (this.status.state === 'running') {
+    if (this.isActive()) {
       this.beginInterruption('shutdown');
       await this.processSupervisor.cancelAll({ signal: 'SIGTERM', gracePeriodMs: 2_000 });
       await this.pending;
@@ -486,7 +534,7 @@ export class DrainCoordinator {
   /** Kills the running harness group and ends the run; the bundle stays on disk. */
   private async abort(input: DrainResolveInput): Promise<DrainResolveOutcome> {
     const supervisor = this.options.haltSupervisor;
-    const hasRun = this.status.state === 'running' || this.status.state === 'halted';
+    const hasRun = this.isActive() || this.status.state === 'halted';
     if (!hasRun && !supervisor.isHalted) {
       throw new DrainResolveError('No queue run or halt to abort', 409);
     }
@@ -534,14 +582,14 @@ export class DrainCoordinator {
   private shouldStop(): boolean {
     if (this.interruption) return true;
     const supervisor = this.options.haltSupervisor;
-    if (supervisor.isHalted && this.status.state === 'running') {
+    if (supervisor.isHalted && this.isActive()) {
       this.status.state = 'halted';
       this.haltEvent = supervisor.currentHalt ?? null;
       this.status.message = this.haltEvent?.message ?? 'Halted by the halt supervisor';
       this.persist();
       return true;
     }
-    return this.status.state !== 'running';
+    return !this.isActive();
   }
 
   async waitForCompletion(): Promise<DrainRunStatus> {
@@ -640,6 +688,7 @@ export class DrainCoordinator {
       this.status.phase = null;
       this.persist();
       while (true) {
+        await this.waitWhilePaused();
         if (this.shouldStop()) return;
         try {
           await this.assertProjectStillRegistered(repositoryPath);
@@ -677,6 +726,9 @@ export class DrainCoordinator {
             return;
           }
         }
+        // The checks above ran before the pause; after a real wait, run the iteration again so
+        // HEAD, the tree, the decision and the review gate are re-checked before any dispatch.
+        if (await this.waitWhilePaused()) continue;
         if (this.shouldStop()) return;
         this.status.phase = phase;
         this.persist();
@@ -1152,7 +1204,7 @@ export class DrainCoordinator {
     extra: Partial<HaltEventPayload> = {},
   ): void {
     // An abort or stop owns the run's end state; a phase failing because it was killed is no halt.
-    if (this.interruption || this.status.state !== 'running') return;
+    if (this.interruption || !this.isActive()) return;
     this.status.state = 'halted';
     this.status.message = message;
     this.haltEvent = this.options.haltSupervisor.triggerHalt({ ...extra, message, reason, taskId });

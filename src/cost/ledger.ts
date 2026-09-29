@@ -81,11 +81,18 @@ export function calculateExecutionCost(
  */
 export function recordExecutionCost(options: RecordExecutionCostOptions): {
   record: CostLedgerRecord;
-  calculation: CostCalculationResult;
+  /** This call's pricing; null when the execution was already recorded (read `record` instead). */
+  calculation: CostCalculationResult | null;
+  /** False when this execution was already recorded; nothing new is written or broadcast. */
+  created: boolean;
 } {
   const db = options.db ?? createDatabaseManager().getDatabase();
   const rateCardStore = new RateCardStore(db);
   const costLedgerStore = new CostLedgerStore(db);
+
+  // An execution already recorded keeps its stored row; nothing is priced, written or broadcast.
+  const existing = options.executionId ? costLedgerStore.getById(options.executionId) : null;
+  if (existing) return { record: existing, calculation: null, created: false };
 
   const rateCard = rateCardStore.getRateCard(options.model);
   const calculation = calculateExecutionCost(options.tokens, rateCard, options.subSplitUsd);
@@ -94,6 +101,7 @@ export function recordExecutionCost(options: RecordExecutionCostOptions): {
     (options.tokens.cacheReadTokens ?? 0) + (options.tokens.cacheWriteTokens ?? 0);
 
   const record = costLedgerStore.insert({
+    id: options.executionId,
     taskFile: options.taskFile,
     milestone: options.milestone ?? null,
     projectId: options.projectId ?? null,
@@ -147,5 +155,5 @@ export function recordExecutionCost(options: RecordExecutionCostOptions): {
     }
   }
 
-  return { record, calculation };
+  return { record, calculation, created: true };
 }

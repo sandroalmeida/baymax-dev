@@ -13,6 +13,7 @@ import type { HarnessKind } from '../types/index.js';
 import { recordExecutionCost } from '../cost/ledger.js';
 import { parseTokenUsage } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
+import { HarnessCompatibilityChecker } from '../supervisor/compatibility.js';
 import { runRefinementPhase, resolveHarnessAdapter } from './phases/refine.js';
 import { runImplementationPhase } from './phases/implement.js';
 import { runReviewPhase } from './phases/review.js';
@@ -63,6 +64,11 @@ export interface DrainCoordinatorOptions {
     supervisor: ProcessSupervisor,
   ) => HarnessAdapter;
   finalize?: (taskFilePath: string, repositoryPath: string) => Promise<void>;
+  /**
+   * Checks each queued pipeline's CLIs before a start. Defaults to a `--help`-based checker, and
+   * to none when `adapterFactory` supplies the harnesses (tests).
+   */
+  compatibility?: HarnessCompatibilityChecker | null;
 }
 
 export class DrainStartError extends Error {
@@ -332,6 +338,29 @@ export class DrainCoordinator {
       this.options.haltSupervisor.triggerHalt(this.haltEvent);
     }
   }
+
+  /** Refuses a start whose pipelines would invoke a missing CLI or a flag it rejects. */
+  private async assertHarnessesCompatible(items: QueueItemRecord[]): Promise<void> {
+    const checker =
+      this.options.compatibility === undefined
+        ? this.options.adapterFactory
+          ? null
+          : (this.defaultChecker ??= new HarnessCompatibilityChecker())
+        : this.options.compatibility;
+    if (!checker) return;
+    const store = new PipelineStore(this.options.db.getDatabase());
+    const pipelines = [...new Set(items.map((item) => item.assignedPipeline))]
+      .map((id) => store.getPipeline(id))
+      .filter((pipeline): pipeline is NonNullable<typeof pipeline> => Boolean(pipeline));
+    const issues = await checker.checkPipelines(pipelines);
+    if (issues.length > 0) {
+      throw new Error(
+        `Harness preflight failed: ${issues.map((issue) => issue.message).join('; ')}`,
+      );
+    }
+  }
+
+  private defaultChecker: HarnessCompatibilityChecker | null = null;
 
   /** Running, or paused between phases: either way the run owns the repository. */
   private isActive(): boolean {
@@ -630,12 +659,17 @@ export class DrainCoordinator {
         await assertSafeGit(repositoryPath, true);
         await this.assertRemoteState(repositoryPath, true);
         let unfinished = this.unpublishedCommits(repositoryPath).length;
+        const pending: QueueItemRecord[] = [];
         for (const item of items) {
           const taskFile = await resolveTaskFile(repositoryPath, item.href);
-          if ((await new DrainStateMachine().evaluateFile(taskFile)).action !== 'complete')
+          if ((await new DrainStateMachine().evaluateFile(taskFile)).action !== 'complete') {
             unfinished++;
+            pending.push(item);
+          }
         }
         if (unfinished === 0) throw new Error('Queue has no unfinished tasks');
+        // Only pipelines that will run a phase: a finished item's harness is never invoked.
+        await this.assertHarnessesCompatible(pending);
         if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
       } catch (error) {
         if (error instanceof DrainStartError) throw error;

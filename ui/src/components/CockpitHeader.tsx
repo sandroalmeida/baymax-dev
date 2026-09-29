@@ -140,7 +140,7 @@ export function computeProgressionSteps(
 
 export function CockpitHeader({
   activeTask = null,
-  pipelinePresetName = 'Standard Autonomous Drain',
+  pipelinePresetName,
   currentPhase = 'refine',
   reworkRound = 0,
   isExecuting = false,
@@ -279,7 +279,7 @@ export function CockpitHeader({
           >
             <span className="cockpit-pipeline-label">Pipeline:</span>
             <strong className="cockpit-pipeline-name">
-              {activeTask.assignedPipeline || pipelinePresetName}
+              {pipelinePresetName ?? activeTask.assignedPipeline ?? 'Unassigned'}
             </strong>
           </div>
 

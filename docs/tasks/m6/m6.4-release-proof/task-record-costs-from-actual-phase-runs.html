@@ -15,13 +15,41 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.4·1</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-28</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/record-costs-from-actual-phase-runs-pr-writeup.html"><code>pr-writeups/record-costs-from-actual-phase-runs-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 92 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 80</b>
+    <ul>
+      <li>A failed ledger write is not logged, although the spec requires &ldquo;logged and broadcast&rdquo; (<code>drainCoordinator.ts:949</code>). The <code>task:cost_error</code> broadcast reaches only sockets open at that moment, and nothing in the UI handles it, so during an unattended drain a failed write leaves no trace.</li>
+      <li>AC 5 is not met. Three behaviors the spec names can each be disabled while all 1144 tests still pass: the <code>claude-code</code>&rarr;<code>claude</code> and <code>homelab</code>&rarr;<code>opencode</code> aliases, the rule that a ledger failure never halts the run, and recording of phases killed by abort or stop.</li>
+      <li>The writeup&#39;s mutation list is inaccurate. &ldquo;Execution ID not passed (3)&rdquo; does not reproduce; its three failures come from sharing one ID across dispatches. &ldquo;<code>homelab</code>/<code>opencode</code> mapping removed (1)&rdquo; went red only because <code>opencode</code> was removed too.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Cost parsing and ledger modules exist but phase runners never call them. Attribute each completed run to its task, milestone, project, harness, and model.</p>
@@ -53,12 +81,12 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A completed phase produces one attributed ledger record. An integration test drains a task through fake harnesses whose output carries usage, then asserts one row per phase with the right report file, milestone, project, phase, harness, model and parsed tokens.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Retry and restart do not duplicate that execution cost. Recording the same execution ID twice leaves one row. After a halt, a retry adds a row only for the phase it re-executes, and a restart adds none by itself.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Home-lab executions are recorded at $0.00 with their tokens.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Dashboard totals match records for the selected project. <code>/api/costs/summary?projectId=</code> matches the sum of that project&#39;s rows, and another project&#39;s rows are excluded.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A completed phase produces one attributed ledger record. An integration test drains a task through fake harnesses whose output carries usage, then asserts one row per phase with the right report file, milestone, project, phase, harness, model and parsed tokens.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Retry and restart do not duplicate that execution cost. Recording the same execution ID twice leaves one row. After a halt, a retry adds a row only for the phase it re-executes, and a restart adds none by itself.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Home-lab executions are recorded at $0.00 with their tokens.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Dashboard totals match records for the selected project. <code>/api/costs/summary?projectId=</code> matches the sum of that project&#39;s rows, and another project&#39;s rows are excluded.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
   </ul>
 
 
@@ -67,6 +95,12 @@
     <li>#M6.1·1 and #M6.2·1 (both Done).</li>
   </ul>
 
+
+  <h2>Findings</h2>
+  <ul>
+    <li><b>2026-09-28 · [ADJACENT] Real Claude Code and Codex runs record estimated tokens that the ledger cannot flag.</b> <code>ClaudeCodeAdapter.buildArgs</code> runs <code>claude -p</code> in its default text mode, which prints no usage line, and Codex runs <code>codex exec</code> without <code>--json</code> (and may print usage on stderr, which the coordinator does not read). <code>parseTokenUsage</code> (<code>src/cost/tokenParser.ts</code>) then falls back to a character-count estimate. <code>cost_ledger</code> has no column for <code>isEstimated</code>, so the dashboard shows these rows as measured spend. The fix needs per-CLI output flags, parser support for those formats, and a persisted estimate flag, and belongs with #M6.4·2&#39;s real-CLI checks. Raised in the <a href="../../../pr-writeups/record-costs-from-actual-phase-runs-pr-writeup.html">PR writeup</a> review. Recorded as a note; no task created.</li>
+    <li><b>2026-09-28 · [SAME-CLASS] Subscription apportionment exists but no run calls it.</b> <code>apportionSubscriptionsForTask</code> (<code>src/cost/amortization.ts</code>) has no production caller, so every recorded row has <code>sub_split_usd</code> 0 and the dashboard&#39;s default "Total Spend" equals "Direct API Spend". Wiring it in <code>recordPhaseCost</code> needs decisions this report did not make: the basis and window, and the harness name to match (rows store <code>claude</code>, while the seeded subscription covers <code>claude-code</code>). A human should choose between widening and a follow-up. Raised in the round-1 review. Recorded as a note; no task created.</li>
+  </ul>
 
   <h2>Definition of done</h2>
   <div class="callout callout--good">

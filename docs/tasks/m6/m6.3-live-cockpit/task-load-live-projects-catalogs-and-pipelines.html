@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,30 +25,47 @@
 
   <h2>Summary</h2>
   <p>Project selection, staging, pipeline, and harness views fall back to fixed sample records: a static pipeline card, five made-up pipeline IDs, sample CLI harnesses and home-lab servers, and demo props that generate fake queue items. Fetch stored projects, disk-backed catalogs, saved pipeline presets, and probed harnesses.</p>
+  <p><b>Outcome:</b> every list the cockpit shows (projects, catalog tasks, queue rows, pipeline choices, pipeline presets, CLI harnesses and home-lab servers) comes from the daemon. When the daemon is unreachable or a probe fails, the cockpit shows an empty or error state, never sample records.</p>
 
 
   <h2>Details</h2>
   <p>Project selection, staging, pipeline, and harness views fall back to fixed sample records: a static pipeline card, five made-up pipeline IDs, sample CLI harnesses and home-lab servers, and demo props that generate fake queue items. Fetch stored projects, disk-backed catalogs, saved pipeline presets, and probed harnesses.</p>
+  <p>Grounding (read 2026-09-28):</p>
   <ul>
-    <li><b>Area touched —</b> ui/src/components/Header.tsx; ui/src/components/CatalogStagingDrawer.tsx; ui/src/components/QueueTable.tsx; ui/src/components/HarnessRegistryView.tsx; ui/src/App.tsx.</li>
-    <li><b>Approach —</b><ul><li>Replace production defaults with API data and loading/error states.</li><li>Remove <code>DEFAULT_PIPELINE_OPTIONS</code>, <code>DEFAULT_CLI_HARNESSES</code>, <code>DEFAULT_HOMELAB_SERVERS</code>, the static pipeline card, and the <code>initialQueueCount</code>/<code>initialHalted</code> demo props from production components.</li></ul></li>
-    <li><b>Constraint —</b> Keep report statuses sourced from disk.</li>
+    <li><code>ui/src/components/QueueTable.tsx</code>: <code>DEFAULT_PIPELINE_OPTIONS</code> holds five made-up IDs (<code>triple-check</code>, <code>high-throughput</code>, …). <code>QueueTable</code> defaults its <code>pipelines</code> prop to them, and <code>QueueTableManager</code> assigns <code>'triple-check'</code> to any item without a pipeline.</li>
+    <li><code>ui/src/components/HarnessRegistryView.tsx</code>: <code>DEFAULT_CLI_HARNESSES</code> and <code>DEFAULT_HOMELAB_SERVERS</code> seed the state and stay on screen when <code>/api/harnesses</code> or <code>/api/homelab/health</code> fails.</li>
+    <li><code>ui/src/App.tsx</code>: the Pipelines tab shows a static "Standard Autonomous Drain" card; the cockpit header falls back to that name (as does <code>CockpitHeader</code>&#39;s <code>pipelinePresetName</code> default); and the demo props <code>initialQueueCount</code>, <code>initialExecuting</code>, <code>initialPaused</code> and <code>initialHalted</code> fabricate queue items (<code>M4.2·N</code>) and run states. The App already fetches <code>/api/projects</code>, <code>/api/projects/:id/catalogs</code>, <code>/api/queue</code> and <code>/api/pipelines</code>.</li>
+    <li>Server: <code>GET /api/projects/:id/catalogs</code> re-reads <code>docs/tasks/index.html</code> from disk on every request (<code>src/server/routes/catalogs.ts</code>), and <code>GET /api/queue</code> re-reads each report&#39;s status (<code>withDiskStatus</code>). A refetch therefore shows external badge edits, with no rebuild.</li>
+    <li>Test usage: the demo props and <code>DEFAULT_*</code> constants are referenced 32 times across 8 UI test files (<code>ui-emergency-controls</code>, <code>ui-queue-controls</code>, <code>ui-halt-modal</code>, <code>ui-cockpit-header</code>, <code>ui-terminal-console</code>, <code>ui-task-iframe-viewer</code>, <code>ui-header-layout</code> and <code>ui-catalog-staging-drawer</code>). Those tests move to component-level props or to happy-dom App tests against a fake daemon, the pattern from #M6.3·1.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched —</b> <code>ui/src/components/Header.tsx</code>; <code>ui/src/components/CatalogStagingDrawer.tsx</code>; <code>ui/src/components/QueueTable.tsx</code>; <code>ui/src/components/HarnessRegistryView.tsx</code>; <code>ui/src/components/CockpitHeader.tsx</code> (default preset name); <code>ui/src/App.tsx</code>; the UI tests listed above, plus a shared fake-daemon test helper.</li>
+    <li><b>Approach —</b><ul>
+      <li>Replace production defaults with API data and loading/error states.</li>
+      <li>Remove <code>DEFAULT_PIPELINE_OPTIONS</code>, <code>DEFAULT_CLI_HARNESSES</code>, <code>DEFAULT_HOMELAB_SERVERS</code>, the static pipeline card, and the <code>initialQueueCount</code>/<code>initialHalted</code> demo props from production components. The demo props <code>initialExecuting</code> and <code>initialPaused</code>, and the fabricated halt data, go with them.</li>
+      <li>The Pipelines tab lists the saved presets from <code>/api/pipelines</code>: name, stages, and the harness and model of each stage. The queue pipeline select uses the same list, and an item keeps its server-assigned pipeline.</li>
+      <li>The cockpit header names the active task&#39;s assigned pipeline by its saved preset name, or shows no name, never a made-up one.</li>
+      <li>The catalog drawer re-fetches the catalog each time it opens, so external badge edits show without a page reload.</li>
+      <li>The harness registry starts empty. It shows a loading state and then the probe results, or an explicit error or empty state when a probe fails.</li>
+    </ul></li>
+    <li><b>Constraint —</b> Keep report statuses sourced from disk. Component props that tests use to inject data stay available (for example, <code>HarnessRegistryView</code>&#39;s <code>initialCliHarnesses</code>), but no production default fabricates records.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Registered projects and their current catalogs appear in the UI.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">External badge edits appear after refresh without rebuilding.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Pipeline choices show saved presets and assignment persists.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">With the daemon unreachable or a probe failing, the UI shows empty or error states instead of sample harnesses, servers, pipelines, or tasks.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Registered projects and their current catalogs appear in the UI, from <code>/api/projects</code> and <code>/api/projects/:id/catalogs</code> (a DOM test against a fake daemon).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">External badge edits appear after refresh without rebuilding. Reopening the catalog drawer re-fetches the catalog, and a changed status from the fake daemon is shown.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Pipeline choices show saved presets and assignment persists. The queue select lists the <code>/api/pipelines</code> presets, and changing one issues <code>PUT /api/queue/:queueId/pipeline</code>. The Pipelines tab lists each preset&#39;s name and stages.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With the daemon unreachable or a probe failing, the UI shows empty or error states instead of sample harnesses, servers, pipelines, or tasks. The <code>DEFAULT_*</code> constants and the demo props no longer exist (checked with a grep of <code>ui/src</code>), and a DOM test with every request failing shows no sample record.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.1·2</li>
-    <li>#M6.1·3</li>
+    <li>#M6.1·2 and #M6.1·3 (both Done). #M6.3·1 (Done; it provides the happy-dom test setup).</li>
   </ul>
 
 

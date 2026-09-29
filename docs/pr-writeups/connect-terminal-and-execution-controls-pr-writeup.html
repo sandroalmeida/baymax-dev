@@ -1,0 +1,771 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Connect terminal and execution controls</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Connect terminal and execution controls</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.3-live-cockpit/task-connect-terminal-and-execution-controls.html"><code>task-connect-terminal-and-execution-controls.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 18 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1279</span> / <span style="color:var(--bad)">−105</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The cockpit terminal now streams the active task&#39;s real harness output from <code>/ws/terminal</code>. The socket manager is fixed for StrictMode, stale closes, unbounded buffers, lost subscriptions and giving up for good. The server pings clients and drops dead ones. The daemon gains a pause at phase boundaries (<code>/api/queue/pause</code>, <code>/api/queue/resume</code>). Pause, Resume and Emergency Halt now act on the daemon&#39;s run, and the cockpit shows only the confirmed state. Emergency Halt no longer fabricates a halt. Neither Reset button (cockpit or Queue tab) fakes idle over a daemon halt any more. Both of those close findings recorded in <code>docs/tasks/m6/notes.md</code>. Look hardest at the manager&#39;s <code>release</code>/<code>isCurrent</code> lifecycle and at the coordinator&#39;s pause waits.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The hook and the terminal existed but were never connected. Under StrictMode the socket never connected, a replaced socket&#39;s close could clear the live one, frames grew without limit, and after 10 attempts it stopped reconnecting until a reload.</li>
+    <li>Pause and Resume only changed browser state, and Emergency Halt faked a local halt before aborting.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.3-live-cockpit/task-connect-terminal-and-execution-controls.html"><code>task-connect-terminal-and-execution-controls.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The terminal showed only local messages.</li>
+        <li>The socket failed under StrictMode, grew without bound, and gave up for good.</li>
+        <li>Pause was client-only, and Halt fabricated its modal.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The terminal shows the active task&#39;s stdout and stderr, bounded to 1000 frames.</li>
+        <li>The socket reconnects, re-subscribes and refreshes the run; the server drops dead clients.</li>
+        <li>Pause, Resume and Halt act on the daemon, and the cockpit follows its answers.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/hooks/useTerminalSocket.ts</span></h3>
+      <p>The hook&#39;s cleanup now calls <code>release()</code>, which closes the socket and stops reconnecting but keeps the listeners. A StrictMode remount can then <code>connect()</code> again, while <code>dispose()</code> stays final. Every socket handler first checks <code>isCurrent()</code> (not disposed, not released, and still the active socket), so a replaced socket&#39;s late close cannot clear the live one. Frames are capped at <code>MAX_TERMINAL_FRAMES</code> (1000). <code>subscribe()</code> remembers its filter and re-sends it on every open. Once the reconnect attempts run out, <code>online</code> and <code>visibilitychange</code> events start over.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">187</span>  <span class="del">      ws.onclose = (event: CloseEvent) =&gt; {</span>
+<span class="ln">188</span>  <span class="del">        if (this.isDisposed) return;</span>
+<span class="ln">189</span>  <span class="del">        this.socket = null;</span>
+<span class="ln">341</span>  <span class="del">      manager.dispose();</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">173</span>  <span class="add">      const isCurrent = () =&gt; !this.isDisposed &amp;&amp; !this.released &amp;&amp; this.socket === ws;</span>
+<span class="ln">205</span>  <span class="add">      ws.onclose = (event: CloseEvent) =&gt; {</span>
+<span class="ln">206</span>  <span class="add">        if (!isCurrent()) return;</span>
+<span class="ln">412</span>  <span class="add">      manager.release();</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/hooks/useTerminalSocket.ts:173, 256–271</span></div>
+        <p><b>The lifecycle split is the right fix.</b> <code>release()</code> can be undone and <code>dispose()</code> stays final, which keeps the existing disposal contract. The per-socket <code>isCurrent()</code> closure makes a replaced socket inert, whether its close arrives synchronously (as with <code>FakeWebSocket</code>) or late. I confirmed that the StrictMode test goes red when the cleanup goes back to <code>dispose()</code>, as the Test plan records. I also checked the daemon-restart path. @fastify/websocket&#39;s default <code>preClose</code> closes clients with no status code, so browsers see 1005, not 1000, and the manager reconnects. <code>TerminalMultiplexer.dispose()</code> runs later, in <code>onClose</code>. By then those sockets are already closing, so its 1000-close skips them.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Mounts <code>useTerminalSocket</code> (the <code>WebSocketClass</code> prop is injectable, and <code>null</code> keeps the socket closed). It appends only the active server task&#39;s <code>task:stdout</code> and <code>task:stderr</code> frames to the terminal, bounded by <code>boundFrames</code>. Run-event frames trigger a snapshot refresh, and so does every (re)connect. It subscribes to the active task. The terminal status now reflects the socket. Pause and Resume, in the cockpit and on the Queue tab, go through <code>sendRunControl</code> to <code>/api/queue/pause</code> and <code>/api/queue/resume</code>; a refusal shows in the cockpit alert. Emergency Halt posts an <code>abort</code> resolution and fabricates no local halt, which fixes the <code>REWORK_LIMIT_EXCEEDED</code> finding. Reset refreshes the run and reopens the resolution while the daemon is halted, which fixes the Reset finding.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:545 · src/server/ws/terminal.ts:242</span></div>
+        <p><b>Non-blocking, but worth fixing in this rework: the task-scoped subscription hides the next task&#39;s frames until the next poll.</b> <code>subscribe({ taskId })</code> makes the server drop every frame whose <code>taskId</code> differs from the filter (<code>terminal.ts:242</code>). That includes the next task&#39;s <code>task:stage_start</code>, which is the frame meant to trigger the refresh. When the run moves from task A to task B, the cockpit learns of B only at the next 2 s poll, and only then re-subscribes. Up to about 2 s of B&#39;s opening output never reaches the terminal. The same filter can leave a <em>paused</em> cockpit stale, since it does not poll. If the run is resumed from another tab or with <code>curl</code> and moves on to a new task, the cockpit keeps showing Paused until a reload or reconnect. The App already filters by task on the client (<code>App.tsx:521</code>). Subscribing without a <code>taskId</code>, or having the server always deliver run-event frames, would close both gaps.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The App no longer sends a task-scoped subscription, so the server delivers every frame, including the next task&#39;s <code>task:stage_start</code>. The frame handler already filters output by the active server task on the client. <code>follows the run to the next task as soon as its stage starts, with its first output</code> pushes a <code>stage_start</code> for M4.2·2 and then its first stdout: the header moves to M4.2·2 and the first line shows. A paused cockpit also keeps receiving run-event frames. The manager still remembers and re-sends a subscription if a caller sets one.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:496–511</span></div>
+        <p><b>Refresh the run after a refused pause or resume too.</b> A 409 means the cockpit offered a control that the daemon&#39;s state no longer allows, so the cockpit is out of date. <code>sendRunControl</code> returns without refreshing. A running cockpit is corrected by the 2 s poll, but a paused one does not poll. Say another tab resumes the run and it completes with no further <code>stage_start</code>. This cockpit keeps showing Paused, and a click on Resume only adds the "may be stale" alert. Calling <code>refreshRunState()</code> on the refusal path would fix that.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. On a refusal, <code>sendRunControl</code> refreshes the run first and then shows the reason (a successful refresh clears the alert, so the order matters). <code>a refused control refreshes the stale cockpit</code>: a cockpit still showing Paused for a run that finished elsewhere catches up when Resume is refused. Removing the refresh turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:387–402</span></div>
+        <p><b>Round 4, optional: delete the <code>onHalt</code> option that still fabricates <code>REWORK_LIMIT_EXCEEDED</code>.</b> The notes finding this report closes names the path "<code>handleHalt</code> → <code>QueueControlManager.halt()</code> <code>onHalt</code>". The diff cuts that path by dropping the <code>halt()</code> call from <code>handleHalt</code>, and nothing in <code>ui/src</code> calls <code>queueControlManager.halt()</code> any more. The callback is still passed to <code>updateOptions</code>, though. It sets the run to Halted in the browser and opens the modal as <code>REWORK_LIMIT_EXCEEDED</code>. It is dead today, but the next caller of <code>manager.halt()</code> would bring the fabricated halt back. The <code>onComplete</code> option beside it is unreachable too, since <code>advanceTask()</code> has no product caller.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/TerminalConsole.tsx</span></h3>
+      <p>Tracks the last written frame by identity instead of by count. Once the bounded window is full its length stops growing, so a count would stop writing new output. The history buffer is capped too.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/QueueControls.tsx</span></h3>
+      <p><code>onRequestPause</code> and <code>onRequestResume</code>, like <code>onRequestStart</code>: when set, Pause and Resume only ask, and the manager&#39;s state changes only through <code>syncFromServer</code>.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/QueueControls.tsx:551–552</span></div>
+        <p><b>The Queue tab&#39;s "Reset Queue" still resets only the browser after a daemon halt.</b> <code>queue-reset-halt-btn</code> still calls <code>QueueControlManager.reset()</code>, which sets the state to <code>idle</code> locally, and the App mirrors it through <code>onChange</code>. Nothing reaches the daemon. I reproduced this in a throwaway happy-dom probe, since deleted, against the fake daemon with a halted run. After one click:</p>
+        <ul>
+          <li>The Queue badge reads "Idle" while the daemon is still <code>halted</code>, and no request was made.</li>
+          <li>On the cockpit tab, the halted panel and its reopen-resolution button are gone, and the Idle pill shows.</li>
+        </ul>
+        <p>That is exactly the second <code>docs/tasks/m6/notes.md</code> finding, which names both "Reset Queue" and the cockpit&#39;s "Reset". The report takes that finding on in its Details ("The Reset buttons only reset the browser after a daemon halt"), and the #M6.3·1 round-3 review deferred "the two Reset buttons" to this report. The button also breaks the Constraint that the controls never change the run state before the daemon confirms it. The TL;DR says both findings are closed, but only <code>handleResetHalt</code> changed. <b>Required:</b></p>
+        <ul>
+          <li>Route Reset Queue through the cockpit Reset&#39;s path, for example with an <code>onRequestReset</code> option like <code>onRequestPause</code>, wired to <code>handleResetHalt</code>.</li>
+          <li>The halt modal renders only inside the cockpit tab. So the handler must also switch to the cockpit, or the modal must move out of the tab.</li>
+          <li>Add a DOM test: click Reset Queue over a daemon halt, and expect Halted to stay and the resolution to open.</li>
+          <li>Mutation-check the test, and record the result.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>QueueControlManager</code> gains <code>onRequestReset</code>, and the halted <code>queue-reset-halt-btn</code> now calls <code>resetHalted()</code>, which asks the owner. The App switches to the cockpit, where the halt dialog lives, and runs the same <code>handleResetHalt</code>: it refreshes the run and reopens the resolution while the daemon is halted. <code>Reset Queue over a daemon halt reopens the resolution instead of faking idle</code> shows the cockpit, a fresh <code>execution</code> fetch, the open dialog, and Halted rather than Idle. Removing the routing turns it red.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/EmergencyControls.tsx</span> <span class="badge">unchanged</span></h3>
+      <p>Not changed by this diff. The review added this entry so the note below has a home: the component&#39;s toasts still describe the old client-side controls.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/EmergencyControls.tsx:120–131, 155–171</span></div>
+        <p><b>The cockpit announces Paused, Resumed and Halted before the daemon answers, even when it refuses.</b> <code>handlePauseClick</code>, <code>handleResumeClick</code> and <code>handleConfirmHalt</code> call their handler, then raise their toasts unconditionally. I checked this with a throwaway probe against the fake daemon, since deleted. When the daemon refuses a pause with 409, the cockpit alert reads "No running queue run to pause". At the same moment, a toast reads "Execution Paused — Agent harness execution suspended. Background timers frozen."</p>
+        <ul>
+          <li>Criterion 2 is ticked, and it requires that the cockpit show paused, running or aborted only after a snapshot reports it.</li>
+          <li>The Outcome says the cockpit shows only the state the daemon confirms.</li>
+          <li>The Halt toast ("Process termination signal sent") also shows when the abort request fails.</li>
+          <li>The pause toast&#39;s text is now wrong: the phase in progress keeps running until its boundary. The Queue tab&#39;s "Pause After Current Task" label is off the same way, since the pause lands after the current phase.</li>
+        </ul>
+        <p><b>Required:</b></p>
+        <ul>
+          <li>Raise these toasts only from a confirmed outcome, by letting <code>onPause</code>, <code>onResume</code> and <code>onHalt</code> report success. Or reword them as requests, such as "Pause requested: takes effect after the current phase".</li>
+          <li>Add a test that a refused pause shows no "Execution Paused" toast.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>onPause</code>, <code>onResume</code> and <code>onHalt</code> report success, and <code>EmergencyControls</code> raises a toast only when the result is not <code>false</code>. The pause toast is reworded as a request ("Pause Requested… after the current phase finishes; nothing is killed"), and the Queue button now reads "Pause After Current Phase". Tests: a refused pause raises no pause toast; a refused resume and a failed halt raise no success toast; an accepted pause raises the request toast. Removing any one of the three gates turns 1 red.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/serverRunState.ts</span></h3>
+      <p>The client run state accepts <code>paused</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Adds <code>pause()</code> and <code>resume()</code>. The loop calls <code>waitWhilePaused()</code> at the top of each task iteration and before each dispatch, so the running phase finishes and nothing is killed. An abort or stop wakes a paused loop through <code>beginInterruption</code>. <code>isActive()</code> (running or paused) replaces the running-only checks in <code>isRunning</code>, <code>shouldStop</code>, <code>halt</code>, <code>abort</code> and <code>shutdown</code>. <code>restore()</code> turns a paused run left by a crash into a <code>DAEMON_STOPPED</code> halt.</p>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:337–369, 688, 726</span></div>
+        <p><b>The pause is small, and I found no gaps in it.</b></p>
+        <ul>
+          <li>The loop waits only at phase boundaries, and <code>waitWhilePaused</code> re-checks its condition, so a quick resume-then-pause still holds.</li>
+          <li>An abort or a daemon stop wakes a paused loop through <code>beginInterruption</code>.</li>
+          <li>A phase that fails after a pause request still halts, since <code>halt()</code> accepts any active run.</li>
+          <li><code>isActive()</code> keeps a paused run owning the repository for queue edits, a new start, shutdown and halt adoption.</li>
+          <li><code>drain_runs.state</code> has no CHECK constraint, so persisting <code>paused</code> needs no migration.</li>
+        </ul>
+        <p>The Test plan also reports honestly that the pre-dispatch wait stays green under mutation.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:324–329</span></div>
+        <p><b>The <code>shutdown()</code> doc comment now sits on <code>isActive()</code>.</b> The new members were inserted between the <code>shutdown()</code> JSDoc and its method. <code>isActive()</code> now carries two stacked doc blocks, and <code>shutdown()</code> (line 371) has none. Move the "Stops the run for a daemon shutdown…" block back above <code>async shutdown()</code>.</p>
+        <p>Round 2: fixed in the tree. The JSDoc now sits directly above <code>async shutdown()</code> (lines 367–371).</p>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:726</span></div>
+        <p><b>A run resumed from the pre-dispatch wait dispatches on safety checks that ran before the pause.</b> The second <code>waitWhilePaused()</code> comes after the iteration&#39;s safety checks (lines 690–696) and after its phase decision and finalize review gate (lines 705–724). A pause that lands while those run is held there. On resume the loop checks only <code>shouldStop()</code>, then dispatches. It never re-checks HEAD, Git, the bundle, the phase decision or the review gate.</p>
+        <p>I confirmed this with a throwaway integration probe, since deleted. The probe wrapped <code>assertHeadUnchanged</code> so that the pause landed on the pre-flight check before implement. While the run was paused, the probe committed a foreign file, then resumed. The coordinator dispatched <code>A1:implement</code> with HEAD at the foreign commit. It halted with <code>UNAUTHORIZED_COMMITS_DETECTED</code> only after that phase had run. In the same probe with the pause landing during refine (the common case), the run halts before any dispatch, because the loop-top wait sends the loop back through the checks.</p>
+        <p>This breaks the #M6.2 invariant in <code>task-harden-git-finalize-against-push-failures.html</code>: "Before every dispatch, HEAD must equal taskStartHead or the task&#39;s own recorded commit SHA(s)." The window is narrow, one pre-flight pass of a few Git calls, but a pause is exactly when an operator works in the repository. Finalize re-checks the remote and the bundle before it commits. It does not re-check the review gate that authorized it. <b>Required:</b></p>
+        <ul>
+          <li>When the pre-dispatch wait actually waited, restart the iteration so that the checks and the phase decision run again after the pause. For example, replace line 726 with <code>if (this.status.state === &#39;paused&#39;) { await this.waitWhilePaused(); continue; }</code>. An abort or stop still exits: the <code>continue</code> reaches <code>shouldStop()</code> at the loop top.</li>
+          <li>Pin it with a test (see the blocker under <code>test/halt-recovery-integration.test.ts</code>).</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>waitWhilePaused()</code> now reports whether it actually waited. The pre-dispatch site does <code>if (await this.waitWhilePaused()) continue;</code>, so after a real pause the iteration runs again from the top: registration, containment, Git, bundle, HEAD, the phase decision and the review gate are all re-checked before any dispatch. <code>a run resumed from a pause re-checks HEAD before its next dispatch</code> lands the pause inside the pre-dispatch checks after refine and commits a foreign file while paused. The run halts <code>UNAUTHORIZED_COMMITS_DETECTED</code> with events <code>[A1:refine]</code>, so implement is never dispatched. Restoring the old wait turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:361, 731</span></div>
+        <p><b>Round 3: the re-check after a pause is right, and its test pins it.</b> A resumed iteration now goes back through registration, containment, Git, the bundle, HEAD, the phase decision and the review gate before any dispatch. An abort or stop still exits, because the <code>continue</code> reaches <code>shouldStop()</code>. With line 731 put back to a plain wait, <code>a run resumed from a pause re-checks HEAD before its next dispatch</code> goes red, exactly as the Test plan records. The <code>isActive()</code> checks in <code>isRunning</code>, <code>abort()</code>, <code>shouldStop()</code> and <code>halt()</code> are pinned too (see General comments). Those in <code>shutdown()</code> and at the loop top are not; see the blockers under <code>test/halt-recovery-integration.test.ts</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks. The loop-top wait and the <code>shutdown()</code> guard are now pinned too (see the round-4 row).</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/queueExecution.ts</span></h3>
+      <p><code>POST /api/queue/pause</code> and <code>POST /api/queue/resume</code> return the run status, or a 409 when there is no running or paused run.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/drainRuns.ts</span></h3>
+      <p><code>DrainRunState</code> gains <code>paused</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/ws/terminal.ts</span></h3>
+      <p>Adds a heartbeat. <code>startHeartbeat</code> runs every <code>TERMINAL_HEARTBEAT_MS</code> (30 s, <code>unref</code>ed) and pings every client; a client that did not <code>pong</code> since the previous ping is terminated and removed. It starts when the route registers and stops on <code>dispose</code>. Dropping a client only closes its socket.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Documents the server-side controls and pause semantics, and the terminal socket&#39;s reliability, cap and heartbeat. The test counts are now 83 files and 1139 tests.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:217–219</span></div>
+        <p><b>Round 4, optional: list the two new routes where the other queue routes are scripted.</b> The cockpit section (line 156) names <code>POST /api/queue/pause</code> and <code>/resume</code>. The <code>curl</code> section documents start, execution and resolve with their status codes, but not these two. One sentence would do it: pause answers <code>409</code> unless the run is running, resume answers <code>409</code> unless it is paused, and both return the run status.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>Adds <code>FakeWebSocket</code> (open, push, drop), stubs the <code>WebSocket</code> global and adds pause, resume and abort routes.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeDaemon.tsx:87–91</span></div>
+        <p><b>The <code>hold</code>/<code>release</code> gates are not new.</b> They already exist at <code>HEAD</code>. This diff adds <code>FakeWebSocket</code>, the <code>WebSocket</code> stub and the pause, resume and abort routes. Drop "adds <code>hold</code>/<code>release</code> request gates" from this entry.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both round-2 blockers are fixed; see the inline replies. The three nits are fixed too.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-terminal-socket-reliability.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>DOM tests (rework adds: the next task followed on its <code>stage_start</code>, confirm-gated toasts, Reset Queue routed to the daemon, both terminal caps, and <code>useDaemonEvents</code> under StrictMode). Five exercise the manager: StrictMode connects, a replaced socket&#39;s late close is ignored, the frame cap holds, a reconnect re-subscribes, and a network or visibility change resumes. Eight exercise the cockpit: active-task output shows and other tasks are filtered out; new output keeps showing once the window is full; a reconnect refreshes the run; Pause and Resume go to the daemon from the cockpit and from the Queue tab (not paused until the daemon answers); a refused pause changes nothing; Emergency Halt aborts with no fabricated halt; and Reset reopens the resolution.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-terminal-socket-reliability.test.tsx:191</span></div>
+        <p><b>No test covers the terminal&#39;s own frame caps, and both survive mutation.</b> I ran two mutations on the full suite, restoring from a saved copy after each:</p>
+        <ul>
+          <li><code>boundFrames</code> returns its input unchanged (<code>ui/src/App.tsx:97–101</code>).</li>
+          <li>The <code>bufferHistoryRef</code> cap is deleted (<code>ui/src/components/TerminalConsole.tsx:269–271</code>).</li>
+        </ul>
+        <p>Each time, all 83 files and 1123 tests stayed green. The assertion meant to pin this, <code>not.toContain(&#39;line-0\n&#39;)</code>, cannot fail. The pushed chunks end in <code>\r\n</code>, and <code>formatTerminalFrame</code> writes stdout verbatim, so the text holds <code>line-0\r\n</code> and never the substring <code>line-0\n</code>. Fixing the string alone is not enough. The two caps sit in series, so a test that reads only the rendered text cannot tell which one trimmed. The App window&#39;s growth never shows in the text at all.</p>
+        <p>Criterion 5 ("the manager and the terminal hold at most the cap") and criterion 7 (each new behavior checked by mutation, with the result recorded) are ticked, but only the manager&#39;s cap is backed. The Test plan&#39;s "drops the oldest" row overstates what is tested. The code itself is correct. <b>Required:</b></p>
+        <ul>
+          <li>Give each cap an assertion that isolates it. For the App window, assert the length of the <code>frames</code> the <code>TerminalConsole</code> receives, or unit-test an exported <code>boundFrames</code>. For the console history, render <code>TerminalConsole</code> across separate updates past the cap and assert that its Copy All text (<code>onCopy</code>) holds at most the cap.</li>
+          <li>Mutation-check both caps, and record the results in the Test plan.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>boundFrames</code> is exported and unit-tested: 1025 frames become the newest 1000. <code>TerminalConsole</code> is rendered with a full window and then re-rendered with a window shifted by 25 frames; its Copy All text starts at <code>f25</code> and ends at the newest frame, which shows the history cap trimming across updates. The dead <code>line-0\n</code> assertion now checks <code>line-0\r\n</code>. Removing the App cap turns 1 red, and so does removing the console history cap.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-terminal-socket-reliability.test.tsx:365–391 · test/ui-terminal-console.test.ts:288–289</span></div>
+        <p><b>Two assertions pass without the behavior they name.</b></p>
+        <ul>
+          <li><b>Reset Queue "reopens the resolution".</b> The halted snapshot at load has already opened the modal, so the open-dialog assertion holds with no reopen at all. With the reopen removed from <code>handleResetHalt</code>, only the cockpit Reset test goes red. Close the modal before going to the Queue tab, as the cockpit test does.</li>
+          <li><b>The terminal status follows the socket.</b> With the status set back to <code>isExecuting ? &#39;connected&#39; : &#39;disconnected&#39;</code>, the full suite stays green, because the run in that test is running too. A running run with a dropped socket, expecting <code>terminal-status-disconnected</code>, would pin it.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The Reset Queue test now dismisses the load-time dialog first, then goes to the Queue tab, so only Reset Queue can reopen it. Removing the reopen now turns both Reset tests red. The new <code>the terminal status follows the socket, not the run</code> drops the socket while the run keeps running and expects the connected status to go away. Setting the status back to <code>isExecuting</code> turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/hooks/useTerminalSocket.ts:346–347 · test/ui-terminal-socket-reliability.test.tsx:121</span></div>
+        <p><b>Round 3, criterion 7: the resume listener&#39;s "only after giving up" guard survives mutation.</b> The listener reconnects only when no socket is live. Lines 346–347 return early while the status is <code>connected</code> or <code>connecting</code>, or while a socket exists. I deleted both lines, and all 83 files and 1135 tests stayed green. Without them, every <code>online</code> event and every return to the tab tears down a live, connected socket and opens a new one. The server sends no replay, so output broadcast during that gap never reaches the terminal. <code>reconnects on a network or visibility change after giving up</code> covers only the positive case. The report&#39;s Approach says "after giving up", and that qualifier is these two lines. <b>Required:</b></p>
+        <ul>
+          <li>Add a test for the negative case. With the manager connected, dispatch <code>visibilitychange</code> (visible) and <code>online</code>, then expect no new socket instance and the status still <code>connected</code>.</li>
+          <li>Mutation-check it against lines 346–347, and record the result.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>leaves a live socket alone on a network or visibility change</code> connects the manager, dispatches <code>online</code> and <code>visibilitychange</code>, and expects no new socket and the status still connected. Deleting lines 346–347 turns 2 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-terminal-socket-reliability.test.tsx:121–131</span></div>
+        <p><b>Round 4: the negative case is pinned.</b> With lines 346–347 of <code>useTerminalSocket.ts</code> deleted, the full suite turns red on <code>leaves a live socket alone on a network or visibility change</code> and on <code>reconnects on a network or visibility change after giving up</code>. That matches the recorded "(2)". The test asserts exactly what the guard exists for: no new socket, and the status still <code>connected</code>.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span></h3>
+      <p>Six tests. Pause stops at the next boundary: the refine harness finishes normally, nothing else dispatches, the run is paused in <code>/execution</code> and <code>drain_runs</code>, resume completes it, and pause or resume at the wrong time returns 409. The other test covers abort while paused, and a paused crash row restoring as <code>DAEMON_STOPPED</code>. Rework added: a resumed run re-checks HEAD before its next dispatch; a paused run keeps owning the repository and still halts on a failed phase; a paused run stays frozen at the phase boundary while the operator works (no halt on an untracked file); and a daemon stop during a paused run waits for the running phase and restores <code>DAEMON_STOPPED</code>.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:204–283 · src/orchestrator/drainCoordinator.ts:242, 688, 1202</span></div>
+        <p><b>Criterion 7: the paused run&#39;s safety rules survive mutation.</b> I ran three mutations on the full suite, restoring from a saved copy after each. All 83 files and 1130 tests stayed green every time:</p>
+        <ul>
+          <li><b>The loop-top wait removed</b> (line 688). The pre-dispatch wait still holds the pause, so the pause test passes. But every pause then resumes into a dispatch whose checks ran before the pause, which is the blocker above in its common form. The Test plan records only the pre-dispatch wait as green on its own.</li>
+          <li><b><code>isRunning</code> back to running only</b> (line 242). The queue, pipeline and project routes then accept edits and a repository switch under a paused run, and a new start is stopped only if its preflight finds a dirty tree. The paused loop would then resume on a stale item list.</li>
+          <li><b>The <code>halt()</code> guard back to running only</b> (line 1202). A phase that fails after a pause request no longer halts. The loop returns and the run is left <code>paused</code>, with no loop left to resume.</li>
+        </ul>
+        <p>These rules are new in this diff, since there was no paused state before it. Criterion 7 is ticked, and it asks that each new behavior fail its test when disabled. Round 1 held the terminal caps to the same standard. <b>Required:</b></p>
+        <ul>
+          <li>A test that pauses during a phase, commits a foreign file while paused, and resumes. Expect <code>UNAUTHORIZED_COMMITS_DETECTED</code> and no further dispatch. Once the blocker above is fixed, add the same case for a pause that lands during the pre-dispatch checks. Wrapping a check method, as my probe did, is one way to reach that window.</li>
+          <li>A test that a paused run refuses a queue edit and a new start with 409.</li>
+          <li>A test that a phase failing after a pause request halts the run.</li>
+          <li>Mutation-check each test, and record the results in the Test plan.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>a paused run keeps owning the repository and still halts on a failed phase</code> shows that, while paused, <code>DELETE /api/queue</code> and a new start both return 409, and that the refine phase failing after the pause request halts the run (<code>HARNESS_EXECUTION_FAILED</code>). Restricting <code>isRunning</code> to running runs turns 1 red, and so does restricting the <code>halt()</code> guard. The loop-top wait: with the re-check fix, a pause that lands during a phase is held by the pre-dispatch wait, which now also re-runs the checks, so removing the loop-top wait alone stays green. It is layered and recorded as such. Removing both waits turns 3 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:691 · test/halt-recovery-integration.test.ts:204</span></div>
+        <p><b>Round 3, criterion 7: the loop-top wait still survives mutation, and the pre-dispatch wait does not cover it.</b> The reply is half right. With line 691 removed, all 83 files and 1135 tests do stay green. But the pre-dispatch wait covers only this wait&#39;s dispatch-safety role. The loop-top wait is also what makes a pause freeze the run at the phase boundary. Without it, a paused run keeps working. I ran a throwaway integration probe (deleted after the run). Each case passes on the tree and fails with line 691 removed:</p>
+        <ul>
+          <li><b>P1:</b> a pause during A1&#39;s finalize, with A2 queued. Without the wait, the paused run moves on to A2 (<code>taskId</code> A2, <code>completedTasks</code> 1) while still paused.</li>
+          <li><b>P2:</b> a pause during the last task&#39;s finalize. Without the wait, the run goes from <code>paused</code> to <code>completed</code> with no resume. No frame marks a completion, and a paused cockpit does not poll, so the cockpit would keep showing Paused.</li>
+          <li><b>P3:</b> a pause during refine, with an untracked file written while refine is still running (a pause is when an operator starts working). Without the wait, the run halts <code>FOREIGN_GIT_CONFLICT</code> ("Foreign working-tree changes outside the active task bundle: scratch.txt") before any resume. With it, the run stays paused, the file is removed, and resume completes the run.</li>
+        </ul>
+        <p>This freeze is the documented pause: the <code>pause()</code> JSDoc ("The loop then waits until <code>resume()</code>…"), the README ("Pause takes effect at the next phase boundary"), Focus area ①, and the title of <code>pause stops the run at the next phase boundary without killing the harness</code>. That test passes without the wait, because the pre-dispatch wait also holds a pause that lands during refine. The Test plan&#39;s "Green on its own: the loop-top wait, which the pre-dispatch wait (now with a re-check) covers" claims coverage that does not exist, and it tells the next maintainer that line 691 is safe to delete. Round 2 required a test for this rule. <b>Required:</b></p>
+        <ul>
+          <li>Add a test that pins the freeze. P3 fits the existing harness unchanged: gate refine, pause, write an untracked file, finish refine, expect <code>paused</code> with no halt, remove the file, resume, and expect <code>completed</code>. P1 or P2 also work, but they need a gate in the <code>finalize</code> hook of <code>daemonFor</code>.</li>
+          <li>Mutation-check it against line 691. Then replace the Test plan&#39;s "covers" wording with the actual result.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, and the Test plan&#39;s "covers" wording is withdrawn. <code>a paused run stays frozen at the phase boundary while the operator works</code> is your P3: pause during refine, write an untracked file while refine runs, and let refine finish. The run stays paused with no halt and no further dispatch; once the file is removed, resume completes the run. Removing the loop-top wait turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:381 · test/halt-recovery-integration.test.ts</span></div>
+        <p><b>Round 3, criterion 7: a daemon stop during a paused run is untested. Without <code>isActive()</code> in <code>shutdown()</code>, the #M6.2 shutdown fence breaks.</b> With line 381 put back to <code>this.status.state === &#39;running&#39;</code>, all 83 files and 1135 tests stay green. Round 2 called this test optional, reasoning that restore and resume cover it. That holds for a paused loop that is already waiting: its row stays <code>paused</code> on disk, and the next start restores it as <code>DAEMON_STOPPED</code>. It misses a pause that lands during a phase that is still running when the daemon stops. A second throwaway probe (deleted) paused during a gated refine, called <code>shutdown()</code>, then let refine finish:</p>
+        <ul>
+          <li>On the tree, <code>shutdown()</code> waits for the phase and leaves the run <code>halted</code> with <code>DAEMON_STOPPED</code>.</li>
+          <li>With the guard reverted, <code>shutdown()</code> returns while refine is still running, and the run is left <code>paused</code>, with its loop still alive after the stop. Nothing sets <code>interruption</code>, so <code>throwIfInterrupted()</code> no longer fences a paused run&#39;s in-flight finalize. It can still make its local commits after <code>shutdown()</code> has returned. With a real harness, the SIGKILL from <code>processSupervisor.destroy()</code> fails the phase, and the run then halts itself as <code>HARNESS_EXECUTION_FAILED</code> rather than <code>DAEMON_STOPPED</code>.</li>
+        </ul>
+        <p><code>shutdown()</code> promises to return "once no further Git mutation can happen", and this diff is what extends that promise to paused runs. I am revising round 2&#39;s "optional" call because of the in-flight case it missed. <b>Required:</b> a test that pauses during a gated phase, calls <code>shutdown()</code> (or stops the daemon), and only then releases the phase. Expect <code>shutdown()</code> to wait for it, and the run to end <code>halted</code> with <code>DAEMON_STOPPED</code>. Mutation-check it against line 381, and record the result.</p>
+        <p>Round 4 (review): fixed and pinned, though this note got no author reply. <code>a daemon stop during a paused run waits for the running phase and restores halted</code> is the test asked for. With line 381 put back to <code>this.status.state === &#39;running&#39;</code>, exactly that test goes red, on <code>expect(stopped).toBe(false)</code>. The Test plan&#39;s round-4 rows record it.</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:322–390</span></div>
+        <p><b>Round 4: both new tests pin what round 3 asked for, and neither can flake on a green tree.</b></p>
+        <ul>
+          <li><code>a paused run stays frozen at the phase boundary while the operator works</code> is the P3 probe as a test. With the loop-top wait removed (<code>drainCoordinator.ts:691</code>), it alone goes red on the full suite.</li>
+          <li><code>a daemon stop during a paused run waits for the running phase and restores halted</code> alone goes red with the <code>shutdown()</code> guard back to running only (line 381).</li>
+          <li>Their sleeps only give a broken build time to misbehave. On the tree, "still paused" and "not stopped yet" hold however long the wait runs, so a slow machine cannot turn them red.</li>
+        </ul>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/websocket-terminal.test.ts</span></h3>
+      <p>Heartbeat unit tests: a client that answers pings is kept and one that stops is terminated; the timer runs on schedule and stops on <code>dispose</code>. The existing test already shows that a client disconnect leaves the child process running.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/ws/terminal.ts:321 · test/websocket-terminal.test.ts:341–406</span></div>
+        <p><b>Round 3, criteria 6 and 7: no test shows that the daemon runs the heartbeat.</b> Both heartbeat tests drive a bare <code>TerminalMultiplexer</code> and call <code>checkHeartbeats()</code> or <code>startHeartbeat()</code> themselves. <code>terminalWsRoutes</code> starts the heartbeat with one line (<code>multiplexer.startHeartbeat()</code>, line 321). I deleted that line: all 83 files and 1135 tests stayed green, although the daemon then never pings or drops a client. Criterion 6 is about "the server heartbeat". The recorded mutation, "heartbeat drop disabled", disables the drop logic, not the server running it. <b>Required:</b></p>
+        <ul>
+          <li>Add a test that goes through the route. <code>buildApp({ multiplexer })</code> accepts an injected multiplexer. For example, fake only <code>setInterval</code> and <code>clearInterval</code>, build and ready the app, attach a socket that never answers, then advance two intervals: expect it pinged, then terminated. A spy on the injected multiplexer&#39;s <code>startHeartbeat</code> would be the minimum.</li>
+          <li>Mutation-check it against line 321, and record the result.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>the daemon starts the heartbeat when the terminal route registers</code> builds the app with an injected multiplexer and a spy on <code>startHeartbeat</code>, and expects one call after <code>ready()</code>. Deleting line 321 turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/websocket-terminal.test.ts:386–397</span></div>
+        <p><b>Round 4: the route test closes the heartbeat gap.</b> With <code>multiplexer.startHeartbeat()</code> deleted from <code>terminalWsRoutes</code> (<code>src/server/ws/terminal.ts:321</code>), this test alone goes red on the full suite. The spy is the minimum round 3 asked for. With the timer test beside it, it shows that the daemon starts the heartbeat and that a started heartbeat pings and drops on schedule. Disabling the drop itself still turns the two heartbeat tests red.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-terminal-console.test.ts</span></h3>
+      <p>The cockpit terminal test opens the fake socket, because the status now reflects the socket rather than the run.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/EmergencyControls.tsx</span></h3>
+      <p>Rework: <code>onPause</code>, <code>onResume</code> and <code>onHalt</code> may resolve <code>false</code>, and a toast shows only when the daemon accepted the request. The pause toast now reads "Pause Requested: the run pauses after the current phase finishes; nothing is killed."</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/hooks/useDaemonEvents.ts</span></h3>
+      <p>Rework (the <code>[SAME-CLASS]</code> finding): <code>DaemonEventManager.attach()</code> subscribes idempotently, and the hook&#39;s effect calls it on every run, so a StrictMode re-run after <code>dispose()</code> receives frames again.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Pause semantics</h3>
+      <p>Pause is a request that takes effect at the next phase boundary. The phase in progress runs to completion (the Constraint forbids killing it), and the run reports <code>paused</code> right away, with <code>phase</code> still naming that phase. Abort and stop wake a paused loop. A paused run is "active" for queue edits and a new start, the same as a running one.</p>
+    </div>
+    <div class="card">
+      <h3>② Socket lifecycle</h3>
+      <p><code>release()</code> is what makes StrictMode work: it is reversible, while <code>dispose()</code> stays final, as the existing disposal test requires. <code>isCurrent()</code> guards every handler, so a socket replaced by <code>connect()</code> can never affect state. The resume listeners are added once per manager and removed on release and dispose.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Real output in the active task terminal</td><td>Active-task stdout and stderr show, and another task&#39;s output does not. The App sends no task-scoped subscription (since round 1), so the next task&#39;s frames arrive too.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Server-side pause, resume and halt</td><td>The coordinator pauses at the next boundary without killing the harness, resumes to completion, and wakes on abort. The cockpit and Queue controls call the daemon and show Paused only after it answers. Emergency Halt aborts, and Reset reopens a daemon halt.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Reconnection</td><td>A reconnect re-subscribes and refreshes the run, so the task and phase are current. A network or visibility change reconnects after the attempts are exhausted.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>StrictMode and replaced sockets</td><td>A StrictMode mount connects. A replaced socket&#39;s late close leaves the new one connected.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Bounded memory</td><td>The manager keeps 1000 frames. The terminal keeps showing new output after the window is full, and drops the oldest.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Heartbeat and disconnects</td><td>A dead client is terminated on the next beat, and an answering client is kept. A disconnect never stops a harness (existing test).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (each change undone, suite re-run, restored from a saved copy)</td><td>Red: <code>release</code> put back to <code>dispose</code> on cleanup (1); <code>isCurrent</code> socket check removed (2); frame cap removed (1); re-subscribe on open removed (2); <code>online</code> listener removed (1); heartbeat drop disabled (2); resume&#39;s wake removed (1); abort&#39;s wake of a paused loop removed (1); terminal identity tracking back to count (1); task filter removed (1); reconnect refresh removed (1); Reset reopen removed (1); Queue pause back to local (1); cockpit pause back to local (2); both pause waits removed (1). Green on its own: the pre-dispatch pause wait, which the loop-top wait covers when a pause arrives during a phase. It only matters for a pause landing during the pre-dispatch checks. All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No host git identity</td><td>The recovery suite passes 32 of 32.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Green: 83 files, 1123 tests, with no socket or DOM noise.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: Reset Queue, toasts, caps, next task, useDaemonEvents</td><td>Reset Queue over a daemon halt reopens the resolution in the cockpit. Toasts appear only for accepted requests (pause, resume, halt). <code>boundFrames</code> keeps the newest 1000, and the console history trims across updates. The next task&#39;s output shows as soon as its <code>stage_start</code> arrives. <code>useDaemonEvents</code> receives frames under StrictMode.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework mutation checks</td><td>Red, 1 each: App window cap removed; console history cap removed; Reset Queue routing removed; pause toast gate removed; resume toast gate removed; halt toast gate removed; <code>useDaemonEvents</code> re-attach removed; active-task filter removed; task-scoped server subscription restored (caught by the no-filter assertion, since the fake socket does not filter). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after rework</td><td>Green: 83 files, 1130 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 2: re-check after a pause, paused-run rules, UI nits</td><td>A pause landing in the pre-dispatch checks, with a foreign commit made while paused, halts before implement is dispatched. While paused, queue edits and a new start get 409, and a phase failing after the pause request halts the run. A refused control refreshes the cockpit. Terminal status follows the socket. Reset Queue reopens a dismissed dialog.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 2 mutation checks</td><td>Red: re-check after a pause restored to a plain wait (1); <code>isRunning</code> restricted to running (1); <code>halt()</code> guard restricted to running (1); refresh on refusal removed (1); terminal status back to <code>isExecuting</code> (16); Reset reopen removed (2); both pause waits removed (3). Round 3 corrected this: the loop-top wait is not covered by the pre-dispatch wait. It is what freezes a paused run at the boundary, and it now has its own test (see the round-4 row). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after round 2</td><td>Green: 83 files, 1135 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 4 (operator-authorized): the four round-3 gaps</td><td>A paused run stays frozen at the boundary while the operator works; a stop during a paused run waits for the running phase and restores <code>DAEMON_STOPPED</code>; the daemon starts the heartbeat when the route registers; the resume listener leaves a live socket alone.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Round 4 mutation checks</td><td>Red: loop-top wait removed (1); <code>shutdown()</code> guard back to running only (1); the route&#39;s <code>startHeartbeat()</code> removed (1); resume listener&#39;s live-socket guard removed (2). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after round 4</td><td>Green: 83 files, 1139 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28 (round 3)</b>
+    <p>Fixes applied in the working tree; replies inline above. A fourth review round was authorized by the operator. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 86 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 84 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 70 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 4: no blockers. The four round-3 blockers are fixed, and each fix is confirmed by mutation.</b></p>
+    <ul>
+      <li><b>The loop-top pause wait</b> is pinned by the frozen-at-the-boundary test.</li>
+      <li><b>A daemon stop during a paused run</b> is pinned by the new stop test. Its inline note had no author reply, so I confirmed it there.</li>
+      <li><b>The daemon starting the terminal heartbeat</b> is pinned by the route test.</li>
+      <li><b>The resume listener leaving a live socket alone</b> is pinned by the negative-case test.</li>
+    </ul>
+    <p>Since round 3, only the tests and the README&#39;s test counts changed. The production code is byte-identical to what round 3 found correct. CI is green (83 files, 1139 tests). Everything left is optional: three nits (the dead <code>onHalt</code>, the README&#39;s <code>curl</code> section, some stale writeup text) and one <code>[SAME-CLASS]</code> FINDING about Clear Queue during a pause. Confidence 93.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified in round 4.</b></p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> on the working tree is green on Node v25.2.1. It runs typecheck, lint, format and build, then 83 files and 1139 tests, which match the README and the Test plan. The log shows only Node&#39;s own <code>--localstorage-file</code> warning.</li>
+      <li><b>Round-3 fixes, by mutation on the full suite.</b> Each turns red exactly the tests the round-4 Test plan row records: the loop-top wait removed (1); the <code>shutdown()</code> guard back to running only (1); the route&#39;s <code>startHeartbeat()</code> removed (1); the resume listener&#39;s live-socket guard removed (2).</li>
+      <li><b>Earlier fixes, re-checked rather than taken from history.</b> Fourteen more mutations, all red on the full suite:
+        <ul>
+          <li>coordinator: the pre-dispatch re-check back to a plain wait; <code>isRunning</code> and the <code>halt()</code> guard back to running only; <code>restore()</code> ignoring <code>paused</code>;</li>
+          <li>socket manager: the hook cleanup back to <code>dispose()</code>; <code>onclose</code> without <code>isCurrent()</code>; the re-subscribe on open removed;</li>
+          <li>App and console: <code>boundFrames</code> made a no-op; the console history cap removed; the active-task filter removed; the reconnect refresh removed;</li>
+          <li>controls and server: the Reset Queue routing removed; the pause toast gate removed; the heartbeat drop disabled.</li>
+        </ul>
+        One count differs from its row, as expected. Removing the re-subscribe on open now turns 1 test red, not the "(2)" of the first mutation row. The App has sent no subscription since the round-1 rework, so only the manager test exercises it.</li>
+      <li><b>What changed since round 3.</b> I compared the tree with round 3&#39;s saved copy of every changed file. Only the three test files and the README&#39;s test counts differ.</li>
+      <li><b>Independent read.</b> I re-read the whole diff for defects that mutations cannot show. That covered:
+        <ul>
+          <li>the coordinator&#39;s pause, resume, abort and stop interleavings, including a pause during a stop;</li>
+          <li>the socket lifecycle under StrictMode;</li>
+          <li>the daemon-restart path. <code>@fastify/websocket</code>&#39;s <code>preClose</code> closes clients with no code, so browsers see 1005 and reconnect, and the multiplexer&#39;s 1000-close runs later;</li>
+          <li>the one multiplexer shared by the terminal route, the coordinator and the halt supervisor, and the run-event frames each sends;</li>
+          <li>stale closures in the <code>onRequest*</code> callbacks.</li>
+        </ul>
+        I found nothing in scope.</li>
+      <li><b>Probe.</b> One throwaway happy-dom test, deleted after its run: Clear Queue during a paused run (see the FINDING below).</li>
+      <li><b>Criteria.</b> All eight are ticked. Each has supporting code and a passing test that fails when its behavior is removed.</li>
+      <li><b>Security.</b> Unchanged. The pause and resume routes and the WebSocket upgrade sit behind the global loopback-and-Origin hook in <code>src/server/app.ts</code>.</li>
+      <li><b>Working tree.</b> Every mutation was restored from a saved copy and checked by SHA-256. Before I edited these two docs, all 20 changed files were byte-identical to their pre-review state, and no probe file remained.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round-4 assumptions I resolved from the codebase.</b></p>
+    <ul>
+      <li><b>Clear Queue is outside this report&#39;s scope.</b> The Constraint&#39;s "the controls" are the execution controls that the title, the Approach and criterion 2 name: Pause, Resume, Emergency Halt, and Reset after a daemon halt. Clear Queue edits the queue, and it behaved the same way at <code>HEAD</code>. Round 1 also set it aside after a probe. So it is recorded as a FINDING below, not a blocker.</li>
+      <li><b>A pause with nothing left to dispatch lets the run complete.</b> A pause can land after the last task&#39;s final loop-top wait, during the few Git checks before completion. The run then ends <code>completed</code> without a resume. That fits the report&#39;s "stop before its next dispatch", since there is no next dispatch. The cockpit that paused refreshes at once. If it happens to read <code>paused</code> first, a refused Resume brings it up to date. The window is a few Git calls wide, so I did not record it.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 4, optional: a few writeup lines still lag the rework rounds.</b></p>
+    <ul>
+      <li>The <code>test/ui-terminal-socket-reliability.test.tsx</code> entry still counts five manager tests and eight cockpit tests. The file has 24: 7 in the manager block and 17 in the cockpit block. This is the one round-3 item still open.</li>
+      <li>The <code>test/halt-recovery-integration.test.ts</code> entry correctly says "Six tests", but its "The other test covers abort while paused" is left over from the two-test version.</li>
+      <li>The <code>test/websocket-terminal.test.ts</code> entry does not mention the new route test.</li>
+      <li><code>ui/src/components/EmergencyControls.tsx</code> has two tour entries. The first still carries the "unchanged" badge and says "Not changed by this diff".</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] Clear Queue during a paused run fakes Idle and wipes the terminal before the daemon refuses it.</b></p>
+    <p>This is the defect this report fixed in Pause, Resume and Reset Queue: a <code>QueueControlManager</code> action changes the run state in the browser before the daemon confirms it. Clear Queue is disabled only while the run is <code>running</code> (<code>disabled={isEmpty || isRunning}</code> at <code>ui/src/components/QueueControls.tsx:531</code>, and <code>requestClearConfirm()</code> at line 270). This diff makes a paused run own the repository, so the daemon now refuses <code>DELETE /api/queue</code> with 409 while paused. I ran a throwaway happy-dom probe (deleted) against the fake daemon, with that 409 modeled. The button is enabled while paused. Confirming flips the badge to Idle at once (<code>confirmClear()</code>, line 283), and the App&#39;s <code>onClear</code> empties the terminal (<code>setTerminalFrames([])</code>, <code>ui/src/App.tsx:368</code>). Then the 409 arrives: the alert reads "Cannot edit the queue during an active run", and the badge returns to Paused. The paused run&#39;s output stays gone, because the server keeps no replay. Nothing on disk is at risk. To count instances, I listed the <code>QueueControlManager</code> methods that change the run state and that product code calls. <code>start</code>, <code>pause</code>, <code>resume</code> and <code>resetHalted</code> now go through <code>onRequest*</code>. <code>halt</code>, <code>complete</code>, <code>advanceTask</code>, <code>reset</code> and <code>resetHalt</code> have no product callers. That leaves <code>confirmClear()</code> as the only further instance. It is worth fixing, and the fix is small: disable Clear Queue while paused too, move the local reset after the daemon&#39;s answer, and add one DOM test. Folding it into this report would finish the set. It need not block this report, because Clear Queue is outside the named scope and the daemon refuses the edit. Round 1 probed Clear during a pause and set it aside because the state corrects itself; it did not check the terminal. Not covered elsewhere: searching by code anchor (<code>confirmClear</code>, <code>requestClearConfirm</code>, <code>queue-clear-btn</code>) finds nothing in <code>docs/tasks</code> or any <code>notes.md</code>.</p>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: four blockers. Each is a criterion 7 test gap, detailed inline.</b> The code itself is correct: all four behaviors work on the tree, and CI is green. What is missing is a test that fails when the behavior is lost.</p>
+    <ul>
+      <li><b>The loop-top pause wait.</b> It freezes a paused run at the phase boundary. Round 2 required its test. The reply says the pre-dispatch wait covers it, but my probe shows it does not (under <code>test/halt-recovery-integration.test.ts</code>).</li>
+      <li><b>A daemon stop during a paused run.</b> The <code>isActive()</code> in <code>shutdown()</code> fences it (same place). This revises round 2&#39;s "optional".</li>
+      <li><b>The daemon starting the terminal heartbeat</b> (under <code>test/websocket-terminal.test.ts</code>).</li>
+      <li><b>The resume listener leaving a live socket alone</b> (under <code>test/ui-terminal-socket-reliability.test.tsx</code>).</li>
+    </ul>
+    <p>Round 2&#39;s first blocker is fixed and pinned. Its second is two-thirds done: the <code>isRunning</code> and <code>halt()</code> rules are pinned, but the loop-top wait is not. The three round-2 nits are fixed and pinned.</p>
+    <p>This round I checked every new branch in the diff, so the list above is closed. The other survivors I found are optional; the reasons are in the assumptions note below. Each fix is one small test and a Test plan line. Confidence 86.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>All four round-3 blockers are fixed; see the inline replies.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified in round 3.</b></p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> on the working tree is green on Node v25.2.1. It runs typecheck, lint, format and build, then 83 files and 1135 tests, which match the README and the Test plan. The log shows only Node&#39;s own <code>--localstorage-file</code> warning.</li>
+      <li><b>Round-2 fixes, by mutation.</b> Each of these turns the recorded test red:
+        <ul>
+          <li>the pre-dispatch re-check put back to a plain wait;</li>
+          <li><code>isRunning</code> back to running only;</li>
+          <li>the <code>halt()</code> guard back to running only;</li>
+          <li>the refresh on a refused control removed;</li>
+          <li>the terminal status back to the run;</li>
+          <li>the Reset reopen removed (both Reset tests).</li>
+        </ul></li>
+      <li><b>More mutations of my own, all red:</b>
+        <ul>
+          <li><code>abort()</code> not counting a paused run as a run;</li>
+          <li><code>shouldStop()</code> treating a paused run as stopped;</li>
+          <li><code>waitWhilePaused()</code> ignoring an interruption (the abort then deadlocks).</li>
+        </ul></li>
+      <li><b>Green on the full suite:</b>
+        <ul>
+          <li>Blockers inline: the loop-top wait removed; <code>shutdown()</code> back to running only; the route&#39;s <code>startHeartbeat()</code> removed; the resume listener&#39;s live-socket guard removed.</li>
+          <li>Optional (see below): <code>unsubscribe()</code> no longer forgetting the filter; the resume listener&#39;s hidden-tab guard removed.</li>
+        </ul></li>
+      <li><b>Probes.</b> I ran two throwaway integration tests, deleted after the run. One covered P1–P3 for the loop-top wait; the other stopped the daemon during a paused run&#39;s phase.</li>
+      <li><b>Criteria.</b> Criteria 1–5 and 8 have supporting code and passing tests. Criterion 6&#39;s code is in place, but its test stops at the multiplexer (see the heartbeat blocker). Criterion 7 is ticked, but the four behaviors above fail it.</li>
+      <li><b>Security.</b> Unchanged since round 2. The pause and resume routes and the WebSocket upgrade sit behind the global loopback-and-Origin hook.</li>
+      <li><b>Working tree.</b> Every mutation was restored from a saved copy. Before I edited these two docs, all 20 changed files were byte-identical (SHA-256) to their pre-review state, and no probe file remained.</li>
+      <li><b>Findings.</b> No new out-of-scope findings this round.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round-3 assumptions I resolved from the codebase.</b></p>
+    <ul>
+      <li><b>The loop-top wait&#39;s freeze is the pause the docs promise, not an extra.</b> The <code>pause()</code> JSDoc, the README and Focus area ① all say the pause takes effect at the next phase boundary and the loop then waits. The report&#39;s "stop before its next dispatch" is the minimum. It does not allow a paused run that moves on to the next task, completes, or halts before anyone resumes it.</li>
+      <li><b>Criterion 7 covers wiring and guards, not only mechanisms.</b> A heartbeat the daemon never starts, or a resume listener that reconnects a live socket, is the behavior lost. Rounds 1 and 2 read the criterion the same way.</li>
+      <li><b>Revising round 2 on <code>shutdown()</code>.</b> Round 2 made this test optional because restore covers it. Restore does cover a paused loop that is already waiting. It does not cover a phase that is still running when the daemon stops, and the probe shows that case loses the shutdown fence.</li>
+      <li><b>Optional, not required, which keeps the list closed:</b>
+        <ul>
+          <li><b><code>unsubscribe()</code> forgetting the filter.</b> No product code calls it, since the App now sends no subscription.</li>
+          <li><b>The hidden-tab guard.</b> Without it, a manager that gave up also retries when the tab is hidden, not only when it is shown. Nothing is lost.</li>
+          <li><b>The <code>shouldStop()</code> halt adoption for a paused run</b> (round 2&#39;s other optional one). Only the coordinator raises supervisor halts, in <code>restore()</code> and <code>halt()</code>, so no other source can halt a paused run.</li>
+        </ul></li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed, including the revision on <code>shutdown()</code>. The optional survivors are left as you listed them.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Some tour and Test plan text predates the rework rounds. Refresh it along with the fixes:</b></p>
+    <ul>
+      <li>The <code>test/halt-recovery-integration.test.ts</code> entry says "Two tests"; there are four.</li>
+      <li>The <code>test/ui-terminal-socket-reliability.test.tsx</code> entry counts five manager tests and eight cockpit tests. The file has 23: 6 in the manager block and 17 in the cockpit block.</li>
+      <li>The <code>README.md</code> entry says 1123 tests. The README itself says 1135, which is right.</li>
+      <li>The first Test plan row says "the socket subscribes to the active task". Since round 1, the App sends no subscription.</li>
+      <li>The Test plan&#39;s loop-top wait wording (see the blocker inline).</li>
+    </ul>
+    <p>Round 4 (review): four of the five are fixed. The reliability-test counts are still stale, so that item carries over to the round-4 nit above.</p>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: two blockers, both in the new server-side pause. Each is detailed inline.</b></p>
+    <ul>
+      <li>A run resumed from the pre-dispatch wait dispatches on checks that ran before the pause (under <code>src/orchestrator/drainCoordinator.ts</code>).</li>
+      <li>The paused run&#39;s safety rules survive mutation, although criterion 7 is ticked (under <code>test/halt-recovery-integration.test.ts</code>).</li>
+    </ul>
+    <p>All three round-1 blockers are fixed, and I reproduced each fix by mutation. The optional subscription note, the <code>[SAME-CLASS]</code> finding and the <code>shutdown()</code> doc nit are fixed too. The terminal, socket and cockpit-control work is ready.</p>
+    <p>What is left is in the coordinator:</p>
+    <ul>
+      <li>Its pause can start a harness on a HEAD that no check saw, which a #M6.2 invariant forbids.</li>
+      <li>No test notices if the loop-top wait is lost, if a paused run stops owning the repository, or if a paused run no longer halts on a failed phase.</li>
+    </ul>
+    <p>Both fixes are small. There are also three non-blocking nits inline. Confidence 84.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Both round-2 blockers are fixed; see the inline replies. The three nits are fixed too.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified in round 2.</b></p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> on the working tree is green on Node v25.2.1. It runs typecheck, lint, format and build, then 83 files and 1130 tests, which match the README and the Test plan. The log shows no socket, <code>act()</code> or DOM noise, only Node&#39;s own <code>--localstorage-file</code> warning.</li>
+      <li><b>Round-1 fixes, by mutation.</b> Each of these turns exactly the recorded test red:
+        <ul>
+          <li>the Reset Queue routing removed;</li>
+          <li><code>boundFrames</code> made a no-op;</li>
+          <li>the console history cap removed;</li>
+          <li>each of the three toast gates removed;</li>
+          <li>the <code>useDaemonEvents</code> re-attach removed;</li>
+          <li>a task-scoped subscription restored.</li>
+        </ul></li>
+      <li><b>More mutations of my own, all red:</b>
+        <ul>
+          <li>the run-event refresh removed;</li>
+          <li>the App&#39;s halt and pause/resume failures reported as success;</li>
+          <li>the <code>isCurrent()</code> check in <code>onclose</code> removed;</li>
+          <li>the Reset Queue tab switch and the Reset reopen, each removed;</li>
+          <li>the <code>visibilitychange</code> listener removed;</li>
+          <li>the hook cleanup back to <code>dispose()</code>;</li>
+          <li><code>restore()</code> ignoring <code>paused</code>;</li>
+          <li>the pause not persisted;</li>
+          <li>the <code>pong</code> handler removed.</li>
+        </ul></li>
+      <li><b>Green on the full suite.</b> The loop-top wait removed; <code>isRunning</code> and the <code>halt()</code> guard back to running only (see the blocker inline); the terminal status back to the run (see the test nit). On the coordinator suites, <code>shutdown()</code> and the <code>shouldStop()</code> halt adoption back to running only also stay green. Restore and resume cover those two, so their tests are optional.</li>
+      <li><b>Probes.</b> I ran two throwaway integration tests, deleted after the run, each with a foreign commit made while paused. In one the pause landed during refine; in the other it landed during the pre-dispatch checks.</li>
+      <li><b>Security.</b> <code>POST /api/queue/pause</code> and <code>/resume</code> sit behind the global loopback-and-Origin hook in <code>src/server/app.ts</code>, like every other write. So does the WebSocket upgrade.</li>
+      <li><b>Working tree.</b> Every mutation was restored from a saved copy. Before I edited these two docs, all 20 changed files were byte-identical (SHA-256) to their pre-review state.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Superseded by the later verifications.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round-2 assumptions I resolved from the codebase.</b></p>
+    <ul>
+      <li><b>The #M6.2 dispatch invariants apply to a dispatch that follows a resume.</b> The report&#39;s Approach says only that pause stops the coordinator before its next dispatch. Nothing in it relaxes the "before every dispatch" checks of <code>task-harden-git-finalize-against-push-failures.html</code> and <code>task-make-halt-resolution-and-recovery-durable.html</code>, which are both Done.</li>
+      <li><b>Criterion 7&#39;s "each new behavior" covers the paused-run rules that <code>isActive()</code> introduces.</b> There was no paused state before this diff. Round 1 read criterion 7 the same way for the terminal caps.</li>
+      <li><b>The stale <code>/api/queue/stop</code> row in <code>docs/architecture.html</code> is not this report&#39;s to fix.</b> Only design commits have ever touched that file, and the #M6.2 routes are missing from it too. I did not record it as a finding.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed. The resumed dispatch now honors the #M6.2 invariants, and the paused-run rules are tested.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Three blockers, each detailed inline.</b></p>
+    <ul>
+      <li>The Queue tab&#39;s Reset Queue still fakes idle (under <code>QueueControls.tsx</code>).</li>
+      <li>The terminal-side frame caps are untested (under <code>test/ui-terminal-socket-reliability.test.tsx</code>).</li>
+      <li>The control toasts announce state the daemon never confirmed (under <code>EmergencyControls.tsx</code>).</li>
+    </ul>
+    <p>The core of the change is sound and well tested: the socket manager fixes, the heartbeat, the server-side pause and the App wiring. Local CI is green. But two blockers leave ticked criteria unmet (2, and 5 with 7). The third leaves in place a notes finding this report took on. The writeup also claims more than the tree does in two places: that both notes findings are closed, and that the terminal "drops the oldest" under test. All three fixes are small. Confidence 70.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>All three blockers are fixed; see the inline replies. The optional subscription note and the <code>[SAME-CLASS]</code> finding are fixed as well.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified.</b></p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> on the working tree is green on Node v25.2.1. It runs typecheck, lint, format and build, then 83 files and 1123 tests, which match the README and the Test plan. The log shows no socket, <code>act()</code> or DOM noise, only Node&#39;s own <code>--localstorage-file</code> warning.</li>
+      <li><b>Recorded mutations.</b> I spot-checked two of them: the hook cleanup back to <code>dispose()</code>, and the task filter removed. Each turns exactly the one recorded test red.</li>
+      <li><b>Extra mutations.</b> The App window cap and the console history cap both stay green (see the blocker inline).</li>
+      <li><b>Probes.</b> Each was a throwaway happy-dom test, deleted after its run:
+        <ul>
+          <li>The Queue tab&#39;s Reset Queue over a daemon halt.</li>
+          <li>A refused pause, and the toast it raises.</li>
+          <li><code>useDaemonEvents</code> under StrictMode.</li>
+          <li>Clear Queue during a paused run. This one corrects itself: the queue reload re-reads the run, and the daemon refuses the <code>DELETE</code>. So it is not recorded.</li>
+        </ul></li>
+      <li><b>Working tree.</b> Every mutation was restored from a saved copy. Before I edited these two docs, the working tree was byte-identical (SHA-256) to its pre-review state.</li>
+      <li><b>Server behavior.</b>
+        <ul>
+          <li><code>isRunning</code> now covers a paused run, and every caller wants that: the queue, pipelines and project routes refuse edits while a run is paused.</li>
+          <li>The resolve route aborts a running or paused run without the <code>force</code> flag the old Halt sent.</li>
+          <li>Every frame type in <code>RUN_EVENT_FRAMES</code> is one the server broadcasts.</li>
+        </ul></li>
+      <li><b>Criteria.</b> Every other ticked criterion has supporting code and a test: 1, 3, 4 and 6, and the manager half of 5.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Superseded by the round-2 verification.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the codebase.</b></p>
+    <ul>
+      <li><b>"The Reset buttons" includes the Queue tab&#39;s Reset Queue.</b> The report&#39;s Details cite the second notes finding, which names both buttons. The #M6.3·1 round-3 review deferred "the two Reset buttons" to this report.</li>
+      <li><b>A toast counts as something "the cockpit shows" under criterion 2.</b> "Execution Paused" reads as a state, and it appears even when the daemon refuses.</li>
+      <li><b>Reporting <code>paused</code> right away, while the current phase finishes, meets the spec.</b> The report asks for <code>paused</code> in <code>/api/queue/execution</code> and for nothing to be killed, and Focus area ① discloses this. Not a finding.</li>
+      <li><b>The reconnect budget works as designed.</b> The manager backs off for about 30 s, then recovers on <code>online</code> or <code>visibilitychange</code>. A daemon restart that takes longer needs a tab switch, which is the mechanism the report&#39;s Approach specifies.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on all points. Both Reset buttons and the toasts are now fixed under those readings.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] <code>useDaemonEvents</code> never receives frames under React StrictMode.</b></p>
+    <p>This is the StrictMode defect this report fixed in <code>useTerminalSocket</code>, in one further place. <code>DaemonEventManager</code> subscribes to the socket manager&#39;s frames in its constructor, which runs once and is kept in a ref. The hook&#39;s effect cleanup calls <code>eventManager.dispose()</code> (<code>ui/src/hooks/useDaemonEvents.ts:234</code>), which removes that subscription for good. The StrictMode re-run re-adds only the change listener, and <code>ui/src/main.tsx</code> renders under StrictMode. A throwaway probe (deleted) fed one <code>task:stdout</code> frame: the hook collected it without StrictMode and got nothing under it.</p>
+    <p>I counted the effect cleanups in <code>ui/src</code> that call <code>.dispose()</code>, and found two. <code>TerminalConsole</code>&#39;s disposes an xterm instance that the same effect recreates, so it is safe. This one is the only further instance. The hook is not mounted in the product today; it is only exported from <code>ui/src/hooks/index.ts</code> and unit-tested. So no user is affected yet, but the first caller to mount it gets a silent, empty stream.</p>
+    <p>The report&#39;s Area already names this file "only where it depends on the manager lifecycle". The fix is a few lines: subscribe inside the effect, or give <code>DaemonEventManager</code> a reversible release like the socket manager&#39;s. Folding it into this rework is worth it, since it finishes the set. Not covered elsewhere: by code anchor, <code>useDaemonEvents</code> appears only in this report and in its M4.1 origin task, and in no <code>notes.md</code>.</p>
+    <p>Round 2: fixed in this report. <code>DaemonEventManager.attach()</code> is idempotent and the hook&#39;s effect calls it on every run. Removing that call turns <code>useDaemonEvents receives frames under React StrictMode</code> red.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -1,8 +1,19 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { TaskIframeViewer, resolveTaskDocUrl } from '../ui/src/components/TaskIframeViewer.js';
 import { App } from '../ui/src/App.js';
+import { waitFor } from '@testing-library/react';
+import {
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('TaskIframeViewer Component & Sandboxed Preview (#M4.4·1)', () => {
   describe('resolveTaskDocUrl helper', () => {
@@ -232,25 +243,22 @@ describe('TaskIframeViewer Component & Sandboxed Preview (#M4.4·1)', () => {
   });
 
   describe('App Integration in Cockpit View', () => {
-    it('renders TaskIframeViewer in cockpit view with empty state when queue is empty', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialQueueCount: 0,
-        }),
-      );
+    it('renders TaskIframeViewer in cockpit view with empty state when queue is empty', async () => {
+      const daemon = installFakeDaemon();
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).toContain('data-testid="task-iframe-viewer"');
       expect(html).toContain('data-testid="task-iframe-empty-state"');
       expect(html).toContain('No Task Selected');
     });
 
-    it('renders TaskIframeViewer populated with the active task when queue has staged tasks', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialQueueCount: 2,
-        }),
-      );
+    it('renders TaskIframeViewer populated with the active task when queue has staged tasks', async () => {
+      const daemon = installFakeDaemon({ items: stagedItems(2) });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      await waitFor(() => expect(container.innerHTML).toContain('Staged Task 1'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
       expect(html).toContain('data-testid="task-iframe-viewer"');
       expect(html).toContain('data-testid="task-iframe-element"');
       expect(html).toContain('M4.2·1');

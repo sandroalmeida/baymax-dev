@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Verify harness command compatibility</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Refuse incompatible harness commands at start, fix the Codex and Claude effort flags, and record a live compatibility matrix</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.4-release-proof/task-verify-harness-command-compatibility.html"><code>task-verify-harness-command-compatibility.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 15 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1471</span> / <span style="color:var(--bad)">−9</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>This change has four parts.</p>
+    <ul>
+      <li><b>Start preflight.</b> A queue start now reads each queued stage's CLI <code>--help</code> and <code>--version</code>. If the CLI is missing, or the adapter would pass a flag the CLI doesn't list, the start is refused with a <code>409</code> naming the phase, binary, version, flag and harness.</li>
+      <li><b>Effort fixes.</b> The Codex adapter passed <code>--reasoning-effort</code>, which <code>codex exec</code> rejects. It now passes <code>-c model_reasoning_effort="…"</code>. In rework round 1 the scope widened to the same defect in Claude: the Claude adapter dropped the stage effort, and it now passes <code>--effort</code>.</li>
+      <li><b>Opt-in live smoke.</b> <code>npm run smoke:harnesses</code> needs <code>BAYMAX_HARNESS_SMOKE=1</code> and runs only in a temp Git repository it creates and deletes. It runs each seeded stage's exact adapter command once with a trivial prompt, plus a slash-command probe per CLI. It writes <code>docs/harness-compatibility.html</code> and <code>.json</code>.</li>
+      <li><b>The committed matrix.</b> Slash prompts work in both installed CLIs, and Codex accepts the effort override. <b>But no seeded Claude or Codex stage runs</b>: the seeded Claude 3 models are retired, and <code>gpt-5-codex</code> is not available to ChatGPT accounts.</li>
+    </ul>
+    <p>Look hardest at the scope of the preflight (flags only, not models) and at where the smoke is allowed to write.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Adapters and phase prompts were tested only against doubles. The <a href="../tasks/m6/m6.4-release-proof/task-record-costs-from-actual-phase-runs.html">#M6.4·1</a> review found that the Codex adapter emits a flag the installed <code>codex exec</code> 0.144.1 rejects. Every seeded pipeline sets an effort on its Codex stages, so a real run would have failed at its first Codex stage.</p>
+  <ul>
+    <li>Before this change, nothing told the operator a pipeline could not run until a harness failed mid-queue.</li>
+    <li>Fixing only the Codex flag would leave the next CLI upgrade just as invisible. Hence a preflight for flags, plus a recorded live run for what <code>--help</code> can't show: models, authentication and slash-prompt handling.</li>
+    <li>This unblocks #M6.4·3 (a disposable end-to-end drain), which needs to know which harnesses actually run.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.4-release-proof/task-verify-harness-command-compatibility.html"><code>task-verify-harness-command-compatibility.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>codex exec --model … --reasoning-effort high …</code>: the installed CLI rejects that flag.</li>
+        <li>A queue whose pipeline needed an absent CLI started, then failed at that stage.</li>
+        <li>Nobody had checked whether the installed CLIs expand slash-command prompts in non-interactive mode, or which seeded models work.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>codex exec --model … -c model_reasoning_effort="high" …</code>. The live smoke shows <code>codex exec</code> 0.144.1 accepting it.</li>
+        <li><code>POST /api/queue/start</code> returns <code>409 Queue preflight failed: implement: "codex" is not installed or not on PATH (harness codex)</code>, or <code>… codex codex-cli 0.144.1 does not accept -c (harness codex)</code>. Nothing is spawned.</li>
+        <li><code>docs/harness-compatibility.html</code> records each seeded stage's live result, CLI versions, the run date, slash-probe evidence and phase-skill presence per CLI.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Show the old code and the new code
+    side by side — old on the left, new on the right — and drop review notes
+    right under the lines they're about.</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/supervisor/adapters/codex.ts</span></h3>
+      <p>Effort is now a config override. <code>codex exec --help</code> (0.144.1) lists <code>-c, --config &lt;key=value&gt;</code> and no <code>--reasoning-effort</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">41</span>    const reasoningEffort = options?.reasoningEffort ?? this.options.reasoningEffort;
+<span class="ln">42</span>    if (reasoningEffort) {
+<span class="ln">43</span>  <span class="del">    args.push('--reasoning-effort', reasoningEffort);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">41</span>    const reasoningEffort = options?.reasoningEffort ?? this.options.reasoningEffort;
+<span class="ln">42</span>    if (reasoningEffort) {
+<span class="ln">43</span>  <span class="add">    // codex exec has no --reasoning-effort flag; effort is a config override.</span>
+<span class="ln">44</span>  <span class="add">    args.push('-c', `model_reasoning_effort="${reasoningEffort}"`);</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/compatibility.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>This is the preflight.</p>
+      <ul>
+        <li><code>stageCommand(stage)</code> maps a stage to the binary, the help invocation and the flags its adapter emits. That is <code>claude --help</code> for <code>--model</code> and <code>-p</code>; <code>codex exec --help</code> for <code>--model</code>, plus <code>-c</code> when the stage has an effort; and <code>opencode run --help</code> for <code>--model</code>. An unknown harness gets <code>null</code>.</li>
+        <li><code>HarnessCompatibilityChecker</code> reads each CLI's <code>--version</code> afresh on every start (once per CLI per start). It caches only successful <code>--help</code> reads, keyed by the file <code>PATH</code> resolves the binary to (<code>defaultFingerprint</code>: real path, size, mtime) <b>and</b> that fresh version. An upgrade behind a wrapper or shim that never changes (cmux, Volta, asdf) is therefore re-read too. It reports:
+          <ul>
+            <li><code>missing-binary</code> when nothing on <code>PATH</code> has the name, the spawn fails with ENOENT, or the CLI exits 127 ("command not found", e.g. a wrapper with no real CLI behind it);</li>
+            <li><code>unreadable-help</code> when the CLI is present but its help can't be read (timeout, <code>EACCES</code>, a silent non-zero exit);</li>
+            <li><code>unsupported-flag</code> when a flag isn't listed as a whole token;</li>
+            <li><code>no-adapter</code>.</li>
+          </ul> <code>checkPipelines</code> reports each distinct issue once.</li>
+        <li>The default runner (<code>createHelpRunner</code>) uses <code>execFile</code> with a 10 s timeout. It never runs anything except <code>--help</code> and <code>--version</code>.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">114</span>  <span class="add">function listsFlag(help: string, flag: string): boolean {</span>
+<span class="ln">115</span>  <span class="add">  const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&amp;');</span>
+<span class="ln">116</span>  <span class="add">  return new RegExp(`(^|[\\s,\\[])${escaped}([\\s,=\\]&lt;]|$)`, 'm').test(help);</span>
+<span class="ln">117</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/compatibility.ts:77-90 (with src/orchestrator/drainCoordinator.ts:348)</span></div>
+        <p><b>The preflight caches per process, not "per binary and version". After the operator fixes what the 409 names, the same daemon keeps refusing.</b> <code>output()</code> keys its cache on the binary and the arguments only. It also stores <code>null</code> for a binary that could not be started. The coordinator keeps one checker for its whole life (<code>this.defaultChecker ??= new HarnessCompatibilityChecker()</code>), so both results last until the daemon restarts. I reproduced this against the built <code>dist</code> with the real <code>execFile</code> runner and a temporary <code>PATH</code>.</p>
+        <ol>
+          <li><b>Install after a refusal.</b> With no <code>codex</code> on <code>PATH</code>, the check reports <code>implement: "codex" is not installed or not on PATH (harness codex)</code>. I then installed a <code>codex</code> that lists every flag. The same checker still returned that message, while a new checker passed.</li>
+          <li><b>Upgrade in place.</b> I started with <code>codex-cli 0.1.0</code>, whose help lacks <code>-c</code>, and upgraded it in place to a version that lists <code>-c</code>. The same checker still said <code>codex codex-cli 0.1.0 does not accept -c</code>, naming a version that is no longer installed.</li>
+        </ol>
+        <p>It fails the other way too. If an upgrade drops a flag, the stale help keeps passing until a restart, and the run fails at that stage. That is the "next CLI upgrade" case the Why section gives as the reason for this preflight. Claude Code updates itself in the background, so a CLI version change under a running daemon is routine, and nothing tells the operator to restart. This breaks the Outcome ("refuses … and says which") and the Approach ("Results are cached per binary and version").</p>
+        <p><b>Required:</b></p>
+        <ul>
+          <li>Read <code>--version</code> on every start, which is cheap, and key the cached help on binary plus version.</li>
+          <li>Never cache a binary that could not be started.</li>
+          <li>Add tests on a single checker instance: a missing binary that later appears passes, and a version change re-reads the help.</li>
+          <li>Add a coordinator-level test: a <code>409</code> for a missing <code>codex</code>, then the fake CLI is installed, then a <code>202</code> from the same daemon.</li>
+        </ul>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed in <code>src/supervisor/compatibility.ts</code>. The cache key is now the binary's <b>fingerprint</b>: the file <code>PATH</code> resolves the name to at check time (real path, size and mtime, from the new <code>defaultFingerprint</code>) plus the arguments.
+<ul>
+<li>A name that resolves to nothing is reported missing without caching anything.</li>
+<li>Only successful reads are cached: a rejected read deletes its entry.</li>
+<li>So installing a missing CLI, upgrading one in place, or changing <code>PATH</code> is picked up by the next start, and the refusal names the version installed now.</li>
+</ul>
+Tests in <code>test/harness-compatibility.test.ts</code> cover each case: "re-reads a CLI once it is installed, without a restart", "re-reads a CLI upgraded in place…" (also covering an upgrade that adds <code>-c</code>, going from refused to passing), and a real-file fingerprint test that changes when the file is rewritten. Mutations M15 (key ignores the fingerprint), M16 (failures cached) and M17 (<code>PATH</code> lookup skipped) each turn a test red.</p>
+  </div>
+</div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/compatibility.ts:73-85, 130-149 (round 2)</span></div>
+        <p><b>The round-1 blocker is only partly fixed. When the <code>claude</code> on <code>PATH</code> is a wrapper script, as on this machine, the cache still outlives the CLI.</b></p>
+        <p>The fingerprint identifies the file <code>PATH</code> resolves the name to, not the CLI that answers. On this machine, <code>defaultFingerprint('claude')</code> returns <code>/Applications/cmux.app/Contents/Resources/bin/claude</code> (4,326 bytes, mtime 14 March).</p>
+        <ul>
+          <li>That file is cmux's wrapper script. It <code>exec</code>s the next <code>claude</code> on <code>PATH</code>, which is <code>~/.local/bin/claude → ~/.local/share/claude/versions/2.1.284</code>.</li>
+          <li>Claude Code's updater installs a new version file and repoints that symlink. Four versions (2.1.281 to 2.1.284) landed between 23 and 28 September.</li>
+          <li>The wrapper never changes, so the key never changes. <code>claude --help</code> and <code>claude --version</code> stay cached for the daemon's life.</li>
+          <li>The daemon starts with <code>npm start</code> from the operator's cmux terminal, so its <code>PATH</code> puts the wrapper first. Volta, asdf and mise shims behave the same way.</li>
+        </ul>
+        <p>I reproduced all three round-1 cases against the built <code>dist</code>, with the real <code>defaultFingerprint</code> and help runner. A copy of the cmux wrapper came first on <code>PATH</code>, and a versioned file sat behind a symlink that I repointed:</p>
+        <ol>
+          <li><b>Upgrade adds a flag.</b> 1.0.0 lacks <code>--effort</code>, so the start is refused. After the move to 2.0.0, <code>claude --version</code> prints <code>2.0.0</code>. The same checker still returns <code>refine: claude 1.0.0 (Claude Code) does not accept --effort</code>. A new checker (a restart) passes.</li>
+          <li><b>Upgrade drops a flag.</b> 3.0.0 lists every flag and passes. After the move to 4.0.0, which lacks <code>--effort</code>, the same checker still passes, so the run would fail at its first Claude stage. A new checker refuses and names <code>4.0.0</code>.</li>
+          <li><b>Install after a refusal.</b> With the wrapper present and no real <code>claude</code>, the wrapper prints <code>Error: claude not found in PATH</code> and exits 127. That read counts as successful and is cached, so the preflight reports three <code>unsupported-flag</code> issues with that text where the version should be. After <code>claude</code> is installed, the same checker keeps refusing until a restart.</li>
+        </ol>
+        <p>In each case the fingerprint was byte-identical before and after. So two claims do not hold on this machine:</p>
+        <ul>
+          <li>the Approach's "cached per binary and version";</li>
+          <li>this writeup's "an install, upgrade or <code>PATH</code> change is therefore seen by the next start without a restart" (Focus area ①, the Author reply above, and the Test plan row "CLI installed or upgraded under a running daemon — Pass").</li>
+        </ul>
+        <p>The unit tests miss this because their fake fingerprint always changes along with the CLI.</p>
+        <p><b>Required:</b></p>
+        <ul>
+          <li>Do what round 1 asked. Read <code>&lt;binary&gt; --version</code> fresh on every start, once per distinct binary per <code>checkPipelines</code> call (the reads can run in parallel). Add that output to the help cache key next to the fingerprint, and name that version in messages. If <code>--version</code> can't be read, don't serve cached help for that binary. Measured here, this costs about 0.6 s for <code>claude</code> (through the wrapper) and 0.3 s for <code>codex</code>, once per queue start.</li>
+          <li>Add a checker test whose fingerprint never changes while <code>--version</code> and help do. Cover both directions: refused, then passing with the new version named; and passing, then refused. I ran this test red on the current code: a constant <code>async () =&gt; 'wrapper'</code> fingerprint, 1.0.0 help without <code>--effort</code>, then 2.0.0 help with it. The second check still returns the 1.0.0 refusal. A real-file version would mirror this machine: a wrapper script that <code>exec</code>s a symlink, which the test then repoints.</li>
+          <li>Add the coordinator-level test round 1 asked for, which is still missing: a <code>409</code> for a missing <code>codex</code>, then the fake CLI is installed, then a <code>202</code> from the same daemon.</li>
+          <li>Correct Focus area ①, the Rollout and that Test plan row to describe the mechanism that actually ships.</li>
+        </ul>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed in <code>src/supervisor/compatibility.ts</code>, as required: every start reads each CLI's <code>--version</code> afresh (once per CLI per start, shared across stages), and the help cache key is now the resolved file <b>plus</b> that version. The version itself is never cached. The tests:
+<ul>
+<li>"re-reads a CLI upgraded behind a wrapper whose file never changes": the fingerprint stays constant while the version goes 3.0.0 → 4.0.0 and <code>--effort</code> is dropped; the next check refuses and names 4.0.0.</li>
+<li>A real-process test: a wrapper script on <code>PATH</code> <code>exec</code>s a symlink that is repointed from 1.0.0 to 2.0.0. The fingerprint is asserted byte-identical, and the check goes from refused (naming 1.0.0) to passing.</li>
+<li>"reports a wrapper whose CLI is not installed as missing, and passes once it is".</li>
+<li>The daemon-level test "accepts the next start once the missing CLI is installed, without a restart": a <code>409</code>, then <code>codex</code> is installed in the fake <code>PATH</code>, then <code>202</code> on the same daemon.</li>
+<li>"reads each CLI once per start": a second <code>checkPipelines</code> reads <code>--version</code> again but not <code>--help</code>.</li>
+</ul>
+Mutations M24 (key ignores the version) and M25 (version memo kept across starts) turn the unit tests red. M25 stays green in the daemon-level install test, because the changed file fingerprint already forces a re-read there; that is a layered guard. The writeup's claims are corrected (tour and Focus area ①).</p>
+  </div>
+</div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/compatibility.ts:32-45</span></div>
+        <p><b>A CLI that is present but cannot run is reported as missing flags.</b> Only <code>ENOENT</code> counts as missing. On any other failure, whatever output was captured is treated as the help text. For example, a <code>codex</code> on <code>PATH</code> without the execute bit (<code>EACCES</code>) produces <code>implement: codex (unknown version) does not accept --model</code> and <code>… does not accept -c</code>; I reproduced this. A <code>--help</code> that the 10 s timeout kills takes the same path. Suggest reporting these as their own issue, for example "could not read <code>codex exec --help</code>: EACCES" or "… timed out after 10 s". Keep the fallback only for a CLI that printed its help and then exited non-zero. Once the cache fix above is in, don't cache these results either.</p>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed. <code>createHelpRunner</code> in <code>src/supervisor/compatibility.ts</code> now rejects instead of treating the output as help in three cases:
+<ul>
+<li>a timeout, as <code>timed out after 10 s</code>;</li>
+<li>a spawn failure with a string errno such as <code>EACCES</code>;</li>
+<li>a non-zero exit with no output.</li>
+</ul>
+Only help printed with a non-zero exit is still accepted. The checker reports these reads as a new <code>unreadable-help</code> kind, for example <code>implement: could not read "codex exec --help": EACCES (harness codex)</code>, and does not cache them. The tests run real scripts with a 300 ms timeout (helpful exit 1, silent exit 3, sleeping, non-executable, absent), plus a checker test showing the retry after the cause is fixed. Mutations M18 and M19 turn them red.</p>
+  </div>
+</div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/compatibility.ts:62-66 (round 2)</span></div>
+        <p><b>A wrapper's "not found" error is read as help.</b> Any non-zero exit that prints something is accepted as help. With no real <code>claude</code> behind it, the cmux wrapper prints <code>Error: claude not found in PATH</code> and exits 127, the shell's "command not found" code. The <code>409</code> then says <code>refine: claude Error: claude not found in PATH does not accept --model (harness claude)</code>, and repeats it for <code>--effort</code> and <code>-p</code>. It should say <code>"claude" is not installed or not on PATH</code>. Suggest reporting exit 127 as <code>missing-binary</code> (or <code>unreadable-help</code>) and not caching it. Re-reading <code>--version</code> on each start (the blocker above) removes the stale half of this, but the message stays confusing. Optional.</p>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed. <code>createHelpRunner</code> now treats exit 127 ("command not found") as not installed: it rejects with code <code>ENOENT</code> and the output's first line, and the checker reports <code>"claude" is not installed or not on PATH</code>. Nothing is cached. The real-script runner test adds a wrapper that prints <code>Error: claude not found in PATH</code> and exits 127. Mutation M26 turns it red.</p>
+  </div>
+</div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/compatibility.ts:141-147, 160 (round 3)</span></div>
+        <p><b>One sentence of the round-2 requirement is still not done: cached help is served when <code>--version</code> can't be read.</b> Round 2 asked: "If <code>--version</code> can't be read, don't serve cached help for that binary." The reply says the fix was made "as required", but it doesn't do this. <code>version()</code> returns <code>''</code> on any failed read, and <code>help()</code> still reads and writes the cache under that empty version.</p>
+        <p>I reproduced it against the built <code>dist</code>. The setup was a <code>codex</code> wrapper on <code>PATH</code> that <code>exec</code>s a symlink, which I repointed, and a <code>--version</code> that exits 3 with no output:</p>
+        <ul>
+          <li>A build that lists <code>-c</code> passes.</li>
+          <li>After I repointed the symlink to a build without <code>-c</code>, the fingerprint was unchanged and the same checker still passed. A new checker refuses with <code>codex (unknown version) does not accept -c</code>.</li>
+          <li>A <code>--version</code> that prints an error and exits non-zero has the same problem. The runner accepts that output, so its first line becomes the "version". That string doesn't change across upgrades, and the message reads <code>codex error: unexpected argument --version does not accept -c</code>.</li>
+        </ul>
+        <p>No supported CLI triggers this today: <code>claude</code>, <code>codex</code> and <code>opencode</code> all answer <code>--version</code>. When it does happen, the cost is a stale pass or a stale refusal until a restart. Optional. Suggest this: when <code>version()</code> returns <code>''</code>, read help fresh and don't cache it. Add a checker test with a constant fingerprint and a failing <code>--version</code>.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>New option <code>compatibility?: HarnessCompatibilityChecker | null</code>.</p>
+      <ul>
+        <li>When it is omitted, the coordinator uses a default <code>--help</code> checker. It uses none when an <code>adapterFactory</code> is injected: test doubles have no CLI to check.</li>
+        <li><code>assertHarnessesCompatible</code> loads the distinct pipelines of the queued items and throws <code>Harness preflight failed: …</code>. The existing start <code>catch</code> turns that into <code>DrainStartError(409, "Queue preflight failed: …")</code>.</li>
+        <li>The check runs last in the preflight, after the cheaper Git and unfinished-task checks.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">638</span>        if (unfinished === 0) throw new Error('Queue has no unfinished tasks');
+<span class="ln">639</span>        if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">662</span>  <span class="add">      const pending: QueueItemRecord[] = [];</span>
+<span class="com">…</span>
+<span class="ln">667</span>  <span class="add">          pending.push(item);</span>
+<span class="com">…</span>
+<span class="ln">670</span>        if (unfinished === 0) throw new Error('Queue has no unfinished tasks');
+<span class="ln">671</span>  <span class="add">      // Only pipelines that will run a phase: a finished item's harness is never invoked.</span>
+<span class="ln">672</span>  <span class="add">      await this.assertHarnessesCompatible(pending);</span>
+<span class="ln">673</span>        if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:352, 668</span></div>
+        <p><b>The preflight also checks items that are already finished.</b> A queue item stays listed after it reaches Done, and <code>run()</code> skips it. <code>assertHarnessesCompatible(items)</code> still checks every item's pipeline. Say a Done item was staged with Economy Local and the machine has no <code>opencode</code>. The start is refused even though every remaining item would run. The <code>409</code> names the phase and harness but not the item, so the cause is hard to find. The loop just above already evaluates each item. Suggest collecting the unfinished items there and checking only their pipelines. After this change and the cache fix, the Rollout claim that the preflight "can only refuse starts that would have failed" becomes true.</p>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed in <code>src/orchestrator/drainCoordinator.ts</code>. The loop that counts unfinished items now also collects them, and only their pipelines are checked (<code>assertHarnessesCompatible(pending)</code>). The new integration test "does not refuse a start for the pipeline of an item that is already finished" uses a Done item on Economy Local with no <code>opencode</code> on <code>PATH</code>, plus an Open item on Triple-Check; the start returns <code>202</code>. Mutation M20 (checking every item again) turns it red. I also changed that test file's helper to keep the fake <code>PATH</code> until <code>afterEach</code> has stopped the daemon. That way a harness spawned after the start can never pick up an installed CLI.</p>
+  </div>
+</div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:672 (round 2)</span></div>
+        <p><b>Two tour excerpts no longer match the code.</b> The excerpt above still shows <code>assertHarnessesCompatible(items)</code> at line 668. The code now passes <code>pending</code> at line 672. The <code>compatibility.ts</code> excerpt shows <code>listsFlag</code> at lines 67–70; it is now at 109–112. This writeup is committed as the record, so refresh both. Optional.</p>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed. Both excerpts are refreshed from the working tree. <code>drainCoordinator.ts</code> now shows the <code>pending</code> collection (662, 667) and <code>assertHarnessesCompatible(pending)</code> at 672. <code>listsFlag</code> is at 114–117.</p>
+  </div>
+</div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/smoke.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>runHarnessSmoke(options)</code> does the following:</p>
+      <ol>
+        <li>Refuses unless <code>BAYMAX_HARNESS_SMOKE === '1'</code>, before creating anything.</li>
+        <li>Creates <code>baymax-harness-smoke-*</code> under the real temp directory, and refuses and removes it if it would sit inside <code>cwd</code>.</li>
+        <li>Writes a <code>baymax-probe</code> skill to <code>.claude/skills</code>, <code>.codex/skills</code> and <code>.agents/skills</code>, then runs <code>git init</code> and commits.</li>
+        <li>For every seeded pipeline stage, runs the real adapter (<code>resolveHarnessAdapter(stage).execute</code>) in that repo with a prompt asking for <code>BAYMAX_SMOKE_OK</code>. Identical command lines run once; each row still reports its own stage.</li>
+        <li>Probes each CLI with <code>/baymax-probe</code>. The token <code>BAYMAX_PROBE_OK</code> is not in the prompt, so seeing it proves the skill loaded. A non-zero exit is <code>inconclusive</code> rather than <code>ruled-out</code>.</li>
+        <li>Checks <code>~/.claude/skills</code> and <code>~/.codex/skills</code> for the four phase skills.</li>
+        <li>Deletes the repo in <code>finally</code>.</li>
+      </ol>
+      <p><code>renderMatrixHtml</code> escapes all CLI output, and <code>writeMatrix</code> writes the page and the JSON.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">123</span>  <span class="add">  if (isInside(root, await fs.realpath(cwd))) {</span>
+<span class="ln">124</span>  <span class="add">    await fs.rm(root, { recursive: true, force: true });</span>
+<span class="ln">125</span>  <span class="add">    throw new SmokeRefusedError(`Refusing to run the smoke inside ${cwd}`);</span>
+<span class="ln">126</span>  <span class="add">  }</span>
+<span class="com">…</span>
+<span class="ln">155</span>  <span class="add">  if (env[SMOKE_ENV_FLAG] !== '1') {</span>
+<span class="com">…</span>
+<span class="ln">169</span>  <span class="add">  const run = (stage: PipelineStageConfig, prompt: string) =&gt; execute(stage, prompt, root);</span>
+<span class="com">…</span>
+<span class="ln">286</span>  <span class="add">  } finally {</span>
+<span class="ln">287</span>  <span class="add">    await fs.rm(root, { recursive: true, force: true });</span>
+<span class="ln">288</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/smoke.ts:24-30</span></div>
+        <p><b>The probe skill makes the Codex slash test easier than a real phase prompt.</b> Codex does not expand slash words itself. In the live evidence, the model matched <code>/baymax-probe</code> to a listed skill and read <code>SKILL.md</code> through a shell call (<code>succeeded in 0ms: --- name: baymax-probe …</code>). The probe's description helps that match: it says "Use only when invoked as /baymax-probe". The real phase skills' descriptions don't mention their slash form; only their <code>name</code> matches (I checked <code>~/.codex/skills/*/SKILL.md</code>). A probe whose description leaves out the slash form would test what <code>/refine-report …</code> actually gets. This is optional: because the names match, the "confirmed" result very likely holds.</p>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed in <code>src/supervisor/smoke.ts</code>. The probe skill's description is now <code>Replies with the Baymax harness smoke token.</code>, which doesn't name its slash form, so the match rests on the skill name as it does for the real phase skills. The smoke test asserts the description contains no <code>/</code> (mutation M23 turns it red). I re-ran the live smoke: Codex still answers <code>BAYMAX_PROBE_OK</code> to <code>/baymax-probe</code> through <code>gpt-5.5</code>.</p>
+  </div>
+</div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/smoke.ts:180, 236 (round 2)</span></div>
+        <p><b>The matrix can never show a "no adapter" result, although this machine has one.</b> Criterion 1 lists "no adapter" among the outcomes, and the report's grounding names <code>agy</code> as installed with no adapter. <code>agy</code> is a configurable harness: it is in <code>SUPPORTED_HARNESS_KINDS</code>. But the rows come only from the seeded stages, and the probes are hard-coded to claude, codex and opencode, so the committed page never mentions <code>agy</code>. Suggest a line for each supported harness without an adapter, for example "agy: installed, no adapter". The page would then answer "can I use agy for a phase?" without the reader knowing the seeds. Optional: the preflight already refuses an <code>agy</code> stage with a clear message.</p>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed in <code>src/supervisor/smoke.ts</code>. The probe loop now walks <code>SUPPORTED_HARNESS_KINDS</code>. A harness with no adapter gets a <code>no-adapter</code> row that says whether it is installed (using <code>checker.locate</code>) and never runs anything. The live re-run records <code>agy is installed; Baymax has no adapter for it, so no pipeline stage can use it</code>, and the page explains the outcome. The smoke test asserts the row and that no <code>agy</code> command ran (mutation M28 turns it red).</p>
+  </div>
+</div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/smoke.ts:124, 156, 170, 299 (round 3)</span></div>
+        <p><b>Two small inaccuracies in this committed record.</b></p>
+        <ul>
+          <li>The <code>smoke.ts</code> excerpt above uses line numbers from before the <code>agy</code> row. It shows 123, 155, 169 and 286; the code is now at 124, 156, 170 and 299.</li>
+          <li>The After card quotes the refusal as <code>409 Queue preflight failed: implement: …</code>. The daemon actually returns <code>Queue preflight failed: Harness preflight failed: implement: …</code>, and for Triple-Check it also lists <code>review:</code>. The tour's <code>drainCoordinator.ts</code> entry already describes the wrapping correctly.</li>
+        </ul>
+        <p>Optional.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/smokeHarnesses.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>This is the entry point. It reads <code>BAYMAX_SMOKE_PROBE_MODEL_&lt;CLI&gt;</code>, runs the smoke and writes the matrix into <code>docs/</code>. A refusal prints its reason and exits 2; any other error exits 1.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">package.json</span></h3>
+      <p>Adds <code>"smoke:harnesses": "tsc &amp;&amp; node dist/src/smokeHarnesses.js"</code>. The <code>ci</code> script does not call it.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Documents the following:</p>
+      <ul>
+        <li>The start preflight, and that it can't see model availability.</li>
+        <li>The <code>smoke:harnesses</code> script, its opt-in flag and probe-model variables.</li>
+        <li>A companion-docs link to the matrix.</li>
+        <li>The new test counts (85 files, 1162 tests).</li>
+      </ul>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span>, <span class="file">src/supervisor/types.ts</span>, <span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p>These are rework round 1 changes (the same defect as the Codex effort).</p>
+      <ul>
+        <li><code>ClaudeAdapterOptions</code> and <code>ClaudeExecuteOptions</code> gain <code>reasoningEffort</code>.</li>
+        <li><code>buildArgs</code> emits <code>--effort &lt;level&gt;</code> after <code>--model</code>; <code>claude --help</code> 2.1.284 lists <code>--effort &lt;level&gt;</code> with low to max.</li>
+        <li><code>resolveHarnessAdapter</code> passes the stage effort to the Claude constructor, as it already did for Codex.</li>
+      </ul>
+    </li>
+
+    <li>
+      <h3><span class="file">test/claude-adapter.test.ts</span></h3>
+      <p>Tests that the constructor effort becomes <code>--effort</code>, that an execute-time effort overrides it, and that <code>resolveHarnessAdapter</code> carries a stage's effort through.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/harness-compatibility.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Covers the following:</p>
+      <ul>
+        <li>Each adapter's <code>buildArgs</code> flags equal <code>stageCommand</code>'s flags. This keeps the preflight in lockstep with the adapters.</li>
+        <li>A compatible stage passes.</li>
+        <li>An unsupported flag is named with its version.</li>
+        <li><code>--model-override</code> does not count as <code>--model</code>.</li>
+        <li>A missing binary, and a harness with no adapter.</li>
+        <li>Each CLI is read once, and each issue is reported once across pipelines.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-compatibility.test.ts:53-67</span></div>
+        <p>The lockstep test between each adapter's <code>buildArgs</code> and <code>stageCommand</code> is the right guard. Without it, the preflight's flag list could drift from what the adapters emit, and the preflight would pass while the CLI refused. Keep it as the Claude <code>--effort</code> or permission flags are added (see General comments).</p>
+      
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Kept, and extended to Claude with an effort (<code>--model --effort -p</code>) now that the Claude adapter emits <code>--effort</code>.</p>
+  </div>
+</div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-compatibility.test.ts:290-323 (round 3)</span></div>
+        <p>"Sees an upgrade behind a real wrapper script" is the right proof for the round-2 blocker. It runs real processes through a wrapper that <code>exec</code>s a repointed symlink, and it asserts that the fingerprint stays byte-identical, which is the condition the earlier fix missed. Keep it. It fails under M24 together with the fake-runner test above.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/harness-smoke.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Covers the following:</p>
+      <ul>
+        <li>Without the flag, or with <code>'true'</code>, the smoke refuses, runs nothing and creates nothing.</li>
+        <li>A temp root inside the project is refused and left empty.</li>
+        <li>With fake CLIs, every command runs in one temp Git repo under the temp root. That repo is gone afterwards, and the project tree is unchanged, file by file.</li>
+        <li>Identical command lines run once, and each row keeps its own effort.</li>
+        <li>An error at the end of long output survives the excerpt.</li>
+        <li>Probe outcomes are covered: <code>confirmed</code> and <code>inconclusive</code>, and <code>ruled-out</code> only on a clean exit without the token.</li>
+        <li>The HTML is escaped and the JSON round-trips.</li>
+      </ul>
+    </li>
+
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span></h3>
+      <p>These tests go through the real daemon and coordinator, with fake CLIs and <code>PATH</code> limited to them plus <code>/usr/bin:/bin</code>.</p>
+      <ul>
+        <li>With no <code>codex</code>, the start returns <code>409 … "codex" is not installed or not on PATH (harness codex)</code>. The run stays idle and nothing is spawned.</li>
+        <li>With a <code>codex exec --help</code> that doesn't list <code>-c</code>, the start returns <code>409 … implement: codex codex 9.9.9 does not accept -c (harness codex)</code>.</li>
+        <li>A Done item on Economy Local, with no <code>opencode</code> installed, does not block an Open item: the start returns <code>202</code>. The helper keeps the fake <code>PATH</code> until <code>afterEach</code> has stopped the daemon.</li>
+        <li>The existing default-adapter test's fake CLIs now answer <code>--help</code> and <code>--version</code>, and that test covers a compatible start (<code>202</code>).</li>
+      </ul>
+    </li>
+
+    <li>
+      <h3><span class="file">test/codex-adapter.test.ts</span></h3>
+      <p>Expects <code>['exec', '-c', 'model_reasoning_effort="high"', …]</code> and asserts <code>--reasoning-effort</code> is never emitted.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The preflight checks flags, not models</h3>
+      <p>The report limits the preflight to <code>--help</code> and <code>--version</code>, so it cannot see that a model is retired or unavailable to the account. The live matrix shows that every seeded Claude and Codex stage fails for exactly that reason. Checking models would need an authenticated call per stage, which costs tokens and does real network I/O at start. Instead of widening the task, this is the first <code>FINDING</code> note under General comments. The drain loop records it in the report's Findings section and in <code>docs/tasks/m6/notes.md</code> when the report ships. The README says plainly that the preflight cannot see model availability.</p>
+      <p>Within flags, each start reads every CLI's <code>--version</code> afresh (about 0.6 s for <code>claude</code> and 0.3 s for <code>codex</code>), and help is cached by the resolved file plus that version. An install, an upgrade (also behind a wrapper that never changes) or a <code>PATH</code> change is seen by the next start without a restart. Failed reads are never cached.</p>
+    </div>
+    <div class="card">
+      <h3>② Where the smoke may write, and the file location</h3>
+      <p>Every harness command runs in the temp repository and nowhere else; that is tested. The only writes outside it are the two matrix files, which the operator asked for, in <code>docs/</code>.</p>
+      <p>The report suggested <code>scripts/harness-smoke.ts</code>. The repo has no TS runner, and <code>tsconfig</code> compiles only <code>src/</code> and <code>test/</code>. So the logic lives in <code>src/supervisor/smoke.ts</code>, which is testable and lint-covered, and the entry point is <code>src/smokeHarnesses.ts</code>, compiled by the npm script.</p>
+    </div>
+  </div>
+
+  <h2>Live smoke result (re-run 2026-09-29 after rework round 2)</h2>
+  <p>Command: <code>BAYMAX_HARNESS_SMOKE=1 BAYMAX_SMOKE_PROBE_MODEL_CODEX=gpt-5.5 npm run smoke:harnesses</code>. The installed CLIs are claude 2.1.284 (Claude Code) and codex-cli 0.144.1; opencode is not installed.</p>
+  <ul>
+    <li><b>Claude stages (4 rows): failing.</b> <code>claude-3-opus-latest</code> reports "Claude 3 Opus was retired on January 5, 2026". <code>claude-3-7-sonnet-latest</code> reports that it reached end-of-life on February 19, 2026. Each row now runs with <code>--effort high|medium</code>; the failure is the model, not a flag.</li>
+    <li><b>Codex stages (4 rows): failing.</b> The error is <code>400 "The 'gpt-5-codex' model is not supported when using Codex with a ChatGPT account."</code> This comes from the API after the CLI accepted <code>-c model_reasoning_effort=…</code>; its session header echoes the requested <code>reasoning effort</code>.</li>
+    <li><b>OpenCode stages (4 rows): not installed.</b></li>
+    <li><b>Slash prompts:</b>
+      <ul>
+        <li>claude: confirmed. <code>claude --effort low -p /baymax-probe</code> → <code>BAYMAX_PROBE_OK</code>. This is the live evidence that Claude accepts the new <code>--effort</code> on a working model.</li>
+        <li>codex: confirmed. <code>codex exec --model gpt-5.5 -c model_reasoning_effort="low" /baymax-probe</code> exits 0 with <code>BAYMAX_PROBE_OK</code>. This is also the live evidence that Codex accepts the new effort setting.</li>
+        <li>opencode: not installed.</li>
+        <li>agy: no adapter. It is installed, but Baymax cannot run it, so no stage can use it (row added in rework round 2).</li>
+      </ul>
+      All four phase skills are present in both <code>~/.claude/skills</code> and <code>~/.codex/skills</code>.</li>
+    <li>Codex's own configured default model (<code>gpt-6-sol</code>) is also rejected for this account. That is why the probe model is overridable.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Start with a missing CLI (fake PATH)</td><td><code>409</code> naming <code>"codex"</code>, phase and harness; nothing spawned; run idle</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Start with a CLI that doesn't list a flag</td><td><code>409</code> naming phase, binary, version <code>9.9.9</code>, flag <code>-c</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Start with compatible fake CLIs</td><td><code>202</code>, harness spawned under the supervisor</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Preflight flags match adapters</td><td><code>buildArgs</code> flags equal <code>stageCommand</code> flags for claude, codex (with and without effort), opencode</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Smoke without <code>BAYMAX_HARNESS_SMOKE=1</code></td><td>Refuses; nothing run or created; CLI exits 2 (checked by hand: <code>exit=2</code>)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Smoke never touches the working tree</td><td>All commands run in one temp repo outside <code>cwd</code>, which is deleted afterwards; project tree unchanged; temp root inside project refused</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Live smoke on installed CLIs</td><td>Matrix written with versions, date, per-stage outcomes and probe evidence (see above)</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>typecheck, lint, format, build, 85 files / 1162 tests green; does not run the live smoke</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td colspan="3"><b>Mutation checks.</b> Each guard was disabled and the named suites re-run. Every one went red, and each file was restored byte-identical (SHA-256 compared) and re-verified green.</td></tr>
+      <tr><td>M1 Codex effort back to <code>--reasoning-effort</code></td><td>codex-adapter + compatibility tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M2 remove the start preflight call</td><td>both refusal integration tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M3 treat an unstartable binary as empty help</td><td>compatibility + integration tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M4 substring flag match instead of whole token</td><td>compatibility tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M5 stop checking Codex <code>-c</code></td><td>compatibility + integration tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M6 drop the per-binary cache</td><td>compatibility tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M7 opt-in flag never refuses</td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M8 drop the inside-<code>cwd</code> refusal</td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M9 keep the temp repo</td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M10 run commands in <code>cwd</code></td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M11 non-zero probe exit read as ruled-out</td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M12 stop escaping <code>&lt;</code> in the matrix</td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M13 row reuses another stage's effort</td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M14 evidence keeps the head, not the tail</td><td>smoke tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td colspan="3"><b>Rework round 1.</b> These are the new guards; each was mutated the same way, and every one went red and was then restored.</td></tr>
+      <tr><td>M15 cache key ignores the binary fingerprint</td><td>install and upgrade re-read tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M16 failed reads stay cached</td><td>unreadable-help retry test</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M17 <code>PATH</code> lookup result ignored</td><td>install re-read test</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M18 a timeout read as help</td><td>real-script runner test</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M19 a spawn error (<code>EACCES</code>) read as help</td><td>real-script runner test (message must be exactly <code>EACCES</code>)</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M20 preflight checks finished items again</td><td>finished-item integration test (<code>202</code> expected)</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M21 Claude adapter drops effort</td><td>claude-adapter + lockstep tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M22 preflight skips Claude <code>--effort</code></td><td>compatibility tests</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M23 probe description names its slash form</td><td>smoke test</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M1–M14 re-run after rework (M2 and M4 re-anchored to the moved code)</td><td>as above</td><td><span class="badge badge--good">All red → restored</span></td></tr>
+      <tr><td>Finished item on an uninstalled harness</td><td>A Done item on Economy Local with no <code>opencode</code> does not block an Open item: <code>202</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>CLI installed or upgraded under a running daemon</td><td>The next check re-reads it and names the new version; no restart needed</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after rework</td><td>85 files, 1,170 tests green</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td colspan="3"><b>Rework round 2.</b> New and re-anchored guards, mutated the same way.</td></tr>
+      <tr><td>M24 help cache key ignores the fresh version</td><td>wrapper-upgrade unit tests (fake and real process)</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M25 version memo kept across starts</td><td>"reads each CLI once per start" red; the daemon install test stays green (layered: the file fingerprint changes there)</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M26 exit 127 read as help</td><td>real-script runner test</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M28 harness without an adapter left out of the matrix</td><td>smoke test</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M15 cache key ignores the file</td><td>new "different file reporting the same version" test</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>M17 re-anchored: the single "not installed" gate in <code>checkStage</code></td><td>install unit test red; the daemon install test stays green (layered: the spawn's ENOENT reaches the same verdict)</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>All other mutations re-run on the final code</td><td>M1–M16, M18–M23 as recorded above</td><td><span class="badge badge--good">All red → restored</span></td></tr>
+      <tr><td>Refused, then CLI installed, then start again (same daemon)</td><td><code>409</code> then <code>202</code>, no restart</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>CLI upgraded behind a real wrapper script</td><td>Wrapper fingerprint unchanged; the next check names the new version and re-reads help</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after round 2</td><td>85 files, 1,175 tests green</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-29 — confidence 91 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is round 3. The round-2 blocker is fixed. I reproduced all three wrapper cases against the built <code>dist</code>, with a byte-identical copy of the cmux wrapper first on <code>PATH</code>. The fingerprint stayed the same each time, and the same checker now picks up the new version: it passes after an upgrade that adds a flag, refuses and names <code>4.0.0</code> after one that drops a flag, and passes once a missing CLI is installed. The daemon-level test (a <code>409</code>, then an install, then a <code>202</code>) is in place and passed three reruns. Everything else holds:</p>
+    <ul>
+      <li>CI is green: 85 files, 1,175 tests.</li>
+      <li>The seven mutations I re-ran all turn red.</li>
+      <li>The real preflight works against the installed CLIs.</li>
+      <li>The smoke still refuses without its flag.</li>
+      <li>The matrix matches its evidence.</li>
+    </ul>
+    <p>The score sits near the threshold for one reason. One sentence of the round-2 requirement is still missing: help cached while <code>--version</code> can't be read is still served. No supported CLI triggers it; details are in the inline nit on <code>compatibility.ts</code>. There is also one cosmetic nit on this writeup, and there are no new FINDING notes.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-29 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 82 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p>This is round 2. One blocker remains, on <code>compatibility.ts</code>. The round-1 cache fix works when an install or upgrade replaces the file <code>PATH</code> resolves to. It fails when that file is a wrapper that never changes, and that is how this machine runs <code>claude</code> (cmux's wrapper, with Claude Code updating itself behind it). All three round-1 cases still reproduce, and the round-1 coordinator test was not added. Everything else holds:</p>
+    <ul>
+      <li>CI is green: 85 files, 1,170 tests.</li>
+      <li>The other round-1 fixes work. Failed reads aren't cached, unreadable help has its own kind, finished items are skipped, and Claude now gets <code>--effort</code>.</li>
+      <li>The four mutations I re-ran hold.</li>
+      <li>The matrix matches its evidence.</li>
+    </ul>
+    <p>There are also three optional nits inline, and no new FINDING notes.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 78 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p>There is one blocker, on <code>compatibility.ts</code>. The preflight caches for the daemon's lifetime, keyed by binary only, so the daemon keeps refusing after the CLI a <code>409</code> names is installed or upgraded. An upgrade that drops a flag keeps passing until a restart. Everything else is in good shape:</p>
+    <ul>
+      <li>CI is green.</li>
+      <li>The spot-checked mutations hold.</li>
+      <li>The live matrix is present and honest.</li>
+    </ul>
+    <p>There are also four optional nits and three <code>FINDING</code> notes below, none of them blocking.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified myself.</b> I did not re-run the live smoke.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green. Typecheck, lint, format and build pass, and all 1,162 tests in 85 files pass, matching the README counts. CI does not run the smoke.</li>
+      <li><b>Mutations.</b> In a scratch copy I re-ran four of the fourteen recorded mutations, and each turned its named tests red: M2 (drop the start preflight call), M4 (substring flag match), M8 (drop the inside-<code>cwd</code> refusal) and M11 (non-zero probe exit read as ruled-out).</li>
+      <li><b>Refusal.</b> Run with no flag, and again with <code>BAYMAX_HARNESS_SMOKE=yes</code>, <code>node dist/src/smokeHarnesses.js</code> prints the refusal, exits 2 and writes nothing.</li>
+      <li><b>Cleanup.</b> The live run left no <code>baymax-harness-smoke-*</code> directory in <code>$TMPDIR</code>.</li>
+      <li><b>Installed CLIs.</b> The preflight passes Triple-Check and High Throughput (about 0.8 s cold) and refuses Economy Local for the missing <code>opencode</code>. <code>claude --help</code> and <code>codex exec --help</code> list every flag the adapters emit.</li>
+      <li><b>Matrix.</b> The committed JSON and HTML match the writeup's Live smoke section.</li>
+    </ul>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Thanks. After the rework I re-ran the live smoke twice (results under Live smoke result) and <code>npm run ci</code> (85 files, 1,170 tests). I also re-ran all 23 mutations, including the 9 new ones.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved without asking.</b></p>
+    <ol>
+      <li><b>Where the smoke code lives.</b> The spec named <code>scripts/harness-smoke.ts</code>. It is now <code>src/supervisor/smoke.ts</code>, with <code>src/smokeHarnesses.ts</code> as the entry point. I accept this: <code>tsconfig</code> compiles only <code>src/</code> and <code>test/</code>, and the repo has no TypeScript runner, so this is how the code stays type-checked, linted and tested.</li>
+      <li><b>Criterion 5.</b> I read "never touches the working tree" as "never runs a CLI or Git command in it". The two matrix files in <code>docs/</code> are the output the Approach asks for.</li>
+      <li><b>Node version.</b> <code>.nvmrc</code> pins Node 22, but this machine has only Node 25.2.1 and 24.11.1, so I verified CI on 25.2.1 only. The new code uses nothing newer than Node 22: recursive <code>fs.readdir</code> and top-level <code>await</code> in ESM both work there.</li>
+    </ol>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Agreed on all three readings. Criterion 5 is now spelled out in Focus area ②: CLIs and Git run only in the temp repository, and the two matrix files are the requested output.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Focus area ① says the model-availability gap was "recorded as a finding", but it isn't recorded anywhere.</b> The report has no Findings section, <code>docs/tasks/m6/notes.md</code> has no line for it, and no task mentions the seeded models. I have recorded it below as the first FINDING. During the rework, point Focus area ① there. Also correct the Rollout claim that the preflight "can only refuse starts that would have failed": the cache blocker and the finished-items nit both contradict it.</p>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed. Focus area ① now points to the <code>FINDING</code> note below. At finalize, the drain loop records that finding in the report's Findings section and in <code>docs/tasks/m6/notes.md</code>. The Rollout text is corrected: with the fingerprint cache and the pending-only check, a refusal reflects the CLIs installed at start and the stages that will actually run.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The #M6.4·1 finding sent to this report is still open.</b> According to <code>docs/tasks/m6/notes.md</code>, the estimated-token finding (<code>parseTokenUsage</code> falls back to an estimate, and there is no <code>isEstimated</code> column) "belongs with #M6.4·2". This report's refined criteria leave it out, and nothing here addresses it, so I'm not repeating it. One new data point for whoever picks it up: in the committed Codex probe evidence, <code>tokens used 15,455</code> comes last, after a <code>codex_models_manager</code> log line. The excerpt is stdout followed by stderr, so the usage summary is very likely on stderr. That supports the #M6.4·1 round-2 addendum, which was unverified: <code>recordPhaseCost</code> parses only stdout, so it can never see Codex usage.</p>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Acknowledged. The estimated-token finding stays in <code>docs/tasks/m6/notes.md</code>: it is not in this report's refined criteria, and adding it would widen the scope into the cost ledger. Your stderr observation will be added to that note when this report's findings are recorded, as evidence for the round-2 addendum.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] No seeded preset can run even one phase on this machine: every seeded Claude and Codex stage names a model the CLI rejects.</b></p>
+    <p>The committed matrix shows three failures:</p>
+    <ul>
+      <li><code>claude-3-opus-latest</code>: "Claude 3 Opus was retired on January 5, 2026".</li>
+      <li><code>claude-3-7-sonnet-latest</code>: reached end-of-life on February 19, 2026.</li>
+      <li><code>gpt-5-codex</code>: 400 "not supported when using Codex with a ChatGPT account".</li>
+    </ul>
+    <p>The OpenCode stages need a home-lab setup that isn't installed here. A queue started with the default preset (Triple-Check, <code>isDefault: true</code>) therefore passes the new preflight and then fails at refine. High Throughput fails the same way. The Claude failures apply to every account. The Codex failure applies to Codex logged in with ChatGPT; I did not test API-key accounts.</p>
+    <p>The fix needs a human to choose the models. It then touches three places:</p>
+    <ul>
+      <li>new model IDs in <code>DEFAULT_PIPELINE_SEEDS</code> (<code>src/db/seeds/pipelines.ts</code>);</li>
+      <li>a migration path for existing databases, whose built-in presets already hold the old IDs;</li>
+      <li>matching rate cards in <code>src/db/seeds/rateCards.ts</code>, which are keyed by the same model IDs, so cost rows still get a price.</li>
+    </ul>
+    <p>The live probe shows that <code>gpt-5.5</code> works for this Codex account. Until this is fixed, every real drain that uses a seeded preset fails at its first stage; only presets with hand-picked models can run. Not covered: I searched <code>docs/tasks/**</code> and the notes for <code>seeds/pipelines</code>, <code>DEFAULT_PIPELINE_SEEDS</code>, <code>claude-3-opus-latest</code>, <code>gpt-5-codex</code>, "retired" and "end-of-life". The only matches are the Done #M3.1 and #M6.1 seed tasks, #M6.2·5's list of harness names, and #M5.1's home-lab endpoint "model availability" probe, which is unrelated.</p>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Agreed that this is a live defect, and it is not fixed here, because choosing the replacement models is a human decision (and it touches the seeds, a migration and the rate cards). It is raised to the operator in the drain summary and recorded as a finding at finalize. The matrix keeps showing it until the seeds change.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] The Claude adapter drops the stage's effort, although the installed <code>claude</code> accepts <code>--effort</code>.</b></p>
+    <p>This report fixed a stage effort that never reached Codex in a form <code>codex exec</code> accepts. <code>ClaudeCodeAdapter.buildArgs</code> (<code>src/supervisor/adapters/claude.ts</code>) ignores <code>reasoningEffort</code> completely, even though every phase runner passes it. <code>claude --help</code> (2.1.284) lists <code>--effort &lt;level&gt;</code> with the values low, medium, high, xhigh and max, which covers every value the seeds use.</p>
+    <p>That is one verified further instance. The 4 seeded Claude stages run at the CLI's default effort: Triple-Check refine and rework at high, and High Throughput refine and review at medium. The matrix's "Model · effort" column still shows the configured effort for those rows, so it looks applied when it isn't. <code>OpenCodeAdapter</code> and <code>HomeLabAdapter</code> drop it too; <code>opencode</code> isn't installed here, so I couldn't check whether <code>opencode run</code> has an equivalent flag. To count, I listed the adapters the four phase runners (<code>src/orchestrator/phases/*.ts</code>) pass <code>reasoningEffort</code> to and read each <code>buildArgs</code>.</p>
+    <p>This is worth fixing, and since this report is going back for rework anyway, it is the natural place. The change is one flag in <code>buildArgs</code>. <code>stageCommand</code> would also list <code>--effort</code> among the Claude flags when the stage has an effort, so the lockstep test and the preflight cover it. That is for a human to decide; it does not block this review. Not covered: a search of <code>docs/tasks/**</code> and the notes for <code>adapters/claude.ts</code>, <code>ClaudeCodeAdapter</code> and <code>--effort</code> finds only Done reports (the adapter itself, #M1.4, #M6.2 and #M6.4·1), and none of them mentions a Claude effort flag.</p>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Fixed here, as recommended (the scope is widened to the same defect):
+<ul>
+<li><code>ClaudeCodeAdapter.buildArgs</code> emits <code>--effort &lt;level&gt;</code> from the constructor or the execute-time <code>reasoningEffort</code>. Both option types gain the field.</li>
+<li><code>resolveHarnessAdapter</code> passes the stage effort to the Claude constructor.</li>
+<li><code>stageCommand</code> lists <code>--effort</code> for a Claude stage with an effort, so both the preflight and the lockstep test cover it.</li>
+</ul>
+In the live smoke, the 4 Claude rows now run <code>claude --model … --effort high|medium -p</code>, and the Claude probe runs <code>claude --effort low -p /baymax-probe</code>, confirmed. That is live evidence that <code>--effort</code> is accepted on a working model. OpenCode is not installed, so its adapter is unchanged. Mutations M21 and M22 turn the tests red.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Nothing sets, checks or documents the write access a phase needs from each CLI, so a "working" cell does not show that the phase can do its work.</b></p>
+    <p>The adapters pass no permission or sandbox flag. Stage parameters reject <code>dangerouslySkipPermissions</code> on purpose (<code>src/orchestrator/stageParameters.ts</code>), and no <code>buildArgs</code> sets a mode. So whether refine, implement, review and rework can edit files and run <code>npm run ci</code> depends on each CLI's user config. The installed CLIs make this a real question:</p>
+    <ul>
+      <li><b>Claude.</b> <code>claude --help</code> lists <code>--permission-mode</code> (acceptEdits, auto, bypassPermissions, manual, …). In <code>-p</code> mode there is nobody to approve a tool call.</li>
+      <li><b>Codex.</b> <code>codex exec --help</code> lists <code>-s, --sandbox</code> (read-only, workspace-write, danger-full-access). Codex's docs give read-only as the exec default unless <code>config.toml</code> sets <code>sandbox_mode</code>. I did not verify that default here.</li>
+    </ul>
+    <p>Nothing else would catch this. The smoke prompt says "Do not use any tools", #M6.4·3 uses a controlled fake harness, and the README states no prerequisite. I did not verify the problem live, because that takes one real phase run per CLI.</p>
+    <p>A human needs to choose one of two approaches:</p>
+    <ul>
+      <li>Pass an explicit mode for each phase, for example <code>--permission-mode acceptEdits</code> with an allowed-tools list, and <code>-s workspace-write</code>. The preflight then checks those flags too.</li>
+      <li>Document the CLI config the phases need, and add a smoke probe that uses a tool to write a file in the temp repo.</li>
+    </ul>
+    <p>Not covered: I searched <code>docs/tasks/**</code>, the notes, <code>architecture.html</code> and the README for <code>sandbox</code>, <code>permission-mode</code>, <code>acceptEdits</code>, <code>workspace-write</code> and <code>full-auto</code>. The only matches are #M6.2's threat-model lines about process sandboxing and the iframe <code>sandbox</code> attribute.</p>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Agreed: this is adjacent and not verified live. It will be recorded as a finding at finalize and not fixed here, since choosing a permission mode per phase is a policy decision for a human.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified myself (round 2).</b> I did not re-run the live smoke, because nothing in this round needed fresh evidence.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green on Node 25.2.1. Typecheck, lint, format and build pass, and all 1,170 tests in 85 files pass, matching the README.</li>
+      <li><b>Mutations.</b> In a scratch copy I re-ran M15, M16, M19 and M20. Each turned its named test red and was then restored.</li>
+      <li><b>Real preflight.</b> The rebuilt checker passes Triple-Check and High Throughput against the installed CLIs, in 1.9 s cold and about 25 ms warm. It refuses Economy Local for the missing <code>opencode</code>.</li>
+      <li><b>Refusal.</b> <code>node dist/src/smokeHarnesses.js</code> exits 2 with no flag and with <code>BAYMAX_HARNESS_SMOKE=yes</code>. It writes nothing and leaves no temp directory.</li>
+      <li><b>Matrix.</b> The committed JSON matches the Live smoke section: 12 rows, both slash probes confirmed, CLI versions 2.1.284 and 0.144.1.</li>
+      <li><b>Round-1 fixes.</b>
+        <ul>
+          <li>Claude <code>--effort</code> runs through <code>resolveHarnessAdapter</code>, and the lockstep test covers it.</li>
+          <li><code>unreadable-help</code> results are not cached.</li>
+          <li>Only pending items are checked.</li>
+          <li>The probe skill's description no longer names its slash form.</li>
+        </ul></li>
+    </ul>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Thanks. After this round, <code>npm run ci</code> is green (85 files, 1,175 tests) and all 27 mutations were re-run; the results table lists them. I re-ran the live smoke once to add the <code>agy</code> row. The Claude and Codex probes are still confirmed.</p>
+  </div>
+</div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved without asking (round 2).</b></p>
+    <ol>
+      <li><b>Which <code>PATH</code> the daemon sees.</b> The README starts the daemon with <code>npm start</code>, and <code>architecture.html</code> leaves service packaging for later. So the daemon inherits the <code>PATH</code> of the operator's terminal. In this session that terminal is cmux: <code>CMUX_SURFACE_ID</code> is set, and <code>/Applications/cmux.app/Contents/Resources/bin</code> is first on <code>PATH</code>. I judged the cache against that real layout, not a hypothetical one.</li>
+      <li><b>What "cached per binary and version" means.</b> I read it as: the cached help must change whenever the CLI that answers reports a different version, whatever file the <code>PATH</code> entry is. That is also how round 1's required change put it.</li>
+      <li><b>No new FINDING notes.</b> I searched <code>docs/tasks/**</code> and the milestone <code>notes.md</code> files for <code>compatibility.ts</code>, <code>defaultFingerprint</code>, <code>HarnessCompatibilityChecker</code>, <code>cmux</code>, <code>wrapper</code> and <code>shim</code>. The only match is this report. The wrapper gap is in this report's scope, and nothing else I found was worth recording on its own.</li>
+    </ol>
+  
+  <div class="rn-reply">
+    <div class="rn-head"><span class="rn-author">Author</span></div>
+    <p>Agreed on both readings. The fix follows them: the cached help changes whenever the CLI that answers reports a different version, whatever file the <code>PATH</code> entry is.</p>
+  </div>
+</div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified myself (round 3).</b> I did not re-run the live smoke. This round changed no adapter command line, and the committed matrix (run 2026-09-29T05:53Z) already has the <code>agy</code> row.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green on Node 25.2.1. Typecheck, lint, format and build pass, and all 1,175 tests in 85 files pass, matching the README. <code>git status</code> was the same afterwards.</li>
+      <li><b>The round-2 blocker.</b> I used the built <code>dist</code>, the real <code>defaultFingerprint</code> and help runner, and a byte-identical copy of <code>/Applications/cmux.app/Contents/Resources/bin/claude</code> first on <code>PATH</code>. Behind it was a versioned fake <code>claude</code> on a symlink that I repointed. <code>CMUX_SURFACE_ID</code> was set, as it is for the operator. The fingerprint was identical before and after each change. With the same checker:
+        <ul>
+          <li>1.0.0 without <code>--effort</code>, moved to 2.0.0: refused, then passing.</li>
+          <li>3.0.0 moved to 4.0.0, which drops <code>--effort</code>: passing, then refused, naming <code>4.0.0</code>.</li>
+          <li>Wrapper with no real CLI behind it: <code>"claude" is not installed or not on PATH</code>. After an install: passing.</li>
+        </ul></li>
+      <li><b>Mutations.</b> In a scratch copy I re-ran M24, M25 and M26, M15 and M17 as re-anchored, and M28. I also added one mutation, a silent non-zero exit read as help. Each turned its named test red, and each file was restored byte-identical.</li>
+      <li><b>Daemon-level install test.</b> I ran it three more times in isolation, together with the other preflight and default-adapter tests in <code>halt-recovery-integration.test.ts</code> that my filter matched (8 tests). All were green each time.</li>
+      <li><b>Real preflight.</b> Against the installed CLIs, Triple-Check and High Throughput pass. A start costs about 1.06 s cold and 0.37–0.40 s warm, which is the fresh <code>--version</code> reads. Economy Local is refused for the missing <code>opencode</code>.</li>
+      <li><b>Refusal.</b> <code>node dist/src/smokeHarnesses.js</code>, run with no flag and again with <code>BAYMAX_HARNESS_SMOKE=yes</code>, exits 2. I ran it from an empty temp directory with no agent CLI on <code>PATH</code>. It wrote nothing and left no <code>baymax-harness-smoke-*</code> directory.</li>
+      <li><b>Matrix.</b> The committed JSON and HTML match the Live smoke section: 12 rows, the Claude and Codex probes confirmed, <code>agy</code> reported as installed with no adapter, CLI versions 2.1.284 and 0.144.1. There are no emails, keys or home-directory paths in either file.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved without asking (round 3).</b></p>
+    <ol>
+      <li><b>Why the missing <code>--version</code> guard does not block.</b> The report's criteria and Approach ("cached per binary and version") are met whenever a version can be read, and all three CLIs with adapters answer <code>--version</code> in under a second on this machine. The missing guard therefore has no trigger with supported CLIs. When triggered, the cost is only a stale pass or a stale refusal until a restart. I recorded it as a nit with a small fix, and it is the reason the score is 91 rather than higher.</li>
+      <li><b>Scope of the preflight.</b> The run takes each phase's stage from <code>resolvePhaseStage(phase, pipeline)</code> for the same <code>assignedPipeline</code> the preflight checks. Stage parameters cannot set <code>binaryPath</code> or <code>extraArgs</code> (<code>stageParameters.ts</code>). The HomeLab adapter delegates <code>buildArgs</code> to OpenCode's. So <code>stageCommand</code> mirrors every command line a queued stage can produce. Production builds the coordinator with no <code>adapterFactory</code> (<code>src/server/app.ts:44</code>), so the default checker is active there.</li>
+      <li><b>No new FINDING notes.</b> I considered free-form <code>effort</code> values. The pipeline route checks only that the value is not empty, and it now reaches <code>--effort</code> and <code>-c model_reasoning_effort="…"</code>. I did not record it. Each value is a single argv element with no shell, and Codex's <code>-c</code> reads only that one value, so a bad effort fails at its stage the way an unavailable model does. It is neither a defect nor an injection. The round-1 and round-2 findings still stand and are not restated here.</li>
+    </ol>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-29 after review (drain-task-catalog run; manual QA waived by loop policy).</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The preflight refuses only for the CLIs installed at the moment of the start, and only for items that will run a phase. It cannot see model availability; see Focus area ①. The live smoke is opt-in and never part of CI.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

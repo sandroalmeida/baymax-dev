@@ -30,6 +30,7 @@ import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
 import { runProjectScoped } from './queueProjectScope.js';
 import { submitHaltResolution } from './haltResolution.js';
+import { MAX_TERMINAL_FRAMES, useTerminalSocket } from './hooks/useTerminalSocket.js';
 import {
   RUN_POLL_INTERVAL_MS,
   fetchRunSnapshot,
@@ -40,6 +41,8 @@ import {
 } from './serverRunState.js';
 
 export interface AppProps {
+  /** WebSocket implementation for the terminal socket; `null` keeps the socket closed. */
+  WebSocketClass?: typeof WebSocket | null;
   initialTitle?: string;
   initialTab?: NavigationTab;
   initialProject?: string;
@@ -79,6 +82,24 @@ interface PipelineStage {
 
 const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
 
+/** Server frames that mean the run moved; each triggers a snapshot refresh. */
+const RUN_EVENT_FRAMES = new Set([
+  'task:stage_start',
+  'task:stage_complete',
+  'task:halt',
+  'task:resumed',
+  'task:skipped',
+  'task:completed',
+  'queue:aborted',
+]);
+
+/** The terminal keeps the newest frames only, so a long run stays bounded. */
+export function boundFrames(frames: TerminalFrame[]): TerminalFrame[] {
+  return frames.length > MAX_TERMINAL_FRAMES
+    ? frames.slice(frames.length - MAX_TERMINAL_FRAMES)
+    : frames;
+}
+
 async function responseError(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { error?: { message?: string } };
@@ -89,6 +110,7 @@ async function responseError(response: Response): Promise<string> {
 }
 
 export function App({
+  WebSocketClass = typeof WebSocket !== 'undefined' ? WebSocket : null,
   initialTitle = 'Baymax',
   initialTab = 'cockpit',
   initialProject = '',
@@ -324,11 +346,17 @@ export function App({
       onRequestStart: () => {
         void startServerRun();
       },
-      onPause: () => {
-        setQueueState('paused');
+      // Pause and Resume ask the daemon too; the snapshot, not the click, changes the state.
+      onRequestPause: () => {
+        void sendRunControl('pause');
       },
-      onResume: () => {
-        setQueueState('running');
+      onRequestResume: () => {
+        void sendRunControl('resume');
+      },
+      // Reset over a daemon halt resolves it in the cockpit, where the halt dialog lives.
+      onRequestReset: () => {
+        setActiveTab('cockpit');
+        handleResetHalt();
       },
       onClear: () => {
         const projectId = activeProjectId;
@@ -463,6 +491,68 @@ export function App({
       controller.abort();
     };
   }, [queueState, refreshRunState]);
+
+  /** Posts pause or resume, then shows the run as the daemon reports it. */
+  const sendRunControl = async (action: 'pause' | 'resume'): Promise<boolean> => {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') return false;
+    try {
+      const response = await window.fetch(`/api/queue/${action}`, { method: 'POST' });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+        // A refused control means the cockpit was out of date: catch up with the daemon first,
+        // then show why (a successful refresh clears the alert).
+        await refreshRunState();
+        setRunStateError(body.error?.message ?? `${action} failed (${response.status})`);
+        return false;
+      }
+      setRunStateError(null);
+    } catch (error) {
+      setRunStateError(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+    await refreshRunState();
+    return true;
+  };
+
+  // Live output: the active task's harness stdout and stderr arrive over the terminal socket.
+  const socket = useTerminalSocket({
+    WebSocketClass: WebSocketClass ?? undefined,
+    autoConnect: WebSocketClass !== null,
+  });
+  const serverTaskIdRef = React.useRef<string | null | undefined>(undefined);
+  serverTaskIdRef.current = serverTaskId;
+  const refreshRef = React.useRef(refreshRunState);
+  refreshRef.current = refreshRunState;
+  React.useEffect(
+    () =>
+      socket.manager.onFrame((frame) => {
+        if (frame.type === 'task:stdout' || frame.type === 'task:stderr') {
+          if (!frame.taskId || frame.taskId !== serverTaskIdRef.current) return;
+          const chunk = frame.chunk ?? (frame.data as { chunk?: string } | undefined)?.chunk ?? '';
+          setTerminalFrames((prev) =>
+            boundFrames([
+              ...prev,
+              {
+                type: frame.type === 'task:stdout' ? 'stdout' : 'stderr',
+                chunk,
+                taskId: frame.taskId,
+                timestamp: frame.timestamp,
+              },
+            ]),
+          );
+          return;
+        }
+        if (RUN_EVENT_FRAMES.has(frame.type)) void refreshRef.current();
+      }),
+    [socket.manager],
+  );
+  // Every (re)connect catches up on what happened while the socket was down.
+  React.useEffect(() => {
+    if (socket.status === 'connected') void refreshRef.current();
+  }, [socket.status]);
+  // No server-side task filter: it would also hide the next task's stage_start, which is what
+  // tells the cockpit the run moved on. The frame handler above filters output by task instead.
+  const terminalStatus = socket.status === 'connected' ? 'connected' : 'disconnected';
 
   const startServerRun = async () => {
     const projectId = activeProjectIdRef.current;
@@ -666,58 +756,29 @@ export function App({
     );
   };
 
-  const handlePause = () => {
-    setQueueState('paused');
-    queueControlManager.pause();
-  };
+  const handlePause = () => sendRunControl('pause');
 
-  const handleResume = () => {
-    setQueueState('running');
-    queueControlManager.resume();
-  };
+  const handleResume = () => sendRunControl('resume');
 
+  // Emergency Halt aborts the daemon's run; the cockpit shows whatever state the daemon reports.
   const handleHalt = async (reason?: string) => {
     const haltMsg = reason || 'Emergency halt executed by user';
-    setQueueState('halted');
-    setHaltReason(haltMsg);
-    setHaltModalData({
-      taskId: stagedTasks[activeTaskIndex]?.id,
-      reason: 'MANUAL_HALT',
-      message: haltMsg,
-      timestamp: new Date().toISOString(),
-    });
-    setIsHaltModalOpen(true);
-    queueControlManager.halt(haltMsg);
-
-    setTerminalFrames((prev) => [
-      ...prev,
-      {
-        type: 'error',
-        chunk: `\x1b[31;1m[HALT]\x1b[0m ${haltMsg}\r\n`,
-        timestamp: new Date().toISOString(),
-      },
-      {
-        type: 'system',
-        data: 'Process cancellation signal dispatched (SIGINT -> SIGKILL). Queue frozen.',
-        timestamp: new Date().toISOString(),
-      },
-    ]);
-
-    try {
-      if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
-        await fetch('/api/queue/resolve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'abort',
-            note: haltMsg,
-            force: true,
-          }),
-        }).catch(() => {});
-      }
-    } catch {
-      // Non-blocking fallback
+    const outcome =
+      typeof window !== 'undefined' && typeof window.fetch === 'function'
+        ? await submitHaltResolution({ action: 'abort', note: haltMsg }, window.fetch.bind(window))
+        : { ok: false as const, message: 'The daemon is unreachable from this page.' };
+    if (!outcome.ok) {
+      setRunStateError(outcome.message);
+      return false;
     }
+    setTerminalFrames((prev) =>
+      boundFrames([
+        ...prev,
+        { type: 'system', data: `[HALT] ${haltMsg}`, timestamp: new Date().toISOString() },
+      ]),
+    );
+    await refreshRunState();
+    return true;
   };
 
   const handleResolveHalt = async (
@@ -760,12 +821,12 @@ export function App({
     return true;
   };
 
+  // A daemon halt is cleared only by a resolution, so Reset reopens it instead of faking idle.
   const handleResetHalt = () => {
-    setHaltReason(null);
-    setQueueState('idle');
-    queueControlManager.resetHalt();
-    setIsHaltModalOpen(false);
-    setHaltModalData(null);
+    void (async () => {
+      await refreshRunState();
+      if (queueControlManager.getState() === 'halted') setIsHaltModalOpen(true);
+    })();
   };
 
   return (
@@ -835,7 +896,7 @@ export function App({
 
           <TerminalConsole
             frames={terminalFrames}
-            status={isExecuting ? 'connected' : 'disconnected'}
+            status={terminalStatus}
             activeTaskId={activeExecutingTask?.id}
             onClear={() => setTerminalFrames([])}
           />

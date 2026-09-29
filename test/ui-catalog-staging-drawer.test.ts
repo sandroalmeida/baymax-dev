@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import {
@@ -6,7 +7,16 @@ import {
   CatalogStagingManager,
   CatalogDrawerMilestone,
 } from '../ui/src/components/CatalogStagingDrawer.js';
-import { App } from '../ui/src/App.js';
+import { waitFor } from '@testing-library/react';
+import {
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
   const customMilestones: CatalogDrawerMilestone[] = [
@@ -167,13 +177,12 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
       expect(html).not.toContain('M4.1·1');
     });
 
-    it('integrates seamlessly in App component without breaking layout', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'queue',
-          initialQueueCount: 2,
-        }),
-      );
+    it('integrates seamlessly in App component without breaking layout', async () => {
+      const daemon = installFakeDaemon({ items: stagedItems(2) });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'queue' });
+      await waitFor(() => expect(container.innerHTML).toContain('Staged Task 1'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="view-queue"');
       expect(html).toContain('data-testid="queue-management-card"');

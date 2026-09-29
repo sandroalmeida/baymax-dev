@@ -9,6 +9,9 @@ import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
 import type { HarnessAdapter } from '../supervisor/types.js';
+import type { HarnessKind } from '../types/index.js';
+import { recordExecutionCost } from '../cost/ledger.js';
+import { parseTokenUsage } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
 import { runRefinementPhase, resolveHarnessAdapter } from './phases/refine.js';
 import { runImplementationPhase } from './phases/implement.js';
@@ -127,6 +130,15 @@ interface FinalizeProgress {
 }
 
 const short = (sha: string) => sha.slice(0, 7);
+
+/** Pipeline stage harness names, as the token parser and rate cards know them. */
+export function toHarnessKind(harness: string): HarnessKind {
+  const name = harness.toLowerCase();
+  if (name === 'claude' || name === 'claude-code') return 'claude';
+  if (name === 'opencode' || name === 'homelab') return 'opencode';
+  if (name === 'agy') return 'agy';
+  return 'codex';
+}
 
 /** The start preflight fetches inside the HTTP request, so it gets seconds, not the push's minutes. */
 const START_FETCH_TIMEOUT_MS = 30_000;
@@ -751,11 +763,22 @@ export class DrainCoordinator {
               (await readHead(repositoryPath));
             if (this.shouldStop()) return;
           } else {
+            const executionId = crypto.randomUUID();
             const result = await this.executePhase(
               phase,
               taskFilePath,
               repositoryPath,
               decision.stageConfig,
+            );
+            // Every harness execution costs something, so it is recorded whatever its outcome.
+            this.recordPhaseCost(
+              executionId,
+              item,
+              taskFilePath,
+              repositoryPath,
+              phase,
+              decision.stageConfig,
+              result,
             );
             if (this.shouldStop()) return;
             if (!result.success || result.shouldHalt) {
@@ -892,6 +915,51 @@ export class DrainCoordinator {
         return runReviewPhase(options);
       case 'rework':
         return runReworkPhase(options);
+    }
+  }
+
+  /**
+   * Writes one cost_ledger row for a harness execution, attributed to the queued task. The
+   * execution ID makes the write idempotent. A failed write is broadcast and never fails the run.
+   */
+  private recordPhaseCost(
+    executionId: string,
+    item: QueueItemRecord,
+    taskFilePath: string,
+    repositoryPath: string,
+    phase: HarnessPhase,
+    stageConfig: PipelineStageConfig | undefined,
+    result: { stdout?: string; exitCode?: number } | undefined,
+  ): void {
+    if (!stageConfig || !result) return;
+    // exitCode -1 with no output: the runner's own pre-check stopped it before any harness ran.
+    if (result.exitCode === -1 && !result.stdout) return;
+    const harness = toHarnessKind(stageConfig.harness);
+    try {
+      recordExecutionCost({
+        executionId,
+        taskFile: path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/'),
+        milestone: item.milestoneId,
+        projectId: this.status.projectId,
+        phase,
+        harness,
+        model: stageConfig.model,
+        tokens: parseTokenUsage(result.stdout ?? '', harness),
+        db: this.options.db.getDatabase(),
+        multiplexer: this.options.multiplexer,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Logged as well as broadcast: a broadcast reaches only sockets open right now.
+      console.error(
+        `[baymax] cost ledger write failed for execution ${executionId} (task ${item.id}, ${phase}): ${message}`,
+      );
+      this.options.multiplexer?.broadcast({
+        type: 'task:cost_error',
+        timestamp: new Date().toISOString(),
+        taskId: item.id,
+        data: { executionId, phase, message },
+      });
     }
   }
 

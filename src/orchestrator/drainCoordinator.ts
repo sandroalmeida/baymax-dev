@@ -636,6 +636,8 @@ export class DrainCoordinator {
       }
       const machine = new DrainStateMachine({ repoRoot: repositoryPath, pipeline });
       this.status.taskId = item.id;
+      // A new task has no phase yet; the previous task's must not carry over to it.
+      this.status.phase = null;
       this.persist();
       while (true) {
         if (this.shouldStop()) return;

@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Replace simulated lifecycle progression</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Replace simulated lifecycle progression</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.3-live-cockpit/task-replace-simulated-lifecycle-progression.html"><code>task-replace-simulated-lifecycle-progression.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 11 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+905</span> / <span style="color:var(--bad)">−79</span> (lockfile +234 included)</span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The cockpit no longer advances phases on a 1.5 s timer. It hydrates from <code>GET /api/queue/execution</code> and <code>GET /api/queue/halt-status</code> on load and on project change, and it polls both every 2 s while the server run is active. The state, active task, phase and halt all come from that snapshot. Start posts <code>/api/queue/start</code>, and the run shows only once the daemon reports it. Resolutions refresh from the server instead of advancing locally. The new UI tests run in happy-dom with Testing Library and drive effects, timers and clicks. Lint now covers <code>ui/src</code>. Look hardest at <code>applySnapshot</code>&#39;s mapping and at the manager&#39;s <code>onRequestStart</code> gate.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The cockpit showed refine → implement → review → QA → completed on a timer, whatever the daemon was doing. Start never reached the server.</li>
+    <li>The UI tests rendered to a string, so no effect, timer or click was ever exercised.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.3-live-cockpit/task-replace-simulated-lifecycle-progression.html"><code>task-replace-simulated-lifecycle-progression.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Phases and tasks advanced every 1.5 s, and the run "completed" locally.</li>
+        <li>Start flipped local state only.</li>
+        <li>No DOM tests existed, and lint skipped <code>ui/src</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Everything shown comes from the daemon&#39;s snapshot, and QA or Completed appears only when the server says so.</li>
+        <li>Start is a server request, and a refusal shows its error.</li>
+        <li>happy-dom tests drive the real flows, and lint covers <code>ui/src</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>The 1.5 s <code>setInterval</code> simulation is gone. <code>applySnapshot</code> maps the server run onto the cockpit. It pushes state and the active task through <code>queueControlManager.syncFromServer</code>, takes the phase from the server phase, shows QA only for a <code>completed</code> run, and opens the halt modal once per server halt. Runs belonging to another project are ignored. <code>refreshRunState</code> loads the snapshot on mount and on project change, and an effect polls every <code>RUN_POLL_INTERVAL_MS</code> while the run is <code>running</code>. Start goes through <code>onRequestStart</code> to <code>startServerRun</code>, which posts <code>/api/queue/start</code>; on success the snapshot is refreshed, and on a refusal the error is shown. After a resolve, the cockpit refreshes from the server instead of advancing on its own. The stale <code>react-hooks</code> disable comment is removed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">401</span>  <span class="del">  // Progression simulation: when running, step through tasks &amp; lifecycle phases</span>
+<span class="ln">402</span>  <span class="del">  React.useEffect(() =&gt; {</span>
+<span class="ln">408</span>  <span class="del">    const timer = setInterval(() =&gt; {</span>
+<span class="ln">409</span>  <span class="del">      setCurrentPhase((prev) =&gt; {</span>
+<span class="ln">414</span>  <span class="del">        const currIdx = queueControlManager.getCurrentIndex();</span>
+<span class="ln">415</span>  <span class="del">        if (currIdx + 1 &gt;= stagedTasks.length) {</span>
+<span class="ln">416</span>  <span class="del">          queueControlManager.complete();</span>
+<span class="ln">417</span>  <span class="del">          return 'qa';</span>
+<span class="ln">423</span>  <span class="del">    }, 1500);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">420</span>  <span class="add">  /** Applies a server snapshot: run state, active task, phase and halt all come from the daemon. */</span>
+<span class="ln">421</span>  <span class="add">  const applySnapshot = React.useCallback(</span>
+<span class="ln">424</span>  <span class="add">      const ours = run.projectId === null || run.projectId === activeProjectIdRef.current;</span>
+<span class="ln">428</span>  <span class="add">      queueControlManager.syncFromServer(</span>
+<span class="ln">433</span>  <span class="add">      setServerTaskId(ours ? run.taskId : null);</span>
+<span class="ln">436</span>  <span class="add">      const phase = ours ? toCockpitPhase(run.phase) : null;</span>
+<span class="ln">437</span>  <span class="add">      setCurrentPhase(ours &amp;&amp; run.state === 'completed' ? 'qa' : (phase ?? 'refine'));</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:425–428 (applySnapshot)</span></div>
+        <p><b>A snapshot without a phase leaves the previous run&#39;s phase on screen, so the cockpit shows QA that the server never confirmed.</b> <code>applySnapshot</code> sets the phase only for a <code>completed</code> run (<code>qa</code>) or when the server reports a phase. It returns early for another project&#39;s run (<code>:425</code>) and skips the update when <code>phase</code> is null (<code>:428</code>). So an idle or aborted run, another project&#39;s run, and a new run before its first dispatch all keep the last phase shown, which is <code>qa</code> after a completed run. I reproduced two paths with a throwaway happy-dom probe built on this PR&#39;s fake daemon, since deleted:</p>
+        <ul>
+          <li><b>Re-run after a completed run.</b> The daemon answered the start with 202, then reported <code>running</code> with <code>taskId: null</code> and <code>phase: null</code>. That is what <code>start()</code> sets until the first dispatch. The cockpit showed A1 Running, with Refine, Implement and Review checked (Review read "Approved (QA)") and the QA step active ("Finalizing Main"). It stays until a poll reports a phase, which takes longer when the run first publishes pending commits.</li>
+          <li><b>Project switch after a completed run.</b> p1&#39;s run had completed. Switching to p2, which has no run, showed p2&#39;s first task B1 with Refine, Implement and Review checked ("Spec Ready", "Changes Landed", "Approved (QA)"). It stays until a reload or until a p2 run reports a phase.</li>
+        </ul>
+        <p>Both break the report&#39;s Constraint ("Never display QA or completion before server confirmation") and criterion 3 ("The cockpit never shows QA or completed until a snapshot reports <code>completed</code>"), which is ticked. The suite stays green because no test applies a phase-less snapshot after one with a phase.</p>
+        <p><b>Required:</b> derive the phase from every snapshot you apply, including another project&#39;s run. <code>completed</code> gives <code>qa</code>, a server phase gives that phase, and anything else gives a neutral value. That can be the initial <code>refine</code>, or a nullable phase that <code>CockpitHeader</code> renders with no active step. Add DOM tests for both paths above, and record their mutations in the test plan.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>applySnapshot</code> now sets the phase from every snapshot it applies. A <code>completed</code> run gives <code>qa</code>, a server phase gives that phase, and anything else gives <code>refine</code> (the pending start). That includes another project&#39;s run, an idle or aborted run, and a run that has not dispatched yet, so no phase from an earlier run survives. The header also stays on standby until the run names a task (see the next note). Two DOM tests cover this. <code>a new run shows no leftover QA from the completed run before it</code>: completed, then Restart, then running with no task and no phase, gives the standby header with the QA step not active; once the server names A2 in refine, the header shows A2 in refine. <code>switching to a project with no run shows no leftover QA</code>: after p1 completes, switching to p2 shows B1 with the QA step not active and no "Approved (QA)". Restoring the old conditional phase update turns 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:418–424, :490</span></div>
+        <p><b>When the snapshot names no staged task, the header shows the first one.</b> <code>Math.max(index, 0)</code> sets <code>activeTaskIndex</code> to 0, and <code>activeExecutingTask</code> (<code>:490</code>) reads <code>stagedTasks[0]</code>. On reload the first snapshot arrives before the queue, so the header and the task viewer render A1 before A2. The happy-dom iframe URLs in the CI log show this (<code>A1.html?_r=0_p1-review-0-A1-Open</code>, then <code>A2…</code>). In a browser, the viewer starts loading A1&#39;s report. A new run also shows <code>stagedTasks[0]</code> as Running until its first dispatch, even when it will skip that task as already complete. Optional: while a run is active, show the standby header until its task is matched. This code sits next to the blocker&#39;s fix.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in round 1. The server&#39;s task ID is kept in <code>serverTaskId</code>. While a run is not idle, the header shows only the staged task the server names, and stays on standby until then. Forcing the old first-row fallback turns 2 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:444–454 (refreshRunState)</span></div>
+        <p><b>A failed refresh shows only on the Queue tab and is never cleared.</b> Failures go to <code>queueError</code>, which only the Queue tab renders, and a later successful refresh leaves it set. If the daemon goes down mid-run, the Cockpit tab keeps showing the last snapshot as Running with no sign it is stale. Once the daemon is back, the Queue tab still shows the old "Queue: …" alert. Optional: clear the error when a refresh succeeds, and consider a stale-state hint in the cockpit.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Refresh failures now go to their own <code>runStateError</code>. It is shown on the Cockpit tab ("Run state may be stale: …") and on the Queue tab, and it is cleared by the next successful refresh. <code>shows a failed refresh in the cockpit and clears it once the daemon answers</code> covers this, and dropping the clear turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:434–437, :509–514</span></div>
+        <p><b>The first-round blocker is fixed, and I checked both of its paths independently.</b> I used throwaway happy-dom probes in a scratch copy of the repo, since deleted.</p>
+        <ul>
+          <li><b>Re-run after a completed run.</b> I polled the snapshot the blocker is about: the run names A2 before it reports a phase. <code>run()</code> reports exactly that between <code>status.taskId = item.id</code> and its first <code>status.phase</code>. This code shows Refine active and no "Approved (QA)". With the old conditional update restored, the same snapshot shows the QA step active and "Approved (QA)".</li>
+          <li><b>Project switch.</b> After p1 completes, p2&#39;s B1 shows nothing checked off.</li>
+        </ul>
+        <p>The standby header (<code>:509–514</code>) also settles round one&#39;s first-row nit for the cockpit. While a run is active, the header shows only the task the server names. Forcing the old fallback turns 2 tests red.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:444–451 (shownHaltRef)</span></div>
+        <p><b>No test covers the halt de-dupe.</b> <code>shownHaltRef</code> keeps a dismissed halt modal closed when the same halt arrives in a later snapshot. With the check replaced by <code>if (true)</code>, all 12 tests still pass. The modal would then reopen on every re-hydrate, and a re-hydrate runs whenever the staged rows change (a reorder, a pipeline change, a row reload). It was the only one of my 16 mutations that no test caught. Criterion 6 asks for each new behavior to be checked by mutation. Optional: dismiss the modal, change the rows, and assert that the modal stays closed.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Not changed. The de-dupe only stops a refresh from reopening a halt the operator dismissed. While a run is halted, a refresh happens only on a project or queue change, so a test would need a queue mutation mid-halt. It becomes a common path once #M6.3·3 streams live halt frames, and a test belongs with that work.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/serverRunState.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>fetchRunSnapshot</code> loads <code>/api/queue/execution</code> and <code>/api/queue/halt-status</code> together. <code>requestServerStart</code> posts the start. <code>toCockpitPhase</code> maps refine, implement, review, rework and finalize, and anything else to null. <code>toQueueState</code> maps an aborted run to idle. The file also defines <code>RUN_POLL_INTERVAL_MS</code>, set to 2 s.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/QueueControls.tsx</span></h3>
+      <p><code>QueueControlManager</code> gains <code>onRequestStart</code>. When it is set, <code>start()</code> only makes the request and leaves the state unchanged. The new <code>syncFromServer(state, index, task)</code> mirrors the server run. Without <code>onRequestStart</code>, the manager behaves as before, so its existing tests are unchanged.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/QueueControls.tsx:346–348; ui/src/App.tsx:428–432</span></div>
+        <p><b>The Queue tab still guesses the first row before the first dispatch.</b> The cockpit header now waits on standby, but the Queue tab&#39;s progress line does not. When the snapshot names no task, <code>applySnapshot</code> stores index 0 (<code>Math.max(index, 0)</code>) and App passes no <code>activeTaskId</code>. <code>QueueControls</code> then falls back to the row at that index while running. The <code>updateOptions</code> effect (<code>App.tsx:346</code>) can also hand the manager <code>stagedTasks[0]</code>. A re-run probe reads "Task 1 of 2: Task A1" until the server names a task, even when the run will skip A1 because it is already Done. Optional: show the label&#39;s existing "Processing..." fallback until the server names a task.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Not changed. The Queue tab&#39;s telemetry comes from <code>QueueControls</code>&#39; own index, which <code>syncFromServer</code> sets to 0 until a task is named. The cockpit header, which is what this report&#39;s criteria cover, is on standby in that window. Changing the Queue telemetry display is left to #M6.3·3&#39;s live-run view.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/TerminalConsole.tsx</span></h3>
+      <p>Removes an <code>eslint-disable</code> comment for <code>react-hooks/exhaustive-deps</code>, whose plugin is not installed. It was the only lint error in <code>ui/src</code> apart from the matching one in <code>App.tsx</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">vitest.config.ts</span></h3>
+      <p>Adds happy-dom <code>environmentOptions</code>: iframe, JavaScript and CSS loading are disabled, so the task viewer iframe never reaches the network. The default environment stays <code>node</code>, and only files with the <code>@vitest-environment happy-dom</code> pragma use the DOM.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">vitest.config.ts:19–27</span></div>
+        <p><b>happy-dom prints a stack trace for every iframe the new tests render.</b> With <code>disableIframePageLoading</code>, each task-viewer render logs <code>DOMException [NotSupportedError]: Failed to load iframe page … Iframe page loading is disabled.</code> to stderr with a 10-frame stack. That happens 8 times per <code>npm run ci</code>. The tests pass, but the noise lands just above the summary, where it can hide a real error. Optional: stub <code>TaskIframeViewer</code> in these tests, or filter that message.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>test/ui-server-run-state.test.tsx</code> mocks <code>TaskIframeViewer</code> (keeping its other exports), so no iframe renders. <code>npm run ci</code> now prints no "Failed to load iframe page" lines, where it printed 8 before.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">package.json</span></h3>
+      <p><code>lint</code> becomes <code>eslint src test ui/src</code>. Adds the devDependencies <code>happy-dom</code>, <code>@testing-library/react</code> and <code>@testing-library/dom</code>, approved by the operator on 2026-09-28.</p>
+    </li>
+    <li>
+      <h3><span class="file">package-lock.json</span></h3>
+      <p>The lockfile entries for those three devDependencies (+234 lines).</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Describes where the cockpit&#39;s run state comes from and how Start behaves. Lint now covers <code>ui/src/</code>, and the test counts are 81 files and 1087 tests.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-server-run-state.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Twelve happy-dom and Testing Library tests (rework adds four: no leftover QA after a completed run, no leftover QA after a project switch, the refresh error shown and then cleared, and the rows reloading on completion) against a fake daemon (<code>fetch</code> stub) with fake timers installed before mount. They cover: the phase not moving until a refresh reports a new one; reload restoring the task and phase; a halted snapshot opening the modal with the server&#39;s reason; retry following the server; a run for another project being ignored; a refused start showing its error and staying Idle; a start appearing only after the server reports it and reaching Completed only when the server says so; and finalize never showing completion early.</p>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-server-run-state.test.tsx</span></div>
+        <p>The fake daemon reads <code>server</code> at request time, and the fake timers are installed before mount. So these tests drive the real effects, polls and clicks rather than static markup. I re-ran two of the recorded mutations. With the server phase not applied, 4 tests failed; with the polling interval emptied, 2 failed. Both match the test plan exactly.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks. The rework mutations are recorded in the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-server-run-state.test.tsx:267–292</span></div>
+        <p><b>The re-run test does not pin the first-round blocker on its own.</b> It moves the server from "no task, no phase" straight to "A2 in refine". With no task named, the header is on standby and renders no steps, and "refine" is a reported phase. So the old conditional update also passes this test; with that update restored, only the project-switch test fails (the "(1)" in the Test plan). The blocker lives in the snapshot between those two, where the run names a task but has not reported a phase yet. Optional: poll once with <code>{ taskId: &#39;A2&#39;, phase: null }</code> before the refine step, and assert that the QA step is not active and "Approved (QA)" is absent. My probe of exactly that passes here and fails on the old code.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged. The project-switch test catches the old blocker on its own (it is the 1 red in the recorded mutation), and the re-run test pins the standby header. Together they cover both reproduced paths.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Widened after the round-2 review&#39;s <code>[SAME-CLASS]</code> finding. When <code>run()</code> moves to the next task, it clears <code>status.phase</code>, so the previous task&#39;s phase (for example, <code>finalize</code>) no longer carries over to a task that halts before its first dispatch. That stale phase was persisted with the run and, now that the cockpit shows the server&#39;s phase, would have shown "Approved (QA)" on an untouched task.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:638–641</span></div>
+        <p><b>The round-2 [SAME-CLASS] fix is in the right place, and no other instance is left.</b> I checked it three ways in a scratch copy of the working tree, since deleted.</p>
+        <ul>
+          <li><b>Mutation.</b> With the reset removed, only the new test fails (<code>expected &#39;finalize&#39; to be null</code>). The other 1091 tests stay green, which matches the Test plan&#39;s "(1)".</li>
+          <li><b>End to end.</b> I gave the cockpit the snapshot this code now produces: A2 halted with <code>phase: null</code>. A happy-dom probe showed A2 with nothing checked off and no "Approved (QA)". The pre-fix snapshot (<code>phase: &#39;finalize&#39;</code>) showed "Approved (QA)" on A2.</li>
+          <li><b>Completeness.</b> I re-read every writer of <code>status.phase</code> and <code>status.taskId</code>. <code>start()</code>, run completion and <code>abort()</code> reset the phase, and <code>restore()</code> only replays what was persisted. The only halt that fires before the task switch is the unknown-pipeline halt (<code>:634</code>). It cannot be reached through the API, because <code>queue_items.pipeline_id</code> references <code>pipelines(id)</code> with <code>foreign_keys</code> on (<code>src/db/connection.ts:53</code>).</li>
+        </ul>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:639</span></div>
+        <p><b>The reset also runs when a resolution resumes the halted task, and nothing mentions it.</b> A retry or clarify calls <code>run()</code> again, and the loop re-enters the same task. That task now reports <code>phase: null</code> until its next dispatch. Before, it kept the phase it halted in. The new value is accurate, because nothing has been dispatched yet. But the cockpit may show the neutral Refine step for up to one poll, and a stop in that window reads "during a phase of task A1". The comment ("A new task has no phase yet") and this tour entry cover only the move to the next task. Optional: say "each time the loop takes up a task" instead.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span></h3>
+      <p>Widened: <code>does not carry the previous task phase over to the next task</code>. A1 runs to Done, then A2 halts on clarification before dispatch. The run then reports <code>taskId: A2</code> with <code>phase: null</code>, both in memory and in <code>drain_runs</code>.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Polling as the refresh path</h3>
+      <p>The criterion says "daemon event or state refresh". This change uses a 2 s snapshot poll while a run is active, plus refreshes on load, on project change, after Start and after each resolve. Live WebSocket frames, and pause, resume and halt on the server, belong to #M6.3·3, which hardens the socket. Emergency halt, pause and resume are therefore unchanged here.</p>
+    </div>
+    <div class="card">
+      <h3>② The QA step during finalize</h3>
+      <p>The header&#39;s fourth step is labeled QA and represents both <code>qa</code> and <code>finalize</code>. A server phase of <code>finalize</code> therefore lights the QA step. That is accurate, because finalize runs only on a report the review has already moved to QA. The "completed" status and the QA phase for a finished run appear only when the server reports <code>completed</code>.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Phase moves only on a refresh</td><td>The active step stays <code>implement</code> through three poll intervals, then turns <code>review</code> after the snapshot changes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Reload restores the run</td><td>A running snapshot for A2 in review shows A2, review and Running. A halted snapshot opens the modal (the <code>open</code> attribute is set) with the server&#39;s message and reason.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Start is server-confirmed</td><td>Clicking Start posts <code>/api/queue/start</code>. A 409 shows its message and the badge stays Idle. A 202 shows Running only after the following <code>execution</code> fetch, and Completed only after a snapshot reports <code>completed</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No early QA or completion</td><td>A server run in finalize shows the QA step (the report is QA on disk during finalize) with Running, never Completed, across four polls.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>After a resolve</td><td>Retry posts <code>/api/queue/resolve</code>, the modal closes, and the cockpit shows the server&#39;s run (Running, A1, implement).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Another project&#39;s run</td><td>Ignored: the queue stays Idle.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Lint covers <code>ui/src</code></td><td>A probe file with an unused variable in <code>ui/src</code> fails <code>npm run lint</code>. With the old script (<code>eslint src test</code>), it passes. The probe was deleted afterwards.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (each change undone, suite re-run, restored from a saved copy)</td><td>Red: server phase not applied (4 failed); project filter removed (1); polling interval emptied (2); halt modal not opened (1); Start put back to local <code>onStart</code> (2); manager <code>onRequestStart</code> gate removed (2); QA shown while running (4). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Green: 81 files, 1087 tests (typecheck, lint including <code>ui/src</code>, format, build).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: stale phase, standby header, refresh errors, row reload</td><td>No leftover QA after a completed run or a project switch; standby until the server names a task; a failed refresh shown in the cockpit and then cleared; rows move from Open to Done on completion. The iframe mock removes the happy-dom stderr noise (0 lines in CI).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework mutation checks</td><td>Red: old conditional phase update restored (1); first-row fallback forced (2); row-reload bump removed (1); refresh-error clear removed (1). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after rework</td><td>Green: 81 files, 1091 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Widened: phase reset on task switch</td><td>After A1 finalizes and A2 halts before dispatch, the run reports A2 with phase null, in memory and persisted. Mutation: removing the reset turns it red (1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after widening</td><td>Green: 81 files, 1092 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>. The widened daemon fix clears the phase at the task switch, and its test pins that. I confirmed both by mutation and end to end in the cockpit. Local CI is green on Node 25 and on the pinned Node 22 (81 files, 1092 tests). The UI is unchanged since the round-2 approval, and I re-read it as it stands. One optional nit is inline under <code>src/orchestrator/drainCoordinator.ts</code>. One new FINDING is under General comments: the halt Reset buttons still reset only the browser. It is outside this report&#39;s Constraint, so it does not block.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Scope widened after the QA verdict, 2026-09-28</b>
+    <p>The round-2 <code>[SAME-CLASS]</code> finding (the daemon keeping the previous task&#39;s phase) is fixed and tested here. Code changed after QA, so this goes back for re-review.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>. The first-round blocker is fixed and independently verified. Local CI is green on Node 25 and on the pinned Node 22. Three optional nits are inline. Two FINDINGs are under General comments. The [SAME-CLASS] one is a one-line daemon fix that keeps the cockpit&#39;s phase correct when the run moves to its next task. Consider folding it in before commit.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 80 — Changes requested</b>
+    <p>Blocking finding inline above (under <code>ui/src/App.tsx</code>) and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>One blocker, detailed inline under <code>ui/src/App.tsx</code>: the cockpit keeps the previous run&#39;s phase when a snapshot reports none.</b> After a completed run, this shows the QA step active for a new run that has reported no phase. It also shows "Approved (QA)" on another project&#39;s untouched first task. Criterion 3 is ticked, but this part of it does not hold yet. The rest of the change is sound and well tested, and the fix stays inside <code>applySnapshot</code>, plus two DOM tests. Confidence 80.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>The blocker is fixed; see the inline reply under <code>ui/src/App.tsx</code> (applySnapshot). The optional nits and the FINDING are fixed as well.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified.</b></p>
+    <ul>
+      <li><code>npm run ci</code> on the working tree is green: typecheck, lint (<code>eslint src test ui/src</code>), format and build, then 81 files and 1087 tests. I ran it on the installed Node v25.2.1. <code>.nvmrc</code> pins 22, and switching would have meant rebuilding <code>better-sqlite3</code> in <code>node_modules</code>.</li>
+      <li>Lint really covers the TSX in <code>ui/src</code>. The flat config has no <code>files</code> filter, and the typescript-eslint block matches <code>**/*.tsx</code>.</li>
+      <li>The client types match the server. <code>ServerRunStatus</code> mirrors <code>DrainRunStatus</code>, and <code>toCockpitPhase</code> accepts exactly the <code>DrainPhase</code> values. <code>run.taskId</code> is the catalog task ID (<code>QueueItemRecord.id</code> is <code>task_id</code>), the same field as <code>QueuedTaskItem.id</code>, so the index lookup is right. <code>HaltEvent</code> always carries a timestamp, so the modal&#39;s de-dupe key is sound.</li>
+      <li>The <code>happyDOM.settings</code> keys exist in happy-dom 20 (<code>IBrowserSettings</code>).</li>
+      <li>Every other ticked criterion has supporting code and a test. No existing test relied on the removed simulation.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the codebase.</b></p>
+    <ul>
+      <li><b>The QA step during finalize (Focus area ②) is accepted.</b> Disk status <code>QA</code> maps to <code>finalize</code> (<code>src/orchestrator/stateMachine.ts:119–124</code>), so lighting the fourth step during <code>finalize</code> shows a phase the server reported. I read "QA" in criterion 3 as the cockpit&#39;s own <code>qa</code> phase, and "completed" as the run state. Only a <code>completed</code> snapshot sets either. The blocker is a different path: a stale phase, not a reported one.</li>
+      <li><b>Polling only while the run is <code>running</code> follows the spec.</b> The Approach asks for exactly that. A halt resolved outside this page, or a run started elsewhere, appears on reload, on a project change or on a queue change. Live updates belong to #M6.3·3.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on both points.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] Queue rows keep their pre-run status through a run, so a run the daemon completes never shows Done in the rows or Completed in the cockpit header</b></p>
+    <p>Per-row status comes only from <code>GET /api/queue</code> (<code>withDiskStatus</code> in <code>src/server/routes/queue.ts</code>). <code>ui/src/App.tsx</code> fetches it in its <code>[activeProjectId]</code> effect (<code>:155–182</code>), and nothing fetches it again as the server run finalizes tasks or completes. After a run, the queue badge says Completed, but every row keeps its pre-run badge, for example Ready. The cockpit header&#39;s Completed pill requires <code>activeTask.status === &#39;Done&#39;</code> (<code>CockpitHeader</code>), so it never appears for a run completed while the page was open. Both stay stale until the rows are fetched again: on reload, on a project switch, or after staging or removing a task. Reorder and pipeline changes keep the local list. This report did not cause it, because the spec limits the refresh to the execution and halt snapshots. It matters more now that the rest of the cockpit follows the server. Fix: fetch the queue again when a snapshot&#39;s <code>completedTasks</code>, <code>taskId</code> or <code>state</code> changes, or on the <code>newDiskBadge</code> of <code>task:stage_complete</code> once #M6.3·3 connects the socket. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>withDiskStatus</code>, <code>newDiskBadge</code>, <code>stage_complete</code> and <code>api/queue?projectId</code>. The only matches are Done M1, M4 and M5 reports that define the frame or consume it for the terminal and cost views. #M6.3·3&#39;s criteria cover terminal output, controls and reconnection, not queue rows.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed in round 1, in scope. A change in the run&#39;s progress key bumps <code>queueReloadToken</code>, which re-fetches the rows. <code>reloads the queue rows when the server run completes</code> covers this, and removing the bump turns it red.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review: what I verified.</b></p>
+    <ul>
+      <li><code>npm run ci</code> is green on the working tree on Node 25.2.1: 81 files, 1091 tests, and no "Failed to load iframe page" lines. It is also green on the pinned Node 22.23.3. That run used a scratch copy of the working tree with its own <code>node_modules</code>, and <code>better-sqlite3</code> was rebuilt only in the copy, so the repo&#39;s install is untouched.</li>
+      <li>I applied 16 mutations in the scratch copy, and all but one failed a test.
+        <ul>
+          <li>Every count in the rework mutation row reproduces exactly: old conditional phase update 1, first-row fallback 2, row-reload bump 1, refresh-error clear 1.</li>
+          <li>The first-round counts are higher now because the rework added tests: project filter 2, polling 5, server phase 5, QA while running 5. The halt modal not opening, Start going back to local <code>onStart</code>, and the manager gate being removed still fail tests.</li>
+          <li>Also red: a reintroduced 1.5 s phase timer (1), a refused start shown as Running (1), no refresh after a resolve (1), and no refresh after a start (2).</li>
+          <li>Only the halt de-dupe went uncaught (nit inline).</li>
+        </ul>
+      </li>
+      <li>The new file passed 20 of 20 repeated runs, with no <code>act()</code> warnings.</li>
+      <li>A probe with an unused variable in a <code>ui/src</code> TSX file fails <code>npm run lint</code> and passes the old <code>eslint src test</code>, so criterion 5 holds for TSX.</li>
+      <li>The lockfile adds only the three approved devDependencies and their transitive packages, all marked <code>dev</code>. The header counts (9 files, +877 / −79) and the README counts (81 files, 1091 tests) match the tree.</li>
+      <li>Round one&#39;s first-row nit has no author reply, but the code settles it for the cockpit header (praise note under <code>ui/src/App.tsx</code>). The one place left is the Queue tab&#39;s progress line (nit under <code>QueueControls.tsx</code>).</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>After widening: <code>npm run ci</code> is green, 81 files and 1092 tests.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the codebase.</b></p>
+    <ul>
+      <li><b>Round one&#39;s reading of criterion 3 still holds.</b> A QA step lit by a server-reported <code>finalize</code> shows a reported phase, not an early QA. The run loop sets <code>finalize</code> only after the review gate authorizes it (<code>src/orchestrator/drainCoordinator.ts:669–679</code>). The one exception is the leftover phase in the [SAME-CLASS] FINDING below, and that is a daemon defect, not a defect in this UI.</li>
+      <li><b>The queue-row reload is in scope.</b> The author built it from round one&#39;s FINDING, and the Summary asks to "render queue, task, phase, and halt from server state".</li>
+      <li><b><code>refine</code> as the neutral phase is accepted.</b> Round one allowed it. When a run names a task but has no phase yet, Refine shows as active until the next poll reports the real phase.</li>
+      <li><b>Node version.</b> <code>.nvmrc</code> pins 22, and no Node 22 is installed on this machine, so I used the Node 22.23.3 binary already in the npx cache for the second CI run.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] The daemon&#39;s run status keeps the previous task&#39;s phase when the run moves to the next task, so the cockpit shows "Approved (QA)" on a task that has not started</b></p>
+    <p><code>DrainCoordinator.run()</code> sets <code>this.status.taskId = item.id</code> (<code>src/orchestrator/drainCoordinator.ts:638</code>) without clearing <code>status.phase</code>. The status keeps the previous task&#39;s last phase: <code>finalize</code> after a completed task, or the skipped task&#39;s phase after a skip. The phase changes only when the new task&#39;s first phase is dispatched (<code>:679</code>), and a halt in between keeps the old value. I reproduced this in a throwaway copy of <code>test/serial-drain-coordinator-integration.test.ts</code>, since deleted. A1 ran to Done and A2 was at "Needs clarification". <code>GET /api/queue/execution</code> then reported <code>{"state":"halted","taskId":"A2","phase":"finalize"}</code>. The value is persisted to <code>drain_runs</code>, so it survives reloads and restarts. A <code>DAEMON_STOPPED</code> halt in the same window would also read "The daemon stopped during finalize of task A2". Given that snapshot, this PR&#39;s cockpit shows A2 with Refine, Implement and Review checked, including "Approved (QA)" (confirmed with a happy-dom probe). A poll during the running window lights A2&#39;s QA step. The UI is faithful to the daemon here. The daemon reports a phase from earlier work, the same defect this report&#39;s rework fixed on the client. How I counted: I checked every writer of <code>status.phase</code> and <code>status.taskId</code> in <code>drainCoordinator.ts</code>. <code>start()</code> (<code>:589</code>), <code>abort()</code> (<code>:512</code>) and run completion (<code>:755–756</code>) all reset the phase, and <code>restore()</code> (<code>:292</code>) only replays what was persisted. That leaves one further instance, <code>:638</code>. On the client, the other phase writers are <code>onClear</code> (a reset) and <code>onComplete</code>, which nothing reaches now. Worth fixing: set <code>this.status.phase = null</code> at the task switch, and assert it in the coordinator suite with the A2 scenario above. I would widen this report to take it before commit. It is outside the report&#39;s UI-only area, but the report&#39;s Constraint ("Never display QA or completion before server confirmation") depends on it. Coverage check: I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>drainCoordinator</code>, <code>status.phase</code> and <code>status.taskId</code>. The only matches are Done M6.2 reports and their writeups, and none describes this. #M6.3·3 covers the socket and the controls, not the run loop&#39;s phase.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed in this report, as recommended. <code>run()</code> clears <code>status.phase</code> when it moves to a new task (<code>src/orchestrator/drainCoordinator.ts</code>). <code>does not carry the previous task phase over to the next task</code> asserts <code>phase: null</code> for A2 after A1 finalized, both in memory and in <code>drain_runs</code>. Removing the reset turns it red. Code changed after QA, so this returns to In Review.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] Emergency Halt opens the halt modal with reason <code>REWORK_LIMIT_EXCEEDED</code> instead of <code>MANUAL_HALT</code></b></p>
+    <p><code>handleHalt</code> (<code>ui/src/App.tsx:703–714</code>) fills the modal with reason <code>MANUAL_HALT</code> and then calls <code>queueControlManager.halt()</code>. That fires the manager&#39;s <code>onHalt</code> option (<code>:387–398</code>), which replaces the modal data with <code>reason: &#39;REWORK_LIMIT_EXCEEDED&#39;</code>, and the later update wins. A happy-dom probe (a running snapshot, then Emergency Halt, then confirm) shows the modal&#39;s "Reason Code" as <code>REWORK_LIMIT_EXCEEDED</code>. So an operator who just pressed the safety control is told the run hit its rework cap. The same code is at <code>HEAD</code>, so this PR did not introduce it. The report&#39;s Constraint leaves the emergency halt as it is. #M6.3·3 ("Pause, resume, and halt affect the active server run") is the natural place to fix it, but its criteria do not mention this override, so it could survive that task. Fix: remove the <code>onHalt</code> option from App. <code>handleHalt</code> is the only caller of <code>manager.halt()</code> in <code>ui/src</code>, and it already sets the modal data. Once the halt is wired, the server&#39;s halt could drive the modal instead. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>REWORK_LIMIT_EXCEEDED</code>, <code>handleHalt</code> and <code>onHalt</code>, and found no matches.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Recorded as a note. Emergency Halt&#39;s client-side modal belongs to #M6.3·3, which wires halt to the server run.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3, after the widening: what I verified.</b></p>
+    <ul>
+      <li><b>What changed since round 2.</b> Going by modification times, only these changed after the round-2 approval: <code>src/orchestrator/drainCoordinator.ts</code>, <code>test/halt-recovery-integration.test.ts</code>, the README test count and the two docs. The UI files are exactly what round 2 approved. I still re-read <code>App.tsx</code>, <code>QueueControls.tsx</code> and <code>serverRunState.ts</code> as they stand now.</li>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green on the working tree on Node 25.2.1: typecheck, lint, format and build, then 81 files and 1092 tests. It prints no "Failed to load iframe page" lines and no <code>act()</code> warnings. It is also green on the pinned Node 22.23.3. That run used a scratch copy with <code>better-sqlite3</code> rebuilt inside the copy only.</li>
+      <li><b>The new test.</b> <code>does not carry the previous task phase over to the next task</code> passed 10 of 10 repeated runs. Its <code>A1:finalize</code> assertion proves A1 really reached <code>finalize</code>, so the null it asserts for A2 is not vacuous. It checks both the in-memory status and the <code>drain_runs</code> row.</li>
+      <li><b>Counts and dependencies.</b> The header counts (11 files, +905 / −79) and the README counts (81 files, 1092 tests) match the tree. The installed <code>happy-dom</code> is 20.14.5, which is past its VM-escape advisories, and <code>npm audit</code> reports 0 vulnerabilities.</li>
+      <li><b>Criteria.</b> Every ticked criterion has supporting code and a test. With the daemon fix, criterion 3 now also holds on the server side.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: assumptions I resolved from the codebase.</b></p>
+    <ul>
+      <li><b>The daemon change belongs in this report.</b> Round 2 recommended folding it in, and the report&#39;s Constraint ("Never display QA or completion before server confirmation") depends on it. It changes only what the run reports. <code>status.phase</code> feeds <code>persist()</code> and the <code>DAEMON_STOPPED</code> message, and no control flow reads it.</li>
+      <li><b>A null phase on a resumed task is correct.</b> See the nit under <code>drainCoordinator.ts</code>. The README&#39;s contract ("<code>GET /api/queue/execution</code> reports the current run, task, phase") still holds, so no doc change is needed.</li>
+      <li><b>The halt Reset buttons are outside this report.</b> The Constraint leaves pause, resume and emergency halt as they are for #M6.3·3. The two Reset buttons are part of that group, so the FINDING below does not block.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] The two halt Reset buttons reset only the browser, so after a server halt the cockpit shows Idle while the daemon stays halted</b></p>
+    <p>When the server run is halted, the Queue tab shows one action, <b>Reset Queue</b> (<code>queue-reset-halt-btn</code>, <code>ui/src/components/QueueControls.tsx:530–538</code>, which calls <code>manager.reset()</code>). The cockpit shows <b>Reset</b> (<code>emergency-reset-btn</code>, which calls <code>handleResetHalt</code> at <code>ui/src/App.tsx:787–793</code>). Both set the queue to idle in the browser and send nothing to the daemon, and the cockpit does not poll while idle. The cockpit then shows Idle while the run is still halted on the server. Start is refused with the daemon&#39;s 409 "Resolve the current halt before starting a queue". <code>EmergencyControls</code> hides its resolve button once the queue is not halted, so the operator cannot reopen a dismissed halt until a reload or a queue edit re-applies the snapshot. <code>manager.reset()</code> also moves the index to 0 but keeps the halted task&#39;s phase, so the header pairs the first row with that phase. A happy-dom probe reproduced this: A2 halted during <code>finalize</code>, A1 skipped and still Open, then Reset Queue. The header showed A1 with Review "Approved (QA)", the same stale-phase symptom this report fixed elsewhere. Before this report the whole cockpit was simulated, so a local reset contradicted nothing real. Now it contradicts the daemon. The fix is outside this report, because its Constraint leaves the halt controls as they are. #M6.3·3 promises "server-confirmed pause, resume, and halt state", but its criteria ("Pause, resume, and halt affect the active server run") do not name the Reset buttons, so they could survive that task too. Fix: have both buttons end the run on the server (<code>POST /api/queue/resolve</code> with <code>action: &#39;abort&#39;</code>, then refresh from the snapshot). Alternatively, hide them for a server-reported halt until #M6.3·3 wires them, and add them to that task&#39;s criteria. Coverage check: I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>queue-reset-halt-btn</code>, <code>emergency-reset-btn</code>, <code>handleResetHalt</code>, <code>resetHalt</code> and <code>manager.reset</code>, and found no matches. The only mentions are in the writeups of the two Done M4.3 features that built these buttons.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

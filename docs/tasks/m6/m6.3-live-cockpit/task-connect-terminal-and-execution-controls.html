@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,31 +25,61 @@
 
   <h2>Summary</h2>
   <p>The WebSocket hook and terminal view exist, but App.tsx does not connect them to real process output. The hook also has defects that surface once it is mounted: it never connects under React StrictMode, an old socket&#39;s close event clears the active one, frame buffers grow without limit, and it stops reconnecting for good after ten attempts. Route frames and control actions through the daemon on a reliable socket.</p>
+  <p><b>Outcome:</b> the cockpit terminal shows the active task&#39;s real harness output over a socket that survives StrictMode, reconnects after drops and daemon restarts, and keeps bounded memory. Pause, Resume and Emergency Halt act on the daemon&#39;s run, and the cockpit shows only the state the daemon confirms.</p>
 
 
   <h2>Details</h2>
   <p>The WebSocket hook and terminal view exist, but App.tsx does not connect them to real process output. The hook also has defects that surface once it is mounted: it never connects under React StrictMode, an old socket&#39;s close event clears the active one, frame buffers grow without limit, and it stops reconnecting for good after ten attempts. Route frames and control actions through the daemon on a reliable socket.</p>
+  <p>Grounding (read 2026-09-28):</p>
   <ul>
-    <li><b>Area touched —</b> ui/src/hooks/useTerminalSocket.ts; ui/src/hooks/useDaemonEvents.ts; ui/src/components/TerminalConsole.tsx; src/server/ws/terminal.ts.</li>
-    <li><b>Approach —</b><ul><li>Subscribe to active task frames and display server-confirmed pause, resume, and halt state.</li><li>Make the socket manager survive StrictMode remounts, ignore close events from replaced sockets, bound its frame buffers, resubscribe after reconnect, and resume reconnecting on network or visibility changes.</li><li>Add a server heartbeat that drops dead WebSocket clients.</li></ul></li>
-    <li><b>Constraint —</b> A disconnected browser must not terminate the agent process.</li>
+    <li><code>ui/src/hooks/useTerminalSocket.ts</code> (<code>TerminalSocketManager</code>) has four defects:
+      <ul>
+        <li><b>StrictMode:</b> the effect cleanup calls <code>manager.dispose()</code>, which sets <code>isDisposed</code> for good. The StrictMode re-run then calls <code>connect()</code>, which returns early, so the socket never connects.</li>
+        <li><b>Replaced sockets:</b> <code>onclose</code> sets <code>this.socket = null</code> and schedules a reconnect without checking that the closing socket is still the active one, so a replaced socket&#39;s close clears the live connection.</li>
+        <li><b>Unbounded buffers:</b> <code>frames</code> grows without limit (<code>this.frames.push</code>).</li>
+        <li><b>Gives up:</b> after <code>maxReconnectAttempts</code> (10), the status is <code>disconnected</code> for good.</li>
+      </ul>
+      Subscriptions are not re-sent after a reconnect.</li>
+    <li><code>src/server/ws/terminal.ts</code>: <code>TerminalMultiplexer</code> has no heartbeat, so a dead client stays in <code>clients</code> until a send fails. A socket <code>close</code> only removes the client and never touches a process, which is the Constraint&#39;s behavior today.</li>
+    <li><code>ui/src/App.tsx</code>: the terminal renders the local <code>terminalFrames</code> and never mounts the socket. <code>handlePause</code> and <code>handleResume</code> change local state only, since the daemon has no pause. <code>handleHalt</code> fabricates a local halt (the modal then shows <code>REWORK_LIMIT_EXCEEDED</code>, per the <code>docs/tasks/m6/notes.md</code> finding) before posting an abort. The Reset buttons only reset the browser after a daemon halt, per the second notes finding.</li>
+    <li>The coordinator already broadcasts <code>task:stdout</code> and <code>task:stderr</code> with the queue task&#39;s <code>taskId</code> (<code>executePhase</code>), plus <code>task:stage_start</code>, <code>task:stage_complete</code>, halt and resolution frames. Since #M6.2·3, <code>POST /api/queue/resolve</code> with <code>abort</code> kills the run.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched —</b> <code>ui/src/hooks/useTerminalSocket.ts</code>; <code>ui/src/hooks/useDaemonEvents.ts</code> (only where it depends on the manager lifecycle); <code>ui/src/components/TerminalConsole.tsx</code>; <code>src/server/ws/terminal.ts</code>; <code>ui/src/App.tsx</code> (socket wiring and control handlers); <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/server/routes/queueExecution.ts</code> and <code>src/db/drainRuns.ts</code> (a server-side pause); tests beside each.</li>
+    <li><b>Approach —</b><ul>
+      <li>Subscribe to active task frames and display server-confirmed pause, resume, and halt state. The App mounts the socket and appends the active task&#39;s <code>task:stdout</code> and <code>task:stderr</code> frames to the terminal. Run and halt frames trigger a snapshot refresh (#M6.3·1).</li>
+      <li>Make the socket manager survive StrictMode remounts, ignore close events from replaced sockets, bound its frame buffers, resubscribe after reconnect, and resume reconnecting on network or visibility changes. Concretely:
+        <ul>
+          <li>the hook&#39;s cleanup closes the socket without disposing the manager for good;</li>
+          <li><code>onclose</code> ignores any socket that is not the current one;</li>
+          <li>the manager and the App keep at most a fixed number of frames (for example, 1000);</li>
+          <li>the last subscription is re-sent on every open;</li>
+          <li>after giving up, <code>online</code> and <code>visibilitychange</code> events reset the attempts and connect again;</li>
+          <li>every reconnect refreshes the run snapshot.</li>
+        </ul></li>
+      <li>Add a server heartbeat that drops dead WebSocket clients: ping every interval and terminate a client that did not pong since the previous ping.</li>
+      <li>Add a server-side pause. <code>POST /api/queue/pause</code> makes the coordinator stop before its next dispatch. The running phase finishes, and nothing is killed. <code>POST /api/queue/resume</code> continues. The run reports <code>paused</code> in <code>/api/queue/execution</code>, and a paused run left by a crash restores as halted, like a running one. Emergency Halt posts an <code>abort</code> resolution and shows only the resulting server state. Reset, after a daemon halt, opens the halt resolution instead of faking idle.</li>
+    </ul></li>
+    <li><b>Constraint —</b> A disconnected browser must not terminate the agent process. The controls never change the cockpit&#39;s run state before the daemon confirms it.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Real stdout and stderr appear in the active task terminal.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Pause, resume, and halt affect the active server run.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Reconnection restores active run state and receives future output, including after the daemon restarts, without a page reload.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The socket connects under React StrictMode, and replacing a socket never leaves the manager without an active connection.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A long run keeps bounded client memory.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Real stdout and stderr appear in the active task terminal. A DOM test feeds <code>task:stdout</code> and <code>task:stderr</code> frames for the active task through a fake socket and sees them in the terminal. Frames for another task do not appear.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Pause, resume, and halt affect the active server run. An integration test shows that pause stops the coordinator before its next dispatch, with the running harness not killed, and that resume continues to completion. Pause, Resume and Emergency Halt in the cockpit call the daemon, and the cockpit shows paused, running or aborted only after a snapshot reports it.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Reconnection restores active run state and receives future output, including after the daemon restarts, without a page reload. Manager tests cover resubscribing on reopen, refreshing the snapshot after a reconnect, and reconnecting again on <code>online</code> or <code>visibilitychange</code> after the attempts ran out.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The socket connects under React StrictMode, and replacing a socket never leaves the manager without an active connection. Tests cover a StrictMode mount that connects, and a late close from a replaced socket that is ignored.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A long run keeps bounded client memory. After more frames than the cap arrive, the manager and the terminal hold at most the cap.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A dead WebSocket client is dropped by the server heartbeat, and closing a client never stops a harness process (tested).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·1</li>
-    <li>#M6.3·1</li>
+    <li>#M6.3·1 and #M6.3·2 (Done; server-driven cockpit and fake-daemon tests). #M6.2·3 (Done; abort and durable runs).</li>
   </ul>
 
 

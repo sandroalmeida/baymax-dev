@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Spike for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.4·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">spike</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,28 +25,45 @@
 
   <h2>Summary</h2>
   <p>Adapters and phase prompts are tested with doubles, not installed CLI versions. Determine which configured harnesses can run each phase before relying on them for real repositories.</p>
+  <p><b>Outcome:</b> a committed compatibility matrix records which harness and phase combinations work with the installed CLIs, based on an opt-in smoke run in a disposable repository. The daemon refuses to start a queue whose pipeline would invoke a missing binary or a flag its CLI rejects, and says which.</p>
 
 
   <h2>Details</h2>
   <p>Adapters and phase prompts are tested with doubles, not installed CLI versions. Determine which configured harnesses can run each phase before relying on them for real repositories.</p>
+  <p>Grounding (read 2026-09-28):</p>
   <ul>
-    <li><b>Area touched —</b> src/supervisor/adapters/; src/orchestrator/phases/.</li>
-    <li><b>Approach —</b> Run opt-in smoke checks with installed CLIs in a disposable repository and record results.</li>
-    <li><b>Constraint —</b> Never run compatibility checks in a real project worktree.</li>
+    <li>Installed on the operator&#39;s machine: <code>claude</code> 2.1.284 (Claude Code), <code>codex</code> 0.144.1 and <code>agy</code>. <code>opencode</code> is not installed. <code>agy</code> is detected but has no adapter (<code>resolveHarnessAdapter</code> in <code>src/orchestrator/phases/refine.ts</code>).</li>
+    <li><code>src/supervisor/adapters/codex.ts</code> <code>buildArgs</code> emits <code>exec --model … --reasoning-effort …</code>. <code>codex exec --help</code> (0.144.1) lists no <code>--reasoning-effort</code>, and effort is set through <code>-c model_reasoning_effort=…</code> instead. Every seeded pipeline sets an effort on its Codex stages, so a real run would fail at its first Codex stage (raised in the #M6.4·1 review).</li>
+    <li><code>src/supervisor/adapters/claude.ts</code> emits <code>--model</code>, optionally <code>--dangerously-skip-permissions</code>, and <code>-p &lt;prompt&gt;</code>, all of which <code>claude --help</code> lists. The OpenCode and HomeLab adapters cannot be checked here.</li>
+    <li>Phase prompts are slash commands (<code>/refine-report</code>, <code>/implement-report</code>, <code>/review-report</code>, <code>/address-report-review</code> in <code>src/orchestrator/phases/*.ts</code>). The matching skills exist in <code>~/.claude/skills</code> and, as skills, in <code>~/.codex/skills</code>. Whether each CLI expands a slash prompt in non-interactive mode is not known.</li>
+    <li><b>Operator decision, 2026-09-28:</b> the live smoke run may execute the installed CLIs with tiny prompts in a throwaway temp repository (a small token spend).</li>
+  </ul>
+  <ul>
+    <li><b>Area touched —</b> <code>src/supervisor/adapters/</code> (the Codex effort flag); a new <code>src/supervisor/compatibility.ts</code> (a <code>--help</code>-based preflight); <code>src/orchestrator/drainCoordinator.ts</code> (start preflight); <code>src/orchestrator/phases/</code> (only if a prompt form must change); a new opt-in <code>scripts/harness-smoke.ts</code> with an npm script; a committed matrix document under <code>docs/</code>; tests.</li>
+    <li><b>Approach —</b> Run opt-in smoke checks with installed CLIs in a disposable repository and record results.
+      <ul>
+        <li><b>Preflight.</b> For each distinct stage harness in the queued items&#39; pipelines, resolve the binary on <code>PATH</code> and read its help (<code>codex exec --help</code> for Codex). Check that every flag the adapter would emit for that stage is listed. A missing binary or an unsupported flag refuses the start with a 409 naming the harness, stage, flag and CLI version. Results are cached per binary and version.</li>
+        <li><b>Codex effort.</b> Pass effort as <code>-c model_reasoning_effort="&lt;effort&gt;"</code>.</li>
+        <li><b>Smoke run.</b> <code>npm run smoke:harnesses</code> runs only with <code>BAYMAX_HARNESS_SMOKE=1</code>, only in a temp git repository it creates and deletes, and never under the working directory. For each installed harness with an adapter, it runs the adapter&#39;s exact command line once per phase with a trivial prompt, to check the flags, the model and authentication. It also runs one slash-command probe per CLI, using a project-local command or skill that replies with a fixed token. It writes the matrix as JSON and as <code>docs/harness-compatibility.html</code>.</li>
+      </ul></li>
+    <li><b>Constraint —</b> Never run compatibility checks in a real project worktree. The smoke script refuses any directory that is not the temp repository it created, and the preflight runs only <code>--help</code> and <code>--version</code>.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A compatibility matrix identifies working harness and phase combinations.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Slash-command prompt support and required skills are confirmed or ruled out.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Unsupported flags or missing commands produce a preflight diagnostic.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A compatibility matrix identifies working harness and phase combinations. <code>docs/harness-compatibility.html</code> records the live smoke results per harness and phase (working / failing with the error / not installed / no adapter), with CLI versions and the run date.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Slash-command prompt support and required skills are confirmed or ruled out per CLI, with the evidence (probe output) recorded in the matrix.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unsupported flags or missing commands produce a preflight diagnostic. Tests with fake binaries show a start refused with a 409 naming a missing binary and an unsupported flag, and a compatible harness passing.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The Codex adapter no longer emits <code>--reasoning-effort</code>, and the installed <code>codex exec</code> accepts its effort setting (smoke evidence).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The smoke script refuses to run without <code>BAYMAX_HARNESS_SMOKE=1</code> and never touches the working tree (tested).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result. <code>npm run ci</code> is green and does not run the live smoke.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·1</li>
+    <li>#M6.2·1 (Done). Live smoke consent recorded above.</li>
   </ul>
 
 

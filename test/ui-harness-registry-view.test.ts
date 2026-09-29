@@ -42,7 +42,7 @@ describe('HarnessRegistryView Component & Fleet Management (#M5.1·3)', () => {
   });
 
   describe('Default Rendering & Static Shell', () => {
-    it('renders HarnessRegistryView with default offline harnesses and servers', () => {
+    it('renders HarnessRegistryView with no sample harnesses or servers before a probe', () => {
       const html = renderToString(
         React.createElement(HarnessRegistryView, {
           autoFetch: false,
@@ -55,18 +55,14 @@ describe('HarnessRegistryView Component & Fleet Management (#M5.1·3)', () => {
       expect(html).toContain('data-testid="section-cli-harnesses"');
       expect(html).toContain('data-testid="section-homelab-nodes"');
 
-      // Verify all 4 default CLI harnesses rendered
-      expect(html).toContain('data-testid="cli-harness-card-claude"');
-      expect(html).toContain('data-testid="cli-harness-card-codex"');
-      expect(html).toContain('data-testid="cli-harness-card-opencode"');
-      expect(html).toContain('data-testid="cli-harness-card-agy"');
-
-      // Verify default Home-Lab nodes rendered
-      expect(html).toContain('data-testid="homelab-server-card-llm-server"');
-      expect(html).toContain('data-testid="homelab-server-card-tesla-server"');
+      // No fabricated records: empty states until the daemon answers.
+      expect(html).toContain('data-testid="cli-harness-empty"');
+      expect(html).toContain('data-testid="homelab-empty"');
+      expect(html).not.toContain('data-testid="cli-harness-card-');
+      expect(html).not.toContain('data-testid="homelab-server-card-');
     });
 
-    it('renders default count badges accurately', () => {
+    it('renders zero count badges before a probe', () => {
       const html = renderToString(
         React.createElement(HarnessRegistryView, {
           autoFetch: false,
@@ -74,9 +70,9 @@ describe('HarnessRegistryView Component & Fleet Management (#M5.1·3)', () => {
       );
 
       expect(html).toContain('data-testid="cli-harness-count-badge"');
-      expect(html).toContain('0 / 4 Available');
+      expect(html).toContain('0 / 0 Available');
       expect(html).toContain('data-testid="homelab-count-badge"');
-      expect(html).toContain('0 / 2 Online');
+      expect(html).toContain('0 / 0 Online');
     });
   });
 

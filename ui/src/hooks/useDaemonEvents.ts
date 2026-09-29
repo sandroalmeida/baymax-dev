@@ -76,6 +76,12 @@ export class DaemonEventManager {
     this.onHeartbeat = options.onHeartbeat;
     this.onFrame = options.onFrame;
 
+    this.attach();
+  }
+
+  /** Subscribes to the socket's frames; a no-op while subscribed, so a StrictMode re-run can call it. */
+  attach(): void {
+    if (this.unsubFrame) return;
     this.unsubFrame = this.manager.onFrame((frame) => this.handleFrame(frame));
   }
 
@@ -219,6 +225,8 @@ export function useDaemonEvents(options: UseDaemonEventsOptions = {}): UseDaemon
   );
 
   useEffect(() => {
+    // Re-attach on every run: StrictMode disposes after the first run, then runs the effect again.
+    eventManager.attach();
     const unsub = eventManager.onChange(() => {
       setStdoutChunks(eventManager.getStdoutChunks());
       setStderrChunks(eventManager.getStderrChunks());

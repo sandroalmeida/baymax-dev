@@ -15,14 +15,6 @@ export interface PipelineOption {
   description?: string;
 }
 
-export const DEFAULT_PIPELINE_OPTIONS: PipelineOption[] = [
-  { id: 'triple-check', name: 'Triple-Check (Default)' },
-  { id: 'high-throughput', name: 'High Throughput' },
-  { id: 'economy-local', name: 'Economy Local' },
-  { id: 'frontier-speed-rigor', name: 'Frontier Speed & Rigor' },
-  { id: 'home-lab-zero-cost', name: 'Home-Lab Zero Cost' },
-];
-
 export interface QueueTableManagerOptions {
   items?: QueuedTaskItem[];
   pipelines?: PipelineOption[];
@@ -43,9 +35,9 @@ export class QueueTableManager {
     this.items = [...(options.items || [])].map((item, index) => ({
       ...item,
       order: index + 1,
-      assignedPipeline: item.assignedPipeline || 'triple-check',
+      assignedPipeline: item.assignedPipeline,
     }));
-    this.pipelines = options.pipelines || DEFAULT_PIPELINE_OPTIONS;
+    this.pipelines = options.pipelines ?? [];
     this.onReorder = options.onReorder;
     this.onPipelineChange = options.onPipelineChange;
     this.onRemoveTask = options.onRemoveTask;
@@ -70,9 +62,7 @@ export class QueueTableManager {
         ...item,
         order: index + 1,
         assignedPipeline:
-          item.assignedPipeline ||
-          this.items.find((i) => i.id === item.id)?.assignedPipeline ||
-          'triple-check',
+          item.assignedPipeline || this.items.find((i) => i.id === item.id)?.assignedPipeline,
       }));
       changed = true;
     }
@@ -177,7 +167,7 @@ export interface QueueTableProps {
 
 export function QueueTable({
   items = [],
-  pipelines = DEFAULT_PIPELINE_OPTIONS,
+  pipelines = [],
   onReorder,
   onPipelineChange,
   onRemoveTask,
@@ -403,11 +393,17 @@ export function QueueTable({
                     <select
                       className="queue-pipeline-select"
                       data-testid={`pipeline-select-${task.id}`}
-                      value={task.assignedPipeline || 'triple-check'}
+                      value={task.assignedPipeline ?? ''}
                       onChange={(e) => activeManager.setPipeline(task.id, e.target.value)}
                       disabled={task.locked}
                       aria-label={`Assigned pipeline for ${task.id}`}
                     >
+                      {/* An assignment with no saved preset stays visible instead of silently changing. */}
+                      {!pipelineOptions.some((opt) => opt.id === task.assignedPipeline) && (
+                        <option value={task.assignedPipeline ?? ''} disabled>
+                          {task.assignedPipeline ?? 'No pipeline'}
+                        </option>
+                      )}
                       {pipelineOptions.map((opt) => (
                         <option key={opt.id} value={opt.id}>
                           {opt.name}

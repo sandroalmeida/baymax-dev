@@ -77,6 +77,7 @@ export function resolveHarnessAdapter(
     return new ClaudeCodeAdapter({
       ...params,
       model,
+      reasoningEffort: effort,
       supervisor,
     });
   }

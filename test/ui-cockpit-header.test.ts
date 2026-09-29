@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import {
@@ -7,7 +8,17 @@ import {
   computeProgressionSteps,
   CockpitHeaderTask,
 } from '../ui/src/components/CockpitHeader.js';
-import { App } from '../ui/src/App.js';
+import { waitFor } from '@testing-library/react';
+import {
+  IDLE_RUN,
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('CockpitHeader Component & Progression Logic (M4.3·1)', () => {
   describe('formatDuration helper', () => {
@@ -264,14 +275,11 @@ describe('CockpitHeader Component & Progression Logic (M4.3·1)', () => {
   });
 
   describe('Integration with App', () => {
-    it('renders Standby CockpitHeader in App when no tasks are staged', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialQueueCount: 0,
-          initialExecuting: false,
-        }),
-      );
+    it('renders Standby CockpitHeader in App when no tasks are staged', async () => {
+      const daemon = installFakeDaemon();
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="view-cockpit"');
       expect(html).toContain('data-testid="cockpit-header"');
@@ -279,15 +287,21 @@ describe('CockpitHeader Component & Progression Logic (M4.3·1)', () => {
       expect(html).toContain('No task currently executing');
     });
 
-    it('renders active CockpitHeader in App when queue is executing', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialQueueCount: 3,
-          initialExecuting: true,
-          initialPhase: 'implement',
-        }),
-      );
+    it('renders active CockpitHeader in App when queue is executing', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(3),
+        run: {
+          ...IDLE_RUN,
+          state: 'running',
+          projectId: 'p1',
+          taskId: 'M4.2·1',
+          phase: 'implement',
+        },
+      });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      await waitFor(() => expect(container.innerHTML).toContain('data-testid="cockpit-task-id"'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="view-cockpit"');
       expect(html).toContain('data-testid="cockpit-header"');

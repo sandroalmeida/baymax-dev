@@ -1,5 +1,5 @@
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { createDatabaseManager, type DatabaseManager } from '../src/db/connection.js';
 import { buildApp } from '../src/server/app.js';
@@ -336,5 +336,84 @@ describe('WebSocket Terminal Multiplexer (M1.3·4)', () => {
       chunk: 'nobody listening',
     });
     expect(sent).toBe(0);
+  });
+
+  describe('heartbeat (#M6.3·3)', () => {
+    class HeartbeatSocket {
+      readyState = 1;
+      pings = 0;
+      terminated = false;
+      private handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+      on(event: string, handler: (...args: unknown[]) => void) {
+        this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
+        return this;
+      }
+      emit(event: string) {
+        for (const handler of this.handlers.get(event) ?? []) handler();
+      }
+      ping() {
+        this.pings += 1;
+      }
+      terminate() {
+        this.terminated = true;
+        this.readyState = 3;
+      }
+      send() {}
+      close() {}
+    }
+
+    it('keeps clients that answer pings and drops one that stops answering', () => {
+      const multiplexer = new TerminalMultiplexer();
+      const alive = new HeartbeatSocket();
+      const dead = new HeartbeatSocket();
+      multiplexer.handleConnection(alive as unknown as WebSocket as never);
+      multiplexer.handleConnection(dead as unknown as WebSocket as never);
+      expect(multiplexer.getClientCount()).toBe(2);
+
+      multiplexer.checkHeartbeats();
+      expect(alive.pings).toBe(1);
+      expect(dead.pings).toBe(1);
+      alive.emit('pong');
+
+      multiplexer.checkHeartbeats();
+      expect(alive.terminated).toBe(false);
+      expect(alive.pings).toBe(2);
+      expect(dead.terminated).toBe(true);
+      expect(multiplexer.getClientCount()).toBe(1);
+      multiplexer.dispose();
+    });
+
+    it('the daemon starts the heartbeat when the terminal route registers', async () => {
+      const multiplexer = new TerminalMultiplexer();
+      const startHeartbeat = vi.spyOn(multiplexer, 'startHeartbeat');
+      const heartbeatApp = buildApp({ multiplexer, logger: false });
+      await heartbeatApp.ready();
+      try {
+        expect(startHeartbeat).toHaveBeenCalledTimes(1);
+      } finally {
+        await heartbeatApp.close();
+      }
+    });
+
+    it('runs the heartbeat on a timer and stops it on dispose', () => {
+      vi.useFakeTimers();
+      try {
+        const multiplexer = new TerminalMultiplexer();
+        const socket = new HeartbeatSocket();
+        multiplexer.handleConnection(socket as unknown as WebSocket as never);
+        multiplexer.startHeartbeat(1_000);
+        vi.advanceTimersByTime(1_000);
+        expect(socket.pings).toBe(1);
+        vi.advanceTimersByTime(1_000);
+        expect(socket.terminated).toBe(true);
+        multiplexer.dispose();
+        const after = new HeartbeatSocket();
+        multiplexer.handleConnection(after as unknown as WebSocket as never);
+        vi.advanceTimersByTime(5_000);
+        expect(after.pings).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

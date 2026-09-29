@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import {
@@ -8,8 +9,18 @@ import {
   isScrollAtBottom,
   BAYMAX_TERMINAL_THEME,
 } from '../ui/src/components/TerminalConsole.js';
-import { App } from '../ui/src/App.js';
 import type { TerminalFrame } from '../ui/src/types/websocket.js';
+import { waitFor } from '@testing-library/react';
+import {
+  IDLE_RUN,
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('TerminalConsole Component & Streaming Logic (M4.3·2)', () => {
   describe('stripAnsi helper', () => {
@@ -266,14 +277,15 @@ describe('TerminalConsole Component & Streaming Logic (M4.3·2)', () => {
   });
 
   describe('Execution Cockpit App Integration', () => {
-    it('renders TerminalConsole inside the Execution Cockpit view', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialExecuting: true,
-          initialQueueCount: 1,
-        }),
-      );
+    it('renders TerminalConsole inside the Execution Cockpit view', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(1),
+        run: { ...IDLE_RUN, state: 'running', projectId: 'p1', taskId: 'M4.2·1', phase: 'refine' },
+      });
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      await waitFor(() => expect(container.innerHTML).toContain('terminal-status-connected'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="view-cockpit"');
       expect(html).toContain('data-testid="cockpit-header"');
@@ -282,13 +294,11 @@ describe('TerminalConsole Component & Streaming Logic (M4.3·2)', () => {
       expect(html).toContain('Task: <strong>M4.2·1</strong>');
     });
 
-    it('renders terminal in disconnected state when not executing', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialTab: 'cockpit',
-          initialExecuting: false,
-        }),
-      );
+    it('renders terminal in disconnected state when not executing', async () => {
+      const daemon = installFakeDaemon();
+      const { container } = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="view-cockpit"');
       expect(html).toContain('data-testid="terminal-console"');

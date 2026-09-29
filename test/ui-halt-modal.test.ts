@@ -1,9 +1,21 @@
-import { describe, it, expect, vi } from 'vitest';
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { HaltModal, formatHaltReasonLabel, HaltModalData } from '../ui/src/components/HaltModal.js';
 import { App } from '../ui/src/App.js';
 import { submitHaltResolution } from '../ui/src/haltResolution.js';
+import { waitFor } from '@testing-library/react';
+import {
+  IDLE_RUN,
+  installFakeDaemon,
+  renderLiveApp,
+  resetFakeDaemon,
+  stagedItems,
+} from './helpers/fakeDaemon.js';
+
+// A failed wait must not leak the stubbed fetch into the rest of the file.
+afterEach(() => resetFakeDaemon());
 
 describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
   describe('formatHaltReasonLabel helper', () => {
@@ -164,14 +176,27 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
   });
 
   describe('Execution Cockpit & App Integration', () => {
-    it('renders HaltModal in Cockpit view when initialHalted is true', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialHalted: true,
-          initialHaltReason: 'Subprocess error code 1',
-          initialQueueCount: 2,
-        }),
-      );
+    it('renders HaltModal in Cockpit view when the server run is halted', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(2),
+        run: {
+          ...IDLE_RUN,
+          state: 'halted',
+          projectId: 'p1',
+          taskId: 'M4.2·1',
+          phase: 'implement',
+        },
+        halt: {
+          taskId: 'M4.2·1',
+          reason: 'HARNESS_EXECUTION_FAILED',
+          message: 'Subprocess error code 1',
+          timestamp: '2026-09-28T10:00:00.000Z',
+        },
+      });
+      const { container } = await renderLiveApp(daemon);
+      await waitFor(() => expect(container.innerHTML).toContain('Subprocess error code 1'));
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="emergency-controls-halted"');
       expect(html).toContain('data-testid="emergency-open-resolve-modal-btn"');
@@ -192,7 +217,6 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
 
       const html = renderToString(
         React.createElement(App, {
-          initialHalted: true,
           initialHaltModalOpen: true,
           initialHaltData: haltData,
         }),
@@ -206,13 +230,29 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
       expect(html).toContain('Is retry cap configurable via environment variable?');
     });
 
-    it('provides Resolve Halt button in EmergencyControls toolbar when halted', () => {
-      const html = renderToString(
-        React.createElement(App, {
-          initialHalted: true,
-          initialHaltReason: 'Uncaught error in worker thread',
-        }),
+    it('provides Resolve Halt button in EmergencyControls toolbar when halted', async () => {
+      const daemon = installFakeDaemon({
+        items: stagedItems(2),
+        run: {
+          ...IDLE_RUN,
+          state: 'halted',
+          projectId: 'p1',
+          taskId: 'M4.2·1',
+          phase: 'implement',
+        },
+        halt: {
+          taskId: 'M4.2·1',
+          reason: 'HARNESS_EXECUTION_FAILED',
+          message: 'Uncaught error in worker thread',
+          timestamp: '2026-09-28T10:00:00.000Z',
+        },
+      });
+      const { container } = await renderLiveApp(daemon);
+      await waitFor(() =>
+        expect(container.innerHTML).toContain('emergency-open-resolve-modal-btn'),
       );
+      const html = container.innerHTML;
+      resetFakeDaemon();
 
       expect(html).toContain('data-testid="emergency-open-resolve-modal-btn"');
       expect(html).toContain('Resolve Halt');

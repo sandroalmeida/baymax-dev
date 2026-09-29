@@ -1,6 +1,6 @@
 import type { Database as SqliteDatabase } from 'better-sqlite3';
 
-export type DrainRunState = 'running' | 'halted' | 'completed' | 'aborted';
+export type DrainRunState = 'running' | 'paused' | 'halted' | 'completed' | 'aborted';
 
 /** One explicit operator action on a halted run, recorded before the run acts on it. */
 export interface DrainRunResolution {

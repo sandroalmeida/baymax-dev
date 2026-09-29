@@ -18,12 +18,18 @@ export interface TerminalClient {
   filterProcessId?: string;
   filterTaskId?: string;
   connectedAt: number;
+  /** Cleared on each heartbeat ping and set again by the client's pong. */
+  isAlive: boolean;
 }
+
+/** How often the server pings clients; a client that missed the previous ping is dropped. */
+export const TERMINAL_HEARTBEAT_MS = 30_000;
 
 export class TerminalMultiplexer {
   private clients = new Map<string, TerminalClient>();
   private supervisor?: ProcessSupervisor;
   private cleanupSupervisorListeners?: () => void;
+  private heartbeatTimer?: NodeJS.Timeout;
 
   constructor(supervisor?: ProcessSupervisor) {
     if (supervisor) {
@@ -124,7 +130,11 @@ export class TerminalMultiplexer {
       id,
       socket,
       connectedAt: Date.now(),
+      isAlive: true,
     };
+    socket.on('pong', () => {
+      client.isAlive = true;
+    });
 
     this.clients.set(id, client);
 
@@ -243,6 +253,41 @@ export class TerminalMultiplexer {
     return sentCount;
   }
 
+  /**
+   * Drops clients that stopped answering pings (a sleeping laptop, a vanished network). Dropping a
+   * client only closes its socket; it never touches a harness process.
+   */
+  startHeartbeat(intervalMs = TERMINAL_HEARTBEAT_MS): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => this.checkHeartbeats(), intervalMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  stopHeartbeat(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = undefined;
+  }
+
+  checkHeartbeats(): void {
+    for (const [id, client] of this.clients) {
+      if (!client.isAlive) {
+        this.clients.delete(id);
+        try {
+          client.socket.terminate();
+        } catch {
+          // Already gone
+        }
+        continue;
+      }
+      client.isAlive = false;
+      try {
+        client.socket.ping();
+      } catch {
+        this.clients.delete(id);
+      }
+    }
+  }
+
   getClients(): TerminalClient[] {
     return Array.from(this.clients.values());
   }
@@ -252,6 +297,7 @@ export class TerminalMultiplexer {
   }
 
   dispose(): void {
+    this.stopHeartbeat();
     this.detachSupervisor();
     for (const [, client] of this.clients) {
       try {
@@ -272,6 +318,7 @@ export const terminalWsRoutes: FastifyPluginAsync = async (app) => {
     multiplexer.attachSupervisor(app.supervisor);
   }
 
+  multiplexer.startHeartbeat();
   app.addHook('onClose', async () => {
     multiplexer.dispose();
   });

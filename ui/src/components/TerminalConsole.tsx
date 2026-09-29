@@ -6,6 +6,7 @@ import type {
 } from '../types/websocket.js';
 import type { Terminal as XtermTerminal } from '@xterm/xterm';
 import type { FitAddon as XtermFitAddon } from '@xterm/addon-fit';
+import { MAX_TERMINAL_FRAMES } from '../hooks/useTerminalSocket.js';
 
 export interface TerminalConsoleProps {
   frames?: TerminalFrame[];
@@ -126,7 +127,9 @@ export function TerminalConsole({
 
   // Store raw text buffer for Copy All functionality and fallback rendering
   const bufferHistoryRef = useRef<string[]>(initialContent ? [initialContent] : []);
-  const processedFramesCountRef = useRef<number>(0);
+  // The last frame already written. Tracked by identity, not count, because the caller keeps a
+  // bounded window: once it is full, the array length stops growing while new frames arrive.
+  const lastWrittenFrameRef = useRef<TerminalFrame | null>(null);
 
   // Determine active auto-scroll policy: user scroll-up temporarily overrides prop
   const effectiveAutoScroll = autoScroll && !userScrolledUp;
@@ -232,16 +235,19 @@ export function TerminalConsole({
   // Stream new frames into the terminal instance
   useEffect(() => {
     if (frames.length === 0) {
-      if (processedFramesCountRef.current > 0) {
+      if (lastWrittenFrameRef.current) {
         // Frames were reset externally
-        processedFramesCountRef.current = 0;
+        lastWrittenFrameRef.current = null;
         bufferHistoryRef.current = [];
         terminalRef.current?.clear();
       }
       return;
     }
 
-    const startIndex = processedFramesCountRef.current;
+    // Everything after the last written frame is new; if it has been trimmed away, all of it is.
+    const startIndex = lastWrittenFrameRef.current
+      ? frames.lastIndexOf(lastWrittenFrameRef.current) + 1
+      : 0;
     if (startIndex >= frames.length) {
       return;
     }
@@ -259,7 +265,10 @@ export function TerminalConsole({
       }
     }
 
-    processedFramesCountRef.current = frames.length;
+    lastWrittenFrameRef.current = frames[frames.length - 1];
+    if (bufferHistoryRef.current.length > MAX_TERMINAL_FRAMES) {
+      bufferHistoryRef.current.splice(0, bufferHistoryRef.current.length - MAX_TERMINAL_FRAMES);
+    }
 
     // Apply auto-scroll if enabled and user has not scrolled up
     if (term && effectiveAutoScroll) {
@@ -277,7 +286,7 @@ export function TerminalConsole({
   // Clear terminal action
   const handleClear = useCallback(() => {
     bufferHistoryRef.current = [];
-    processedFramesCountRef.current = frames.length;
+    lastWrittenFrameRef.current = frames[frames.length - 1] ?? null;
     if (terminalRef.current) {
       terminalRef.current.clear();
       terminalRef.current.reset();

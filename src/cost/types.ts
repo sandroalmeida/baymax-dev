@@ -40,6 +40,8 @@ export interface CostBroadcaster {
 }
 
 export interface RecordExecutionCostOptions {
+  /** One ID per harness execution; recording the same execution again returns its existing row. */
+  executionId?: string;
   taskFile: string;
   milestone?: string | null;
   projectId?: string | null;

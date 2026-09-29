@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { DrainStartError } from '../../orchestrator/drainCoordinator.js';
+import { DrainResolveError, DrainStartError } from '../../orchestrator/drainCoordinator.js';
 
 const startSchema = z.object({ projectId: z.string().trim().min(1) });
 
@@ -55,4 +55,33 @@ export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
       });
     }
   });
+
+  // Pause takes effect at the next phase boundary; the running phase finishes and nothing is killed.
+  for (const action of ['pause', 'resume'] as const) {
+    app.post(`/api/queue/${action}`, async (_request, reply) => {
+      if (!app.drainCoordinator) {
+        return reply.status(503).send({
+          error: {
+            code: 'DATABASE_UNAVAILABLE',
+            message: 'Queue execution is unavailable',
+            statusCode: 503,
+          },
+        });
+      }
+      try {
+        const status =
+          action === 'pause' ? app.drainCoordinator.pause() : app.drainCoordinator.resume();
+        return reply.send({ data: status });
+      } catch (error) {
+        const statusCode = error instanceof DrainResolveError ? error.statusCode : 500;
+        return reply.status(statusCode).send({
+          error: {
+            code: statusCode === 409 ? 'CONFLICT' : 'INTERNAL_SERVER_ERROR',
+            message: error instanceof Error ? error.message : String(error),
+            statusCode,
+          },
+        });
+      }
+    });
+  }
 };

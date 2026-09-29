@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.4·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,29 +25,46 @@
 
   <h2>Summary</h2>
   <p>Cost parsing and ledger modules exist but phase runners never call them. Attribute each completed run to its task, milestone, project, harness, and model.</p>
+  <p><b>Outcome:</b> every harness execution the drain coordinator runs writes exactly one <code>cost_ledger</code> row. The row is attributed to the queued task&#39;s report file, milestone, project, phase, harness and model, with tokens parsed from the harness output and home-lab runs kept at $0.00. The cost dashboard&#39;s totals for a project equal the sum of that project&#39;s rows.</p>
 
 
   <h2>Details</h2>
   <p>Cost parsing and ledger modules exist but phase runners never call them. Attribute each completed run to its task, milestone, project, harness, and model.</p>
+  <p>Grounding (read 2026-09-28):</p>
   <ul>
-    <li><b>Area touched —</b> src/cost/ledger.ts; src/cost/tokenParser.ts; src/orchestrator/.</li>
-    <li><b>Approach —</b> Parse usage and append one ledger row per execution before updating analytics.</li>
-    <li><b>Constraint —</b> Avoid duplicate entries after retry or restart; retain zero-cost home-lab records.</li>
+    <li><code>src/cost/ledger.ts</code>: <code>recordExecutionCost()</code> prices tokens with the model&#39;s rate card (<code>calculateExecutionCost</code>; a home-lab rate card or model gives $0.00), inserts through <code>CostLedgerStore.insert</code>, and broadcasts <code>task:cost_updated</code>. Nothing in <code>src/orchestrator/</code> calls it (grep for <code>recordExecutionCost</code>/<code>parseTokenUsage</code> in <code>src/orchestrator</code>: no matches).</li>
+    <li><code>src/cost/tokenParser.ts</code>: <code>parseTokenUsage(stdout, harness)</code> extracts usage per harness kind (<code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>agy</code>), and falls back to a flagged estimate.</li>
+    <li><code>cost_ledger</code> (migration 003) has no execution identity, so nothing stops the same execution from being written twice.</li>
+    <li><code>src/orchestrator/drainCoordinator.ts</code> <code>executePhase()</code> receives each phase result, including <code>stdout</code> and <code>durationMs</code>, and knows the queue item (<code>milestoneId</code>), <code>status.projectId</code>, and the stage&#39;s <code>harness</code> and <code>model</code>.</li>
+    <li>Dashboard: <code>GET /api/costs/summary?projectId=…</code> (<code>CombinedCostAggregator.getCombinedSummary</code>) reads the ledger.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched —</b> <code>src/cost/ledger.ts</code> (<code>recordExecutionCost</code> takes an execution ID and is idempotent on it); <code>src/cost/tokenParser.ts</code> (only if a harness name needs mapping); <code>src/db/costLedger.ts</code> and a new migration <code>src/db/migrations/007_*.ts</code> (a unique <code>execution_id</code>); <code>src/orchestrator/drainCoordinator.ts</code> (records each harness execution); tests.</li>
+    <li><b>Approach —</b> Parse usage and append one ledger row per execution before updating analytics.
+      <ul>
+        <li>The coordinator assigns each harness dispatch a fresh execution ID. When the phase returns, whether or not it succeeded, it parses the harness output and records one row through <code>recordExecutionCost</code>, which attributes the report file, milestone, project, phase, harness and model. The run then continues. A phase killed by abort or stop is recorded too, if it produced output.</li>
+        <li>Stage harness names map onto parser kinds: <code>claude-code</code> to <code>claude</code>, <code>homelab</code> to <code>opencode</code>.</li>
+        <li><code>cost_ledger.execution_id</code> is unique (migration 007). A repeated write for the same execution is ignored and returns the existing row.</li>
+        <li>A ledger write failure is logged and broadcast, but it never halts or fails the run.</li>
+      </ul></li>
+    <li><b>Constraint —</b> Avoid duplicate entries after retry or restart; retain zero-cost home-lab records. A retry or a resumed run that re-executes a phase is a new execution with its own real cost, so it gets its own row. The same execution is never counted twice.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A completed phase produces one attributed ledger record.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Retry and restart do not duplicate that execution cost.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Dashboard totals match records for the selected project.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A completed phase produces one attributed ledger record. An integration test drains a task through fake harnesses whose output carries usage, then asserts one row per phase with the right report file, milestone, project, phase, harness, model and parsed tokens.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Retry and restart do not duplicate that execution cost. Recording the same execution ID twice leaves one row. After a halt, a retry adds a row only for the phase it re-executes, and a restart adds none by itself.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Home-lab executions are recorded at $0.00 with their tokens.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Dashboard totals match records for the selected project. <code>/api/costs/summary?projectId=</code> matches the sum of that project&#39;s rows, and another project&#39;s rows are excluded.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.1·1</li>
-    <li>#M6.2·1</li>
+    <li>#M6.1·1 and #M6.2·1 (both Done).</li>
   </ul>
 
 

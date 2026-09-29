@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolveHarnessAdapter } from '../src/orchestrator/phases/refine.js';
 import {
   ClaudeCodeAdapter,
   createClaudeAdapter,
@@ -75,6 +76,31 @@ if (prompt === 'failing task') {
     const adapter = new ClaudeCodeAdapter({ model: 'claude-3-haiku' });
     const args = adapter.buildArgs('Run quick analysis', { model: 'claude-3-opus' });
     expect(args).toEqual(['--model', 'claude-3-opus', '-p', 'Run quick analysis']);
+  });
+
+  it('passes the stage effort as --effort, and an execute-time effort overrides it', () => {
+    const adapter = new ClaudeCodeAdapter({ model: 'opus', reasoningEffort: 'high' });
+    expect(adapter.buildArgs('Plan it')).toEqual([
+      '--model',
+      'opus',
+      '--effort',
+      'high',
+      '-p',
+      'Plan it',
+    ]);
+    expect(adapter.buildArgs('Plan it', { reasoningEffort: 'max' })).toContain('max');
+  });
+
+  it('receives the stage effort from the phase adapter resolver', () => {
+    const adapter = resolveHarnessAdapter({ harness: 'claude', model: 'opus', effort: 'medium' });
+    expect((adapter as ClaudeCodeAdapter).buildArgs('p')).toEqual([
+      '--model',
+      'opus',
+      '--effort',
+      'medium',
+      '-p',
+      'p',
+    ]);
   });
 
   it('formats --dangerously-skip-permissions flag when enabled', () => {

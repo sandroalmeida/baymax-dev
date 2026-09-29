@@ -38,6 +38,11 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
       args.push('--model', model);
     }
 
+    const reasoningEffort = options?.reasoningEffort ?? this.options.reasoningEffort;
+    if (reasoningEffort) {
+      args.push('--effort', reasoningEffort);
+    }
+
     const dangerouslySkipPermissions =
       options?.dangerouslySkipPermissions ?? this.options.dangerouslySkipPermissions;
     if (dangerouslySkipPermissions) {

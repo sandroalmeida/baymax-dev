@@ -30,6 +30,14 @@ import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
 import { runProjectScoped } from './queueProjectScope.js';
 import { submitHaltResolution } from './haltResolution.js';
+import {
+  RUN_POLL_INTERVAL_MS,
+  fetchRunSnapshot,
+  requestServerStart,
+  toCockpitPhase,
+  toQueueState,
+  type ServerRunSnapshot,
+} from './serverRunState.js';
 
 export interface AppProps {
   initialTitle?: string;
@@ -109,6 +117,8 @@ export function App({
   const [catalogMilestones, setCatalogMilestones] = useState<CatalogDrawerMilestone[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [queueError, setQueueError] = useState<string | null>(null);
+  // Bumped when the server run finishes a task or changes state, so the rows reload their disk status.
+  const [queueReloadToken, setQueueReloadToken] = useState(0);
   const [queueBusy, setQueueBusy] = useState(false);
   const [pipelineOptions, setPipelineOptions] = useState<PipelineOption[]>([]);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
@@ -171,7 +181,7 @@ export function App({
       }
     })();
     return () => controller.abort();
-  }, [activeProjectId]);
+  }, [activeProjectId, queueReloadToken]);
 
   React.useEffect(() => {
     if (projects !== undefined) return;
@@ -326,7 +336,6 @@ export function App({
         currentTaskIndex: 0,
         activeTask: stagedTasks[0] || null,
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
@@ -335,8 +344,9 @@ export function App({
     queueControlManager.updateOptions({
       totalTasks: stagedTasks.length,
       activeTask: stagedTasks[activeTaskIndex] || null,
-      onStart: () => {
-        setQueueState('running');
+      // Start asks the daemon; the run shows up only once a snapshot reports it.
+      onRequestStart: () => {
+        void startServerRun();
       },
       onPause: () => {
         setQueueState('paused');
@@ -398,35 +408,110 @@ export function App({
     return unsub;
   }, [queueControlManager]);
 
-  // Progression simulation: when running, step through tasks & lifecycle phases
+  // The last halt the cockpit opened the modal for, so a refresh does not reopen a dismissed one.
+  const shownHaltRef = React.useRef<string | null>(null);
+  // The run progress the rows were last loaded for.
+  const runProgressRef = React.useRef<string | null>(null);
+  // The task the server run is on: null while it has not dispatched one, undefined before the
+  // first snapshot (props-only renders keep their initial task).
+  const [serverTaskId, setServerTaskId] = useState<string | null | undefined>(undefined);
+  const [runStateError, setRunStateError] = useState<string | null>(null);
+
+  /** Applies a server snapshot: run state, active task, phase and halt all come from the daemon. */
+  const applySnapshot = React.useCallback(
+    ({ run, halt }: ServerRunSnapshot) => {
+      // A run for another project is not this cockpit's run.
+      const ours = run.projectId === null || run.projectId === activeProjectIdRef.current;
+      const state = ours ? toQueueState(run.state) : 'idle';
+      const index =
+        ours && run.taskId ? stagedTasks.findIndex((task) => task.id === run.taskId) : -1;
+      queueControlManager.syncFromServer(
+        state,
+        Math.max(index, 0),
+        index >= 0 ? stagedTasks[index] : null,
+      );
+      setServerTaskId(ours ? run.taskId : null);
+      // Every snapshot sets the phase, so nothing from an earlier run survives: QA only for a
+      // completed run, the server's phase while it has one, and the pending start otherwise.
+      const phase = ours ? toCockpitPhase(run.phase) : null;
+      setCurrentPhase(ours && run.state === 'completed' ? 'qa' : (phase ?? 'refine'));
+      if (!ours) return;
+      const progress = `${run.runId ?? ''}|${run.state}|${run.completedTasks}|${run.taskId ?? ''}`;
+      if (runProgressRef.current !== null && runProgressRef.current !== progress) {
+        setQueueReloadToken((token) => token + 1);
+      }
+      runProgressRef.current = progress;
+      if (run.state === 'halted' && halt) {
+        setHaltReason(halt.message);
+        const key = `${halt.timestamp ?? ''}|${halt.reason}|${halt.taskId ?? ''}`;
+        if (shownHaltRef.current !== key) {
+          shownHaltRef.current = key;
+          setHaltModalData({ ...halt });
+          setIsHaltModalOpen(true);
+        }
+      } else if (run.state !== 'halted') {
+        setHaltReason(null);
+      }
+    },
+    [stagedTasks, queueControlManager],
+  );
+
+  const refreshRunState = React.useCallback(
+    async (signal?: AbortSignal) => {
+      if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+      try {
+        applySnapshot(await fetchRunSnapshot(window.fetch.bind(window), signal));
+        setRunStateError(null);
+      } catch (error) {
+        if (!signal?.aborted)
+          setRunStateError(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [applySnapshot],
+  );
+
+  // Hydrate from the daemon on load and whenever the project or its queue changes.
   React.useEffect(() => {
-    if (queueState !== 'running' || stagedTasks.length === 0) {
+    const controller = new AbortController();
+    void refreshRunState(controller.signal);
+    return () => controller.abort();
+  }, [refreshRunState, activeProjectId]);
+
+  // While the server run is active, keep refreshing it; the phase moves only with the server.
+  React.useEffect(() => {
+    if (queueState !== 'running') return;
+    const controller = new AbortController();
+    const timer = setInterval(() => void refreshRunState(controller.signal), RUN_POLL_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [queueState, refreshRunState]);
+
+  const startServerRun = async () => {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId || typeof window === 'undefined' || typeof window.fetch !== 'function') {
+      setQueueError('Select a repository before starting the queue.');
       return;
     }
-
-    const phases: CockpitLifecyclePhase[] = ['refine', 'implement', 'review', 'qa'];
-    const timer = setInterval(() => {
-      setCurrentPhase((prev) => {
-        const nextIdx = phases.indexOf(prev) + 1;
-        if (nextIdx < phases.length) {
-          return phases[nextIdx];
-        }
-        const currIdx = queueControlManager.getCurrentIndex();
-        if (currIdx + 1 >= stagedTasks.length) {
-          queueControlManager.complete();
-          return 'qa';
-        } else {
-          queueControlManager.advanceTask(stagedTasks[currIdx + 1]);
-          return 'refine';
-        }
-      });
-    }, 1500);
-
-    return () => clearInterval(timer);
-  }, [queueState, stagedTasks, queueControlManager]);
+    const outcome = await requestServerStart(projectId, window.fetch.bind(window));
+    if (!outcome.ok) {
+      setQueueError(outcome.message);
+      return;
+    }
+    setQueueError(null);
+    await refreshRunState();
+  };
 
   const isExecuting = queueState === 'running';
-  const activeExecutingTask = stagedTasks[activeTaskIndex] || null;
+  // While a run is active, only the task the server names is shown; before its first dispatch
+  // (or before the queue loads) the header stays on standby instead of guessing the first row.
+  const activeExecutingTask =
+    queueState === 'idle' || serverTaskId === undefined
+      ? stagedTasks[activeTaskIndex] || null
+      : serverTaskId
+        ? (stagedTasks.find((task) => task.id === serverTaskId) ?? null)
+        : null;
   const activeOrSelectedTask = selectedTask || activeExecutingTask;
 
   const activateProject = async (projectId: string): Promise<void> => {
@@ -682,54 +767,20 @@ export function App({
       return false;
     }
 
-    // Applied on the server; mirror it locally.
+    // Applied on the server; the next snapshot shows what the run does with it.
     setIsResolvingHalt(false);
     setIsHaltModalOpen(false);
-    setHaltReason(null);
-    queueControlManager.resetHalt();
-
-    if (action === 'retry' || action === 'clarify') {
-      setQueueState('running');
-      queueControlManager.resume();
-      setTerminalFrames((prev) => [
-        ...prev,
-        {
-          type: 'system',
-          data: `[RESOLVE] Retry signal received for task ${activeTaskId || 'active'}. Execution resuming.`,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
-    } else if (action === 'skip') {
-      const nextIdx = activeTaskIndex + 1;
-      if (nextIdx < stagedTasks.length) {
-        queueControlManager.advanceTask(stagedTasks[nextIdx]);
-        setQueueState('running');
-        setCurrentPhase('refine');
-      } else {
-        queueControlManager.complete();
-        setQueueState('completed');
-        setCurrentPhase('qa');
-      }
-      setTerminalFrames((prev) => [
-        ...prev,
-        {
-          type: 'system',
-          data: `[RESOLVE] Task ${activeTaskId || 'active'} skipped. Queue advancing.`,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
-    } else if (action === 'abort') {
-      setQueueState('idle');
-      queueControlManager.reset();
-      setTerminalFrames((prev) => [
-        ...prev,
-        {
-          type: 'system',
-          data: '[RESOLVE] Queue execution aborted and reset by operator.',
-          timestamp: new Date().toISOString(),
-        },
-      ]);
-    }
+    const frameText =
+      action === 'abort'
+        ? '[RESOLVE] Queue execution aborted by operator.'
+        : action === 'skip'
+          ? `[RESOLVE] Task ${activeTaskId || 'active'} skipped.`
+          : `[RESOLVE] ${action === 'clarify' ? 'Clarification recorded' : 'Retry requested'} for task ${activeTaskId || 'active'}.`;
+    setTerminalFrames((prev) => [
+      ...prev,
+      { type: 'system', data: frameText, timestamp: new Date().toISOString() },
+    ]);
+    await refreshRunState();
     return true;
   };
 
@@ -771,6 +822,12 @@ export function App({
             isPaused={queueState === 'paused'}
             onSwitchToQueue={() => setActiveTab('queue')}
           />
+
+          {runStateError && (
+            <p role="alert" data-testid="cockpit-run-state-error">
+              Run state may be stale: {runStateError}
+            </p>
+          )}
 
           <EmergencyControls
             isExecuting={isExecuting || queueState === 'paused'}
@@ -924,6 +981,7 @@ export function App({
           />
           {catalogError && <p role="alert">Catalog: {catalogError}</p>}
           {queueError && <p role="alert">Queue: {queueError}</p>}
+          {runStateError && <p role="alert">Run state: {runStateError}</p>}
         </section>
       )}
 

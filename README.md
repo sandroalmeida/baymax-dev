@@ -233,7 +233,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (85 test files, 1175 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
+# Run all tests (86 test files, 1178 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -247,6 +247,22 @@ npx vitest test/cost-ledger.test.ts                  # Cost attribution engine
 npx vitest test/subscription-amortization.test.ts    # Developer seat amortization
 ```
 
+### Release gate
+
+`test/release-gate-e2e.test.ts` runs inside `npm test` (and so `npm run ci`) and takes one report through the whole lifecycle with everything the daemon ships:
+
+- the HTTP API and the `/ws/terminal` WebSocket;
+- the default coordinator and the default adapters of the default preset;
+- the review gate, the cost ledger, and finalize with its push.
+
+It runs against a throwaway Git repository whose `origin` is a local bare repository. The only double is the harness executable. `test/helpers/fakeHarnessCli.mjs` is installed as `claude` and `codex` on a test-only `PATH`; it answers `--help` and `--version`, and plays each phase skill's disk effects. The suite covers three scenarios:
+
+- a report goes from Open to Done on `origin` through a failed review (confidence 70), a rework round and a passing review;
+- a daemon stopped mid-phase restarts halted as `DAEMON_STOPPED`, and `retry` finishes the report;
+- three failed reviews halt with `REWORK_CAP_EXCEEDED`, with nothing committed or pushed.
+
+The suite asserts that `origin` is the local bare repository and that `claude` and `codex` resolve to the fakes, so it never reaches a real remote or an installed agent CLI. Run it alone with `npx vitest run test/release-gate-e2e.test.ts` (about 10 s).
+
 ---
 
 ## Available Scripts
@@ -256,7 +272,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1175 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1178 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/`, `test/` and `ui/src/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

@@ -40,66 +40,6 @@ export interface HarnessRegistryViewProps {
   className?: string;
 }
 
-export const DEFAULT_CLI_HARNESSES: HarnessProbeResult[] = [
-  {
-    kind: 'claude',
-    name: 'Claude Code',
-    command: 'claude',
-    available: false,
-    path: undefined,
-    version: 'unknown',
-    installHint: 'npm install -g @anthropic-ai/claude-code',
-  },
-  {
-    kind: 'codex',
-    name: 'Codex CLI',
-    command: 'codex',
-    available: false,
-    path: undefined,
-    version: 'unknown',
-    installHint: 'npm install -g @openai/codex',
-  },
-  {
-    kind: 'opencode',
-    name: 'OpenCode Interpreter',
-    command: 'opencode',
-    available: false,
-    path: undefined,
-    version: 'unknown',
-    installHint: 'npm install -g opencode-ai',
-  },
-  {
-    kind: 'agy',
-    name: 'Antigravity CLI',
-    command: 'agy',
-    available: false,
-    path: undefined,
-    version: 'unknown',
-    installHint: 'curl -fsSL https://antigravity.dev/install | sh',
-  },
-];
-
-export const DEFAULT_HOMELAB_SERVERS: HomeLabServerHealth[] = [
-  {
-    server: 'llm-server',
-    url: 'http://llm-server:8080/v1',
-    online: false,
-    latencyMs: 0,
-    models: ['gemma-4-26b'],
-    defaultModel: 'gemma-4-26b',
-    checkedAt: new Date().toISOString(),
-  },
-  {
-    server: 'tesla-server',
-    url: 'http://tesla-server:8080/v1',
-    online: false,
-    latencyMs: 0,
-    models: ['qwen-3.8-27b'],
-    defaultModel: 'qwen-3.8-27b',
-    checkedAt: new Date().toISOString(),
-  },
-];
-
 export function getLatencyBadgeClass(latencyMs: number, online: boolean): string {
   if (!online) return 'badge--bad';
   if (latencyMs <= 50) return 'badge--good';
@@ -116,11 +56,9 @@ export function HarnessRegistryView({
   onRefresh,
   className = '',
 }: HarnessRegistryViewProps): React.JSX.Element {
-  const [cliHarnesses, setCliHarnesses] = useState<HarnessProbeResult[]>(
-    initialCliHarnesses || DEFAULT_CLI_HARNESSES,
-  );
+  const [cliHarnesses, setCliHarnesses] = useState<HarnessProbeResult[]>(initialCliHarnesses ?? []);
   const [homelabServers, setHomelabServers] = useState<HomeLabServerHealth[]>(
-    initialHomelabServers || DEFAULT_HOMELAB_SERVERS,
+    initialHomelabServers ?? [],
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -295,6 +233,15 @@ export function HarnessRegistryView({
         </div>
 
         <div className="harness-cards-grid" data-testid="cli-harness-grid">
+          {cliHarnesses.length === 0 && (
+            <p className="harness-empty-state" data-testid="cli-harness-empty">
+              {isLoading
+                ? 'Probing local CLI harnesses…'
+                : errorMessage
+                  ? 'Harness probe unavailable.'
+                  : 'No harness probe results yet.'}
+            </p>
+          )}
           {cliHarnesses.map((harness) => {
             const isAvail = harness.available;
             return (
@@ -383,6 +330,15 @@ export function HarnessRegistryView({
         </div>
 
         <div className="harness-cards-grid" data-testid="homelab-server-grid">
+          {homelabServers.length === 0 && (
+            <p className="harness-empty-state" data-testid="homelab-empty">
+              {isLoading
+                ? 'Probing home-lab servers…'
+                : errorMessage
+                  ? 'Home-lab health unavailable.'
+                  : 'No home-lab servers reported.'}
+            </p>
+          )}
           {homelabServers.map((server) => {
             const isOnline = server.online;
             const latencyBadgeClass = getLatencyBadgeClass(server.latencyMs, isOnline);

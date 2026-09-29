@@ -28,6 +28,8 @@ export interface CatalogStagingDrawerProps {
   onStageTasks?: (tasks: CatalogDrawerTask[]) => void;
   title?: string;
   loading?: boolean;
+  /** Why the catalog could not be loaded; shown instead of an empty list. */
+  error?: string | null;
   className?: string;
   manager?: CatalogStagingManager;
 }
@@ -216,6 +218,7 @@ export function CatalogStagingDrawer({
   onStageTasks,
   title = 'Stage Tasks into Execution Queue',
   loading = false,
+  error = null,
   className = '',
   manager: externalManager,
 }: CatalogStagingDrawerProps): React.JSX.Element | null {
@@ -405,6 +408,10 @@ export function CatalogStagingDrawer({
           {loading ? (
             <div className="drawer-state-msg" data-testid="drawer-loading">
               <p>Loading catalog tasks...</p>
+            </div>
+          ) : error ? (
+            <div className="drawer-state-msg" role="alert" data-testid="drawer-error">
+              <p>Catalog unavailable: {error}</p>
             </div>
           ) : filteredMilestones.length === 0 ? (
             <div className="drawer-state-msg" data-testid="drawer-empty-msg">

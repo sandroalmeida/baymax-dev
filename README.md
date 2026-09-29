@@ -164,6 +164,7 @@ When you navigate to **`http://127.0.0.1:4000`**, you have access to the complet
    - High-performance terminal emulator built with Xterm.js and the Fit addon.
    - Multiplexes bidirectional child process stdout, stderr, and user input over `ws://127.0.0.1:4000/ws/terminal`.
 4. **Cost Attribution & Analytics**:
+   - Every harness execution in a queue run writes one `cost_ledger` row, including failed or aborted ones, since they still cost tokens. Tokens are parsed from the harness output when it carries a usage line the parser recognizes; otherwise the row holds a character-count estimate, which the ledger does not flag. Each row is attributed to the report file, milestone, project, phase, harness and model. Home-lab runs are kept at $0.00. Each row's ID is its execution ID, so writing the same execution again never duplicates it. A retry adds rows only for the phases it actually re-runs. A failed ledger write is logged and broadcast (`task:cost_error`) and never stops the run.
    - Real-time token consumption parsed across all agent CLI runs.
    - Dual-mode visualization toggle:
      - **Direct API Spend**: Raw provider token costs based on model rate cards.
@@ -227,7 +228,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (83 test files, 1139 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
+# Run all tests (83 test files, 1147 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -250,7 +251,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1139 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1147 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/`, `test/` and `ui/src/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

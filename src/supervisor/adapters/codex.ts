@@ -40,7 +40,8 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
 
     const reasoningEffort = options?.reasoningEffort ?? this.options.reasoningEffort;
     if (reasoningEffort) {
-      args.push('--reasoning-effort', reasoningEffort);
+      // codex exec has no --reasoning-effort flag; effort is a config override.
+      args.push('-c', `model_reasoning_effort="${reasoningEffort}"`);
     }
 
     const extraArgs = options?.extraArgs ?? this.options.extraArgs;

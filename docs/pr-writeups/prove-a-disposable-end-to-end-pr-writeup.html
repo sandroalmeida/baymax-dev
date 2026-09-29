@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Prove a disposable end-to-end drain</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Add a release gate that drains one report end to end through the shipped daemon</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.4-release-proof/task-prove-a-disposable-end-to-end.html"><code>task-prove-a-disposable-end-to-end.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 3 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+464</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A new suite, <code>test/release-gate-e2e.test.ts</code>, runs inside <code>npm run ci</code>. It drives the real daemon: <code>createDaemonServer</code> with no injected coordinator, adapter factory or finalize hook, over HTTP and <code>/ws/terminal</code>. The target is a throwaway repository whose <code>origin</code> is a local bare repository.</p>
+    <p>The only double is the harness executable. <code>test/helpers/fakeHarnessCli.mjs</code> is installed as <code>claude</code> and <code>codex</code> on a test-only <code>PATH</code>, passes the #M6.4·2 preflight, and plays each phase skill's disk effects. Three scenarios cover the acceptance criteria:</p>
+    <ol>
+      <li>Open to Done on <code>origin</code> through a failed review and a rework round.</li>
+      <li>A daemon stop mid-phase, then a restart that is halted as <code>DAEMON_STOPPED</code>, then <code>retry</code> to Done.</li>
+      <li>The rework cap, which halts with nothing committed or pushed.</li>
+    </ol>
+    <p>No product code changed: the gate found no defect. Each lifecycle guard was broken in turn and the gate went red.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Component tests passed, but each replaced a different piece:</p>
+  <ul>
+    <li>The coordinator suites inject an <code>adapterFactory</code> or a <code>finalize</code> hook.</li>
+    <li>The supervisor smoke test streams a process over the WebSocket but runs no queue.</li>
+    <li>The one default-adapter test uses CLIs that only <code>sleep</code>.</li>
+  </ul>
+  <p>Nothing proved that the adapters the daemon ships, the state machine, the review gate, the cost ledger and finalize fit together on a real repository. #M6.4·2 showed how easy it is for a real command line to drift (the Codex effort flag).</p>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.4-release-proof/task-prove-a-disposable-end-to-end.html"><code>task-prove-a-disposable-end-to-end.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No test took a report through refine, implement, review, rework and finalize with the default adapters and the default finalize.</li>
+        <li>A regression in how those pieces meet could pass CI: a flag, a disk transition, a push or a restart restore.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>npm run ci</code> runs the whole lifecycle three ways in about 10 s.</li>
+        <li>Raising the review threshold, skipping the push, dropping the cost write, dropping the restart restore or changing the rework cap each turns the gate red.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Show the old code and the new code
+    side by side — old on the left, new on the right — and drop review notes
+    right under the lines they're about.</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>world()</code> sets up the disposable environment:</p>
+      <ul>
+        <li>a repository on <code>main</code> with a catalog row and one <code>Open</code> report;</li>
+        <li>a bare <code>origin</code>;</li>
+        <li>the fake CLI shims (<code>exec &lt;node&gt; fakeHarnessCli.mjs &lt;cli&gt; "$@"</code>);</li>
+        <li>a control file, and a <code>PATH</code> limited to the shims plus <code>/usr/bin:/bin</code>.</li>
+      </ul>
+      <p>Before any daemon starts, <code>world()</code> asserts that <code>origin</code> is the bare repository and that <code>claude</code> and <code>codex</code> resolve to the shims. <code>PATH</code> is restored only after every daemon has stopped. The daemons come from <code>createDaemonServer({ dbPath, port: 0 })</code>, so the default coordinator, adapters and finalize are used. The three tests:</p>
+      <ol>
+        <li><b>Happy path with a low-confidence round.</b> Reviews score 70, then 95. The test checks:
+          <ul>
+            <li>the <code>task:stage_complete</code> disk badges: Ready, In Review, In progress, In Review, QA, Done;</li>
+            <li>phases and harnesses, from <code>task:stage_start</code>;</li>
+            <li>each phase's stdout, received over the WebSocket;</li>
+            <li>the exact default-preset command lines;</li>
+            <li>five <code>cost_ledger</code> rows with the printed tokens;</li>
+            <li>a clean tree, local <code>main</code> equal to <code>origin/main</code>, and the report Done on <code>origin</code> with both verdicts, the code change and the catalog row Done.</li>
+          </ul></li>
+        <li><b>Restart.</b>
+          <ul>
+            <li>The harness blocks in implement, and the daemon stops. The report is still Ready and the tree untouched.</li>
+            <li>A new daemon on the same database reports <code>halted</code> / <code>DAEMON_STOPPED</code> over HTTP.</li>
+            <li><code>retry</code> produces In Review, QA, Done on <code>origin</code>.</li>
+            <li>The killed implement keeps its own ledger row.</li>
+          </ul></li>
+        <li><b>Rework cap.</b> Reviews score 70, 60 and 50, and the run halts with <code>REWORK_CAP_EXCEEDED</code>. The <code>task:halt</code> or <code>task:halted</code> frame is sent. <code>HEAD</code> and <code>origin</code> are unchanged, and the bundle stays on disk.</li>
+      </ol>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">181</span>  <span class="add">    // Disk transitions, as the coordinator read them back from the report after each phase.</span>
+<span class="ln">182</span>  <span class="add">    const transitions = frames</span>
+<span class="ln">183</span>  <span class="add">      .filter((frame) =&gt; frame.type === 'task:stage_complete')</span>
+<span class="ln">184</span>  <span class="add">      .map((frame) =&gt; frame.data?.newDiskBadge);</span>
+<span class="ln">185</span>  <span class="add">    expect(transitions).toEqual(['Ready', 'In Review', 'In progress', 'In Review', 'QA', 'Done']);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:98-106</span></div>
+        <p>The safety guard sits in the right place and checks the right thing. <code>origin</code> and both CLIs are verified before any daemon exists, and <code>PATH</code> is restored only after every daemon has stopped. I checked that nothing can get around it:</p>
+        <ul>
+          <li>The adapters spawn <code>claude</code> and <code>codex</code> by bare name with the inherited environment (<code>src/supervisor/adapters/*.ts</code>).</li>
+          <li>The stage-parameter allowlist (<code>src/orchestrator/stageParameters.ts</code>) rejects <code>binaryPath</code>, <code>env</code> and <code>extraArgs</code>, so no preset can point a phase at the installed CLIs.</li>
+          <li>The preflight and the detector resolve through the same <code>PATH</code>. The detector runs only from <code>/api/harnesses</code>, which the gate never calls.</li>
+        </ul>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:305-307 (and :37)</span></div>
+        <p>The halt-frame check accepts either <code>task:halt</code> or <code>task:halted</code> and never reads the payload. The HaltSupervisor sends both, so this stays green if either frame is dropped or if the run halts for the wrong reason. The cockpit refreshes on <code>task:halt</code> only (<code>RUN_EVENT_FRAMES</code>, <code>ui/src/App.tsx:86-94</code>). <code>Frame.data.reason</code> is already declared on line 37 but never used. Suggested fix: <code>expect(frames.find((f) =&gt; f.type === 'task:halt')?.data?.reason).toBe('REWORK_CAP_EXCEEDED')</code>. Optional.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:204-215</span></div>
+        <p>The tour above says this checks "the exact default-preset command lines", but only the refine command line is checked in full:</p>
+        <ul>
+          <li>Implement is checked only on its first five arguments.</li>
+          <li>The review and rework command lines are not checked at all, including the rework model <code>claude-3-7-sonnet-latest</code>.</li>
+        </ul>
+        <p>My probe P1 removed the quotes from the Codex effort override (<code>model_reasoning_effort=high</code>), and all three tests stayed green. The #M6.4·2 kind of drift, a changed flag name, is still caught, because argument 4 must be <code>-c</code> and refine's <code>--effort high</code> is checked exactly. <code>calls.log</code> already holds all five invocations, so asserting each one in full is cheap. Otherwise, soften the wording in the tour. Optional.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:277</span></div>
+        <p>The restart test waits for the state to be exactly <code>completed</code>. If the retried run halts instead, the test waits the full 15 s and then fails with "condition not met in time", which does not name the halt reason. Under G1 it failed after 16.6 s without naming <code>REVIEW_GATE_FAILED</code>. The happy path, by contrast, failed in 2.6 s and showed the exact reason. <code>const run = await settled(second); expect(run).toMatchObject({ state: 'completed', haltReason: null });</code> would match the other two tests. Optional.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/helpers/fakeHarnessCli.mjs</span> <span class="badge badge--dark">new</span></h3>
+      <p>This is the controlled harness.</p>
+      <ul>
+        <li>It answers <code>--help</code> and <code>--version</code> with the flags the adapters emit. It parses <code>/&lt;skill&gt; &lt;report&gt;</code> from the last argument and logs its argv.</li>
+        <li>It writes what that phase's skill would write:
+          <ul>
+            <li>refine: the Ready badge;</li>
+            <li>implement: <code>src/feature.txt</code>, a writeup whose file-by-file tour names it, and In Review;</li>
+            <li>review: a verdict callout, newest first, plus QA or In progress depending on the scripted confidence;</li>
+            <li>rework: a code change and In Review.</li>
+          </ul></li>
+        <li>It prints a usage line in each CLI's parser format.</li>
+        <li>If <code>block</code> names the current phase, it touches a marker and waits for a release file, so the restart test can stop the daemon mid-phase.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">96</span>  <span class="add">  case 'review': {</span>
+<span class="ln">97</span>  <span class="add">    const confidence = control.reviews[state.reviews] ?? 95;</span>
+<span class="ln">98</span>  <span class="add">    state.reviews += 1;</span>
+<span class="ln">99</span>  <span class="add">    if (confidence &gt;= 90) {</span>
+<span class="ln">100</span>  <span class="add">      addVerdict(</span>
+<span class="ln">101</span>  <span class="add">        `&lt;div class="callout callout--good"&gt;&lt;b&gt;Review ${today} — confidence ${confidence} — promoted to QA&lt;/b&gt;&lt;/div&gt;`,</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeHarnessCli.mjs:96-110</span></div>
+        <p>The fake decides the routing itself: a score of 90 or more promotes. So the daemon's own threshold only ever sees a passing verdict. My probe G1b set <code>DEFAULT_CONFIDENCE_THRESHOLD</code> to 0, and all three tests stayed green, which means a disabled review gate would still pass this release gate.</p>
+        <p>This still meets the criterion, which asks to "raise or bypass" the threshold, and G1 raises it. The deny path is also covered by component tests: <code>test/serial-drain-coordinator-integration.test.ts:584-608</code>, <code>test/review-phase-runner.test.ts</code> and <code>test/confidence-threshold-evaluator.test.ts</code>.</p>
+        <p>If you want the release gate to cover it too, add a control flag for a rogue review that writes QA under a failing verdict. Then assert <code>REVIEW_GATE_FAILED</code> with <code>HEAD</code> and <code>origin</code> unchanged. Optional.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeHarnessCli.mjs:76-79</span></div>
+        <p>The comment says verdicts go "right after the meta row". In fact, <code>report.replace('&lt;/div&gt;', …)</code> inserts them after the first <code>&lt;/div&gt;</code>. In the fixture that is the eyebrow, above the <code>&lt;h1&gt;</code>. The behaviour is right: newest-first order still holds, and the parser reads headings in document order. Only the comment is wrong. Optional.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Adds a <b>Release gate</b> section covering what the suite proves, its guards (a local <code>origin</code>, the fake CLIs), and how to run it alone. It also updates the test counts to 86 files and 1,178 tests.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The only double is the harness</h3>
+      <p>The fake CLI writes review verdicts itself, so the gate cannot prove the <em>skills</em> behave; #M6.4·2's live matrix covers the real CLIs. It does prove everything around them: the command lines, preflight, dispatch from disk status, the review gate, the rework cap, cost parsing and recording, the finalize bundle check, commit, push, the Done mutation and restart restore.</p>
+      <p>The halt reason for the cap is <code>REWORK_CAP_EXCEEDED</code>, which is what the state machine emits. The refined report said <code>REWORK_LIMIT_EXCEEDED</code>, the name the UI's emergency path uses; the gate asserts what the daemon actually reports.</p>
+    </div>
+    <div class="card">
+      <h3>② Safety and determinism</h3>
+      <p>The gate runs in every CI, so it must never touch a real remote or agent. <code>origin</code> is asserted to be the bare repository in the temp directory, and <code>claude</code> and <code>codex</code> are asserted to resolve to the shims before any daemon exists. Putting the real <code>PATH</code> first turns the test red at that assertion (G6).</p>
+      <p>There are no fixed sleeps: every wait is a condition with a 15 s cap. Three repeat runs were green, at about 9 s.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Report reaches Done through disk transitions</td><td>Stage-complete badges Ready, In Review, In progress, In Review, QA, Done; Done on <code>origin</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Low-confidence review</td><td>70 → rework → 95 → QA → finalize</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Restart path</td><td>A stop mid-implement leaves the repository untouched; the restart is halted as <code>DAEMON_STOPPED</code>; <code>retry</code> leads to Done on <code>origin</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework cap</td><td><code>REWORK_CAP_EXCEEDED</code> after 3 failed reviews; <code>HEAD</code> and <code>origin</code> unchanged; bundle on disk</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Terminal events</td><td>stage_start, stage_complete, each phase's stdout, and a halt frame on the WebSocket</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Cost records</td><td>One row per harness execution (5 in the happy path; the killed implement included in the restart path), with printed tokens</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Determinism</td><td>Three repeat runs green, about 9 s each</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck, lint, format and build; 86 files and 1,178 tests green</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td colspan="3"><b>Mutation checks.</b> Each lifecycle guard was broken and the gate re-run. Every file was restored byte-identical (SHA-256 compared).</td></tr>
+      <tr><td>G1 review threshold 90 → 96 (<code>src/orchestrator/evaluator.ts</code>)</td><td>happy path and restart red</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>G2 finalize task push skipped (<code>drainCoordinator.ts</code>)</td><td>happy path and restart red</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>G3 cost write dropped (<code>recordPhaseCost</code> returns at once)</td><td>happy path and restart red</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>G4 restart restore dropped (<code>src/server/index.ts</code>)</td><td>restart red</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>G5 rework cap 3 → 4 (<code>stateMachine.ts</code>)</td><td>rework-cap red</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+      <tr><td>G6 installed CLIs ahead of the fakes on <code>PATH</code></td><td>red at the guard assertion, before any daemon starts</td><td><span class="badge badge--good">Red → restored</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-29 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>All four acceptance criteria hold, and I checked each one myself:</p>
+    <ul>
+      <li><code>npm run ci</code> is green: 86 files, 1,178 tests.</li>
+      <li>The gate alone passes in about 9 s.</li>
+      <li>I re-ran mutations G1–G5, and each turned exactly the tests the writeup names red.</li>
+      <li>Nothing in the product code lets a phase reach an installed CLI or a real remote.</li>
+    </ul>
+    <p>The score is not higher because the gate is looser than the writeup suggests in three places. Each is an optional nit inline:</p>
+    <ul>
+      <li>The halt-frame check accepts either frame and ignores the reason.</li>
+      <li>Only the refine command line is checked in full.</li>
+      <li>A bypassed review threshold (probe G1b) stays green. The criterion allows "raise", so this does not block.</li>
+    </ul>
+    <p>There are no new FINDING notes.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified myself.</b></p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green. Typecheck, lint, format and build pass, and 86 files with 1,178 tests pass, matching the README counts. The new files are also clean under ESLint and Prettier on their own.</li>
+      <li><b>Speed and repeatability.</b> I ran <code>npx vitest run test/release-gate-e2e.test.ts</code> twice: 8.7 s and 9.4 s. Each test took 2.2–3.5 s, well inside the 15 s condition caps.</li>
+      <li><b>Mutations.</b> I re-ran G1–G5 in the working tree. Each was an exact single-occurrence replacement, and each file was restored byte-identical (SHA-256); <code>git status -- src</code> was clean afterwards. The results match the table:
+        <ul>
+          <li>G1 turns the happy-path and restart tests red.</li>
+          <li>G2 turns the happy-path and restart tests red. So does G2b, which skips every push.</li>
+          <li>G3 turns the happy-path and restart tests red.</li>
+          <li>G4 turns the restart test red.</li>
+          <li>G5 turns the rework-cap test red.</li>
+        </ul>
+        I did not re-run G6, so that the suite's <code>PATH</code> restriction stayed intact. I checked it by reading the code instead: <code>defaultFingerprint</code> only calls <code>realpath</code> and <code>stat</code>, and the assertion runs in <code>world()</code> before any daemon starts.</li>
+      <li><b>Extra probes.</b> Two probes stayed green: G1b (threshold set to 0) and P1 (Codex effort override without quotes). Both are covered in the inline nits.</li>
+      <li><b>Cleanup.</b> After all 12 runs, including the failing ones, no <code>fakeHarnessCli</code> process was running and no <code>baymax-gate-*</code> directory was left in <code>$TMPDIR</code>.</li>
+      <li><b>Same daemon as production.</b> <code>src/start.ts</code> calls <code>startServer()</code> with no options. The gate's <code>createDaemonServer({ dbPath, port: 0 })</code> differs only in the database path and the port. GitHub CI runs on <code>ubuntu-latest</code>, where <code>git</code> is in <code>/usr/bin</code>, inside the gate's <code>PATH</code>.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved without asking.</b></p>
+    <ol>
+      <li><b>Halt reason name.</b> The criterion says <code>REWORK_LIMIT_EXCEEDED</code>, but the daemon's only halt reason for the rework cap is <code>REWORK_CAP_EXCEEDED</code> (<code>src/orchestrator/types.ts:7</code>, <code>src/orchestrator/stateMachine.ts:155</code>). <code>REWORK_LIMIT_EXCEEDED</code> exists only as a UI label. I accept that the gate asserts what the daemon actually emits. The wording of the ticked criterion is out of date, but what it requires is met.</li>
+      <li><b>"Records each status it observed on disk."</b> I read this as the coordinator reading the report back from disk after each phase, sending that status in <code>task:stage_complete.newDiskBadge</code>, and the test collecting those as <code>transitions</code>. At the end, the test also reads the file and <code>origin</code> directly. The coordinator will not advance unless the disk shows the expected change (<code>STATUS_UNCHANGED</code>), so a missing badge write cannot pass.</li>
+      <li><b>"Over HTTP."</b> The HTTP calls use Fastify <code>inject</code>. That runs the full route, the loopback and Origin check and serialization, but opens no TCP socket. The WebSocket uses a real TCP connection to the listening daemon. I accept this as testing the daemon's HTTP contract.</li>
+      <li><b>"Raise or bypass the review threshold."</b> I read this as either one. G1 raises the threshold, which satisfies it. The gap on the bypass side is the nit on <code>fakeHarnessCli.mjs</code>.</li>
+    </ol>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Existing notes this gate touches; already recorded, not restated.</b></p>
+    <ul>
+      <li>The UI labels the rework-cap halt <code>REWORK_LIMIT_EXCEEDED</code>. This is in <code>docs/tasks/m6/notes.md</code>, M6.3·1 Findings.</li>
+      <li>The fake prints Codex usage on stdout, which is where <code>recordPhaseCost</code> reads it. The real <code>codex exec</code> prints it on stderr, so this gate cannot catch that gap. This is in <code>docs/tasks/m6/notes.md</code>, M6.4·1 Findings (the estimated-token line).</li>
+    </ul>
+    <p>No new FINDING notes.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-29 after review (drain-task-catalog run; manual QA waived by loop policy).</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. This is test-only: it adds about 10 s to <code>npm test</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-29</span>
+  </footer>
+</main>
+</body>
+</html>

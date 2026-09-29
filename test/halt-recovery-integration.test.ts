@@ -201,6 +201,231 @@ describe('durable halt resolution and recovery', () => {
     expect(persisted.phase).toBeNull();
   }, 20_000);
 
+  it('pause stops the run at the next phase boundary without killing the harness', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    let finishRefine = () => {};
+    const refineGate = new Promise<void>((resolve) => (finishRefine = resolve));
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        if (phase === 'refine') await refineGate;
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await daemon.app.inject({ method: 'POST', url: '/api/queue/pause' })).statusCode).toBe(
+      409,
+    );
+    await startQueue(daemon, projectId);
+    await waitFor(() => events.includes('A1:refine'));
+
+    const paused = await daemon.app.inject({ method: 'POST', url: '/api/queue/pause' });
+    expect(paused.statusCode).toBe(200);
+    expect(paused.json().data.state).toBe('paused');
+    // The running phase finishes normally; nothing is killed.
+    finishRefine();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(events).toEqual(['A1:refine']);
+    expect(coordinator.getStatus().state).toBe('paused');
+    expect(
+      (await daemon.app.inject({ method: 'GET', url: '/api/queue/execution' })).json().data.state,
+    ).toBe('paused');
+    expect(new DrainRunStore(daemon.db.getDatabase()).latest()!.state).toBe('paused');
+
+    const resumed = await daemon.app.inject({ method: 'POST', url: '/api/queue/resume' });
+    expect(resumed.statusCode).toBe(200);
+    expect((await coordinator.waitForCompletion()).state).toBe('completed');
+    expect(events).toEqual(['A1:refine', 'A1:implement', 'A1:review', 'A1:finalize']);
+    expect((await daemon.app.inject({ method: 'POST', url: '/api/queue/resume' })).statusCode).toBe(
+      409,
+    );
+  }, 20_000);
+
+  it('a run resumed from a pause re-checks HEAD before its next dispatch', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    // Land the pause inside the pre-dispatch checks that follow refine (the 2nd HEAD check after
+    // refine: the first is the post-phase check), the window a phase-boundary pause cannot see.
+    const internals = coordinator as unknown as {
+      assertHeadUnchanged(repositoryPath: string, expected: string): Promise<void>;
+    };
+    const original = internals.assertHeadUnchanged.bind(coordinator);
+    let checksAfterRefine = 0;
+    let paused = false;
+    internals.assertHeadUnchanged = async (repositoryPath, expected) => {
+      await original(repositoryPath, expected);
+      if (events.includes('A1:refine') && ++checksAfterRefine === 2 && !paused) {
+        paused = true;
+        coordinator.pause();
+      }
+    };
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await waitFor(() => paused && coordinator.getStatus().state === 'paused');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    // While paused, a foreign commit lands; the resumed run must see it before dispatching.
+    await fs.writeFile(path.join(root, 'foreign.txt'), 'foreign');
+    git(root, ['add', 'foreign.txt']);
+    git(root, ['commit', '-q', '-m', 'foreign commit during pause']);
+    coordinator.resume();
+    const final = await coordinator.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(daemon.haltSupervisor!.currentHalt?.reason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+    expect(events).toEqual(['A1:refine']);
+  }, 20_000);
+
+  it('a paused run keeps owning the repository and still halts on a failed phase', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    let finishRefine = () => {};
+    const refineGate = new Promise<void>((resolve) => (finishRefine = resolve));
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase }) => {
+        if (phase === 'refine') await refineGate;
+        return FAILED;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await waitFor(() => events.includes('A1:refine'));
+    coordinator.pause();
+    // Queue edits and a new start are refused while the paused run owns the repository.
+    expect(
+      (await daemon.app.inject({ method: 'DELETE', url: `/api/queue?projectId=${projectId}` }))
+        .statusCode,
+    ).toBe(409);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(409);
+    // The phase that was already running fails after the pause request: the run halts.
+    finishRefine();
+    const final = await coordinator.waitForCompletion();
+    expect(final.state).toBe('halted');
+    expect(daemon.haltSupervisor!.currentHalt?.reason).toBe('HARNESS_EXECUTION_FAILED');
+  }, 20_000);
+
+  it('a paused run stays frozen at the phase boundary while the operator works', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    let finishRefine = () => {};
+    const refineGate = new Promise<void>((resolve) => (finishRefine = resolve));
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        if (phase === 'refine') await refineGate;
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await waitFor(() => events.includes('A1:refine'));
+    coordinator.pause();
+    // The operator starts working while the phase is still running.
+    await fs.writeFile(path.join(root, 'scratch.txt'), 'operator notes');
+    finishRefine();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // Frozen: no checks run while paused, so the scratch file raises no halt.
+    expect(coordinator.getStatus().state).toBe('paused');
+    expect(daemon.haltSupervisor!.isHalted).toBe(false);
+    expect(events).toEqual(['A1:refine']);
+
+    await fs.rm(path.join(root, 'scratch.txt'));
+    coordinator.resume();
+    expect((await coordinator.waitForCompletion()).state).toBe('completed');
+  }, 20_000);
+
+  it('a daemon stop during a paused run waits for the running phase and restores halted', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    let finishRefine = () => {};
+    const refineGate = new Promise<void>((resolve) => (finishRefine = resolve));
+    let refineFinished = false;
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        if (phase === 'refine') {
+          await refineGate;
+          refineFinished = true;
+        }
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    await waitFor(() => events.includes('A1:refine'));
+    coordinator.pause();
+
+    let stopped = false;
+    const stopping = coordinator.shutdown().then(() => (stopped = true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // The stop fences the paused run: it does not return while its phase is still running.
+    expect(stopped).toBe(false);
+    finishRefine();
+    await stopping;
+    expect(refineFinished).toBe(true);
+    expect(coordinator.getStatus().state).toBe('halted');
+    expect(coordinator.getStatus().haltReason).toBe('DAEMON_STOPPED');
+    expect(events).toEqual(['A1:refine']);
+  }, 20_000);
+
+  it('abort while paused ends the run, and a paused run left by a crash restores halted', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+    const events: string[] = [];
+    let finishRefine = () => {};
+    const refineGate = new Promise<void>((resolve) => (finishRefine = resolve));
+    const first = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        if (phase === 'refine') await refineGate;
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    await startQueue(first.daemon, projectId);
+    await waitFor(() => events.includes('A1:refine'));
+    first.coordinator.pause();
+    finishRefine();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const aborted = await resolve(first.daemon, { action: 'abort' });
+    expect(aborted.statusCode).toBe(200);
+    expect(aborted.json().data.run.state).toBe('aborted');
+    expect(events).toEqual(['A1:refine']);
+    await first.daemon.stop();
+
+    const crashDb = createDatabaseManager({ dbPath });
+    crashDb.initialize();
+    const store = new DrainRunStore(crashDb.getDatabase());
+    store.save({ ...store.latest()!, state: 'paused', phase: 'implement' });
+    crashDb.close();
+    const second = await daemonFor(dbPath, root, async () => OK, events);
+    expect(second.coordinator.getStatus().state).toBe('halted');
+    expect(second.haltSupervisor.currentHalt?.reason).toBe('DAEMON_STOPPED');
+  }, 20_000);
+
   it('restores the halted task and reason after a restart', async () => {
     const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
     const events: string[] = [];

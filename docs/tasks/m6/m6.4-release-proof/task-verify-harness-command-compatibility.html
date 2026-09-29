@@ -15,13 +15,65 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Spike for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.4·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">spike</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-29 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b>
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/verify-harness-command-compatibility-pr-writeup.html"><code>pr-writeups/verify-harness-command-compatibility-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-29 — confidence 91 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Round 3. The wrapper blocker is fixed, and I reproduced that against the built code with the real cmux wrapper. The daemon-level install test (a <code>409</code>, then an install, then a <code>202</code>) is in place, and CI is green with 1,175 tests. Two optional nits are in the writeup. The main one: help cached while <code>--version</code> can't be read is still served, one sentence of the round-2 requirement. No supported CLI triggers it. There are no new FINDING notes.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-29 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 82</b>
+    <ul>
+      <li><b>Round 2: the start preflight's cache still outlives a CLI that sits behind a wrapper</b> (<code>src/supervisor/compatibility.ts:73-85, 130-149</code>).
+        <ul>
+          <li>The fix keys the cache on the file <code>PATH</code> resolves the name to (path, size, mtime). On this machine that file is cmux's <code>claude</code> wrapper. It never changes while Claude Code updates the real binary behind it; four versions landed between 23 and 28 September.</li>
+          <li>With that wrapper, all three round-1 cases still reproduce against the built code. After an upgrade, a refusal names the old version. An upgrade that drops a flag keeps passing. A CLI installed after a refusal stays refused until a restart.</li>
+          <li><b>Required:</b> do what round 1 asked, which is to read <code>--version</code> fresh on every start and add it to the help cache key. Add a checker test with a fixed fingerprint and a changing version, in both directions. Add the still-missing coordinator-level test: 409, then install, then 202 from the same daemon. Correct the writeup's claims about re-reading after an upgrade.</li>
+        </ul></li>
+    </ul>
+    <p>Also three optional nits in the writeup: a wrapper's "not found" error is read as help, two tour excerpts are stale, and the matrix never mentions <code>agy</code> (no adapter). No new FINDING notes.</p>
+    See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 78</b>
+    <ul>
+      <li><b>The start preflight's cache outlives the CLI it describes</b> (<code>src/supervisor/compatibility.ts:77-90</code>). The cache holds help output and "not installed" results for the daemon's whole life, keyed by binary only, because the coordinator keeps a single checker. I reproduced two failures. After the operator installs the CLI a <code>409</code> named, the same daemon keeps refusing with that <code>409</code>. After an in-place upgrade, the refusal still names the old version. In the other direction, an upgrade that drops a flag keeps passing until a restart. The Approach requires caching per binary and version. <b>Required:</b> re-read <code>--version</code> on every start, key the cached help on binary plus version, and never cache a binary that could not be started. Add unit and coordinator tests for install-after-refusal and for a version change.</li>
+    </ul>
+    <p>Also non-blocking, all under the writeup's General comments and inline notes: four optional nits (finished items are checked too, an unrunnable CLI is reported as missing flags, the probe-skill wording, and two inaccurate writeup claims) and three FINDING notes:</p>
+    <ul>
+      <li>No seeded preset can run: every seeded Claude model is retired, and <code>gpt-5-codex</code> is rejected for ChatGPT-account Codex.</li>
+      <li>The Claude adapter drops the stage effort, although <code>claude</code> has <code>--effort</code>.</li>
+      <li>Nothing sets or checks the write access a phase needs from each CLI.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Adapters and phase prompts are tested with doubles, not installed CLI versions. Determine which configured harnesses can run each phase before relying on them for real repositories.</p>
@@ -52,12 +104,12 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A compatibility matrix identifies working harness and phase combinations. <code>docs/harness-compatibility.html</code> records the live smoke results per harness and phase (working / failing with the error / not installed / no adapter), with CLI versions and the run date.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Slash-command prompt support and required skills are confirmed or ruled out per CLI, with the evidence (probe output) recorded in the matrix.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Unsupported flags or missing commands produce a preflight diagnostic. Tests with fake binaries show a start refused with a 409 naming a missing binary and an unsupported flag, and a compatible harness passing.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The Codex adapter no longer emits <code>--reasoning-effort</code>, and the installed <code>codex exec</code> accepts its effort setting (smoke evidence).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The smoke script refuses to run without <code>BAYMAX_HARNESS_SMOKE=1</code> and never touches the working tree (tested).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result. <code>npm run ci</code> is green and does not run the live smoke.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A compatibility matrix identifies working harness and phase combinations. <code>docs/harness-compatibility.html</code> records the live smoke results per harness and phase (working / failing with the error / not installed / no adapter), with CLI versions and the run date.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Slash-command prompt support and required skills are confirmed or ruled out per CLI, with the evidence (probe output) recorded in the matrix.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Unsupported flags or missing commands produce a preflight diagnostic. Tests with fake binaries show a start refused with a 409 naming a missing binary and an unsupported flag, and a compatible harness passing.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The Codex adapter no longer emits <code>--reasoning-effort</code>, and the installed <code>codex exec</code> accepts its effort setting (smoke evidence).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The smoke script refuses to run without <code>BAYMAX_HARNESS_SMOKE=1</code> and never touches the working tree (tested).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result. <code>npm run ci</code> is green and does not run the live smoke.</span></label></li>
   </ul>
 
 
@@ -66,6 +118,12 @@
     <li>#M6.2·1 (Done). Live smoke consent recorded above.</li>
   </ul>
 
+
+  <h2>Findings</h2>
+  <ul>
+    <li><b>2026-09-29 · [ADJACENT] No seeded preset can run a phase with the installed CLIs: every seeded Claude and Codex stage names a model the CLI rejects.</b> The live matrix (<code>docs/harness-compatibility.html</code>) shows <code>claude-3-opus-latest</code> retired on January 5, 2026, <code>claude-3-7-sonnet-latest</code> past end-of-life on February 19, 2026, and <code>gpt-5-codex</code> rejected with <code>400 "not supported when using Codex with a ChatGPT account"</code>. A queue on the default Triple-Check preset (or High Throughput) passes the new preflight, which reads only <code>--help</code>, and then fails at its first stage. The fix needs a human to choose models. It touches <code>DEFAULT_PIPELINE_SEEDS</code> (<code>src/db/seeds/pipelines.ts</code>), a migration for existing databases whose built-in presets hold the old IDs, and the matching rate cards (<code>src/db/seeds/rateCards.ts</code>). <code>gpt-5.5</code> works for this Codex account. Raised in the round-1 review of the <a href="../../../pr-writeups/verify-harness-command-compatibility-pr-writeup.html">PR writeup</a>. Recorded as a note; no task created.</li>
+    <li><b>2026-09-29 · [ADJACENT] Nothing sets, checks or documents the write access a phase needs from each CLI.</b> No adapter passes a permission or sandbox mode (<code>claude --permission-mode</code>, <code>codex exec -s workspace-write</code>), and stage parameters deliberately reject <code>dangerouslySkipPermissions</code> (<code>src/orchestrator/stageParameters.ts</code>). So whether refine, implement, review and rework can edit files and run <code>npm run ci</code> depends on each CLI's user config; Codex's documented <code>exec</code> default is read-only. The smoke's "working" cell uses a no-tool prompt, so it does not show this. Not verified live. A human should choose between explicit per-phase modes (checked by the preflight) and a documented CLI config plus a tool-using smoke probe. Raised in the round-1 review. Recorded as a note; no task created.</li>
+  </ul>
 
   <h2>Definition of done</h2>
   <div class="callout callout--good">

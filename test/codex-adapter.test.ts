@@ -66,17 +66,30 @@ if (prompt === 'failing review') {
     adapter.dispose();
   });
 
-  it('formats --reasoning-effort parameter when configured', () => {
+  it('passes reasoning effort as a model_reasoning_effort config override', () => {
     const adapter = new CodexAdapter({ reasoningEffort: 'high' });
     const args = adapter.buildArgs('Adversarial security review');
-    expect(args).toEqual(['exec', '--reasoning-effort', 'high', 'Adversarial security review']);
+    expect(args).toEqual([
+      'exec',
+      '-c',
+      'model_reasoning_effort="high"',
+      'Adversarial security review',
+    ]);
+    expect(args).not.toContain('--reasoning-effort');
     adapter.dispose();
   });
 
   it('allows model and reasoning-effort parameter override during execute', () => {
     const adapter = new CodexAdapter({ model: 'o1', reasoningEffort: 'medium' });
     const args = adapter.buildArgs('Deep audit', { model: 'o3', reasoningEffort: 'high' });
-    expect(args).toEqual(['exec', '--model', 'o3', '--reasoning-effort', 'high', 'Deep audit']);
+    expect(args).toEqual([
+      'exec',
+      '--model',
+      'o3',
+      '-c',
+      'model_reasoning_effort="high"',
+      'Deep audit',
+    ]);
     adapter.dispose();
   });
 

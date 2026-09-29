@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore for production readiness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.3·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,30 +25,48 @@
 
   <h2>Summary</h2>
   <p>App.tsx advances phases on a timer regardless of daemon activity, and the UI tests render to a string with no DOM, so no effect or click is ever exercised. Render queue, task, phase, and halt from server state and events, and test that behavior.</p>
+  <p><b>Outcome:</b> the cockpit shows only what the daemon reports. Start calls <code>POST /api/queue/start</code>. The active task, phase and run state come from <code>GET /api/queue/execution</code>, and halts come from <code>GET /api/queue/halt-status</code>. Both are loaded on mount and refreshed while a run is active. UI tests run in a DOM and drive these flows through effects and clicks.</p>
 
 
   <h2>Details</h2>
   <p>App.tsx advances phases on a timer regardless of daemon activity, and the UI tests render to a string with no DOM, so no effect or click is ever exercised. Render queue, task, phase, and halt from server state and events, and test that behavior.</p>
+  <p>Grounding (read 2026-09-28):</p>
   <ul>
-    <li><b>Area touched —</b> ui/src/App.tsx; ui/src/components/QueueControls.tsx; vitest.config.ts; package.json (lint script); test/ui-*.test.tsx.</li>
-    <li><b>Approach —</b><ul><li>Remove timer progression and hydrate from a server snapshot plus events.</li><li>Add a DOM test environment (jsdom or happy-dom) for UI tests so effects and interactions run.</li><li>Extend the lint script to cover <code>ui/src</code>.</li></ul></li>
-    <li><b>Constraint —</b> Never display QA or completion before server confirmation.</li>
+    <li><code>ui/src/App.tsx</code>, the "Progression simulation" effect: <code>setInterval(…, 1500)</code> steps <code>currentPhase</code> through refine → implement → review → qa. It then calls <code>queueControlManager.advanceTask</code> or <code>complete()</code>, which flips the run to <code>completed</code> with no daemon involved.</li>
+    <li><code>ui/src/components/QueueControls.tsx</code>: <code>QueueControlManager.start()</code> changes only local state through <code>onStart</code>. Nothing posts <code>/api/queue/start</code>. The skip and retry branches of <code>handleResolveHalt</code> also advance the local simulation.</li>
+    <li>The server side already exists. <code>GET /api/queue/execution</code> returns <code>DrainRunStatus</code> (<code>runId</code>, <code>state</code>, <code>projectId</code>, <code>taskId</code>, <code>phase</code>, <code>completedTasks</code>, <code>message</code>, <code>skippedTaskIds</code>, <code>haltReason</code>). <code>GET /api/queue/halt-status</code> returns the current halt, including <code>clarificationQuestions</code>, and it survives restarts since #M6.2·3.</li>
+    <li>Test environment: <code>vitest.config.ts</code> uses <code>environment: 'node'</code>, and every <code>test/ui-*.test.ts(x)</code> uses <code>renderToString</code>. Neither jsdom nor happy-dom is installed. <b>Operator decision, 2026-09-28:</b> add the devDependencies <code>happy-dom</code>, <code>@testing-library/react</code> and <code>@testing-library/dom</code>.</li>
+    <li>Lint: <code>package.json</code> runs <code>eslint src test</code>. Running <code>npx eslint ui/src</code> today gives 2 errors. Both are <code>eslint-disable</code> comments for <code>react-hooks/exhaustive-deps</code>, a rule whose plugin is not installed (<code>ui/src/App.tsx</code>, <code>ui/src/components/TerminalConsole.tsx</code>).</li>
+  </ul>
+  <ul>
+    <li><b>Area touched —</b> <code>ui/src/App.tsx</code>; <code>ui/src/components/QueueControls.tsx</code>; a small server-state module under <code>ui/src/</code> (fetching and mapping the execution and halt snapshots); <code>ui/src/components/TerminalConsole.tsx</code> (the stale disable comment only); <code>vitest.config.ts</code> or per-file <code>@vitest-environment</code> pragmas; <code>package.json</code> and <code>package-lock.json</code> (lint script and the three devDependencies); new <code>test/ui-*.test.tsx</code> DOM tests; the existing UI tests that assert simulated behavior.</li>
+    <li><b>Approach —</b><ul>
+      <li>Remove timer progression and hydrate from a server snapshot plus events. Delete the simulation effect. On mount, and on project change, load <code>/api/queue/execution</code> and <code>/api/queue/halt-status</code>. While the server run is <code>running</code>, poll both, for example every 2 s. That polling is the "state refresh" path. Live WebSocket frames stay with #M6.3·3.</li>
+      <li>Map the server status onto the cockpit. <code>state</code> becomes the queue state. <code>taskId</code> selects the active staged task. <code>phase</code> becomes the lifecycle phase, which may be refine, implement, review, rework or finalize, but never QA or completed unless the server says so. <code>halted</code>, together with <code>currentHalt</code>, opens the halt modal with the server&#39;s reason, message and questions.</li>
+      <li>Start posts <code>POST /api/queue/start</code> with the active project. The run appears only after a 202, and the next snapshot drives it from there. A 4xx shows its message and leaves the queue idle. After a resolve, the cockpit refreshes from the server instead of advancing locally.</li>
+      <li>Add a DOM test environment (happy-dom, with Testing Library) for UI tests so effects and interactions run. Use it only for the new DOM tests (per-file pragma), so server tests stay on <code>node</code>.</li>
+      <li>Extend the lint script to cover <code>ui/src</code>, and remove the two dangling <code>react-hooks</code> disable comments.</li>
+    </ul></li>
+    <li><b>Constraint —</b> Never display QA or completion before server confirmation. Pause, resume and emergency halt stay as they are here; wiring them to the server run is #M6.3·3. Demo props and sample data are #M6.3·2, so any demo prop this task no longer needs is only kept from breaking existing tests.</li>
   </ul>
 
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The phase changes only after a daemon event or state refresh.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Reload restores the actual active task and queue state.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Starting a queue cannot simulate success without a completed harness.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">UI tests drive start, server state, and phase change through effects and interactions, not static markup.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run lint</code> covers <code>ui/src</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The phase changes only after a daemon event or state refresh. A DOM test with fake timers and a stubbed <code>fetch</code> shows the phase unchanged over any amount of time until a snapshot reports a new one.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Reload restores the actual active task and queue state. A fresh mount with a stubbed <code>running</code> snapshot (task A2, phase review) shows A2 and review. With a <code>halted</code> snapshot, it opens the halt modal with the server&#39;s reason.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Starting a queue cannot simulate success without a completed harness. Clicking Start posts <code>/api/queue/start</code>. A refused start (409) leaves the queue idle and shows the error. The cockpit never shows QA or completed until a snapshot reports <code>completed</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">UI tests drive start, server state, and phase change through effects and interactions, not static markup, in happy-dom with Testing Library.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run lint</code> covers <code>ui/src</code> and passes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new behavior is checked by mutation: disable it, watch its test fail, then restore it. The writeup records each result.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> is green.</span></label></li>
   </ul>
 
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M6.2·1</li>
+    <li>#M6.2·1 (Done). #M6.2·3 (Done; it provides the persisted execution and halt snapshots).</li>
+    <li>New devDependencies <code>happy-dom</code>, <code>@testing-library/react</code> and <code>@testing-library/dom</code>, approved by the operator on 2026-09-28.</li>
   </ul>
 
 

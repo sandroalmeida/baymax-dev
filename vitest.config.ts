@@ -19,7 +19,8 @@ export default defineConfig({
     environmentOptions: {
       happyDOM: {
         settings: {
-          disableIframePageLoading: true,
+          // Child frames never navigate, so the task viewer's iframe neither fetches nor logs.
+          navigation: { disableChildFrameNavigation: true },
           disableJavaScriptFileLoading: true,
           disableCSSFileLoading: true,
         },

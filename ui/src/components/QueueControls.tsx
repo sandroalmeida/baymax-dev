@@ -14,6 +14,11 @@ export interface QueueControlManagerOptions {
    * the run and it is applied through `syncFromServer`.
    */
   onRequestStart?: () => void;
+  /** Like `onRequestStart`: Pause and Resume only ask; the server's snapshot changes the state. */
+  onRequestPause?: () => void;
+  onRequestResume?: () => void;
+  /** When set, resetting a halted queue asks the owner (which resolves the daemon halt) instead. */
+  onRequestReset?: () => void;
   onPause?: () => void;
   onResume?: () => void;
   onClear?: () => void;
@@ -35,6 +40,9 @@ export class QueueControlManager {
   private haltReason: string | null = null;
   private onStart?: () => void;
   private onRequestStart?: () => void;
+  private onRequestPause?: () => void;
+  private onRequestResume?: () => void;
+  private onRequestReset?: () => void;
   private onPause?: () => void;
   private onResume?: () => void;
   private onClear?: () => void;
@@ -57,6 +65,9 @@ export class QueueControlManager {
     }
     this.onStart = options.onStart;
     this.onRequestStart = options.onRequestStart;
+    this.onRequestPause = options.onRequestPause;
+    this.onRequestResume = options.onRequestResume;
+    this.onRequestReset = options.onRequestReset;
     this.onPause = options.onPause;
     this.onResume = options.onResume;
     this.onClear = options.onClear;
@@ -89,6 +100,9 @@ export class QueueControlManager {
 
     if (options.onStart !== undefined) this.onStart = options.onStart;
     if (options.onRequestStart !== undefined) this.onRequestStart = options.onRequestStart;
+    if (options.onRequestPause !== undefined) this.onRequestPause = options.onRequestPause;
+    if (options.onRequestResume !== undefined) this.onRequestResume = options.onRequestResume;
+    if (options.onRequestReset !== undefined) this.onRequestReset = options.onRequestReset;
     if (options.onPause !== undefined) this.onPause = options.onPause;
     if (options.onResume !== undefined) this.onResume = options.onResume;
     if (options.onClear !== undefined) this.onClear = options.onClear;
@@ -152,6 +166,10 @@ export class QueueControlManager {
 
   public pause(): boolean {
     if (this.state !== 'running') return false;
+    if (this.onRequestPause) {
+      this.onRequestPause();
+      return true;
+    }
 
     this.state = 'paused';
     this.notifyListeners();
@@ -161,6 +179,10 @@ export class QueueControlManager {
 
   public resume(): boolean {
     if (this.state !== 'paused') return false;
+    if (this.onRequestResume) {
+      this.onRequestResume();
+      return true;
+    }
 
     this.state = 'running';
     this.notifyListeners();
@@ -224,6 +246,15 @@ export class QueueControlManager {
     this.haltReason = null;
     this.state = 'idle';
     this.notifyListeners();
+  }
+
+  /** The halted queue's Reset: routed to the owner when it resolves halts on the daemon. */
+  public resetHalted(): void {
+    if (this.onRequestReset) {
+      this.onRequestReset();
+      return;
+    }
+    this.reset();
   }
 
   public reset(): void {
@@ -516,7 +547,7 @@ export function QueueControls(props: QueueControlsProps) {
                 data-testid="queue-pause-btn"
                 onClick={() => manager.pause()}
               >
-                ⏸ Pause After Current Task
+                ⏸ Pause After Current Phase
               </button>
             ) : isPaused ? (
               <button
@@ -532,7 +563,7 @@ export function QueueControls(props: QueueControlsProps) {
                 type="button"
                 className="baymax-btn baymax-btn--secondary"
                 data-testid="queue-reset-halt-btn"
-                onClick={() => manager.reset()}
+                onClick={() => manager.resetHalted()}
               >
                 ↺ Reset Queue
               </button>

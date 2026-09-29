@@ -6,7 +6,10 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseManager } from '../src/db/connection.js';
 import { DrainRunStore } from '../src/db/drainRuns.js';
-import { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
+import { CostLedgerStore } from '../src/db/costLedger.js';
+import { recordExecutionCost } from '../src/cost/ledger.js';
+import { parseTokenUsage } from '../src/cost/tokenParser.js';
+import { DrainCoordinator, toHarnessKind } from '../src/orchestrator/drainCoordinator.js';
 import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
 import { createDaemonServer, stopOnTerminationSignals } from '../src/server/index.js';
 import { TerminalMultiplexer } from '../src/server/ws/terminal.js';
@@ -425,6 +428,257 @@ describe('durable halt resolution and recovery', () => {
     expect(second.coordinator.getStatus().state).toBe('halted');
     expect(second.haltSupervisor.currentHalt?.reason).toBe('DAEMON_STOPPED');
   }, 20_000);
+
+  describe('cost ledger from actual phase runs (#M6.4·1)', () => {
+    const USAGE = 'done\nInput tokens: 1,000\nOutput tokens: 200\n';
+    const ledger = (daemon: ReturnType<typeof createDaemonServer>) =>
+      new CostLedgerStore(daemon.db.getDatabase()).getAll();
+
+    it('records one attributed row per harness execution', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+      const { daemon, coordinator } = await daemonFor(
+        dbPath,
+        root,
+        async ({ phase, id, taskFile }) => {
+          await advance(phase, id, taskFile, root);
+          return { ...OK, stdout: USAGE };
+        },
+        [],
+      );
+      const projectId = await registerAndStage(daemon, root, ['A1']);
+      await startQueue(daemon, projectId);
+      expect((await coordinator.waitForCompletion()).state).toBe('completed');
+
+      const rows = ledger(daemon).sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+      expect(rows.map((row) => row.phase).sort()).toEqual(['implement', 'refine', 'review']);
+      for (const row of rows) {
+        expect(row.taskFile).toBe('docs/tasks/A1.html');
+        expect(row.milestone).toBe('m1');
+        expect(row.projectId).toBe(projectId);
+        expect(row.inputTokens).toBe(1000);
+        expect(row.outputTokens).toBe(200);
+        expect(row.totalCostUsd).toBeGreaterThan(0);
+      }
+      const refine = rows.find((row) => row.phase === 'refine')!;
+      expect([refine.harness, refine.model]).toEqual(['claude', 'claude-3-opus-latest']);
+      const implement = rows.find((row) => row.phase === 'implement')!;
+      expect([implement.harness, implement.model]).toEqual(['codex', 'gpt-5-codex']);
+    }, 20_000);
+
+    it('never counts one execution twice; a retry adds only the phase it re-runs', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+      let failRefine = true;
+      const harness: Harness = async ({ phase, id, taskFile }) => {
+        if (phase === 'refine' && failRefine) return { ...FAILED, stdout: USAGE };
+        await advance(phase, id, taskFile, root);
+        return { ...OK, stdout: USAGE };
+      };
+      const first = await daemonFor(dbPath, root, harness, []);
+      const projectId = await registerAndStage(first.daemon, root, ['A1']);
+      await startQueue(first.daemon, projectId);
+      expect((await first.coordinator.waitForCompletion()).state).toBe('halted');
+      // The failed refine still ran, so it cost something.
+      expect(ledger(first.daemon).map((row) => row.phase)).toEqual(['refine']);
+
+      // Writing the same execution again changes nothing.
+      const [row] = ledger(first.daemon);
+      const again = recordExecutionCost({
+        executionId: row.id,
+        taskFile: row.taskFile,
+        phase: row.phase,
+        harness: 'claude',
+        model: row.model,
+        tokens: parseTokenUsage(USAGE, 'claude'),
+        db: first.daemon.db.getDatabase(),
+      });
+      expect(again.created).toBe(false);
+      expect(ledger(first.daemon)).toHaveLength(1);
+      await first.daemon.stop();
+
+      // A restart by itself records nothing; the retry records the phases it actually runs.
+      failRefine = false;
+      const second = await daemonFor(dbPath, root, harness, []);
+      expect(ledger(second.daemon)).toHaveLength(1);
+      expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+      expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
+      expect(
+        ledger(second.daemon)
+          .map((entry) => entry.phase)
+          .sort(),
+      ).toEqual(['implement', 'refine', 'refine', 'review']);
+    }, 30_000);
+
+    it('keeps zero-cost home-lab executions with their tokens', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+      const { daemon, coordinator } = await daemonFor(
+        dbPath,
+        root,
+        async ({ phase, id, taskFile }) => {
+          await advance(phase, id, taskFile, root);
+          return {
+            ...OK,
+            stdout:
+              'prompt_tokens: 900\ncompletion_tokens: 100\nInput tokens: 900\nOutput tokens: 100\n',
+          };
+        },
+        [],
+      );
+      const projectId = await registerAndStage(daemon, root, ['A1']);
+      const pipelines = (await daemon.app.inject({ method: 'GET', url: '/api/pipelines' })).json()
+        .data as Array<{ id: string; name: string }>;
+      const economy = pipelines.find((pipeline) => pipeline.name === 'Economy Local')!;
+      const queue = (
+        await daemon.app.inject({ method: 'GET', url: `/api/queue?projectId=${projectId}` })
+      ).json().data.items as Array<{ queueId: string }>;
+      expect(
+        (
+          await daemon.app.inject({
+            method: 'PUT',
+            url: `/api/queue/${queue[0].queueId}/pipeline`,
+            payload: { projectId, pipelineId: economy.id },
+          })
+        ).statusCode,
+      ).toBe(200);
+      await startQueue(daemon, projectId);
+      expect((await coordinator.waitForCompletion()).state).toBe('completed');
+      const rows = ledger(daemon);
+      expect(rows).toHaveLength(3);
+      for (const row of rows) {
+        expect(row.harness).toBe('opencode');
+        expect(row.totalCostUsd).toBe(0);
+        // Parsed, not estimated: exactly the usage the harness printed.
+        expect([row.inputTokens, row.outputTokens]).toEqual([900, 100]);
+      }
+    }, 20_000);
+
+    it('dashboard totals match the selected project rows only', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+      const { daemon, coordinator } = await daemonFor(
+        dbPath,
+        root,
+        async ({ phase, id, taskFile }) => {
+          await advance(phase, id, taskFile, root);
+          return { ...OK, stdout: USAGE };
+        },
+        [],
+      );
+      const projectId = await registerAndStage(daemon, root, ['A1']);
+      await startQueue(daemon, projectId);
+      await coordinator.waitForCompletion();
+      // Another project's cost must not leak into this project's totals.
+      const otherRoot = path.join(directory!, 'other');
+      await fs.mkdir(path.join(otherRoot, 'docs', 'tasks'), { recursive: true });
+      await fs.writeFile(path.join(otherRoot, 'docs', 'tasks', 'index.html'), '<html></html>');
+      git(otherRoot, ['init', '-q', '-b', 'main']);
+      git(otherRoot, ['add', '.']);
+      git(otherRoot, ['commit', '-q', '-m', 'initial']);
+      const other = (
+        await daemon.app.inject({
+          method: 'POST',
+          url: '/api/projects',
+          payload: { path: otherRoot },
+        })
+      ).json().data.id as string;
+      new CostLedgerStore(daemon.db.getDatabase()).insert({
+        taskFile: 'docs/tasks/B1.html',
+        projectId: other,
+        phase: 'refine',
+        harness: 'claude',
+        model: 'claude-3-opus-latest',
+        inputTokens: 5,
+        outputTokens: 5,
+        apiCostUsd: 9.5,
+        totalCostUsd: 9.5,
+      });
+
+      const rows = ledger(daemon).filter((row) => row.projectId === projectId);
+      expect(rows).toHaveLength(3);
+      const expected = rows.reduce((sum, row) => sum + row.totalCostUsd, 0);
+      expect(expected).toBeGreaterThan(0);
+      const summary = (
+        await daemon.app.inject({ method: 'GET', url: `/api/costs/summary?projectId=${projectId}` })
+      ).json().data;
+      expect(summary.totals.totalApiCostUsd).toBeCloseTo(expected, 6);
+      expect(summary.totals.totalInputTokens).toBe(
+        rows.reduce((sum, row) => sum + row.inputTokens, 0),
+      );
+      expect(summary.totals.totalCostUsd).toBeCloseTo(expected, 6);
+      expect(summary.totals.totalApiCostUsd).toBeLessThan(9.5);
+    }, 20_000);
+
+    it('maps pipeline harness names onto parser kinds', () => {
+      expect(toHarnessKind('claude-code')).toBe('claude');
+      expect(toHarnessKind('claude')).toBe('claude');
+      expect(toHarnessKind('homelab')).toBe('opencode');
+      expect(toHarnessKind('opencode')).toBe('opencode');
+      expect(toHarnessKind('agy')).toBe('agy');
+      expect(toHarnessKind('codex')).toBe('codex');
+    });
+
+    it('a failed ledger write is logged and broadcast, and the run still completes', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+      const { daemon, coordinator } = await daemonFor(
+        dbPath,
+        root,
+        async ({ phase, id, taskFile }) => {
+          await advance(phase, id, taskFile, root);
+          return { ...OK, stdout: USAGE };
+        },
+        [],
+      );
+      daemon.db
+        .getDatabase()
+        .exec(
+          "CREATE TRIGGER fail_ledger BEFORE INSERT ON cost_ledger BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        );
+      const frames: string[] = [];
+      const multiplexer = daemon.app.multiplexer!;
+      const broadcast = multiplexer.broadcast.bind(multiplexer);
+      vi.spyOn(multiplexer, 'broadcast').mockImplementation(((frame: { type: string }) => {
+        frames.push(frame.type);
+        return broadcast(frame as Parameters<typeof broadcast>[0]);
+      }) as typeof multiplexer.broadcast);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const projectId = await registerAndStage(daemon, root, ['A1']);
+        await startQueue(daemon, projectId);
+        expect((await coordinator.waitForCompletion()).state).toBe('completed');
+        expect(frames.filter((type) => type === 'task:cost_error')).toHaveLength(3);
+        expect(
+          logged.mock.calls.filter(([line]) => String(line).includes('disk full')),
+        ).toHaveLength(3);
+        expect(ledger(daemon)).toEqual([]);
+      } finally {
+        logged.mockRestore();
+      }
+    }, 20_000);
+
+    it('records a phase killed by abort with the usage it printed', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
+      const { daemon, coordinator } = await daemonFor(
+        dbPath,
+        root,
+        async ({ supervisor }) => {
+          const result = await supervisor.spawnProcess({
+            command: 'sh',
+            args: ['-c', 'echo "Input tokens: 1,000"; echo "Output tokens: 200"; exec sleep 30'],
+            cwd: root,
+          });
+          return { ...OK, stdout: result.stdout, exitCode: result.exitCode ?? 1 };
+        },
+        [],
+      );
+      const projectId = await registerAndStage(daemon, root, ['A1']);
+      await startQueue(daemon, projectId);
+      await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect((await resolve(daemon, { action: 'abort' })).statusCode).toBe(200);
+      const rows = ledger(daemon);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].phase).toBe('refine');
+      expect([rows[0].inputTokens, rows[0].outputTokens]).toEqual([1000, 200]);
+    }, 20_000);
+  });
 
   it('restores the halted task and reason after a restart', async () => {
     const { root, dbPath } = await repository({ A1: report('A1', 'Open') });

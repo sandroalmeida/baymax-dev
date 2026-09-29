@@ -205,7 +205,7 @@ describe('Queue Table Component & Manager (M4.2·2)', () => {
   });
 
   describe('QueueTableManager State & Business Logic', () => {
-    it('initializes with 1-indexed order and default pipeline assignment', () => {
+    it('initializes with 1-indexed order and never invents a pipeline assignment', () => {
       const manager = new QueueTableManager({
         items: [
           {
@@ -228,9 +228,10 @@ describe('Queue Table Component & Manager (M4.2·2)', () => {
       const items = manager.getItems();
       expect(items).toHaveLength(2);
       expect(items[0].order).toBe(1);
-      expect(items[0].assignedPipeline).toBe('triple-check');
+      expect(items[0].assignedPipeline).toBeUndefined();
       expect(items[1].order).toBe(2);
-      expect(items[1].assignedPipeline).toBe('triple-check');
+      expect(items[1].assignedPipeline).toBeUndefined();
+      expect(manager.getPipelines()).toEqual([]);
     });
 
     it('moveUp swaps task with preceding task and invokes onReorder callback', () => {

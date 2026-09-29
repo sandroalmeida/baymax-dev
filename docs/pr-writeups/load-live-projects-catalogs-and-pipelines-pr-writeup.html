@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Load live projects catalogs and pipelines</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Load live projects, catalogs and pipelines</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.3-live-cockpit/task-load-live-projects-catalogs-and-pipelines.html"><code>task-load-live-projects-catalogs-and-pipelines.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 19 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+813</span> / <span style="color:var(--bad)">−334</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The cockpit no longer fabricates anything. The sample pipeline IDs, sample CLI harnesses and home-lab servers, the static preset card and the demo props (<code>initialQueueCount</code>, <code>initialExecuting</code>, <code>initialPaused</code>, <code>initialHalted</code>, <code>initialHaltReason</code>) are gone. Pipelines come from <code>/api/pipelines</code>, both in the queue select and on a Pipelines tab that lists every preset&#39;s stages. The harness registry shows loading, error or empty states until a probe answers. The catalog drawer re-reads the catalog each time it opens. The 18 App tests that relied on demo props now run against a shared fake daemon in happy-dom. Look hardest at the test migration: every former demo state except paused is now produced by the server. Paused remains a client-side state until #M6.3·3 wires Pause to the daemon.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The cockpit could not be trusted. With the daemon down, it still showed four harnesses, two home-lab servers, five pipelines and a "Standard Autonomous Drain" preset that do not exist.</li>
+    <li>The demo props let the UI show a running, halted or paused queue with no daemon at all.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.3-live-cockpit/task-load-live-projects-catalogs-and-pipelines.html"><code>task-load-live-projects-catalogs-and-pipelines.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Sample pipelines, harnesses and servers appeared whenever data was missing.</li>
+        <li>The Pipelines tab showed one hard-coded preset.</li>
+        <li>Demo props produced fake queues and run states.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Everything listed is what the daemon returned. Otherwise an empty or error state is shown.</li>
+        <li>The Pipelines tab lists every saved preset and its stages.</li>
+        <li>Running, halted and completed come only from server snapshots, and tests produce them through a fake daemon. Paused is still client-side until #M6.3·3.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Removes the demo props <code>initialQueueCount</code>, <code>initialExecuting</code>, <code>initialPaused</code>, <code>initialHalted</code> and <code>initialHaltReason</code>, along with the queue items, run states, terminal frames and halt data they fabricated. The run state starts idle and moves only with server snapshots. The Pipelines tab renders every preset from <code>/api/pipelines</code> with its stages and a default badge, plus an error or empty state; the static card is gone. The cockpit header names the task&#39;s pipeline by its saved preset. <code>openCatalogDrawer</code> bumps <code>catalogReloadToken</code>, so each drawer open re-reads the catalog. A pipeline fetch failure now goes to <code>pipelineError</code> on the Pipelines tab.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1005</span>  <span class="del">            &lt;div className="cockpit-card" data-testid="pipeline-preset-card"&gt;</span>
+<span class="ln">1006</span>  <span class="del">              &lt;h3&gt;Standard Autonomous Drain&lt;/h3&gt;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">981</span>  <span class="add">            {pipelinePresets.map((preset) =&gt; (</span>
+<span class="ln">985</span>  <span class="add">                data-testid={`pipeline-preset-card-${preset.id}`}</span>
+<span class="ln">987</span>  <span class="add">                &lt;h3&gt;{preset.name}&lt;/h3&gt;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:138–141, 224, 952, 975–979, 1057–1064</span></div>
+        <p><b>No loading or error state where this change made data live.</b> <b>(1) Catalog drawer.</b> <code>openCatalogDrawer</code> now refetches on every open. The catalog effect clears the list first (<code>setCatalogMilestones([])</code>, line 224), and the drawer is rendered without its existing <code>loading</code> prop (line 1057). So every open shows the drawer&#39;s search-miss message, <code>No tasks match your search “”</code>, with a <i>Clear Search Filter</i> button, until the refetch lands. Before this change, a reopen showed the loaded catalog. If the refetch fails, the drawer keeps that message. The catalog error is only rendered inside the Queue tab (line 952), so a drawer opened from the cockpit&#39;s <i>+ Stage Task</i> button raises no alert anywhere. I confirmed both states with a DOM probe against the fake daemon, once with a gated catalog request and once with <code>down</code> set after load. <b>(2) Pipelines tab.</b> While <code>/api/pipelines</code> is in flight, the tab says “No pipeline presets are saved.” (lines 975–979), which reads as an empty store.</p>
+        <p>The report&#39;s Approach asks for “loading/error states”, and the Outcome asks for an explicit empty or error state when a request fails. <b>Required:</b> track catalog and pipeline loading. Pass <code>loading</code> to the drawer. Show the catalog error inside the drawer, or wherever it is opened from. Give the Pipelines tab a loading state that is distinct from “none saved”. Cover each state with a DOM test and a recorded mutation. For scale: on this repo a catalog read and parse takes about 3 ms (85 tasks), so the in-flight flash is brief. The failure path is the one an operator will actually notice.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. App tracks <code>catalogLoading</code> and passes <code>loading</code> and the new <code>error</code> prop to the drawer, so a reopen shows "Loading catalog tasks..." and a failed reload shows "Catalog unavailable: …" inside the drawer, including when it was opened from the cockpit. The Pipelines tab has <code>pipelinesLoading</code>: it shows "Loading pipeline presets…" until <code>/api/pipelines</code> answers, and "No pipeline presets are saved." only once an empty list has arrived. Tests: <code>shows the drawer loading while the catalog reloads, and its error if the reload fails</code> (holds the catalog request, then fails it), <code>shows a loading state on the Pipelines tab…</code>, and <code>says so when the daemon has no pipeline presets saved</code>. Mutations: dropping the drawer&#39;s <code>loading</code> prop, dropping its <code>error</code> prop, disabling the Pipelines loading state, or changing the empty text each turn 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:138–142</span></div>
+        <p><code>openCatalogDrawer</code> calls <code>setIsDrawerOpen</code>, which is declared on the next line. It works, because the closure only runs after render. Declaring the <code>isDrawerOpen</code> state first reads more naturally.</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:136–287, 982–992, 1075–1076</span></div>
+        <p><b>Round 2: the round-1 blocker is fixed, and I verified it independently.</b> <code>catalogLoading</code> is set when each fetch starts and cleared in <code>finally</code> unless that fetch was aborted. So after a quick close and reopen, the superseded fetch cannot end the loading state before the new fetch answers. The drawer gets <code>loading</code> and <code>error</code>. The Pipelines tab separates loading, error and a real empty answer. All three drawer entry points (cockpit card, queue controls, queue-table empty state) go through <code>openCatalogDrawer</code>. Each of the following turned the suite red in an isolated copy (mutation numbers from the round-2 General comment):</p>
+        <ul>
+          <li>never setting catalog loading (N2)</li>
+          <li>never clearing it (N3, 3 red)</li>
+          <li>never clearing the Pipelines loading state (N5, 2 red)</li>
+          <li>dropping <code>setPipelineError</code> (N9)</li>
+          <li>an open that does not bump the reload token (O1b, 2 red)</li>
+        </ul>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:988</span></div>
+        <p><b>Round 2.</b> The <code>!pipelineError</code> guard on the Pipelines empty state is correct but has no test. If it is dropped, a down daemon shows “No pipeline presets are saved.” under the <code>Pipelines:</code> alert, and the UI suite (19 files, 322 tests) stays green (my mutation N4). That is the error-side version of the round-1 problem, where a tab read as an empty store. One line in the daemon-down test pins it: <code>expect(screen.queryByTestId('pipeline-presets-empty')).toBeNull()</code>. It must go right after the <code>pipeline-preset-card-</code> assertion, while the Pipelines tab is still open. Placed after the switch to Settings, it passes vacuously. I checked both placements: the right one passes on this code and turns N4 red. Optional.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:960–962</span></div>
+        <p><b>Round 2.</b> Moving the pipeline fetch failure from <code>queueError</code> to <code>pipelineError</code> is right: it used to be labelled “Queue:”, and the next queue load cleared it. But the Queue tab no longer says why its selects offer no presets. If only <code>/api/pipelines</code> fails, each row shows one disabled raw pipeline ID and no explanation. Showing the same <code>Pipelines:</code> alert with the Queue tab&#39;s other alerts would fix that. Optional: a down daemon fails the queue load too, so this only affects a failure of <code>/api/pipelines</code> alone, and App fetches it once, at mount.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/QueueTable.tsx</span></h3>
+      <p>Removes <code>DEFAULT_PIPELINE_OPTIONS</code>. <code>pipelines</code> now defaults to <code>[]</code>, and items keep their server-assigned pipeline (no more <code>triple-check</code> fallback). An assignment that matches no saved preset stays visible as a disabled option instead of silently changing.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">18</span>  <span class="del">export const DEFAULT_PIPELINE_OPTIONS: PipelineOption[] = [</span>
+<span class="ln">19</span>  <span class="del">  { id: 'triple-check', name: 'Triple-Check (Default)' },</span>
+<span class="ln">23</span>  <span class="del">  { id: 'home-lab-zero-cost', name: 'Home-Lab Zero Cost' },</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="com">— removed —</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/QueueTable.tsx:401–406</span></div>
+        <p>The disabled option for an unknown assignment is a good touch. It keeps an unknown or not-yet-loaded assignment visible as its raw ID. Otherwise the <code>&lt;select&gt;</code> would silently show the first preset, a pipeline the server never assigned. Removing it (my mutation X3) or re-inventing <code>triple-check</code> in <code>QueueTableManager</code> (X2) turns the suite red.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/HarnessRegistryView.tsx</span></h3>
+      <p>Removes <code>DEFAULT_CLI_HARNESSES</code> and <code>DEFAULT_HOMELAB_SERVERS</code>. The lists start empty and show "Probing…", "unavailable" or "no results" states (<code>cli-harness-empty</code>, <code>homelab-empty</code>) until a probe answers.</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HarnessRegistryView.tsx:239, 338</span></div>
+        <p><b>The loading state is untested.</b> The Approach names it: “shows a loading state and then the probe results”. Yet replacing “Probing local CLI harnesses…” (line 239) with the idle text leaves the whole UI suite (20 files, 333 tests) green (mutation X7). The same goes for the home-lab error wording at line 338 (X10): the down-mode test checks that <code>homelab-empty</code> exists, not what it says. <b>Required:</b> add a test that holds the probe in flight and asserts the loading text. Assert the home-lab error text in the down-mode test. Record both mutations in the test plan (criterion 5).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>shows the harness registry probing while the probe is in flight</code> holds <code>/api/harnesses</code>, asserts "Probing local CLI harnesses…", then releases the request and asserts the idle text. The daemon-down test now asserts the home-lab text, "Home-lab health unavailable.". Each mutation turns 1 red, and both are recorded in the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HarnessRegistryView.tsx:336</span></div>
+        <p><b>Round 2.</b> Both round-1 mutations reproduce: each turns 1 red. The CLI loading text is now tested, but the home-lab one, “Probing home-lab servers…”, is not. Replacing it with the idle text leaves the suite green (my mutation N7). The in-flight test already holds the probe, and <code>Promise.allSettled</code> keeps <code>isLoading</code> on for both sections while it waits. So one assertion before <code>daemon.release('/api/harnesses')</code> pins it: <code>expect(screen.getByTestId('homelab-empty').textContent).toBe('Probing home-lab servers…')</code>. I checked that it passes on this code and turns N7 red. Optional.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/CockpitHeader.tsx</span></h3>
+      <p><code>pipelinePresetName</code> no longer defaults to "Standard Autonomous Drain". The badge shows the preset name, the raw assignment, or "Unassigned".</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/CockpitHeader.tsx:282</span></div>
+        <p>The last fallback, <code>'Unassigned'</code>, is untested. Replacing it with a fabricated preset name leaves the suite green (X5). The risk is low: <code>queue_items.pipeline_id</code> is <code>NOT NULL REFERENCES pipelines(id)</code>, so live rows always carry a real ID. Still, a one-line <code>renderToString</code> test with an unassigned task would pin the report&#39;s “never a made-up name” rule.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Addressed; see the inline replies.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">vitest.config.ts</span></h3>
+      <p>happy-dom now uses <code>navigation.disableChildFrameNavigation</code> instead of the deprecated <code>disableIframePageLoading</code>. Iframes neither fetch nor log, so App-level DOM tests stay quiet: 0 "Failed to load iframe page" lines in CI.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Describes the preset-driven pipeline column, the Pipelines tab, the drawer re-reading the catalog, and the no-sample-data rule. The test counts are now 82 files and 1101 tests.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>A shared fake daemon (<code>installFakeDaemon</code>, <code>renderLiveApp</code>, <code>stagedItems</code>, <code>IDLE_RUN</code>). It stubs <code>fetch</code> for every endpoint the App reads, with state read at request time, including a <code>down</code> mode where every request fails.</p>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeDaemon.tsx</span></div>
+        <p>A good shared seam. Because state is read at request time, a test can change the daemon between actions, which the drawer-reopen test relies on. The <code>down</code> switch covers every failure path at once. I checked that the <code>window.fetch.bind(window)</code> callers (run snapshot, harness registry) also go through the stub. In down mode the call log includes <code>GET /api/harnesses</code> and <code>GET /api/homelab/health</code>, so the “no sample record” assertions are not vacuous.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-live-data.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Nine DOM tests: projects and the active catalog load from the daemon; reopening the drawer re-reads a changed badge; the per-item select lists the saved presets and a change issues <code>PUT</code>; the Pipelines tab lists presets and stages; the header names the preset; a daemon that is down gives empty or error states with no sample record; a <code>QueueTable</code> or <code>HarnessRegistryView</code> given nothing shows nothing; and a source scan finds no <code>DEFAULT_*</code> constant or demo prop in <code>ui/src</code>.</p>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-live-data.test.tsx</span></div>
+        <p>All five mutation results in the test plan reproduce independently, in an isolated copy of the working tree. Six further mutations are caught too:</p>
+        <ul>
+          <li>pipeline error routed back to <code>queueError</code> (X1)</li>
+          <li><code>triple-check</code> re-invented in the manager (X2)</li>
+          <li>the unknown-assignment option removed (X3)</li>
+          <li>harness error text replaced (X6)</li>
+          <li>App passing no presets to the select (X8)</li>
+          <li>stage list dropped from the Pipelines tab (X9)</li>
+        </ul>
+        <p>The gaps are listed under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-emergency-controls.test.ts</span></h3>
+      <p>Five App tests now run against the fake daemon: standby, running, halted from a server halt, paused after clicking Pause, and the queue tab.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-queue-controls.test.ts</span></h3>
+      <p>Three App tests now use the fake daemon: controls rendered, the header badge while the server run is running, and idle.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-halt-modal.test.ts</span></h3>
+      <p>The two App halt tests now use a server halt. The rich-halt test keeps <code>initialHaltData</code>, which injects data and fabricates nothing.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-cockpit-header.test.ts</span></h3>
+      <p>Standby and active App header tests now run against the fake daemon.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-terminal-console.test.ts</span></h3>
+      <p>Connected and disconnected terminal App tests now run against the fake daemon.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-task-iframe-viewer.test.ts</span></h3>
+      <p>Empty and populated viewer App tests now run against the fake daemon.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-header-layout.test.ts</span></h3>
+      <p>The Queue-view App test uses the fake daemon. The Pipelines-view test now asserts that the static preset is gone.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-catalog-staging-drawer.test.ts</span></h3>
+      <p>The App layout test uses the fake daemon.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-queue-table.test.ts</span></h3>
+      <p>The manager test now asserts that no pipeline is invented and that the presets default to none.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-harness-registry-view.test.ts</span></h3>
+      <p>The default-render tests now assert the empty states and 0 / 0 counts instead of sample cards.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/CatalogStagingDrawer.tsx</span></h3>
+      <p>Rework: adds an <code>error</code> prop. A failed catalog load now shows "Catalog unavailable: …" (<code>drawer-error</code>) instead of an empty search message. App passes <code>loading</code> and <code>error</code>, so a reload shows the existing loading state.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/CatalogStagingDrawer.tsx:412–415</span></div>
+        <p><b>Round 2.</b> The error branch is in the right place: after loading and before the search-miss message. It has <code>role="alert"</code>, so the failure is announced inside the modal dialog, including when the drawer was opened from the cockpit, where the Queue tab&#39;s alert is not on screen. The prop is optional and defaults to <code>null</code>, so other callers are unaffected. Removing the branch (my mutation N1) turns 1 red.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Header.tsx and CatalogStagingDrawer.tsx are unchanged</h3>
+      <p>The report lists both, but neither holds sample data. The header already renders the projects the App loads from <code>/api/projects</code>, and the drawer renders the milestones the App passes in. The "refresh" behavior is in App (<code>catalogReloadToken</code>). The source-scan test confirms that neither file holds a sample constant.</p>
+    </div>
+    <div class="card">
+      <h3>② Props kept for injection</h3>
+      <p><code>initialHaltData</code>, <code>initialHaltModalOpen</code>, <code>initialTerminalFrames</code>, <code>initialCliHarnesses</code> and similar props remain. They pass caller data through and fabricate nothing, which the Constraint allows. <code>initialPhase</code> also remains. It only seeds the header until the first snapshot, which always sets the phase (#M6.3·1).</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Projects and catalogs from the daemon</td><td>Both project options come from <code>/api/projects</code>. The drawer lists the active project&#39;s catalog task from <code>/api/projects/p1/catalogs</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>External badge edits after refresh</td><td>Reopening the drawer re-fetches the catalog (3 calls), and a task that changed from Open to Ready on the fake daemon shows Ready.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Saved presets and persisted assignment</td><td>The select lists exactly the saved presets (Standard Drain, Economy Local) with the server assignment selected. A change issues <code>PUT /api/queue/q1/pipeline</code>. The Pipelines tab shows each preset&#39;s stages (for example, "review: claude · opus · max"), and the header names the running task&#39;s preset.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon unreachable</td><td>The queue shows its empty state, the Pipelines tab shows an error and no cards, and the harness registry shows "Harness probe unavailable." and the home-lab empty state. The rendered HTML contains no harness or server cards, no <code>M4.2·</code> items, no <code>triple-check</code> and no "Standard Autonomous Drain".</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No sample constants remain</td><td>A source scan of <code>ui/src</code> (more than 10 files) finds no <code>DEFAULT_*</code> constant or demo prop. <code>QueueTable</code> and <code>HarnessRegistryView</code> given nothing render nothing.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Migrated App tests</td><td>All 18 formerly demo-prop tests pass against the fake daemon.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (each change undone, suite re-run, restored from a saved copy)</td><td>Red: drawer re-fetch bump removed (1); presets not stored for the Pipelines tab (1); a sample pipeline default put back in <code>QueueTable</code> (1); a sample harness put back as the registry default (2); header preset name hard-coded again (1). All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Green: 82 files, 1101 tests. There is no DOM-environment noise in the output.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework: loading, empty and error states</td><td>The drawer shows loading while the catalog reloads and "Catalog unavailable" when the reload fails (opened from the cockpit). The Pipelines tab shows loading, then the presets, and "none saved" only after an empty answer. The harness registry shows "Probing…" while in flight and "Home-lab health unavailable." when the daemon is down. The header shows "Unassigned" for an unassigned task.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework mutation checks</td><td>Red, 1 each: drawer <code>loading</code> prop dropped; drawer <code>error</code> prop dropped; Pipelines loading disabled; Pipelines empty text changed; harness loading text replaced; home-lab error text replaced; "Unassigned" replaced by a preset name. All green after restoring.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> after rework</td><td>Green: 82 files, 1106 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-28 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>. Both round-1 blockers are fixed and independently verified. The drawer and the Pipelines tab have loading and error states. The harness loading text, the home-lab error text and the “Unassigned” fallback have tests. All seven rework mutations in the Test plan reproduce, 1 red each, and the five original ones are still red. Local CI is green on Node 25 (82 files, 1106 tests). The UI suite is also green on Node 22, the <code>.nvmrc</code> pin (20 files, 338 tests). I found no functional defect. Three optional nits are inline: two one-line assertions (each checked to pass and to turn its mutation red) and a Queue-tab alert. There is one writeup-accuracy nit under General comments and no new FINDING.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-28</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-28 — confidence 84 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-28 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Criterion 5 is ticked but not fully met.</b> It says each new behavior is checked by mutation, but four new behaviors have no test at all, so no mutation could fail. Each of these leaves the UI suite (20 files, 333 tests) green:</p>
+    <ul>
+      <li>removing the Pipelines-tab empty state (X4)</li>
+      <li>a fabricated name in place of the header&#39;s <code>'Unassigned'</code> (X5)</li>
+      <li>dropping the harness loading text (X7)</li>
+      <li>replacing the home-lab error text with the idle text (X10)</li>
+    </ul>
+    <p><b>Required:</b> test the loading, empty and error variants the report names, including the new drawer and Pipelines-tab states from the <code>App.tsx</code> blocker. Then extend the mutation row of the test plan with the results. X5 is optional (see the <code>CockpitHeader.tsx</code> nit).</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. All four gaps now have tests (see the inline replies), plus tests for the new drawer and Pipelines loading, empty and error states. The Test plan&#39;s rework row records every mutation.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified independently.</b></p>
+    <ul>
+      <li><code>npm run ci</code> is green: typecheck, lint, format, build, and 82 files / 1101 tests. The README counts match.</li>
+      <li>Assumption: I ran it on Node 25.2.1, because the <code>.nvmrc</code> pin (Node 22) is not installed on this machine. The only extra output is Node 25&#39;s <code>--localstorage-file</code> warning, which this diff does not cause.</li>
+      <li>The header&#39;s diff counts are right: 16 modified and 2 new files, +677 / −326.</li>
+      <li>No <code>DEFAULT_*</code>, demo-prop or sample identifier remains in <code>ui/src</code>, and <code>main.tsx</code> renders a bare <code>&lt;App /&gt;</code>.</li>
+      <li><code>PipelinePreset</code> matches the <code>PipelineStore</code> records: stage objects with <code>harness</code>, <code>model</code> and optional <code>effort</code>, plus <code>isDefault</code>.</li>
+      <li>The server assigns the default pipeline at stage time, and <code>pipeline_id</code> is <code>NOT NULL</code>, so dropping the UI <code>triple-check</code> fallback is correct.</li>
+      <li>happy-dom 20.14.5 rejects unknown settings and deep-merges <code>navigation</code>, so the <code>vitest.config.ts</code> change is valid. No iframe-load noise appears in the CI output.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Writeup accuracy on run states.</b> The TL;DR says “every former demo state is now produced by the server”, and the “After” card says run states come only from server snapshots. Neither holds for <code>paused</code>. The migrated Pause test in <code>ui-emergency-controls</code> reaches it with a client click while the fake daemon still reports <code>running</code>. The daemon has no paused state, and <code>handlePause</code> never calls it. This is pre-existing and already covered by #M6.3·3 (“Pause, resume, and halt affect the active server run”), so it is not a new finding. Please reword those two sentences so the writeup doesn&#39;t overclaim.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. The TL;DR and the After card now say that paused is still client-side until #M6.3·3.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>The migrated App tests call <code>resetFakeDaemon()</code> inline after capturing HTML (18 call sites). If a <code>waitFor</code> before that call times out, <code>vi.unstubAllGlobals()</code> never runs, and the stubbed <code>fetch</code> leaks into the rest of that file. RTL&#39;s auto-cleanup still unmounts, because <code>globals: true</code>. Registering <code>afterEach(() =&gt; resetFakeDaemon())</code>, as <code>ui-live-data.test.tsx</code> does, keeps one failure from cascading.</p>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Focus area ①: agreed.</b> <code>Header.tsx</code> and <code>CatalogStagingDrawer.tsx</code> hold no sample data; the only module-level constant is <code>NAV_TABS</code>. Leaving both unchanged is correct. The drawer blocker is about how App uses the drawer, since the component already has a <code>loading</code> prop.</p>
+    <p><b>Focus area ②: agreed.</b> The kept injection props pass caller data through and fabricate nothing.</p>
+    <p><b>No out-of-scope <code>FINDING:</code> notes.</b> The only pre-existing defect this review surfaced, the client-only Pause, is already tracked by #M6.3·3.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: what I verified independently.</b></p>
+    <ul>
+      <li><b>Criteria.</b> Each one maps to code and a passing test:
+        <ul>
+          <li>(1) projects and catalog from the daemon</li>
+          <li>(2) reopening the drawer re-reads a changed badge, with 3 catalog calls</li>
+          <li>(3) the select offers exactly the saved presets, a change issues <code>PUT /api/queue/q1/pipeline</code>, and the Pipelines tab shows the stages</li>
+          <li>(4) daemon down shows no sample record, and the source scan finds none</li>
+          <li>(5) mutations below</li>
+          <li>(6) CI below</li>
+        </ul>
+      </li>
+      <li><b>CI.</b> <code>npm run ci</code> is green on Node 25.2.1: typecheck, lint, format, build, and 82 files / 1106 tests, which match the README. The only extra output is Node 25&#39;s <code>--localstorage-file</code> warning, and the working tree is unchanged afterwards.</li>
+      <li><b>Assumption: Node 22.</b> The <code>.nvmrc</code> pin is not installed system-wide. I used a cached npx binary (v22.23.3) in an isolated copy of the tree: the UI build plus all 20 UI test files (338 tests) pass. I did not run the full suite on Node 22, for two reasons. <code>better-sqlite3</code> is compiled for Node 25 here. And this diff touches no server code; only UI test files opt in to happy-dom, so they are the only ones the <code>vitest.config.ts</code> change affects. In that copy, <code>tsc</code> reports TS2742 on <code>renderLiveApp</code> under both Node versions. That comes from the copy&#39;s symlinked <code>node_modules</code>; the real tree typechecks clean.</li>
+      <li><b>Mutations.</b> I ran them in the isolated copy against the UI suite: 19 files, 322 tests. <code>ui-routes</code> was left out because it needs a build.
+        <ul>
+          <li>The seven rework claims each turn 1 red.</li>
+          <li>The five original claims are still red. Their counts rose with the new tests: reload token 2, presets not stored 2, sample pipeline default 1, sample harness default 5, hard-coded header name 1.</li>
+          <li>Caught, from my own set:
+            <ul>
+              <li>N1: drawer error branch removed</li>
+              <li>N2: catalog loading never set</li>
+              <li>N3: catalog loading never cleared (3 red)</li>
+              <li>N5: Pipelines loading never cleared (2 red)</li>
+              <li>N9: pipeline error never set</li>
+              <li>O1b: an open that does not bump the reload token (2 red)</li>
+              <li>X2: <code>triple-check</code> back in the manager (2 red)</li>
+              <li>X3: unknown-assignment option removed</li>
+            </ul>
+          </li>
+          <li>Survived: N4 and N7. Both are inline nits, each with a one-line fix I checked.</li>
+          <li>Also survived, but not counted against criterion 5: N6, which shows loading next to the error, and N8, which leaves a stale catalog error in place during a refetch. They add or remove code rather than disable a behavior. N8 is also hidden by the loading state and predates this change.</li>
+        </ul>
+      </li>
+      <li><b>Contracts.</b> The fake daemon returns the same shapes as the real routes:
+        <ul>
+          <li><code>/api/harnesses</code> sends a bare array (<code>probeAllHarnesses</code>).</li>
+          <li><code>/api/homelab/health</code> sends a summary with <code>servers</code>.</li>
+          <li><code>/api/pipelines</code> sends <code>{data}</code> with <code>PipelineRecord</code>s, and <code>PipelinePreset</code> is a subset of that type.</li>
+          <li><code>PUT /api/queue/:queueId/pipeline</code> exists.</li>
+        </ul>
+      </li>
+      <li><b>Other checks.</b>
+        <ul>
+          <li>The header&#39;s diff counts are right: 17 modified and 2 new files, +813 / −334.</li>
+          <li><code>ui/src</code> holds no sample identifier. The only <code>M4.2·</code> / <code>M4.3·4</code> hits are CSS section comments.</li>
+          <li>Both round-1 nits are fixed in code, though neither has a reply. <code>isDrawerOpen</code> is now declared before <code>openCatalogDrawer</code>, and all 8 migrated test files register <code>afterEach(() =&gt; resetFakeDaemon())</code>.</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: two stale details in this writeup.</b> Focus area ① is headed “Header.tsx and CatalogStagingDrawer.tsx are unchanged”, but the rework added the drawer&#39;s <code>error</code> prop, as the tour&#39;s last entry says. Suggested heading: “Header.tsx is unchanged; CatalogStagingDrawer.tsx only gains an <code>error</code> prop”. The first mutation row&#39;s red counts also predate the rework. They are now 2, 2, 1, 5 and 1. All are still red; only the numbers changed.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: no new out-of-scope <code>FINDING:</code> notes.</b> I searched <code>docs/tasks</code> and the milestone <code>notes.md</code> files by code anchor: <code>pipelineError</code>, <code>pipeline-presets-empty</code>, <code>HarnessRegistryView</code>, <code>homelab-empty</code>, <code>CatalogStagingDrawer</code> and <code>openCatalogDrawer</code>. Nothing open touches them. <code>docs/tasks/m6/notes.md</code> already has two <code>ui/src/App.tsx</code> entries: Emergency Halt opening as <code>REWORK_LIMIT_EXCEEDED</code>, and Reset resetting only the browser. Both belong to #M6.3·3, and this diff changes neither path. I considered one more and dropped it. The harness registry shares one error flag across both probes, so a probe that succeeded with an empty list could be labelled “unavailable”. That state cannot occur, because the daemon always returns its 4 harness kinds and its 2 static home-lab servers.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-28</span>
+  </footer>
+</main>
+</body>
+</html>

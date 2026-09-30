@@ -14,6 +14,7 @@ import {
 import { resolveDbPath } from '../db/paths.js';
 import type { DaemonConfig } from '../types/index.js';
 import { buildApp } from './app.js';
+import { refreshModelCatalog } from '../supervisor/modelDiscovery.js';
 import type { DaemonServerInstance, ServerOptions } from './types.js';
 
 export * from './types.js';
@@ -70,6 +71,8 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
   });
 
   let boundAddress: string | null = null;
+  // A startup catalog refresh still in flight; stop waits for it before the database closes.
+  let discovery: Promise<void> | null = null;
 
   const instance: DaemonServerInstance = {
     app,
@@ -104,11 +107,26 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
         instance.config.port = serverAddress.port;
       }
       instance.isRunning = true;
+      if (options?.modelDiscovery) {
+        // Background only: a source failure (or any error) is logged and never fails the start.
+        discovery = refreshModelCatalog(db.getDatabase(), options.modelDiscovery)
+          .then((catalog) => {
+            for (const failure of catalog.errors ?? []) {
+              console.warn(`[baymax] model discovery (${failure.harness}): ${failure.error}`);
+            }
+          })
+          .catch((error: unknown) => {
+            console.error(
+              `[baymax] model discovery failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          });
+      }
       return address;
     },
     async stop(): Promise<void> {
       // Harnesses die and Git goes quiet before the database closes under the coordinator.
       await app.drainCoordinator?.shutdown();
+      await discovery;
       if (!instance.isRunning && !app.server?.listening) {
         db.close();
         boundAddress = null;

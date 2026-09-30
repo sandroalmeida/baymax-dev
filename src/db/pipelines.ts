@@ -8,6 +8,15 @@ import type {
   UpdatePipelineInput,
 } from './types.js';
 
+/** Review rounds a pipeline allows when none is given (the drain's historical limit). */
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+
+export function validateMaxReviewRounds(value: unknown): void {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new Error('Pipeline maxReviewRounds must be an integer of at least 1');
+  }
+}
+
 export function validateStageConfig(stageName: string, config: PipelineStageConfig): void {
   if (!config) {
     throw new Error(`Pipeline stage configuration for "${stageName}" is required`);
@@ -73,8 +82,11 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     review,
     rework,
     ...(overrides ? { stageOverrides: overrides } : {}),
+    maxReviewRounds: row.max_review_rounds,
     isDefault: Boolean(row.is_default),
     isBuiltin: Boolean(row.is_builtin),
+    ...(row.seed_key ? { seedKey: row.seed_key } : {}),
+    ...(row.archived_at ? { archivedAt: row.archived_at } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -104,6 +116,8 @@ export class PipelineStore {
     validateStageConfig('implement', input.implement);
     validateStageConfig('review', input.review);
     validateStageConfig('rework', input.rework);
+    const maxReviewRounds = input.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+    validateMaxReviewRounds(maxReviewRounds);
 
     // Combine any top-level stageOverrides with individual stage parameters
     const stageOverrides: Record<string, Record<string, unknown>> = {
@@ -120,6 +134,8 @@ export class PipelineStore {
     const id = crypto.randomUUID();
     const isDefault = Boolean(input.isDefault);
     const isBuiltin = Boolean(input.isBuiltin);
+    // Only a built-in carries a seed identity; a user preset copied from a seed must not.
+    const seedKey = isBuiltin ? (input.seedKey ?? null) : null;
 
     const insertStmt = this.db.prepare<
       [
@@ -141,6 +157,8 @@ export class PipelineStore {
         string | null,
         number,
         number,
+        number,
+        string | null,
       ]
     >(`
       INSERT INTO pipelines (
@@ -149,8 +167,8 @@ export class PipelineStore {
         implement_harness, implement_model, implement_effort,
         review_harness, review_model, review_effort,
         rework_harness, rework_model, rework_effort,
-        stage_overrides, is_default, is_builtin
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        stage_overrides, is_default, is_builtin, max_review_rounds, seed_key
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     if (isDefault) {
@@ -175,6 +193,8 @@ export class PipelineStore {
           stageOverridesJson,
           1,
           isBuiltin ? 1 : 0,
+          maxReviewRounds,
+          seedKey,
         );
       });
       transaction();
@@ -198,6 +218,8 @@ export class PipelineStore {
         stageOverridesJson,
         0,
         isBuiltin ? 1 : 0,
+        maxReviewRounds,
+        seedKey,
       );
     }
 
@@ -222,6 +244,13 @@ export class PipelineStore {
     return row ? mapRowToPipeline(row) : null;
   }
 
+  getPipelineBySeedKey(seedKey: string): PipelineRecord | null {
+    const row = this.db
+      .prepare<[string], PipelineRow>('SELECT * FROM pipelines WHERE seed_key = ?')
+      .get(seedKey);
+    return row ? mapRowToPipeline(row) : null;
+  }
+
   getDefaultPipeline(): PipelineRecord | null {
     const row = this.db
       .prepare<[], PipelineRow>('SELECT * FROM pipelines WHERE is_default = 1 LIMIT 1')
@@ -233,6 +262,9 @@ export class PipelineStore {
     const existing = this.getPipeline(id);
     if (!existing) {
       throw new Error(`Cannot set default pipeline: preset not found with id "${id}"`);
+    }
+    if (existing.archivedAt) {
+      throw new Error(`Cannot set archived pipeline "${existing.name}" as the default`);
     }
 
     const transaction = this.db.transaction(() => {
@@ -250,10 +282,12 @@ export class PipelineStore {
     return updated;
   }
 
-  listPipelines(): PipelineRecord[] {
+  /** Lists active pipelines; archived ones only when `includeArchived` is set. */
+  listPipelines(options?: { includeArchived?: boolean }): PipelineRecord[] {
+    const where = options?.includeArchived ? '' : 'WHERE archived_at IS NULL ';
     const rows = this.db
       .prepare<[], PipelineRow>(
-        'SELECT * FROM pipelines ORDER BY is_default DESC, is_builtin DESC, name ASC',
+        `SELECT * FROM pipelines ${where}ORDER BY is_default DESC, is_builtin DESC, name ASC`,
       )
       .all();
     return rows.map(mapRowToPipeline);
@@ -297,6 +331,8 @@ export class PipelineStore {
     validateStageConfig('implement', mergedImplement);
     validateStageConfig('review', mergedReview);
     validateStageConfig('rework', mergedRework);
+    const maxReviewRounds = input.maxReviewRounds ?? existing.maxReviewRounds;
+    validateMaxReviewRounds(maxReviewRounds);
 
     const mergedOverrides: Record<string, Record<string, unknown>> = {
       ...(existing.stageOverrides || {}),
@@ -320,6 +356,9 @@ export class PipelineStore {
 
     const isDefaultProvided = input.isDefault !== undefined;
     const newIsDefault = isDefaultProvided ? Boolean(input.isDefault) : existing.isDefault;
+    if (newIsDefault && existing.archivedAt) {
+      throw new Error(`Cannot set archived pipeline "${existing.name}" as the default`);
+    }
 
     const updateStmt = this.db.prepare<
       [
@@ -338,6 +377,7 @@ export class PipelineStore {
         string,
         string | null,
         string | null,
+        number,
         number,
         string,
       ]
@@ -359,6 +399,7 @@ export class PipelineStore {
         rework_effort = ?,
         stage_overrides = ?,
         is_default = ?,
+        max_review_rounds = ?,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `);
@@ -383,6 +424,7 @@ export class PipelineStore {
           mergedRework.effort || null,
           stageOverridesJson,
           1,
+          maxReviewRounds,
           id,
         );
       });
@@ -405,6 +447,7 @@ export class PipelineStore {
         mergedRework.effort || null,
         stageOverridesJson,
         newIsDefault ? 1 : 0,
+        maxReviewRounds,
         id,
       );
     }
@@ -416,18 +459,43 @@ export class PipelineStore {
     return updated;
   }
 
-  deletePipeline(id: string): boolean {
+  /**
+   * Archives a pipeline. There is no hard delete: queue items, runs and snapshots may still
+   * reference it. The default must be moved to another pipeline first.
+   */
+  archivePipeline(id: string): PipelineRecord {
     const existing = this.getPipeline(id);
     if (!existing) {
-      return false;
+      throw new Error(`Cannot archive pipeline: preset not found with id "${id}"`);
     }
-
-    if (existing.isBuiltin) {
-      throw new Error(`Cannot delete built-in pipeline preset "${existing.name}"`);
+    if (existing.isDefault) {
+      throw new Error(
+        `Cannot archive the default pipeline "${existing.name}"; set another default first`,
+      );
     }
+    if (!existing.archivedAt) {
+      this.db
+        .prepare(
+          'UPDATE pipelines SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        )
+        .run(id);
+    }
+    return this.getPipeline(id) as PipelineRecord;
+  }
 
-    const result = this.db.prepare<[string]>('DELETE FROM pipelines WHERE id = ?').run(id);
-    return result.changes > 0;
+  unarchivePipeline(id: string): PipelineRecord {
+    const existing = this.getPipeline(id);
+    if (!existing) {
+      throw new Error(`Cannot restore pipeline: preset not found with id "${id}"`);
+    }
+    if (existing.archivedAt) {
+      this.db
+        .prepare(
+          'UPDATE pipelines SET archived_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        )
+        .run(id);
+    }
+    return this.getPipeline(id) as PipelineRecord;
   }
 
   clonePipeline(id: string, newName?: string): PipelineRecord {
@@ -457,6 +525,7 @@ export class PipelineStore {
       review: existing.review,
       rework: existing.rework,
       stageOverrides: existing.stageOverrides,
+      maxReviewRounds: existing.maxReviewRounds,
       isDefault: false,
       isBuiltin: false,
     });

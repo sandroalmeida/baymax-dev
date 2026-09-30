@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: one stored list, per harness, of the models and effort levels a pipeline stage can choose from, refreshed automatically where the harness can report them.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.2·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -30,26 +30,41 @@
      discovers models where the harness can list them and holds the models users register by hand (#M7.2·2).</p>
 
   <h2>Details</h2>
+  <p><b>What each harness can report</b> (checked on this machine, 2026-09-30):</p>
   <ul>
-    <li><b>Area touched</b> — a new migration and store in <code>src/db/</code>, discovery code in <code>src/supervisor/</code> next to <code>detector.ts</code> and <code>homelabProbe.ts</code>, and new read and refresh endpoints next to <code>src/server/routes/harnesses.ts</code>.</li>
-    <li><b>Catalog entry</b> — harness, model ID, display name, source (<code>discovered</code> or <code>registered</code>), verification status and its last result (filled by #M7.2·2), first seen, and last seen.</li>
-    <li><b>Discovery</b> — runs at daemon start and on a manual refresh. It uses every source that can list models without guessing. The home-lab <code>/v1/models</code> probe in <code>homelabProbe.ts</code> already does this. Part of refinement is to find out, for each of <code>claude</code>, <code>codex</code> and <code>opencode</code>, whether its CLI can list models. A harness with no such source relies on registered models only.</li>
-    <li><b>Effort options</b> — each harness exposes its own list of effort values. The adapters pass effort differently: <code>claude --effort</code>, and <code>codex -c model_reasoning_effort=…</code>. The <code>opencode</code> adapter passes no effort at all today, so a stage on that harness either has no effort choice or needs adapter support. Decide which during refinement.</li>
-    <li><b>Backfill</b> — during the migration, every model already used by a pipeline stage becomes a <code>registered</code>, unverified entry, so existing pipelines stay valid.</li>
-    <li><b>Constraint</b> — the catalog is global, like pipelines. A model that stops being discovered is marked stale, not deleted, because pipelines and snapshots may still use it.</li>
+    <li><b><code>codex</code></b> (codex-cli 0.144.1): no <code>models</code> subcommand, but the CLI maintains <code>~/.codex/models_cache.json</code> (<code>{ fetched_at, client_version, models: [...] }</code>). Each model has <code>slug</code>, <code>display_name</code>, <code>visibility</code> (<code>list</code> / <code>hide</code>), <code>default_reasoning_level</code> and <code>supported_reasoning_levels[].effort</code>. The current cache lists <code>gpt-6.1-sol</code>, <code>gpt-6-astra</code>, <code>gpt-6-sol</code>, <code>gpt-6-luna</code>, <code>gpt-5.6-*</code> and <code>gpt-5.5</code>, with efforts from <code>low</code> to <code>ultra</code>. This is a real discovery source: models and per-model efforts.</li>
+    <li><b><code>claude</code></b>: no command lists models. <code>claude --help</code> documents <code>--model</code> as "an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet') or a model's full name", and <code>--effort &lt;level&gt;</code> as "(low, medium, high, xhigh, max)". So Claude models are registration-only (#M7.2·2). Its effort options come from the <code>--effort</code> line of <code>claude --help</code>, following the <code>--help</code>-parsing pattern of <code>src/supervisor/compatibility.ts</code>.</li>
+    <li><b><code>homelab</code></b> (stages with an endpoint parameter): <code>probeHomeLabServer</code> in <code>src/supervisor/homelabProbe.ts</code> already reads <code>/v1/models</code> for each server in <code>HOMELAB_SERVERS</code>. It is a discovery source for models, with no effort options.</li>
+    <li><b><code>opencode</code></b>: not installed on this machine, so its listing ability is unverified. In this task it is registration-only, and it has no effort options because <code>src/supervisor/adapters/opencode.ts</code> passes no effort. Adding either is future work, not part of this task.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched</b> — new <code>src/db/migrations/009_harness_models.ts</code> (registered in <code>src/db/migrations/index.ts</code>); new <code>src/db/harnessModels.ts</code> (store + types, exported from <code>src/db/index.ts</code>); new <code>src/supervisor/modelDiscovery.ts</code> (per-harness sources, injectable for tests: codex cache path, <code>claude --help</code> runner, home-lab probe); <code>src/server/routes/harnesses.ts</code> (new endpoints); <code>src/server/index.ts</code> (refresh after start). New tests.</li>
+    <li><b>Table <code>harness_models</code></b> — primary key <code>(harness, model)</code>. Columns: <code>display_name</code>, <code>source</code> (<code>discovered</code> | <code>registered</code>), <code>efforts</code> (JSON array or NULL), <code>verification_status</code> (<code>unverified</code> | <code>verified</code> | <code>failed</code>), <code>verification_error</code>, <code>verified_at</code> (filled by #M7.2·2), <code>first_seen_at</code>, <code>last_seen_at</code>, <code>stale</code> (0/1). It has no project column: the catalog is global, like pipelines.</li>
+    <li><b>Backfill</b> — migration 009 inserts every distinct <code>(harness, model)</code> used by any pipeline stage, archived pipelines included, as <code>registered</code> and <code>unverified</code>. That way existing pipelines stay valid, including the retired seed models, which #M7.2·3 replaces.</li>
+    <li><b>Discovery</b> — <code>refreshModelCatalog()</code> runs each source.
+      <ul>
+        <li><b>Codex:</b> <code>visibility: "list"</code> models only, with their <code>supported_reasoning_levels</code> as efforts.</li>
+        <li><b>Home lab:</b> each reachable server's model IDs.</li>
+      </ul>
+      A newly reported model is inserted as <code>discovered</code>; a known one gets <code>last_seen_at</code> updated and <code>stale</code> cleared. A <code>discovered</code> model that a <b>successful</b> source no longer reports is marked <code>stale</code>, never deleted, because pipelines and snapshots may still use it. A source that fails (missing cache file, unreachable server) changes nothing for its harness. <code>registered</code> models are never marked stale.</li>
+    <li><b>Effort options</b> — per harness: <code>claude</code> from <code>--help</code>; <code>codex</code> per model from the cache; <code>homelab</code> and <code>opencode</code> none.</li>
+    <li><b>API</b> — <code>GET /api/harnesses/models</code> returns, for each harness, its effort options and its models (<code>model</code>, <code>displayName</code>, <code>source</code>, <code>efforts</code>, <code>verificationStatus</code>, <code>lastSeenAt</code>, <code>stale</code>). <code>POST /api/harnesses/models/refresh</code> runs discovery and returns the same shape. The existing <code>GET /api/harnesses</code> is unchanged.</li>
+    <li><b>When it runs</b> — once after the daemon starts listening, in the background: a failure is logged and never fails <code>start()</code>. It also runs on the refresh endpoint.</li>
+    <li><b>Constraint</b> — no network calls beyond the existing home-lab probe, and no call to OpenAI or Anthropic APIs. Discovery reads only local files, local <code>--help</code> output and the configured home-lab servers. Existing pipeline behavior is unchanged: nothing in this task rejects a model. That rule is #M7.2·2's.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">An API call returns, for each harness, its models (with source, verification status and last seen) and its effort options.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A refresh adds newly discovered models, updates last seen, and marks models that are no longer reported as stale. A test covers this with a home-lab server whose model list changes.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After the migration, every model used by an existing pipeline is in the catalog.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The report records which harnesses can list their models and which rely on registration only.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>GET /api/harnesses/models</code> returns, per harness, its effort options and models with source, verification status, last seen and stale. The codex part comes from a fixture <code>models_cache.json</code> (hidden models excluded, per-model efforts kept), and the claude efforts come from a fixture <code>--help</code> text — verified by changing a fixture value and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A refresh adds newly discovered models, updates <code>last_seen_at</code>, and marks a no-longer-reported discovered model stale. A failing source (missing cache file, unreachable home-lab server) leaves that harness's rows untouched. Tests cover the codex cache and a home-lab server whose model list changes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After migration 009, every <code>(harness, model)</code> used by an existing pipeline stage, archived pipelines included, is in the catalog as <code>registered</code> / <code>unverified</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A discovery failure at daemon start is logged and the daemon still listens.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.1·1 — its migration runs first. The backfill reads the pipeline schema as that task leaves it.</li>
+    <li>#M7.1·1 (Done) — its migration runs first. The backfill reads the pipeline schema as that task leaves it.</li>
   </ul>
 
   <h2>Definition of done</h2>

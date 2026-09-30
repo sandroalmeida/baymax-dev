@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
+  CatalogDiscoveryIssue,
   CatalogHubMetadata,
   CatalogParser,
   CatalogTaskEntry,
@@ -312,11 +313,19 @@ function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 }
 
+/** Strips a leading '#' and lowercases, so '#184' and '184' count as the same task ID. */
+function normalizeTaskId(id: string): string {
+  return id.replace(/^#/, '').trim().toLowerCase();
+}
+
 /**
- * Lists task file paths relative to tasksDir, with '/' separators. Symlinks are not followed;
- * a subdirectory that cannot be read is reported as a warning and skipped.
+ * Lists task file paths relative to tasksDir, with '/' separators, in natural order. Symlinks are
+ * not followed; a subdirectory that cannot be read is reported as an issue and skipped.
  */
-async function listTaskFiles(tasksDir: string, warnings: string[]): Promise<string[]> {
+async function listTaskFiles(
+  tasksDir: string,
+  warnings: CatalogDiscoveryIssue[],
+): Promise<string[]> {
   const found: string[] = [];
   const walk = async (relativeDir: string): Promise<void> => {
     let entries;
@@ -324,7 +333,11 @@ async function listTaskFiles(tasksDir: string, warnings: string[]): Promise<stri
       entries = await fs.readdir(path.join(tasksDir, relativeDir), { withFileTypes: true });
     } catch (err) {
       if (!relativeDir) throw err;
-      warnings.push(`Could not read ${relativeDir}: ${(err as Error).message}`);
+      warnings.push({
+        kind: 'unreadable',
+        files: [relativeDir],
+        message: `Could not read ${relativeDir}: ${(err as Error).message}`,
+      });
       return;
     }
     for (const entry of entries) {
@@ -337,7 +350,7 @@ async function listTaskFiles(tasksDir: string, warnings: string[]): Promise<stri
     }
   };
   await walk('');
-  return found;
+  return found.sort(naturalCompare);
 }
 
 /**
@@ -348,8 +361,9 @@ async function listTaskFiles(tasksDir: string, warnings: string[]): Promise<stri
  * come from the file itself. Throws only when tasksDir itself cannot be read.
  */
 export async function discoverTaskCatalog(tasksDir: string): Promise<DiscoveredTaskCatalog> {
-  const warnings: string[] = [];
+  const warnings: CatalogDiscoveryIssue[] = [];
   const files = await listTaskFiles(tasksDir, warnings);
+  const filesById = new Map<string, { id: string; files: string[] }>();
 
   const milestones = new Map<string, Map<string, CatalogTaskEntry[]>>();
   for (const href of files) {
@@ -358,15 +372,26 @@ export async function discoverTaskCatalog(tasksDir: string): Promise<DiscoveredT
     try {
       document = parseTaskDocument(await fs.readFile(resolvedPath, 'utf-8'), resolvedPath);
     } catch (err) {
-      warnings.push(`Could not read ${href}: ${(err as Error).message}`);
+      warnings.push({
+        kind: 'unreadable',
+        files: [href],
+        message: `Could not read ${href}: ${(err as Error).message}`,
+      });
       continue;
     }
     if (!document.id || !document.title) {
-      warnings.push(
-        `Skipped ${href}: missing ${document.id ? 'title' : 'ID'} in the report header`,
-      );
+      const missing = document.id ? 'title' : 'ID';
+      warnings.push({
+        kind: document.id ? 'missing-title' : 'missing-id',
+        files: [href],
+        message: `Skipped ${href}: missing ${missing} in the report header`,
+      });
       continue;
     }
+    const id = document.id.replace(/^#/, '');
+    const sameId = filesById.get(normalizeTaskId(id)) ?? { id, files: [] };
+    sameId.files.push(href);
+    filesById.set(normalizeTaskId(id), sameId);
 
     const folders = href.split('/').slice(0, -1);
     const milestoneId = folders[0] ?? UNGROUPED_ID;
@@ -376,12 +401,23 @@ export async function discoverTaskCatalog(tasksDir: string): Promise<DiscoveredT
     const tasks = groups.get(groupId) ?? [];
     groups.set(groupId, tasks);
     tasks.push({
-      id: document.id.replace(/^#/, ''),
+      id,
       title: document.title,
       status: document.status,
       type: document.kind,
       href,
       resolvedPath,
+    });
+  }
+
+  // Tasks that share an ID stay listed; the drawer tells the user they collide.
+  for (const { id, files: shared } of filesById.values()) {
+    if (shared.length < 2) continue;
+    warnings.push({
+      kind: 'duplicate-id',
+      id,
+      files: shared,
+      message: `Duplicate ID ${id} in ${shared.length} files: ${shared.join(', ')}`,
     });
   }
 

@@ -1,3 +1,4 @@
+import type { ModelDiscoveryOptions } from '../supervisor/modelDiscovery.js';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { DatabaseManager } from '../db/connection.js';
 import type { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
@@ -13,6 +14,7 @@ declare module 'fastify' {
     haltSupervisor?: HaltSupervisor;
     drainCoordinator?: DrainCoordinator;
     multiplexer?: TerminalMultiplexer;
+    modelDiscovery?: ModelDiscoveryOptions;
   }
 }
 
@@ -28,6 +30,12 @@ export interface ServerOptions {
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
   docsRoot?: string;
   uiDistRoot?: string;
+  /**
+   * Model catalog discovery sources. When set, the daemon refreshes the catalog in the
+   * background once it listens (the real daemon entry sets it; tests opt in). The refresh
+   * endpoint always uses these sources, or the defaults.
+   */
+  modelDiscovery?: ModelDiscoveryOptions;
 }
 
 export interface StandardErrorPayload {

@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the user adds a model a harness can't discover, and Baymax runs a real test call to prove the harness accepts it.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.2·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -34,23 +34,28 @@
      <code>docs/tasks/m6/notes.md</code> record an example: <code>gpt-5-codex</code> is rejected for ChatGPT Codex
      accounts, and nothing catches it before a run.</p>
   <ul>
-    <li><b>Area touched</b> — the model catalog store from #M7.2·1, the harness adapters in <code>src/supervisor/adapters/</code>, and new register and verify endpoints.</li>
-    <li><b>Approach</b> — to verify a model, call the stage's harness adapter with a minimal prompt, the model and the effort, then record pass or fail, the time taken, and the stderr/stdout excerpt on failure. The test also runs on demand ("Verify again"), and for discovered models.</li>
-    <li><b>Pipeline rule</b> — creating or updating a pipeline is refused, with a clear message, when a stage names a model that is not in the catalog or whose latest verification failed.</li>
-    <li><b>Constraint</b> — the test runs in a temporary directory, never in a managed repository. It has a bounded timeout.</li>
+    <li><b>Area touched</b> — <code>src/db/harnessModels.ts</code> (<code>HarnessModelStore</code>: <code>register</code>, <code>recordVerification</code>, <code>ensureRegistered</code>); new <code>src/supervisor/modelVerification.ts</code> (the test call); <code>src/server/routes/harnesses.ts</code> (register / verify endpoints); <code>src/server/routes/pipelines.ts</code> (the pipeline rule on <code>POST</code> and <code>PUT /api/pipelines</code>); <code>src/db/seeds/pipelines.ts</code> (seeded stages enter the catalog); <code>README.md</code> and the API table in <code>docs/architecture.html</code>. New tests.</li>
+    <li><b>Register</b> — <code>POST /api/harnesses/models</code> with <code>{ harness, model, effort? }</code> adds the model as <code>registered</code> (or keeps the existing row) and runs the verification below. It returns the updated catalog entry: 200 when the call passes, and also 200 with <code>verificationStatus: "failed"</code> and the error text when the harness rejects the model. The request succeeded; the model did not. A harness Baymax has no adapter for (<code>agy</code>, or an unknown name) is refused with 400 and the <code>UnsupportedHarnessError</code> message from <code>src/orchestrator/phases/refine.ts</code>.</li>
+    <li><b>Verify</b> — <code>POST /api/harnesses/models/verify</code> with <code>{ harness, model, effort? }</code> re-runs the test for a model already in the catalog, discovered or registered (404 if absent).</li>
+    <li><b>The test call</b> — build the adapter with <code>resolveHarnessAdapter({ harness, model, effort })</code>, the same path a drain phase uses. Run it once with a minimal prompt (e.g. <code>Reply with the single word OK.</code>) in a fresh temporary directory, never a managed repository, under a bounded timeout (default 120 s, injectable). Pass means exit code 0. On failure, store the last ~2 KB of stderr (else stdout) as <code>verification_error</code>. Either way set <code>verification_status</code> and <code>verified_at</code>, then remove the temp directory. The adapter factory and timeout are injectable, as <code>DrainCoordinatorOptions.adapterFactory</code> is for the drain.</li>
+    <li><b>Pipeline rule</b> — <code>POST /api/pipelines</code>, and <code>PUT /api/pipelines/:id</code> for each stage whose <code>harness</code> or <code>model</code> the request sets, refuse with 400 when that <code>(harness, model)</code> is not in the catalog or its latest verification <code>failed</code>. <code>unverified</code> and <code>verified</code> both pass: backfilled and discovered models start unverified. Stages a <code>PUT</code> leaves untouched are not checked, so renaming a pipeline or changing its review round limit keeps working even while it names a retired model. The rule lives in the routes, not in <code>PipelineStore</code>, so seeding and clone are unaffected.</li>
+    <li><b>Seeds</b> — <code>seedDefaultPipelines</code> registers each seeded stage's <code>(harness, model)</code> as <code>registered</code> / <code>unverified</code> (<code>INSERT OR IGNORE</code>). On a fresh database, migration 009's backfill runs before the seeds and so misses them; this keeps "every pipeline's models are in the catalog" true.</li>
+    <li><b>Harness names</b> — the catalog is keyed by the harness string as written. Discovered home-lab models are filed under <code>homelab</code>, while existing home-lab pipelines run as <code>opencode</code> (see the #M7.2·1 finding). This task keeps exact matching. The editor's mapping is decided in #M7.3·3.</li>
+    <li><b>Constraint</b> — the test call never runs in, or writes to, a managed repository. The catalog shape served by <code>GET /api/harnesses/models</code> only gains values. Existing pipelines keep running: the drain does not consult the catalog.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Registering a valid model for a harness runs the test call and marks the model verified.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Registering a model ID the harness rejects marks it failed and stores the harness's error text for the UI to show.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The pipeline create/update API rejects a stage that uses an unknown or failed model, and accepts one that uses a verified model.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests use the fake harness CLI (<code>test/helpers/fakeHarnessCli.mjs</code>) for both the pass and the reject case, and cover the timeout.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Registering a model whose test call exits 0 stores it as <code>registered</code> / <code>verified</code> with <code>verified_at</code> — tested with an injected adapter, and once through the real <code>resolveHarnessAdapter</code> path using a fake <code>claude</code> shim on a test-only <code>PATH</code> that accepts one model ID and rejects another.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A model ID the harness rejects is stored as <code>failed</code> with the harness's error text, and the API returns that text. A test call that exceeds its timeout is also <code>failed</code>, with a timeout message, within the bound.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The pipeline create/update API rejects a stage naming an unknown or <code>failed</code> model (400, naming the stage and model), accepts <code>unverified</code> and <code>verified</code> ones, and does not check stages a <code>PUT</code> leaves untouched — each verified by removing that check and watching its test fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">On a fresh database, every seeded pipeline's stage models are in the catalog after daemon start.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.2·1 — the catalog this task writes to.</li>
+    <li>#M7.2·1 (Done) — the catalog this task writes to.</li>
   </ul>
 
   <h2>Definition of done</h2>

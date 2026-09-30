@@ -1,7 +1,8 @@
 import { startServer, stopOnTerminationSignals } from './server/index.js';
 
 try {
-  const daemon = await startServer();
+  // The real daemon refreshes the model catalog from the installed harnesses once it listens.
+  const daemon = await startServer({ modelDiscovery: {} });
   // Harness process groups do not receive the daemon's signals. A signal stops the queue run and
   // kills those groups before the database closes, then exits.
   stopOnTerminationSignals(daemon);

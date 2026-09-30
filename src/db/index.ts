@@ -14,6 +14,7 @@ export * from './costLedger.js';
 export * from './subscriptions.js';
 export * from './queue.js';
 export * from './drainRuns.js';
+export * from './harnessModels.js';
 export * from './seeds/index.js';
 
 export const DB_SUBSYSTEM = 'db';

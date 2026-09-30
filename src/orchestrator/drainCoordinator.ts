@@ -349,9 +349,18 @@ export class DrainCoordinator {
         : this.options.compatibility;
     if (!checker) return;
     const store = new PipelineStore(this.options.db.getDatabase());
-    const pipelines = [...new Set(items.map((item) => item.assignedPipeline))]
+    // A started task runs on its snapshot, so that is what gets checked; others on the live pipeline.
+    const live = [
+      ...new Set(
+        items.filter((item) => !item.pipelineSnapshot).map((item) => item.assignedPipeline),
+      ),
+    ]
       .map((id) => store.getPipeline(id))
       .filter((pipeline): pipeline is NonNullable<typeof pipeline> => Boolean(pipeline));
+    const snapshots = items.flatMap((item) =>
+      item.pipelineSnapshot ? [item.pipelineSnapshot] : [],
+    );
+    const pipelines = [...live, ...snapshots];
     const issues = await checker.checkPipelines(pipelines);
     if (issues.length > 0) {
       throw new Error(
@@ -707,6 +716,7 @@ export class DrainCoordinator {
   private async run(items: QueueItemRecord[], repositoryPath: string): Promise<void> {
     const db = this.options.db.getDatabase();
     const pipelines = new PipelineStore(db);
+    const queue = new QueueStore(db);
     try {
       await this.publishPendingCommits(repositoryPath);
     } catch (error) {
@@ -723,10 +733,16 @@ export class DrainCoordinator {
       const taskFilePath = await resolveTaskFile(repositoryPath, item.href);
       if ((await new DrainStateMachine().evaluateFile(taskFilePath)).action === 'complete')
         continue;
-      const pipeline = pipelines.getPipeline(item.assignedPipeline);
+      // The task runs its whole cycle on the pipeline as it was when the task first started;
+      // edits made since then reach only tasks that have not started.
+      let pipeline = item.pipelineSnapshot;
       if (!pipeline) {
-        this.halt(`Unknown pipeline ID: ${item.assignedPipeline}`, 'UNEXPECTED_STATUS', item.id);
-        return;
+        const current = pipelines.getPipeline(item.assignedPipeline);
+        if (!current) {
+          this.halt(`Unknown pipeline ID: ${item.assignedPipeline}`, 'UNEXPECTED_STATUS', item.id);
+          return;
+        }
+        pipeline = queue.snapshotPipeline(item.queueId, current);
       }
       const machine = new DrainStateMachine({ repoRoot: repositoryPath, pipeline });
       this.status.taskId = item.id;

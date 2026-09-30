@@ -282,6 +282,7 @@ export function CatalogStagingDrawer({
   const selectedTaskIds = activeManager.getSelectedTaskIds();
   const stagedSet = activeManager.getStagedTaskIds();
   const filteredMilestones = activeManager.getFilteredMilestones();
+  const catalogIsEmpty = activeManager.getMilestones().every((m) => m.tasks.length === 0);
   const availableFilteredTasks = activeManager.getAvailableFilteredTasks();
   const selectedCount = selectedTaskIds.size;
   const totalAvailableCount = availableFilteredTasks.length;
@@ -412,6 +413,13 @@ export function CatalogStagingDrawer({
           ) : error ? (
             <div className="drawer-state-msg" role="alert" data-testid="drawer-error">
               <p>Catalog unavailable: {error}</p>
+            </div>
+          ) : catalogIsEmpty ? (
+            <div className="drawer-state-msg" data-testid="drawer-empty-catalog">
+              <p>
+                No task files found. Baymax lists <code>task-*</code>, <code>bug-*</code> and{' '}
+                <code>feature-*</code> HTML reports under <code>docs/tasks</code>.
+              </p>
             </div>
           ) : filteredMilestones.length === 0 ? (
             <div className="drawer-state-msg" data-testid="drawer-empty-msg">

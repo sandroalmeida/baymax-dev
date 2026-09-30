@@ -112,7 +112,7 @@ time limit (`timeoutMs` overrides it). On timeout, Baymax terminates the harness
 group. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
 `homelab`); `agy` is detected but has no adapter yet. A report reaches finalize only when its newest review
 callout (review-report places it first in the report) reads `confidence NN — promoted to QA`
-with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_CONFIDENCE_SCORE` or `INVALID_CONFIDENCE_SCORE`). Pipelines can be edited while a queue runs. Each task runs on a copy of its pipeline, taken when the drain first starts work on it and kept across halts, retries and daemon restarts, so an edit reaches only tasks that have not started.
+with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_CONFIDENCE_SCORE` or `INVALID_CONFIDENCE_SCORE`). Pipelines can be edited while a queue runs. Each task runs on a copy of its pipeline, taken when the drain first starts work on it and kept across halts, retries and daemon restarts, so an edit reaches only tasks that have not started. A task halts (`REWORK_CAP_EXCEEDED`) when its failed review rounds reach that copy's `maxReviewRounds` (3 by default); the halt reports `failedRounds` and `maxReworkRounds`.
 
 A queue run refuses to start while local `main` is behind `origin/main` or ahead of it with commits
 the run did not create; the `409` names the unpushed SHAs. HEAD may move only through the active

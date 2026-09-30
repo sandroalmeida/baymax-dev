@@ -9,7 +9,7 @@ import {
   ReviewHistory,
 } from '../ui/src/components/ReviewHistoryDrawer.js';
 import { TaskIframeViewer } from '../ui/src/components/TaskIframeViewer.js';
-import { App } from '../ui/src/App.js';
+import { App, reviewRoundLimitFor } from '../ui/src/App.js';
 
 describe('ReviewHistoryDrawer Component & Audit Trail (#M4.4·2)', () => {
   describe('Helper Functions', () => {
@@ -172,6 +172,37 @@ describe('ReviewHistoryDrawer Component & Audit Trail (#M4.4·2)', () => {
       expect(html).toContain('96%');
       expect(html).toContain('data-testid="metric-latest-verdict"');
       expect(html).toContain('Approved -&gt; QA');
+    });
+
+    it('takes the limit from the snapshot, then the assigned pipeline, then 3 (M7.1·3)', () => {
+      const presets = [
+        { id: 'p1', maxReviewRounds: 5 },
+        { id: 'p2', maxReviewRounds: 2 },
+      ];
+      const queued = [
+        { id: 'A1', title: 'A1', assignedPipeline: 'p1', pipelineSnapshot: { maxReviewRounds: 4 } },
+        { id: 'A2', title: 'A2', assignedPipeline: 'p2' },
+        { id: 'A3', title: 'A3', assignedPipeline: 'gone' },
+      ] as Parameters<typeof reviewRoundLimitFor>[1];
+      expect(reviewRoundLimitFor('A1', queued, presets)).toBe(4);
+      expect(reviewRoundLimitFor('A2', queued, presets)).toBe(2);
+      expect(reviewRoundLimitFor('A3', queued, presets)).toBe(3);
+      expect(reviewRoundLimitFor('not-queued', queued, presets)).toBe(3);
+      expect(reviewRoundLimitFor(undefined, queued, presets)).toBe(3);
+    });
+
+    it('shows the task review round limit when one is given (M7.1·3)', () => {
+      const html = renderToString(
+        React.createElement(ReviewHistoryDrawer, {
+          isOpen: true,
+          onClose: vi.fn(),
+          taskId: 'M4.4·2',
+          history: mockHistory,
+          maxReviewRounds: 5,
+        }),
+      );
+      expect(html).toContain('1 / 5');
+      expect(html).not.toContain('1 / 3');
     });
 
     it('renders review rounds chronologically with dates, color-coded confidence, and verdicts (AC 1, AC 2)', () => {

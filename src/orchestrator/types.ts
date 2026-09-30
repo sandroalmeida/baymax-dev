@@ -43,6 +43,8 @@ export interface HaltPhaseDecision {
   message: string;
   clarificationQuestions?: string[];
   failedRounds?: number;
+  /** The review round limit the decision was made against (set on REWORK_CAP_EXCEEDED). */
+  maxReworkRounds?: number;
 }
 
 export interface CompletePhaseDecision {
@@ -209,6 +211,8 @@ export interface HaltEventPayload {
   error?: string;
   exitCode?: number;
   failedRounds?: number;
+  /** The review round limit a REWORK_CAP_EXCEEDED halt was raised against. */
+  maxReworkRounds?: number;
   clarificationQuestions?: string[];
   foreignFiles?: string[];
   metadata?: Record<string, unknown>;

@@ -16,7 +16,7 @@ import type {
 
 /**
  * HaltSupervisor detects halting conditions across the queue lifecycle:
- * - 3rd failed review round / rework cap exceeded
+ * - Review round limit reached (the pipeline's maxReviewRounds, 3 by default)
  * - Harness CLI crashes, non-zero exit codes, or unhandled exceptions
  * - Foreign uncommitted git conflicts or safety check failures
  *
@@ -95,6 +95,7 @@ export class HaltSupervisor extends EventEmitter {
         error: haltEvent.error,
         exitCode: haltEvent.exitCode,
         failedRounds: haltEvent.failedRounds,
+        maxReworkRounds: haltEvent.maxReworkRounds,
         clarificationQuestions: haltEvent.clarificationQuestions,
         foreignFiles: haltEvent.foreignFiles,
         metadata: haltEvent.metadata,

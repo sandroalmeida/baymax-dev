@@ -5,6 +5,8 @@ import { resolveTaskDocUrl } from './TaskIframeViewer.js';
 export interface QueuedTaskItem extends CatalogDrawerTask {
   queueId?: string;
   assignedPipeline?: string;
+  /** The pipeline copy the task runs on once started (`GET /api/queue`). */
+  pipelineSnapshot?: { maxReviewRounds?: number };
   order?: number;
   locked?: boolean;
 }

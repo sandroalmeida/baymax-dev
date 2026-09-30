@@ -1,7 +1,6 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { parseCatalogHub } from '../../catalog/parser.js';
+import { discoverTaskCatalog } from '../../catalog/parser.js';
 import { ProjectStore } from '../../db/projects.js';
 
 export interface CatalogsRouteOptions {
@@ -69,11 +68,11 @@ export const catalogsRoutes: FastifyPluginAsync<CatalogsRouteOptions> = async (
         });
       }
 
-      const catalogHubPath = path.join(targetDocsDir, 'tasks', 'index.html');
+      // Tasks are discovered from the files under docs/tasks, not from any index.html.
+      const tasksDir = path.join(targetDocsDir, 'tasks');
 
       try {
-        const content = await fs.readFile(catalogHubPath, 'utf-8');
-        const catalog = parseCatalogHub(content, catalogHubPath);
+        const catalog = await discoverTaskCatalog(tasksDir);
 
         return reply.status(200).send({
           data: {
@@ -83,11 +82,11 @@ export const catalogsRoutes: FastifyPluginAsync<CatalogsRouteOptions> = async (
         });
       } catch (err) {
         const error = err as NodeJS.ErrnoException;
-        if (error.code === 'ENOENT') {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
           return reply.status(404).send({
             error: {
               code: 'NOT_FOUND',
-              message: `Catalog index not found at ${catalogHubPath}`,
+              message: `Task directory not found at ${tasksDir}`,
               statusCode: 404,
             },
           });

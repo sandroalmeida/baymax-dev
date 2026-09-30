@@ -22,6 +22,7 @@ describe('Deterministic Drain State Machine', () => {
     implement: { harness: 'agy', model: 'gemini-2.5-pro', effort: 'max' },
     review: { harness: 'codex', model: 'gpt-4.5', effort: 'max' },
     rework: { harness: 'claude', model: 'claude-3-7-sonnet', effort: 'high' },
+    maxReviewRounds: 3,
     isDefault: true,
     isBuiltin: false,
     createdAt: '2026-09-23T00:00:00.000Z',

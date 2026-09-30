@@ -56,13 +56,24 @@ export interface CatalogHubMetadata {
 }
 
 /**
+ * A problem found while discovering tasks. Files are relative to docs/tasks; id is set only for
+ * duplicate-id; message is the one line the daemon logs and the staging drawer shows.
+ */
+export interface CatalogDiscoveryIssue {
+  kind: 'unreadable' | 'missing-id' | 'missing-title' | 'duplicate-id';
+  files: string[];
+  id?: string;
+  message: string;
+}
+
+/**
  * Task catalog discovered from the files under docs/tasks: first-level folders are milestones,
- * deeper folder paths are groups. Unreadable or incomplete task files are reported in warnings.
+ * deeper folder paths are groups. Skipped files and shared task IDs are reported in warnings.
  */
 export interface DiscoveredTaskCatalog {
   tasksDir: string;
   milestones: MilestoneMetadata[];
-  warnings: string[];
+  warnings: CatalogDiscoveryIssue[];
 }
 
 export interface CatalogParser {

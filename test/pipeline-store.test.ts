@@ -5,6 +5,7 @@ import {
   migration002,
   MigrationRunner,
   PipelineStore,
+  QueueStore,
   type CreatePipelineInput,
 } from '../src/db/index.js';
 
@@ -293,33 +294,124 @@ describe('PipelineStore & SQLite Schema Migrations (M3.1·1)', () => {
     });
   });
 
-  describe('Pipeline Deletion', () => {
-    it('deletes user pipeline and returns true', () => {
-      const created = store.createPipeline({
+  describe('Review Round Limit', () => {
+    it('defaults maxReviewRounds to 3 and stores an explicit value', () => {
+      const defaulted = store.createPipeline({ ...samplePipelineInput, name: 'Defaulted' });
+      expect(defaulted.maxReviewRounds).toBe(3);
+
+      const five = store.createPipeline({
         ...samplePipelineInput,
-        name: 'To Delete',
+        name: 'Five Rounds',
         isDefault: false,
+        maxReviewRounds: 5,
       });
-
-      expect(store.deletePipeline(created.id)).toBe(true);
-      expect(store.getPipeline(created.id)).toBeNull();
+      expect(five.maxReviewRounds).toBe(5);
+      expect(store.updatePipeline(five.id, { maxReviewRounds: 1 }).maxReviewRounds).toBe(1);
+      expect(store.updatePipeline(five.id, { name: 'Renamed' }).maxReviewRounds).toBe(1);
     });
 
-    it('returns false when deleting non-existent ID', () => {
-      expect(store.deletePipeline('missing-id')).toBe(false);
+    it.each([0, -1, 2.5, Number.NaN])('rejects maxReviewRounds %s', (value) => {
+      expect(() =>
+        store.createPipeline({ ...samplePipelineInput, name: 'Bad', maxReviewRounds: value }),
+      ).toThrowError(/maxReviewRounds must be an integer of at least 1/);
+      const created = store.createPipeline({ ...samplePipelineInput, name: `Good ${value}` });
+      expect(() => store.updatePipeline(created.id, { maxReviewRounds: value })).toThrowError(
+        /maxReviewRounds must be an integer of at least 1/,
+      );
     });
+  });
 
-    it('protects built-in pipeline presets from deletion', () => {
+  describe('Pipeline Archive', () => {
+    const createUserPipeline = (name: string) =>
+      store.createPipeline({ ...samplePipelineInput, name, isDefault: false });
+
+    it('keeps a seed key only on built-ins', () => {
+      const user = store.createPipeline({
+        ...samplePipelineInput,
+        name: 'From Seed',
+        isDefault: false,
+        seedKey: 'triple-check',
+      });
+      expect(user.seedKey).toBeUndefined();
       const builtin = store.createPipeline({
         ...samplePipelineInput,
-        name: 'Standard Preset',
+        name: 'Seeded',
+        isDefault: false,
         isBuiltin: true,
+        seedKey: 'seeded',
       });
+      expect(builtin.seedKey).toBe('seeded');
+    });
 
-      expect(() => store.deletePipeline(builtin.id)).toThrowError(
-        /Cannot delete built-in pipeline preset/,
+    it('has no hard delete', () => {
+      expect((store as unknown as Record<string, unknown>).deletePipeline).toBeUndefined();
+    });
+
+    it('hides archived pipelines from the default list but still resolves them by id', () => {
+      const archived = store.archivePipeline(createUserPipeline('Old').id);
+      expect(archived.archivedAt).toBeDefined();
+
+      expect(store.listPipelines().map((p) => p.id)).not.toContain(archived.id);
+      expect(store.listPipelines({ includeArchived: true }).map((p) => p.id)).toContain(
+        archived.id,
       );
-      expect(store.getPipeline(builtin.id)).not.toBeNull();
+      expect(store.getPipeline(archived.id)?.archivedAt).toBe(archived.archivedAt);
+    });
+
+    it('restores an archived pipeline', () => {
+      const created = createUserPipeline('Restorable');
+      store.archivePipeline(created.id);
+
+      const restored = store.unarchivePipeline(created.id);
+
+      expect(restored.archivedAt).toBeUndefined();
+      expect(store.listPipelines().map((p) => p.id)).toContain(created.id);
+    });
+
+    it('refuses to archive the default pipeline', () => {
+      const defaultPipeline = store.createPipeline(samplePipelineInput);
+      expect(() => store.archivePipeline(defaultPipeline.id)).toThrowError(
+        /Cannot archive the default pipeline/,
+      );
+      expect(store.getPipeline(defaultPipeline.id)?.archivedAt).toBeUndefined();
+    });
+
+    it('refuses to make an archived pipeline the default', () => {
+      const created = createUserPipeline('Archived Candidate');
+      store.archivePipeline(created.id);
+      expect(() => store.setDefaultPipeline(created.id)).toThrowError(/archived pipeline/);
+      expect(() => store.updatePipeline(created.id, { isDefault: true })).toThrowError(
+        /archived pipeline/,
+      );
+    });
+
+    it('rejects an archived pipeline when staging or reassigning queue items', () => {
+      const db = dbManager.getDatabase();
+      db.prepare('INSERT INTO projects (id, name, path) VALUES (?, ?, ?)').run(
+        'proj-1',
+        'demo',
+        '/tmp/demo',
+      );
+      const active = createUserPipeline('Active');
+      const archived = createUserPipeline('Retired');
+      store.archivePipeline(archived.id);
+      const queue = new QueueStore(db);
+      const item = {
+        href: 'docs/tasks/task-a.html',
+        id: '#1',
+        title: 'A',
+        milestoneId: 'M1',
+        milestoneTitle: 'M1',
+        type: 'task',
+      };
+
+      expect(() => queue.stage('proj-1', [{ ...item, pipelineId: archived.id }])).toThrowError(
+        /is archived/,
+      );
+      const [staged] = queue.stage('proj-1', [{ ...item, pipelineId: active.id }]);
+      expect(() => queue.assignPipeline('proj-1', staged!.queueId, archived.id)).toThrowError(
+        /is archived/,
+      );
     });
   });
 });

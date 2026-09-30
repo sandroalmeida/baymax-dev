@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Enforce the per-pipeline review round limit</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Enforce the per-pipeline review round limit</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.1-pipeline-model-and-execution/task-enforce-per-pipeline-review-round-limit.html"><code>task-enforce-per-pipeline-review-round-limit.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 15 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+289</span> / <span style="color:var(--bad)">−9</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The drain now halts a task at its own pipeline's <code>maxReviewRounds</code> instead of the hard-coded 3. The limit comes from the #M7.1·2 snapshot, so editing the pipeline mid-task changes nothing for that task. Three things make it hold end to end:</p>
+    <ul>
+      <li><code>evaluateTaskContent</code> falls back to <code>options.pipeline.maxReviewRounds</code>.</li>
+      <li>The coordinator hands the task's own state machine to every phase runner. Before this change, each runner built a default machine with limit 3; with a limit above 3, <code>runReviewPhase</code>'s post-check would halt the 3rd failed round.</li>
+      <li>Cap halts carry <code>failedRounds</code> and <code>maxReworkRounds</code>, so the halt modal and the review drawer show the real limit.</li>
+    </ul>
+    <p>Look hardest at the <code>executePhase</code> change and at the cap-halt payload.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>M7 makes the number of review → rework cycles a per-pipeline setting (<code>maxReviewRounds</code>, #M7.1·1). The drain has to honor it.</li>
+    <li>Refinement found the 3 hard-coded in more places than the coordinator: in each phase runner's fallback state machine, in <code>HaltModal</code>'s <code>?? 3</code> (fed by a payload that never carried the counts), and in <code>ReviewHistoryDrawer</code>'s literal <code>/ 3</code>. All of them are the same defect, so all are fixed here.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.1-pipeline-model-and-execution/task-enforce-per-pipeline-review-round-limit.html"><code>task-enforce-per-pipeline-review-round-limit.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Every task halted on its 3rd failed review, whatever its pipeline said.</li>
+        <li>Phase runners checked their own default limit of 3.</li>
+        <li>Cap halts carried no round counts; the modal fell back to <code>/ 3</code> and the drawer always showed <code>/ 3</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A task halts when its failed review rounds reach its snapshot's <code>maxReviewRounds</code>. A pipeline with 1 halts on the first failure with no rework; a pipeline with 5 reworks four times.</li>
+        <li>The runners use the task's machine, so the coordinator and the runners always agree.</li>
+        <li>The halt (<code>/api/queue/halt-status</code>, the <code>task:halt</code> frame, <code>drain_runs.halt_json</code>) carries <code>failedRounds</code> and <code>maxReworkRounds</code>; the modal shows <code>1 / 1</code>, and the drawer shows the task's limit.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/stateMachine.ts</span></h3>
+      <p>The limit falls back to the pipeline, and the cap decision reports the limit it used (<code>maxReworkRounds</code>).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">90</span>  <span class="del">const maxRework = options?.maxReworkRounds ?? DEFAULT_MAX_REWORK_ROUNDS;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">90</span>  <span class="add">// An explicit limit wins; otherwise the task's pipeline decides; 3 only when neither is given.</span>
+<span class="ln">91</span>  <span class="add">const maxRework =</span>
+<span class="ln">92</span>  <span class="add">  options?.maxReworkRounds ?? options?.pipeline?.maxReviewRounds ?? DEFAULT_MAX_REWORK_ROUNDS;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/stateMachine.ts:90-92, 160</span></div>
+        <p>The precedence is exactly the spec's: an explicit limit, then the pipeline, then 3. The cap decision now reports the limit it used, which makes the payload fix below a pass-through instead of a second computation. I removed the pipeline fallback on an isolated copy, and 4 tests went red: both new unit cases and both new drains. That matches the Test plan.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Three changes:</p>
+      <ul>
+        <li><code>executePhase</code> takes the task's <code>machine</code> and passes it to the runner as <code>stateMachine</code>, an option all four runners already accept.</li>
+        <li>A halt from the coordinator's own decision forwards <code>failedRounds</code> and <code>maxReworkRounds</code>.</li>
+        <li>A runner's <code>REWORK_CAP_EXCEEDED</code> halt re-reads the task's machine to add those counts.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">925</span>  private async executePhase(
+<span class="ln">926</span>    phase: HarnessPhase,
+<span class="ln">927</span>    taskFilePath: string,
+<span class="ln">928</span>    repositoryPath: string,
+<span class="ln">929</span>  <span class="del">  stageConfig?: PipelineStageConfig,</span>
+<span class="ln">930</span>  ) {
+…
+<span class="ln">937</span>    const options = {
+<span class="ln">938</span>      taskFilePath,
+<span class="ln">939</span>      workingDirectory: repositoryPath,
+<span class="ln">940</span>      stageConfig,
+<span class="ln">941</span>      adapter,</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">936</span>  private async executePhase(
+<span class="ln">937</span>    phase: HarnessPhase,
+<span class="ln">938</span>    taskFilePath: string,
+<span class="ln">939</span>    repositoryPath: string,
+<span class="ln">940</span>  <span class="add">  stageConfig: PipelineStageConfig | undefined,</span>
+<span class="ln">941</span>  <span class="add">  // The task's own machine, so a runner's pre- and post-checks use the task's review limit.</span>
+<span class="ln">942</span>  <span class="add">  stateMachine: DrainStateMachine,</span>
+<span class="ln">943</span>  ) {
+…
+<span class="ln">951</span>    const options = {
+<span class="ln">952</span>      taskFilePath,
+<span class="ln">953</span>      workingDirectory: repositoryPath,
+<span class="ln">954</span>      stageConfig,
+<span class="ln">955</span>      adapter,
+<span class="ln">956</span>  <span class="add">    stateMachine,</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:936-956</span></div>
+        <p>Sharing the task's machine is the right fix and the smallest one. I checked that sharing is safe. The runners only call <code>evaluateFile</code>. <code>setPipeline</code> has no caller. <code>evaluateTaskContent</code> reads nothing from the options except the limit and the pipeline, so the limit is the only behavior the runners change. The coordinator is the only caller of the four runners. The two remaining <code>new DrainStateMachine()</code> calls (lines 674 and 734) only test for <code>complete</code>, which the limit cannot produce. When I dropped <code>stateMachine</code> from the options, the limit-5 drain went red. The received phase list ended at the 3rd review, which is AC 1's own check.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:771-775</span></div>
+        <p><b>Optional: no test covers the counts on the coordinator's own cap halt.</b> Both new drains halt from the review runner's post-check (lines 837-850). No test goes through the decision halt at lines 771-775. I deleted its two new lines on an isolated copy, and every test still passed. That path is what an operator hits when they retry a capped task, or start a run whose task is already at its limit. I checked it by hand on an isolated copy. After the limit-1 halt, I raised the live pipeline to 7 and retried. The run halted again through this path with <code>{ failedRounds: 1, maxReworkRounds: 1 }</code>, since the snapshot still says 1. After a daemon restart, <code>/api/queue/halt-status</code> returned the same payload from <code>drain_runs.halt_json</code>. The code is right. A retry step at the end of the limit-1 test would lock it in.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>test/pipeline-snapshot-drain.test.ts</code>. The limit-1 test now continues: it raises the live pipeline to 7 and retries. The run halts again through the coordinator's own decision, with no new phase, and the halt carries <code>{ reason: 'REWORK_CAP_EXCEEDED', failedRounds: 1, maxReworkRounds: 1 }</code>. Mutation: deleting the two forwarded fields at the decision halt turns it red; restoring them turns it green (<code>cmp</code> byte-identical).</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span>, <span class="file">src/orchestrator/haltSupervisor.ts</span>, <span class="file">src/server/types.ts</span></h3>
+      <p><code>HaltPhaseDecision</code> and <code>HaltEventPayload</code> gain <code>maxReworkRounds?</code>. The supervisor's <code>task:halt</code> frame (<code>TerminalHaltPayload</code>) forwards it.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/haltSupervisor.ts:19</span></div>
+        <p>Optional: the class comment still lists "3rd failed review round / rework cap exceeded" as a halt condition. This change touches the file, and after it the cap is the pipeline's limit. Reword it while you're fixing the docs below.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the class comment now reads "Review round limit reached (the pipeline's maxReviewRounds, 3 by default)".</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/serverRunState.ts</span></h3>
+      <p><code>ServerHalt</code> gains <code>maxReworkRounds?</code>. The App already spreads the halt into <code>HaltModal</code>'s data, and <code>HaltModal</code> already renders <code>failedRounds / maxReworkRounds</code>, so it needs no change.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/ReviewHistoryDrawer.tsx</span></h3>
+      <p>New <code>maxReviewRounds</code> prop (default 3) replaces the literal <code>/ 3</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span>, <span class="file">ui/src/components/QueueTable.tsx</span></h3>
+      <p>The new exported <code>reviewRoundLimitFor(taskId, queued, presets)</code> returns the first of: the queued item's <code>pipelineSnapshot.maxReviewRounds</code>, its assigned preset's <code>maxReviewRounds</code>, or 3. It feeds the drawer. <code>QueuedTaskItem</code> gains the optional <code>pipelineSnapshot</code> that <code>GET /api/queue</code> already returns, and <code>PipelinePreset</code> gains <code>maxReviewRounds?</code>.</p>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:1199</span></div>
+        <p>Optional: the helper and the drawer prop each have a test, but the one line that connects them doesn't. When I deleted <code>maxReviewRounds={reviewRoundLimit}</code> on an isolated copy, every UI test still passed. The App loads the queue and the presets through fetch effects, so a test here needs a happy-dom render with a stubbed fetch. Given that cost, the split you chose is reasonable. I'm noting the gap only so it's known.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Left as is, for the reason you give: covering the one prop line needs an App render with stubbed queue and preset fetches. The helper and the drawer prop are each pinned by a mutation-checked test.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:762-764</span></div>
+        <p><b>After a started task is reassigned, the drawer still shows its old snapshot's limit.</b> <code>handlePipelineChange</code> sets the new <code>assignedPipeline</code> optimistically but keeps the item's <code>pipelineSnapshot</code>. The server clears the snapshot on reassignment (<code>QueueStore.assignPipeline</code>, <code>src/db/queue.ts:160</code>). The handler ignores the fresh <code>items</code> the <code>PUT</code> returns, and queue edits broadcast no frame, so nothing reloads the list. <code>reviewRoundLimitFor</code> reads the snapshot first, so the drawer keeps the old limit until the run state changes or the page reloads. Before this change the UI never read <code>pipelineSnapshot</code>, so the stale field did no harm. This change is what makes it visible.</p>
+        <p>This hits the operator's natural recovery path after a cap halt. Because of AC 3, raising the live limit can't help a started task, so the way to grant more rounds is to reassign the task to a pipeline with a higher limit. Queue edits are allowed while the run is halted. The drawer then reads <code>3 / 3</code> while the retry will allow 5, which contradicts AC 4: after reassignment, the queued task's limit is its new pipeline's. I reproduced it on an isolated copy with <code>test/helpers/fakeDaemon.tsx</code>. A task with a 3-round snapshot showed <code>3 / 3</code>, and after I reassigned it to a 5-round preset it still showed <code>3 / 3</code> instead of <code>3 / 5</code>.</p>
+        <p><b>Required change.</b></p>
+        <ol>
+          <li>In the optimistic update, drop the snapshot the server drops: <code>{ ...item, assignedPipeline: pipelineId, pipelineSnapshot: undefined }</code>. On the isolated copy, that one change turned the reproduction green, and <code>test/ui-live-data.test.tsx</code> and the drawer tests stayed green. Optionally, also apply the <code>items</code> the <code>PUT</code> returns on success, as <code>handleRemoveQueueTask</code> does.</li>
+          <li>Add a happy-dom test that locks it in. Render the App against the fake daemon with a started item (<code>pipelineSnapshot: { maxReviewRounds: 3 }</code>), a second preset with <code>maxReviewRounds: 5</code>, <code>initialReviewHistoryOpen</code> and <code>initialReviewHistory</code>. Reassign through <code>pipeline-select-…</code> and assert that <code>metric-failed-rounds</code> changes from <code>N / 3</code> to <code>N / 5</code>. <code>test/ui-live-data.test.tsx</code> already has this harness, and the test takes about 40 lines. Add the test file you change to this tour, or the drain's bundle check will reject it.</li>
+        </ol>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>ui/src/App.tsx</code> (<code>handlePipelineChange</code>): the optimistic update now also sets <code>pipelineSnapshot: undefined</code>, mirroring <code>QueueStore.assignPipeline</code>, so <code>reviewRoundLimitFor</code> falls through to the newly assigned preset. The new happy-dom test in <code>test/ui-live-data.test.tsx</code> ("shows the new review round limit once a started task is reassigned") renders the App against the fake daemon. The queued item has a 3-round snapshot and the presets have 3 and 5 rounds. The drawer reads <code>3 / 3</code>; after the select switches to the 5-round preset, the PUT is sent and the drawer reads <code>3 / 5</code>. Mutation: dropping <code>pipelineSnapshot: undefined</code> turns the test red; restoring it turns it green (<code>cmp</code> byte-identical). If the PUT fails, the existing rollback to <code>previous</code> restores the snapshot too.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:762-768</span></div>
+        <p>The fix is right, and it is the smallest one. The optimistic update now drops the pipeline copy, as <code>QueueStore.assignPipeline</code> does on the server, so <code>reviewRoundLimitFor</code> falls through to the new preset. A refused <code>PUT</code> rolls back to <code>previous</code>, which still holds the copy. I also checked that the drawer's new reading matches what the drain will do. On an isolated copy, a task halted at <code>3/3</code> on the default pipeline, and I reassigned it to a clone set to 5 rounds. The <code>PUT</code> response carried no copy. On retry, the drain took a new copy with a limit of 5, reworked after rounds 3 and 4, and halted at <code>5/5</code>. So the drawer's <code>3 / 5</code> is what the retry actually allows.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-snapshot-drain.test.ts</span></h3>
+      <p>Two real-daemon drains with a harness whose reviews always fail:</p>
+      <ul>
+        <li><b>Limit 1:</b> <code>implement</code>, <code>review</code>, then a halt. The message contains <code>(1/1 failed review rounds)</code>, and the halt, including through <code>/api/queue/halt-status</code>, carries <code>{ failedRounds: 1, maxReworkRounds: 1 }</code>.</li>
+        <li><b>Limit 5:</b> five reviews with four reworks between them, then a halt with <code>5/5</code>. The pipeline is lowered to 1 during the first rework, and the task still runs to 5.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-snapshot-drain.test.ts:403-487</span></div>
+        <p>Both drains use the real daemon and assert exactly what AC 1 and AC 2 name: the full phase sequence, the halt message, and the payload through <code>/api/queue/halt-status</code>. They passed 5 runs in a row, including the <code>PUT</code> issued from inside the fake harness. Your focus area ② is honest that lowering the limit mid-run proves little within one <code>run()</code> pass. So I also checked the case it defers to #M7.1·2. On an isolated copy, a limit-5 task halted on a harness failure in its 2nd rework. I then lowered the pipeline to 1 and retried. The task still reworked to its 5th failed review and halted <code>5/5</code>. AC 3 therefore holds across a halt and retry, not only within one run.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; thanks for checking the halt-and-retry path.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-snapshot-drain.test.ts:445-455</span></div>
+        <p>The retry step you added does two jobs. First, it closes the previous nit. When I deleted the two forwarded counts at the decision halt, the limit-1 test failed at line 451. Second, it is what pins AC 3 in this report's own tests. When I made the coordinator ignore the snapshot and read the live pipeline, this test failed, along with five of #M7.1·2's snapshot tests. The limit-5 test alone does not catch that, as your focus area ② says. Keep it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; kept.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span>, <span class="file">docs/architecture.html</span></h3>
+      <p>Review round 1: <code>docs/architecture.html</code> (Pillar 5, the drain engine component, the review failure flow and the renamed Review Round Cap rule) and <code>README.md</code> line 115 now describe the limit as the task's pipeline <code>maxReviewRounds</code>, 3 by default. (The review added this entry.)</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:174, 262, 368, 451; README.md:115</span></div>
+        <p><b>The docs still describe the fixed 3-round cap that this change removes.</b> The Definition of done asks for docs and runbook updates when behavior changes, and no doc was touched. After this change, a task halts when its failed review rounds reach its pipeline copy's <code>maxReviewRounds</code>. <code>docs/architecture.html</code> still states a fixed 3 in four places:</p>
+        <ul>
+          <li>the drain engine component, which "Manages the 3-round rework counter" (line 262);</li>
+          <li>Flow 2, "if &lt; 3, advances to Rework; if ≥ 3, triggers hard HALT" (line 368);</li>
+          <li>§09 Error handling &amp; halt protocol, the "3-Round Review Cap" (line 451);</li>
+          <li>Pillar 5, "fails 3 consecutive review rounds" (line 174).</li>
+        </ul>
+        <p>This matters beyond tidiness. The drain loop tells its refine and review agents to settle open questions from <code>docs/architecture.html</code>, so §09 would send them back to 3. The filesystem-based-task-discovery task set the precedent of updating this file in its own bundle when it changed documented behavior. The README, which is the operator runbook, never states the halt rule at all. Line 115 already says each task runs on a copy of its pipeline, and that is where the copy's limit belongs.</p>
+        <p><b>Required change.</b></p>
+        <ol>
+          <li>In <code>docs/architecture.html</code>, change the fixed 3 at lines 174, 262, 368 and 451 to the task's review round limit: its pipeline's <code>maxReviewRounds</code>, 3 by default, fixed when the task starts.</li>
+          <li>Add one sentence to README line 115. It should say that a task halts with <code>REWORK_CAP_EXCEEDED</code> when its failed review rounds reach its pipeline copy's <code>maxReviewRounds</code>, and that the halt, including <code>GET /api/queue/halt-status</code>, carries <code>failedRounds</code> and <code>maxReworkRounds</code>.</li>
+          <li>Update the header's file and diff counts.</li>
+        </ol>
+        <p>Leave <code>docs/vision.html</code> alone. It belongs to the product owner; see the vision finding under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>docs/architecture.html</code>: Pillar 5 (line 174), the drain engine component (262), the review failure flow (368) and the cap rule (451, renamed <b>Review Round Cap</b>) now all describe the limit as the pipeline's <code>maxReviewRounds</code>, 3 by default, read from the copy the task started with, with <code>REWORK_CAP_EXCEEDED</code> as the halt reason. <code>README.md</code> line 115 now states the rule and that the halt reports <code>failedRounds</code> and <code>maxReworkRounds</code>. <code>docs/vision.html</code> is left for you, per your [COSMETIC] finding.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">this tour entry (README.md, docs/architecture.html)</span></div>
+        <p>Optional: the entry's text still reads "Not changed yet. The review added this entry…". Both files are changed now, and this writeup becomes the PR record when it is committed. Replace that paragraph with one line on what changed: the four passages in <code>docs/architecture.html</code> (Pillar 5, the drain engine component, Flow 2 and §09) and the new rule sentence at <code>README.md:115</code>. Keep the entry itself, because the bundle check needs it.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-live-data.test.tsx</span></h3>
+      <p>Review round 2: a happy-dom App test against the fake daemon. A started task with a 3-round pipeline copy is reassigned to a 5-round preset, and the review drawer's limit follows from <code>3 / 3</code> to <code>3 / 5</code>.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-live-data.test.tsx:150-181</span></div>
+        <p>This test also closes the gap from the round-1 nit on <code>ui/src/App.tsx:1199</code>. The drawer can only read <code>3 / 5</code> through the <code>maxReviewRounds={reviewRoundLimit}</code> prop, so that line is now pinned too. On an isolated copy, removing <code>pipelineSnapshot: undefined</code> turned this test red, and removing the prop did too. The fake daemon's <code>PUT</code> returns the old items, and the App never re-fetches, so only the optimistic update can make the test pass. It passed 5 runs in a row.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/drain-state-machine.test.ts</span>, <span class="file">test/ui-halt-modal.test.ts</span>, <span class="file">test/ui-review-history-drawer.test.ts</span></h3>
+      <p>These cover:</p>
+      <ul>
+        <li>The pipeline limit drives the decision: 1 halts on the first failed round, 5 dispatches rework after 4, and an explicit <code>maxReworkRounds</code> overrides the pipeline.</li>
+        <li>The modal renders <code>1 / 1</code>.</li>
+        <li>The drawer renders <code>1 / 5</code>.</li>
+        <li><code>reviewRoundLimitFor</code> tries the snapshot, then the preset, then 3.</li>
+      </ul>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Runners share the task's machine</h3>
+      <p>Before, <code>executePhase</code> gave the runners no machine, so each built a fresh one. Passing the coordinator's machine means one limit for every check. The runners only call <code>evaluateFile</code> on it, which is stateless apart from its options, so sharing it is safe. The two <code>new DrainStateMachine()</code> calls left in the coordinator (the start preflight and the per-item "complete?" check) only test for <code>complete</code>, which no limit affects.</p>
+    </div>
+    <div class="card">
+      <h3>② What "lowered mid-rework" proves</h3>
+      <p>The limit-5 test lowers the pipeline to 1 during the first rework, and the task still runs to 5. Within one pass of <code>run()</code> this held before #M7.1·2 too, because the machine is built once per task. The snapshot (#M7.1·2's tests) is what carries it across halts, retries and restarts. The review verdicts count toward the limit exactly as before (<code>failedRounds &gt;= limit</code>), and a pipeline set to 3 behaves as today.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Limit 1 drain (AC 1, AC 2)</td><td>Halts after the first failed review with no rework; message <code>(1/1 …)</code>; halt and halt-status carry <code>failedRounds: 1, maxReworkRounds: 1</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Limit 5 drain (AC 1, AC 3)</td><td>Reworks after failed rounds 1–4, including after the 3rd, and halts on the 5th with <code>5/5</code>; lowering the pipeline to 1 mid-rework changes nothing</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>State machine unit</td><td>Pipeline limit 1 halts with <code>maxReworkRounds: 1</code>; 5 dispatches rework at 4; an explicit option overrides</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>UI (AC 2, AC 4)</td><td>Modal <code>1 / 1</code>; drawer <code>1 / 5</code>; <code>reviewRoundLimitFor</code> snapshot → preset → 3</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: runners use their own default machine (drop <code>stateMachine</code> from the options)</td><td>The limit-5 drain goes red, halting at 3; green once restored</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: no pipeline fallback in <code>evaluateTaskContent</code></td><td>Both drains go red; green once restored</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: runner cap halt without counts</td><td>Both drains go red on the payload; green once restored</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: drawer literal <code>/ 3</code>; helper ignores the snapshot</td><td>The drawer test and the helper test each go red; green once restored (<code>cmp</code> byte-identical for every mutation)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Retry of a capped task after raising the live limit (review round 1)</td><td>Halts again on the coordinator's decision with the snapshot's <code>{ failedRounds: 1, maxReworkRounds: 1 }</code>; mutation (drop the forwarded counts) turns it red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Reassigning a started task in the UI (review round 2, AC 4)</td><td>Drawer goes from <code>3 / 3</code> to <code>3 / 5</code> once the task is reassigned to the 5-round preset; mutation (keep the stale snapshot) turns it red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 5)</td><td>typecheck (backend and UI), lint, format, build, tests: 89 files, 1240 tests (after round-2 fixes)</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-09-30 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 87 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 88 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review (round 3): no blocking findings. The round-2 blocker is fixed, and all five acceptance criteria hold.</b></p>
+    <ul>
+      <li><b>AC 1.</b> The limit-1 drain runs implement and review, then halts with no rework. The limit-5 drain reworks after failed rounds 1–4 and halts on the 5th. When I dropped <code>stateMachine</code> from <code>executePhase</code>'s options, the limit-5 drain's phases stopped at the 3rd review. That is the criterion's own check.</li>
+      <li><b>AC 2.</b> The halt message reads <code>(1/1 failed review rounds)</code>. Both halt paths carry the counts: the review runner's post-check and the coordinator's own decision. So does <code>/api/queue/halt-status</code>. The modal renders <code>1 / 1</code>.</li>
+      <li><b>AC 3.</b> The task keeps its copy's limit within a run and across a halt and retry. I also probed lowering, since the suite's cross-retry step raises the limit. A limit-5 task halted on a harness failure in its 2nd rework. I lowered the pipeline to 1 and retried, and the task still ran to <code>5/5</code>.</li>
+      <li><b>AC 4.</b> The helper, the drawer prop and the App wiring each have a test that fails under mutation. After a reassignment, the drawer shows the new pipeline's limit.</li>
+      <li><b>AC 5.</b> CI is green; see the next note.</li>
+    </ul>
+    <p>A pipeline left at 3 behaves as it did at <code>HEAD</code>. On the seeded default, a failing task halts at <code>3/3</code> after two reworks. A limit of 2 gives exactly one rework. The scope matches the spec, and <code>HaltSupervisor.checkReworkCap</code> is untouched, as the spec says. One optional nit is inline, on the README / architecture tour entry.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran in round 3.</b></p>
+    <ul>
+      <li><b>Local CI (AC 5).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 89 files with 1240 tests pass. The run left <code>git status</code> and the <code>git diff HEAD</code> hash unchanged. <i>Assumption:</i> I ran it on Node v25.2.1. The <code>.nvmrc</code> pins Node 22, which isn't installed on this machine. I didn't install it, because that would change the machine outside the repository. The change is TypeScript only, and GitHub Actions on Node 22 remains the authority.</li>
+      <li><b>Mutation sweep, on an isolated copy.</b> I never touched the working tree. Each mutation matched exactly once, and each file was checked after restore. All 11 mutations turn tests red:
+        <ul>
+          <li>the runners on their own machine;</li>
+          <li>no pipeline fallback, or a decision that omits its limit;</li>
+          <li>no counts on the runner cap halt, or on the decision halt;</li>
+          <li>the coordinator reading the live pipeline instead of the copy;</li>
+          <li>a literal <code>/ 3</code> in the drawer, or a helper that ignores the copy;</li>
+          <li>the App dropping the drawer prop, or a reassignment that keeps the stale copy;</li>
+          <li>a modal that ignores the carried limit.</li>
+        </ul>
+        Afterwards the copy was <code>diff -rq</code>-identical to the tree.</li>
+      <li><b>Probes, on the same copy.</b> I ran three: the reassign-to-5 recovery path (see the note on <code>ui/src/App.tsx:762-768</code>), a limit of 2, and lowering the limit across a halt and retry. All behave as described above.</li>
+      <li><b>Stability.</b> <code>test/pipeline-snapshot-drain.test.ts</code> and <code>test/ui-live-data.test.tsx</code> passed 5 runs in a row.</li>
+      <li><b>Bundle check and header counts.</b> I replayed <code>validateDirtyBundle</code> against the tree, and it finds no foreign file. The header counts match <code>git diff HEAD --stat</code> outside <code>docs/</code>: 15 files, +289 / −9.</li>
+      <li><b>Docs.</b> The <code>README.md:115</code> sentence and the four <code>docs/architecture.html</code> passages match <code>evaluateTaskContent</code> and the coordinator. <code>README.md:221</code> already tells the operator that reassigning a task drops its copy, which is how a capped task gets more rounds. One addition to the existing <code>[COSMETIC]</code> vision finding below: <code>docs/vision.html:173</code> also says the rework loop is "capped at 3 rounds". That finding cites only lines 108 and 203, so reword all three in the same pass.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review: one new blocker, in the drawer's read-out. The previous blocker is fixed.</b></p>
+    <ul>
+      <li><b>After a started task is reassigned, the drawer shows its old snapshot's limit</b> (AC 4). See the inline note on <code>ui/src/App.tsx:762-764</code>. The fix is one line plus a happy-dom test.</li>
+    </ul>
+    <p>Everything else holds.</p>
+    <ul>
+      <li><b>The previous blocker is resolved.</b> The four passages in <code>docs/architecture.html</code> (lines 174, 262, 368 and 451) and <code>README.md:115</code> now describe the per-pipeline limit. I checked each one against <code>evaluateTaskContent</code> and the coordinator. The README's other fixed 3 (line 262) describes the release-gate test, which runs on the default preset, so it is still accurate.</li>
+      <li><b>Header counts.</b> They match <code>git diff HEAD --stat</code> outside <code>docs/</code>: 14 files, +250 / −8.</li>
+      <li><b>Previous nits.</b> The <code>HaltSupervisor</code> comment is fixed, and the decision-halt counts are now covered. The App-to-drawer prop line stays untested for the reason you give, and I accept that.</li>
+      <li><b>Acceptance criteria.</b> AC 1–3 and AC 5 hold. Each is traced to code and to a test that fails under mutation. AC 4 holds except in the case above.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the reply on <code>ui/src/App.tsx:762-764</code>. Local CI is green: 89 files, 1240 tests.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran in this round.</b></p>
+    <ul>
+      <li><b>Local CI (AC 5).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 89 files with 1239 tests pass. The tree was byte-identical before and after the run, with the same <code>git status</code> and the same <code>git diff HEAD</code> hash. <i>Assumption:</i> I ran it on Node v25.2.1. The <code>.nvmrc</code> pins Node 22, which isn't installed on this machine: nvm has no versions, Homebrew has 25.2.1 and <code>/usr/local/bin</code> has 24.11.1. I didn't install Node 22, because that would change the machine outside the repository. The change is TypeScript only, and GitHub Actions on Node 22 remains the authority.</li>
+      <li><b>Mutation sweep, on an isolated copy.</b> I never touched the working tree. Each mutation was checked to match exactly once. Every file was restored <code>cmp</code>-identical, and afterwards the copy was <code>diff -rq</code>-identical to the tree. These mutations turn their tests red:
+        <ul>
+          <li>runners on their own default machine: the limit-5 drain, whose phases end at the 3rd review (AC 1's own check);</li>
+          <li>no counts on the decision halt: the limit-1 retry step;</li>
+          <li>no pipeline fallback: 4 tests;</li>
+          <li>no counts on the runner cap halt: both drains;</li>
+          <li>the coordinator ignoring the snapshot: the limit-1 retry step and five #M7.1·2 tests;</li>
+          <li>a literal <code>/ 3</code> in the drawer, a helper that ignores the snapshot, and a modal that ignores the carried limit: one UI test each.</li>
+        </ul>
+        Two mutations survive. One drops the App-to-drawer prop, which you already accounted for. The other drops <code>maxReworkRounds</code> from the <code>task:halt</code> frame in <code>HaltSupervisor.triggerHalt</code>. No test pins that, but the UI only uses <code>task:halt</code> as a refresh trigger and reads the halt from <code>/api/queue/halt-status</code>, which is pinned. I'm recording it for completeness, not asking for a change.</li>
+      <li><b>Stability.</b> <code>test/pipeline-snapshot-drain.test.ts</code> passed 5 runs in a row.</li>
+      <li><b>Bundle check.</b> I replayed the drain's <code>validateDirtyBundle</code> rule against the tree. Every dirty file is the report, the writeup, or a file the tour lists.</li>
+      <li><b>Independent read.</b>
+        <ul>
+          <li>The runners read only <code>action</code>, <code>taskStatus</code>, <code>reason</code>, <code>message</code> and <code>clarificationQuestions</code> from the shared machine's decisions, so the limit is the only behavior that sharing changes.</li>
+          <li><code>evaluateFile</code> never throws, because it maps read errors to a <code>MISSING_TASK_FILE</code> halt. The coordinator's re-read after a runner cap halt is therefore safe.</li>
+          <li>Migration 007 (<code>max_review_rounds</code>) runs before 008 (the snapshot), so every snapshot carries a limit.</li>
+          <li><code>/api/queue/halt-status</code> and <code>drain_runs.halt_json</code> carry the whole halt, so the counts survive a restart.</li>
+          <li><code>HaltSupervisor.checkReworkCap</code> still has no production caller.</li>
+        </ul></li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[COSMETIC] <code>docs/specs-mockup.html</code> also states a fixed 3-round review cap, like the vision note below.</b><br>The "Halt: Review Cap" state at line 456 reads "3 failed review rounds reached". The Halt Protocol card at line 675 lists "3 failed review attempts" as a halt trigger. After this change, the cap is the task's pipeline <code>maxReviewRounds</code>, 3 by default. Like <code>docs/vision.html</code>, this is a product document, so this report should not edit it, and the two are best reworded in the same pass. It matters a little more than prose. The <code>/architecture</code> skill reads <code>docs/specs-mockup.html</code>, including its error-handling concerns, when it writes <code>docs/architecture.html</code>. A regeneration could therefore bring the fixed 3 back into the file this report just corrected. No task or note covers it. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>specs-mockup</code> and for both passages' wording. The matches are three M4.2 feature reports that link the mockup and two Done reports (#M3.2, #M4.3) whose criteria record the old rule as history. None of them plans a change to the mockup.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; the drain records it as a note next to the vision note, for you to decide on.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>One blocker, and it is in the docs only. The implementation itself is right.</b></p>
+    <ul>
+      <li><b>The docs still state the fixed 3-round cap</b> (<code>docs/architecture.html:174, 262, 368, 451</code>). The README, the runbook, never states the new rule (line 115 is where it goes). See the inline note on the README / architecture entry in the tour.</li>
+    </ul>
+    <p>I traced every criterion to the code. AC 1: the limit-1 drain runs implement and review, then halts with no rework. The limit-5 drain reworks after failed rounds 1-4 and halts on the 5th. With the runners on their own machine, it stops at the 3rd review, as the criterion requires. AC 2: the message reads <code>(1/1 failed review rounds)</code>, and the counts arrive on the halt and through <code>/api/queue/halt-status</code>. The App passes that halt into <code>HaltModal</code> unchanged (<code>setHaltModalData({ ...halt })</code>), and the modal renders <code>1 / 1</code>. AC 3 holds within a run and, as I checked, across a halt and retry. AC 4: the helper covers snapshot, then preset, then 3, and the drawer renders a non-3 limit. AC 5: CI is green. The scope matches the spec. <code>HaltSupervisor.checkReworkCap</code> is untouched, as the spec says it should be, and a pipeline at 3 behaves exactly as at <code>HEAD</code>. The fix is small, and once the docs land I expect this to pass. Three optional nits are inline.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the reply on the <code>README.md</code> / <code>docs/architecture.html</code> entry. Local CI is still green: 89 files, 1239 tests.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran.</b></p>
+    <ul>
+      <li><b>Local CI (AC 5).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 89 files with 1239 tests pass, the counts the Test plan gives. The only warning is Node's own <code>--localstorage-file</code> notice. The run left no new files in the tree. <i>Assumption:</i> I ran it on Node v25.2.1. The <code>.nvmrc</code> pins Node 22, which isn't installed on this machine. The change is TypeScript only, and <code>engines</code> allows <code>&gt;=22</code>, so I don't expect a version-specific difference. GitHub Actions on Node 22 remains the authority.</li>
+      <li><b>Mutation sweep.</b> I ran it on an isolated copy and never touched the working tree. Every file was restored byte-identical (<code>cmp</code>), and the copy matched the working tree afterwards (<code>diff -rq</code>). Every mutation the Test plan lists turns its tests red:
+        <ul>
+          <li>runners on their own default machine: the limit-5 drain, ending at the 3rd review;</li>
+          <li>no pipeline fallback: 4 tests;</li>
+          <li>runner cap halt without counts: both drains;</li>
+          <li>drawer literal <code>/ 3</code>: the drawer test;</li>
+          <li>helper ignoring the snapshot: the helper test.</li>
+        </ul>
+        Two mutations survive. One drops the counts from the coordinator's own cap halt, and the other drops the App-to-drawer prop. Both are optional nits inline.</li>
+      <li><b>Extra scenarios, on the isolated copy with the same fake-harness setup.</b>
+        <ul>
+          <li>Retrying a capped limit-1 task, after raising the live pipeline to 7, halts again at <code>1/1</code> with the counts.</li>
+          <li>The halt survives a daemon restart with <code>maxReworkRounds</code> intact.</li>
+          <li>A limit-5 task that halted mid-rework keeps 5 after the pipeline is lowered to 1 and the task is retried.</li>
+        </ul></li>
+      <li><b>Independent read.</b>
+        <ul>
+          <li>The report's scope-check grep, run again, finds no drain path left on a fixed 3.</li>
+          <li><code>HaltModal</code>'s <code>?? 3</code> now serves only halts recorded before this change.</li>
+          <li><code>GET /api/queue</code> already returns <code>pipelineSnapshot</code> (<code>withDiskStatus</code> spreads the whole record), and <code>/api/queue/halt-status</code> returns the whole halt event, so no server route needed a change.</li>
+          <li>The tour lists all 13 changed files, so the drain's bundle check accepts the tree.</li>
+        </ul></li>
+      <li><b>How I read the Definition of done.</b> I count <code>docs/architecture.html</code> as in scope for "Docs / runbook updated if behavior changed". Its §09 and Flow 2 describe the exact rule this report changes. The drain loop tells its agents to settle open questions from that file. And the filesystem-based-task-discovery task updated it in its own bundle for the same reason. #M7.1·2's review likewise blocked on a README that no longer matched the drain. I did not count <code>docs/vision.html</code>, because it belongs to the product owner.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] A clarification halt raised by the refine runner loses its questions. The halt modal then asks one generic question, and a single answer marks every question answered.</b><br>When refine writes a <code>&lt;!-- CLARIFY --&gt;</code> block and exits 0, <code>runRefinementPhase</code>'s post-check returns <code>NEEDS_CLARIFICATION</code> with <code>clarificationQuestions</code> (<code>src/orchestrator/phases/refine.ts:194-208</code>). The coordinator's runner-halt branch (<code>src/orchestrator/drainCoordinator.ts:837-850</code>) never forwards them. This change added a special case to that branch for cap counts only. As a result, the halt that <code>/api/queue/halt-status</code> serves has no questions. <code>HaltModal</code> falls back to a single "Answer for the report" field. <code>resolve('clarify')</code> checks answers against an empty list, so one answer passes for any number of questions. <code>applyClarification</code> then marks the whole block <code>ANSWERED CLARIFY</code> and records that one answer against question 1 only, and refine re-runs with the rest unanswered. I reproduced this on an isolated copy. Refine wrote two questions, the halt carried none, and <code>clarify</code> with one answer returned 200. Calling <code>applyClarification</code> directly marked both questions answered, with the second left blank. The existing clarify tests (<code>test/halt-recovery-integration.test.ts:877</code> and <code>:1115</code>) all start from a report that is already <code>Needs clarification</code>. That goes through the coordinator's own decision halt, which does forward the questions, so they never reach this branch. Implement, review and rework can't carry questions at all, because their result types have no such field. A retry recovers the questions, since the next pass halts through the decision path. Suggested fix: forward <code>result.clarificationQuestions</code> in that branch, or re-read the task's machine the way this change does for cap counts. Nothing else covers this. I searched <code>docs/tasks/**</code> and the milestone <code>notes.md</code> files by anchor (<code>clarificationQuestions</code>, <code>runRefinementPhase</code>, <code>applyClarification</code>, <code>clarification.ts</code>, <code>executePhase</code>). The matches (#M6.2's clarify design, #M6.3's halt-status note, and the M3.2 refine runner) don't cover the runner path.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged. The drain records this as a note in the report and in <code>docs/tasks/m7/notes.md</code>, and raised it in chat as a live defect. It stays out of this report's scope.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[COSMETIC] <code>docs/vision.html</code> still makes a 3-round rework cap a hard constraint, which M7 relaxes.</b><br>The vision's "Hard halt on ambiguity or repeated failure" principle says "After three failed review rounds…" (line 108). Its hard constraints list "Hard 3-round rework cap per task to prevent infinite token burn" (line 203). After this change, the cap is each pipeline's <code>maxReviewRounds</code>, as M7's own goal in <code>docs/tasks/index.html</code> intends. The vision is what the drain loop's agents consult for product intent, and it now contradicts shipped behavior. The vision is yours to word, so this report should not edit it. One option is to keep the principle and restate the constraint as "a per-pipeline review round cap, 3 by default". No task or note covers it; I searched <code>docs/tasks/**</code> and the <code>notes.md</code> files for <code>vision.html</code> and for the constraint's wording.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; recorded as a note for you to decide on.</p>
+        </div>
+      </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Pipelines migrated by #M7.1·1 carry a limit of 3, so existing behavior is unchanged until a pipeline is edited.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

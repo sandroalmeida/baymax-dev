@@ -15,13 +15,46 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: a running task keeps the pipeline it started with, the next task picks up the latest edits, and pipelines can be edited while a queue runs.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.1·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-30</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/snapshot-pipeline-when-a-task-starts-pr-writeup.html"><code>pr-writeups/snapshot-pipeline-when-a-task-starts-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 94 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <ul>
+      <li><b>Both round-1 blockers are fixed.</b> The README now states the snapshot rule, and that reassigning a task is how it leaves the pipeline it started with. The retry tests assert the <code>task:stage_start</code> frames and the <code>cost_ledger</code> rows. They go red if the snapshot read, the frame's model or the ledger's model is broken.</li>
+      <li><b>CI is green</b> (89 files, 1231 tests). Migration 008 also upgraded a copy of the real database, which was at migration 006, with no problems.</li>
+      <li><b>One optional nit</b> is in the writeup: no test pins <code>snapshotPipeline</code>'s <code>IS NULL</code> guard.</li>
+      <li><b>One out-of-scope finding, tagged [ADJACENT].</b> If a queue item is deleted after the run has read its list, the drain halts (<code>Unknown queue item ID</code>), where <code>HEAD</code> ran the removed task. #M7.3·2's planned archive cleanup will hit this. See the writeup's General comments.</li>
+    </ul>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 84</b>
+    <ul>
+      <li>The README contradicts this change. <code>README.md:115</code> still says "Pipeline edits return <code>409</code> during a queue run". Line 221 doesn't say that reassigning a task with <code>PUT /api/queue/:queueId/pipeline</code> drops its snapshot, which is the only way to move a halted task off the pipeline it started with. Update both to the new rule, as the Definition of done requires, and keep <code>README.md</code> in the writeup's file tour.</li>
+      <li>AC 1 is ticked without the evidence it names. No test asserts <code>task:stage_start</code>. The only cost-ledger assertion is in the mid-run edit test, which stays green when the snapshot read is removed. Record <code>task:stage_start</code> frames in <code>daemonFor</code>. Then, in the same-daemon and restart retry tests, which do go red under that mutation, assert the frames and the <code>cost_ledger</code> review rows.</li>
+    </ul>
+    The code is otherwise sound. CI is green (89 files, 1231 tests), and the writeup's three mutation results reproduce. See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>When the drain starts a task, it should read the pipeline's current state, save a copy for that task, and run
@@ -47,11 +80,11 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">With a fake harness, a pipeline edited while task A runs is accepted (200, not 409). A's later phases use the harness and model from its snapshot, as shown in <code>task:stage_start</code> and the cost ledger — verified by removing the snapshot read (falling back to the live pipeline) and watching the test fail.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Task B, queued behind A with the same pipeline and not yet started, runs with the edited pipeline.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">When A halts, its pipeline is edited, and A is resumed (retry) — and separately when the daemon is restarted before resuming — A still uses its original snapshot.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Reassigning A to another pipeline with <code>PUT /api/queue/:queueId/pipeline</code> clears its snapshot, and its next phase uses the newly assigned pipeline's current state.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Migration 008 leaves existing queue items with no snapshot; <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">With a fake harness, a pipeline edited while task A runs is accepted (200, not 409). A's later phases use the harness and model from its snapshot, as shown in <code>task:stage_start</code> and the cost ledger — verified by removing the snapshot read (falling back to the live pipeline) and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Task B, queued behind A with the same pipeline and not yet started, runs with the edited pipeline.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">When A halts, its pipeline is edited, and A is resumed (retry) — and separately when the daemon is restarted before resuming — A still uses its original snapshot.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Reassigning A to another pipeline with <code>PUT /api/queue/:queueId/pipeline</code> clears its snapshot, and its next phase uses the newly assigned pipeline's current state.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Migration 008 leaves existing queue items with no snapshot; <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

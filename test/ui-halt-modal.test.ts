@@ -89,6 +89,20 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
       expect(html).toContain('M3.2·4');
     });
 
+    it('renders the pipeline review round limit the halt carries (M7.1·3)', () => {
+      const haltData: HaltModalData = {
+        taskId: 'A1',
+        reason: 'REWORK_CAP_EXCEEDED',
+        message: 'Halted: Rework attempt cap exceeded (1/1 failed review rounds).',
+        failedRounds: 1,
+        maxReworkRounds: 1,
+      };
+
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).toContain('data-testid="halt-modal-rounds-meta"');
+      expect(html).toContain('1 / 1');
+    });
+
     it('renders exit code, diagnostic trace, and process metadata for CLI crashes (AC 2)', () => {
       const haltData: HaltModalData = {
         taskId: 'M4.1·2',

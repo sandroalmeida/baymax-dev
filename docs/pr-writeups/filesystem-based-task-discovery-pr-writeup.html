@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Filesystem-based task discovery</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Filesystem-based task discovery</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.3-live-cockpit/task-filesystem-based-task-discovery.html"><code>task-filesystem-based-task-discovery.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+427</span> / <span style="color:var(--bad)">−82</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p><code>GET /api/projects/:id/catalogs</code> now finds reports by walking <code>docs/tasks</code> for
+       <code>task-</code>/<code>bug-</code>/<code>feature-</code> HTML files and groups them by folder. It no longer
+       parses <code>index.html</code>. <code>parseTaskDocument</code> now also reads IDs wrapped in
+       <code>&lt;code&gt;</code> or a link, which 316 of Taxonomy Factory's 319 reports use. Without that fix they
+       would be listed but could not be staged. Against the real repos, discovery now returns 319 (Taxonomy Factory),
+       267 (Epimetheus) and 86 (Baymax) reports, where it used to return 0 / 0 / 86.
+       Look hardest at the grouping rule and the ID regex change.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The two repos the user registered to try Baymax both showed an empty Stage Tasks drawer.
+        Their root <code>index.html</code> only links to per-milestone hubs (Epimetheus), and those hubs use a
+        <code>&lt;table&gt;</code> layout (Taxonomy Factory) that <code>parseCatalogHub</code> never supported.</li>
+    <li>Following hub links, or adding a table parser, would still tie discovery to each project's HTML layout.
+        Every report already carries its own title, ID and Status badge, so the folder structure is enough.</li>
+    <li>This unblocks staging and draining tasks from any managed repo that follows the report naming.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.3-live-cockpit/task-filesystem-based-task-discovery.html"><code>task-filesystem-based-task-discovery.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The catalogs route read <code>docs/tasks/index.html</code> and parsed only inline <code>&lt;section class="ms"&gt;</code> blocks.</li>
+        <li>Epimetheus and Taxonomy Factory returned <code>milestones: []</code>. The drawer said <i>No tasks match your search ""</i>.</li>
+        <li><code>parseTaskDocument</code> returned an empty ID for <code>&lt;b&gt;ID&lt;/b&gt; — &lt;code&gt;M11·19&lt;/code&gt;</code>, so staging would have rejected those reports.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>discoverTaskCatalog</code> walks <code>docs/tasks</code>: first folder = milestone, folder path = group, root files = Ungrouped. Folders and files are natural-sorted.</li>
+        <li>Status, ID and title come from each report file. Unreadable reports, or reports with no ID or title, are listed in <code>catalog.warnings</code>.</li>
+        <li>The drawer shows <i>No task files found…</i> for an empty catalog. The search-miss message now appears only when the catalog has tasks.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/catalog/parser.ts</span></h3>
+      <p>Adds <code>discoverTaskCatalog(tasksDir)</code>, <code>UNGROUPED_ID</code> and a private
+         <code>listTaskFiles</code> walker. The walker uses <code>readdir</code> with <code>withFileTypes</code> and never
+         follows symlinks. The ID extraction in <code>parseTaskDocument</code> now takes the text content of the ID span,
+         and falls back to the old pattern when the span is not closed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">355</span>  <span class="del">// ID from meta-row: &lt;span&gt;&lt;b&gt;ID&lt;/b&gt;\s*—\s*#?([^&lt;]+)&lt;/span&gt;</span>
+<span class="ln">356</span>  let id = '';
+<span class="ln">357</span>  <span class="del">const idMatch = htmlContent.match(/&lt;b&gt;ID&lt;\/b&gt;\s*—\s*([^&lt;\n]+)/i);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">462</span>  <span class="add">// ID from meta-row, plain or wrapped in markup: &lt;b&gt;ID&lt;/b&gt; — #12, &lt;code&gt;M1·2&lt;/code&gt;,</span>
+<span class="ln">463</span>  <span class="add">// or &lt;a href="…"&gt;&lt;code&gt;#12&lt;/code&gt;&lt;/a&gt;</span>
+<span class="ln">464</span>  let id = '';
+<span class="ln">465</span>  <span class="add">const idMatch =</span>
+<span class="ln">466</span>  <span class="add">  htmlContent.match(/&lt;b&gt;ID&lt;\/b&gt;\s*—\s*([\s\S]*?)&lt;\/span&gt;/i) ||</span>
+<span class="ln">467</span>  <span class="add">  htmlContent.match(/&lt;b&gt;ID&lt;\/b&gt;\s*—\s*([^&lt;\n]+)/i);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/parser.ts:466</span></div>
+        <p>Recommended, non-blocking. The first alternative does not check that <code>&lt;b&gt;ID&lt;/b&gt;</code> sits inside a
+           <code>&lt;span&gt;</code>. The lazy capture runs to the first <code>&lt;/span&gt;</code> anywhere later in the document.
+           So the tour's "falls back to the old pattern when the span is not closed" is not quite right: the fallback fires only
+           when no <code>&lt;/span&gt;</code> follows at all. Take <code>&lt;p&gt;&lt;b&gt;ID&lt;/b&gt; — #12&lt;/p&gt;</code>, then <code>&lt;p&gt;Body&lt;/p&gt;</code>, then the usual
+           Status badge. The built parser now returns <code>"#12\nBody\nStatus Open"</code>, where it used to return <code>"#12"</code>.
+           The result is not empty, so discovery lists it instead of warning, and the same string reaches commit messages
+           (<code>gitCommit.ts:219</code>) and the Done mutator's row lookup (<code>doneMutator.ts:144</code>). There is no real exposure
+           today: all 1,376 ID-bearing report files in the 7 repos on this host use <code>&lt;span&gt;&lt;b&gt;ID&lt;/b&gt;</code>, and all 1,021
+           previously parsed IDs are byte-identical under the new regex. A one-token guard makes this safe: anchor the first
+           alternative as <code>/&lt;span[^&gt;]*&gt;\s*&lt;b&gt;ID&lt;\/b&gt;\s*—\s*([\s\S]*?)&lt;\/span&gt;/i</code>. I checked it on all 1,995 HTML files
+           under those repos' <code>docs/tasks</code>. It gives 0 differences from the current regex and returns <code>"#12"</code> for the case above.</p>
+      </div>
+      <p>The grouping core of the new function (no before-side; it is new code):</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new function —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">364</span>  <span class="add">if (!document.id || !document.title) {</span>
+<span class="ln">365</span>  <span class="add">  warnings.push(</span>
+<span class="ln">366</span>  <span class="add">    `Skipped ${href}: missing ${document.id ? 'title' : 'ID'} in the report header`,</span>
+<span class="ln">367</span>  <span class="add">  );</span>
+<span class="ln">368</span>  <span class="add">  continue;</span>
+<span class="ln">369</span>  <span class="add">}</span>
+<span class="ln">370</span>
+<span class="ln">371</span>  <span class="add">const folders = href.split('/').slice(0, -1);</span>
+<span class="ln">372</span>  <span class="add">const milestoneId = folders[0] ?? UNGROUPED_ID;</span>
+<span class="ln">373</span>  <span class="add">const groupId = folders.length &gt; 0 ? folders.join('/') : UNGROUPED_ID;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/parser.ts:319</span></div>
+        <p>The walker is well built. Dirent types mean a symlink is never descended or listed. A failing subfolder or file
+           becomes a warning, and only an unreadable root throws, which the route maps to 404. Hrefs are <code>/</code>-joined and
+           relative to <code>docs/tasks</code>, so they fit the stage contract as they are. I checked this against the real repos
+           through the HTTP layer, with a throwaway DB and read-only on the repos. Taxonomy Factory returns 319 reports and
+           Epimetheus returns 267, both with 0 warnings. The real <code>&lt;code&gt;</code>-wrapped <code>AH·3</code> and the real link-wrapped
+           <code>#230</code> each stage with 201 and resolve by ID with 200. Discovery takes 39–104 ms per call.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/parser.ts:388</span></div>
+        <p>Optional. <code>titleFor</code> labels a group with its last folder name. <code>App.tsx:283</code> flattens the groups and
+           drops the milestone, so same-named folders in different milestones render as identical drawer sections. Epimetheus
+           shows two <i>ad-hoc</i> sections: root <code>ad-hoc/</code> with 61 reports and <code>m4/ad-hoc</code> with 4. The same title
+           becomes the queue row's <code>milestoneTitle</code>. The spec's "folder names are the display labels" allows this.
+           Labelling nested groups with the path below the milestone, for example <code>m4 / ad-hoc</code>, would make them distinct.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/catalog/types.ts</span></h3>
+      <p>Adds <code>DiscoveredTaskCatalog { tasksDir, milestones, warnings }</code>. It reuses the existing
+         <code>MilestoneMetadata</code> / <code>TaskGroupMetadata</code> / <code>CatalogTaskEntry</code>, so the
+         drawer's response shape is unchanged.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/catalogs.ts</span></h3>
+      <p>The route calls <code>discoverTaskCatalog</code> instead of reading and parsing the hub. A missing
+         <code>docs/tasks</code> still returns 404 <code>NOT_FOUND</code> (<i>Task directory not found at …</i>).
+         An existing directory with no reports returns 200 with <code>milestones: []</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">72</span>  <span class="del">const catalogHubPath = path.join(targetDocsDir, 'tasks', 'index.html');</span>
+<span class="ln">73</span>
+<span class="ln">74</span>  try {
+<span class="ln">75</span>  <span class="del">  const content = await fs.readFile(catalogHubPath, 'utf-8');</span>
+<span class="ln">76</span>  <span class="del">  const catalog = parseCatalogHub(content, catalogHubPath);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">71</span>  <span class="add">// Tasks are discovered from the files under docs/tasks, not from any index.html.</span>
+<span class="ln">72</span>  <span class="add">const tasksDir = path.join(targetDocsDir, 'tasks');</span>
+<span class="ln">73</span>
+<span class="ln">74</span>  try {
+<span class="ln">75</span>  <span class="add">  const catalog = await discoverTaskCatalog(tasksDir);</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/tasks.ts</span></h3>
+      <p><code>locateTaskDocument</code> drops its <code>parseCatalogHub</code> step. The direct-path check and the
+         existing recursive scan (filename slug, then parsed ID) resolve every lookup.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/CatalogStagingDrawer.tsx</span></h3>
+      <p>New <code>drawer-empty-catalog</code> state, shown when every milestone has zero tasks. It is computed from
+         <code>activeManager.getMilestones()</code>, so an external manager is handled too. The search-miss message
+         remains for a filter that hides existing tasks.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/task-discovery.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Covers plain, <code>&lt;code&gt;</code>-wrapped and link-wrapped IDs; prefix filtering; nested grouping and
+         the Ungrouped bucket; natural sort; <code>index.html</code> independence; warnings for reports with no ID;
+         symlinks not followed; and a missing directory. A daemon integration test discovers two wrapped-ID reports
+         and stages them through <code>POST /api/queue/stage</code> (201). It then resolves one with
+         <code>GET /api/tasks/:id</code>.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/task-discovery.test.ts:118</span></div>
+        <p>Optional. I re-ran every mutation in the test plan on a scratch copy of the tree, plus a few extra ones: dropping the
+           milestone sort, dropping the task sort, keeping the leading <code>#</code>, and a <code>&lt;code&gt;</code>-only ID regex. Each one
+           goes red. Two mutants survive, both outside the ticked criteria. I checked them against all seven test files that reach
+           discovery or the catalogs route. (1) Replacing <code>!document.id || !document.title</code> with <code>!document.id</code>
+           (<code>parser.ts:364</code>) stays green. This test's name mentions "or title", but no fixture has an ID without a title.
+           (2) Removing the <code>ENOTDIR</code> branch (<code>catalogs.ts:85</code>) also stays green, because no route test makes
+           <code>docs/tasks</code> a file. One fixture for each would pin the documented behavior.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/catalogs-and-tasks-routes.test.ts</span>, <span class="file">test/ui-catalog-staging-drawer.test.ts</span></h3>
+      <p>The registered-project case now uses a repo with no <code>index.html</code> and a <code>&lt;code&gt;</code>-wrapped
+         ID. It adds an empty-<code>docs/tasks</code> → 200 case, and the 404 case now covers a missing directory.
+         The drawer tests assert the empty-catalog message. A new test checks the search-miss message on a
+         catalog that has tasks.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Grouping and IDs</h3>
+      <p>Group IDs are folder paths (<code>m6/m6.3-live-cockpit</code>) and titles are the last folder name. The drawer
+         flattens groups and sends <code>group.id</code>/<code>group.title</code> as <code>milestoneId</code>/<code>milestoneTitle</code>
+         when staging. Task IDs have a leading <code>#</code> stripped (<code>#243</code> → <code>243</code>). Staging already
+         compares IDs with <code>#</code> removed on both sides.</p>
+    </div>
+    <div class="card">
+      <h3>② ID regex widening</h3>
+      <p>The ID now takes everything up to the first <code>&lt;/span&gt;</code> after <code>&lt;b&gt;ID&lt;/b&gt; —</code>,
+         with tags stripped. A probe showed plain IDs are unchanged: Baymax 86/86 and Epimetheus 267/267 parse
+         exactly as before. <code>parseTaskDocument</code> is also used by <code>gitCommit.ts</code>,
+         <code>doneMutator.ts</code> and <code>queue.ts</code>.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>npm run ci</code> (typecheck, lint, format, build, full suite)</td><td>Exit 0 — 87 test files, 1191 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Discovery against the real repos (<code>discoverTaskCatalog</code> probe)</td><td>Taxonomy Factory 319 tasks / 16 milestones, Epimetheus 267 / 8 milestones, 39 groups, Baymax 86 / m1–m6. 0 warnings and 0 empty IDs in each.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Stage real reports through a temporary daemon (temp DB, in-process inject)</td><td>Taxonomy Factory <code>M11·05</code> (code-wrapped) and <code>390</code> (link-wrapped) → 201. Epimetheus <code>74</code> → 201.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Wrapped IDs staged and resolved by ID (fixture repo)</td><td>Discovered IDs <code>243</code>, <code>M11·19</code>. Stage → 201. <code>GET /api/tasks/M11·19</code> → 200.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>index.html</code> independence</td><td>Adding unrelated root and milestone index files leaves the discovered catalog deep-equal.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Empty catalog vs. search miss (drawer)</td><td><code>drawer-empty-catalog</code> when there are no tasks. <code>drawer-empty-msg</code> only when a search hides existing tasks.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: prefix filter → <code>/\.html$/</code></td><td>Red (2 failed), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: drop <code>numeric: true</code></td><td>Red (natural-sort test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: Ungrouped bucket → <code>''</code></td><td>Red (grouping test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: group = first folder only</td><td>Red (grouping test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: drop the missing-ID warning</td><td>Red (warning test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: accept symlinked files (<code>!isDirectory()</code>)</td><td>Red (symlink test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: revert the ID regex to <code>[^&lt;\n]+</code></td><td>Red (5 failed across the discovery and route tests), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check: empty-catalog branch → <code>false</code></td><td>Red (2 drawer tests), restored → green. Files restored byte-identical (<code>cmp</code>).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>What I verified, independently of the test plan. <code>npm run ci</code> passes on this working tree: typecheck, lint,
+       format, build, and 87 test files with 1191 tests. Assumption: CI ran on Node v25.2.1. <code>.nvmrc</code> pins 22, but no
+       Node 22 is installed on this host, and the native <code>better-sqlite3</code> build matches 25. Every ticked criterion has
+       code behind it. I checked AC1 and AC2 against the real repos through the HTTP routes, as described in the inline notes.
+       For AC3, Baymax's 86 discovered hrefs and IDs match what its hub produced. The only difference is this report's own
+       status, <code>Ready</code> in the hub and <code>In Review</code> in the file, which is the intended fix. Across the 7 repos on this
+       host, every one of the 1,021 IDs the old regex parsed is identical under the new one. Taxonomy Factory goes from 3 of
+       319 parsed IDs to 319 of 319. For AC4, <code>locateTaskDocument</code> no longer touches <code>index.html</code>, and the
+       existing by-ID, by-slug and <code>#</code>-prefixed lookups pass through the recursive scan alone. For AC5, the mutation
+       claims reproduce (see the test note). Nothing else in <code>src/</code> or <code>ui/src</code> reads the dropped hub-only fields.
+       Assumption: <code>ui/src/App.tsx</code> needed no change, because the drawer derives the empty-catalog state from its own
+       milestones, which gives the same result as passing it in.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Risk scan, no action needed. Group IDs change from hub IDs to folder paths, as the spec asks. Newly staged queue rows
+       therefore carry <code>milestoneId</code> values like <code>m6/m6.3-live-cockpit</code> instead of <code>m6.3</code>. That value is the cost
+       ledger's <code>milestone</code> key (<code>drainCoordinator.ts:976</code>, rolled up by <code>GET /api/costs/milestones</code>), so older
+       and newer cost rows would sit under different keys. I checked <code>~/.baymax/baymax.db</code> read-only. It holds 0
+       <code>cost_ledger</code> rows and 0 <code>queue_items</code>, so there is nothing to reconcile. Performance is fine. The drawer
+       re-fetches on every open, and a full walk and parse takes 39 ms for Baymax, 80 ms for Epimetheus and 104 ms for
+       Taxonomy Factory.</p>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Optional doc touch-ups. (1) In the test plan, the manual staging row labels Taxonomy Factory <code>390</code> as
+       link-wrapped. On disk it is <code>&lt;code&gt;#390&lt;/code&gt;</code>, so it is <code>&lt;code&gt;</code>-wrapped. I staged a real link-wrapped
+       report myself (<code>m9-profile-analyzer/feature-230-…</code>, 201), so the criterion holds. (2) The Definition of done asks for
+       updates to mentions of hub-based discovery. The endpoint row is done. <code>docs/architecture.html</code> still has the
+       data-model <code>catalogs</code> table (<code>relative_path</code> such as <code>docs/tasks/m4/index.html</code>, plus <code>is_hub</code>) and the
+       storage sentence "discovered milestone catalogs … are persisted". No migration has ever created that table, so
+       those lines were already aspirational, but they now describe a design this change moves away from.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Drawer selection and staged state are keyed by task ID, and discovery now surfaces repos with duplicate IDs.</b>
+       <code>CatalogStagingManager</code> keeps <code>selectedIds</code> and <code>stagedSet</code> as sets of task IDs
+       (<code>ui/src/components/CatalogStagingDrawer.tsx:63–65</code>), and <code>toggleTask</code> and <code>stageSelected</code> match on ID.
+       <code>App.tsx:1138</code> passes <code>stagedTaskIds={stagedTasks.map((t) =&gt; t.id)}</code>. The queue itself is keyed by file,
+       <code>UNIQUE(project_id, task_file)</code> since #M6.1·3. Before this change neither affected repo listed anything. Now,
+       ticking one row selects every row with the same ID, and Stage queues all of them. Once one is queued, its twins show
+       <i>Staged</i> and are disabled. <code>GET /api/tasks/184</code>, used by the history drawer, returns whichever file readdir
+       yields first (currently the m4 one). I counted by running this tree's <code>discoverTaskCatalog</code> over each repo on
+       this host and grouping by the <code>#</code>-stripped, lowercased ID. Epimetheus has <code>#184</code> and <code>#185</code> twice each
+       (<code>m3/m3.3-…</code> and <code>m4/m4.0-…</code>). taxonomy-resolver has 16 reports with the placeholder <code>#TBD</code>. All 20 are Done
+       (19) or Archived (1), so nothing is affected today. It becomes live the first time an Open report reuses an ID, for
+       example a new <code>#TBD</code>. Suggested fix: key selection, staged state and the React list keys by <code>href</code>. I searched
+       <code>docs/tasks</code> reports and all <code>notes.md</code> files for <code>CatalogStagingDrawer</code>, <code>selectedIds</code>,
+       <code>stagedSet</code>, <code>toggleTask</code>, <code>stageSelected</code>, <code>stagedTaskIds</code> and "duplicate id". Only #M4.2·1 (the
+       drawer, Done) and this report mention the component, and neither covers ID collisions.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Discovery warnings never reach the user.</b> <code>discoverTaskCatalog</code> returns
+       <code>catalog.warnings</code>, but the catalog effect (<code>ui/src/App.tsx:283</code>) reads only <code>milestones</code>, and
+       <code>src/server/routes/catalogs.ts</code> does not log them. A skipped report simply disappears from Stage Tasks. If every
+       report is skipped, the drawer says <i>No task files found</i> even though files exist. This happens with a real repo:
+       claw-finance, on this host but not registered, has two reports with no ID line
+       (<code>task-acceptance-loopback-sandbox-skip.html</code> and <code>task-investigate-slow-daemon-shutdown.html</code>). Both would
+       vanish without a trace. The spec only asked for warnings in the response, so this does not block. A skipped count
+       with the list in the drawer, or one daemon log line per request, would close it. I searched <code>docs/tasks</code> reports and
+       <code>notes.md</code> for <code>catalog.warnings</code> and discovery warnings. Only this report matches.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Registration still requires <code>docs/tasks/index.html</code>, which nothing reads for discovery anymore.</b>
+       <code>validateCatalog</code> (<code>src/server/routes/projects.ts:17</code>) rejects a repo without that file. #M6.1·2 set this
+       deliberately, back when the task catalog was the index. After this change it is the last hard dependency on the
+       index. The Done mutator and the drain's containment checks already accept a missing index, because
+       <code>assertRepositoryFileContained</code> returns on <code>ENOENT</code> (<code>src/orchestrator/repository.ts:40</code>). This writeup's
+       Rollout section already names it as a known limit. It is recorded here so it lands as a note. No repo on this host lacks
+       the file, so nobody is blocked today. The owner's decision is whether registration keeps the index as a "this is a
+       Window Tide repo" check, or accepts any existing <code>docs/tasks</code> directory. I searched <code>docs/tasks</code> reports and
+       <code>notes.md</code> for <code>validateCatalog</code> and <code>routes/projects.ts</code>. #M6.1·2 and #M6.2·1 touch the file, but neither
+       revisits the requirement.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-30 after review (drain-single-task; manual QA waived by loop policy).</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The running daemon picks it up on the next
+     build and restart. <code>docs/architecture.html</code>'s endpoint row is updated to describe
+     filesystem discovery.</p>
+  <p><b>Known limit (out of scope):</b> project registration (<code>validateCatalog</code> in
+     <code>src/server/routes/projects.ts</code>) still requires <code>docs/tasks/index.html</code> to <i>exist</i>.
+     Its content no longer affects discovery.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

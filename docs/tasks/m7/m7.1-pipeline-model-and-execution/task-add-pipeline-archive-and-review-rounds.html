@@ -15,13 +15,47 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: pipelines can be archived instead of deleted, and each one stores its own maximum number of review rounds.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.1·1</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-30</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/add-pipeline-archive-and-review-rounds-pr-writeup.html"><code>pr-writeups/add-pipeline-archive-and-review-rounds-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 94 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <ul>
+      <li><b>Round-1 blocker fixed.</b> After the migration, seeding skips a seed whose name another pipeline already holds, instead of throwing. A real 006 database in the round-1 state now starts the daemon twice with no new row. Mutation confirms the new test pins this.</li>
+      <li><b>Round-1 nit fixed.</b> The clone test now proves that a clone copies <code>maxReviewRounds</code>.</li>
+      <li><b>CI is green</b> (88 files, 1225 tests).</li>
+      <li><b>One optional nit</b> is in the writeup: no test pins the backfill&#39;s <code>is_builtin = 1</code> guard.</li>
+      <li><b>No new out-of-scope findings.</b></li>
+    </ul>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 85</b>
+    <ul>
+      <li>After migration 007, seeding can stop the daemon from starting (<code>src/db/seeds/pipelines.ts:101</code>). When no row carries a seed&#39;s key but another pipeline holds its name, <code>seedDefaultPipelines</code> calls <code>createPipeline</code>, which throws on the duplicate name. <code>start()</code> treats that as fatal, on every start. This was reproduced on a 006 database where a built-in was renamed and a user pipeline took the original name, which the <code>HEAD</code> REST API allows. It breaks the constraint that no existing pipeline changes behavior after the migration. Fix: create only when the name is also free, otherwise skip, and add a test for that state. The local database is not in this state, so the defect is latent.</li>
+      <li>Please also fix this nit: the clone test compares a default 3 with a default 3, so &ldquo;clone copies <code>maxReviewRounds</code>&rdquo; isn&#39;t pinned (<code>test/pipeline-seeds.test.ts:186</code>).</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Pipelines need two new stored properties before they can be managed from the UI: an archived state, which
@@ -43,11 +77,11 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A database migrated from 006 keeps every pipeline, each with <code>maxReviewRounds: 3</code>, not archived, built-ins carrying their <code>seedKey</code>; existing queue items still resolve. Migration up/down is covered in <code>test/migrator.test.ts</code> (or a new migration test).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Store tests: archive → hidden from <code>listPipelines()</code>, shown with <code>includeArchived</code>, still returned by <code>getPipeline</code>; unarchive restores it; archiving the default throws; <code>setDefaultPipeline</code>, enqueue and <code>assignPipeline</code> reject an archived pipeline. <code>deletePipeline</code> and the DELETE route no longer exist (route test asserts 404).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Seeding after renaming or archiving a built-in creates no new row (<code>test/pipeline-seeds.test.ts</code>); seeding after a built-in row is removed recreates it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>maxReviewRounds</code> validation rejects 0, a negative number and a non-integer at both the store and the route (400), accepts 1 and 5, and defaults to 3 on create — verified by mutating the default and watching the test fail.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A database migrated from 006 keeps every pipeline, each with <code>maxReviewRounds: 3</code>, not archived, built-ins carrying their <code>seedKey</code>; existing queue items still resolve. Migration up/down is covered in <code>test/migrator.test.ts</code> (or a new migration test).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Store tests: archive → hidden from <code>listPipelines()</code>, shown with <code>includeArchived</code>, still returned by <code>getPipeline</code>; unarchive restores it; archiving the default throws; <code>setDefaultPipeline</code>, enqueue and <code>assignPipeline</code> reject an archived pipeline. <code>deletePipeline</code> and the DELETE route no longer exist (route test asserts 404).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Seeding after renaming or archiving a built-in creates no new row (<code>test/pipeline-seeds.test.ts</code>); seeding after a built-in row is removed recreates it.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>maxReviewRounds</code> validation rejects 0, a negative number and a non-integer at both the store and the route (400), accepts 1 and 5, and defaults to 3 on create — verified by mutating the default and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

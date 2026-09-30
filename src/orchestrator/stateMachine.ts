@@ -87,7 +87,9 @@ export function evaluateTaskContent(
   filePath?: string,
   options?: StateMachineOptions,
 ): DrainDispatchDecision {
-  const maxRework = options?.maxReworkRounds ?? DEFAULT_MAX_REWORK_ROUNDS;
+  // An explicit limit wins; otherwise the task's pipeline decides; 3 only when neither is given.
+  const maxRework =
+    options?.maxReworkRounds ?? options?.pipeline?.maxReviewRounds ?? DEFAULT_MAX_REWORK_ROUNDS;
 
   // Extract Status badge from disk
   const statusMatch = content.match(STATUS_BADGE_REGEX);
@@ -155,6 +157,7 @@ export function evaluateTaskContent(
             reason: 'REWORK_CAP_EXCEEDED',
             taskStatus: 'In progress',
             failedRounds,
+            maxReworkRounds: maxRework,
             message: `Halted: Rework attempt cap exceeded (${failedRounds}/${maxRework} failed review rounds).`,
           };
         }

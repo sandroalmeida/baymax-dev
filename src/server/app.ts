@@ -29,6 +29,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   if (options?.supervisor) {
     app.decorate('supervisor', options.supervisor);
   }
+  app.decorate('modelDiscovery', options?.modelDiscovery);
   const multiplexer = options?.multiplexer ?? new TerminalMultiplexer(options?.supervisor);
   app.decorate('multiplexer', multiplexer);
 

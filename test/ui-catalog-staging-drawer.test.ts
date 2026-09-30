@@ -27,7 +27,7 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
         {
           id: 'M1.1·1',
           title: 'Database manager SQLite initialization',
-          status: 'Done',
+          status: 'Open',
           type: 'task',
           href: 'm1/task-db.html',
           milestoneId: 'm1.1',
@@ -36,7 +36,7 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
         {
           id: 'M1.1·2',
           title: 'Schema migration runner initial tables',
-          status: 'Done',
+          status: 'In progress',
           type: 'task',
           href: 'm1/task-migrations.html',
           milestoneId: 'm1.1',
@@ -116,7 +116,7 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
       expect(html).toContain('Database manager SQLite initialization');
       expect(html).toContain('M4.2·1');
       expect(html).toContain('Catalog staging drawer');
-      expect(html).toContain('badge--good'); // Done and Ready use badge--good
+      expect(html).toContain('badge--good'); // Ready uses badge--good
       expect(html).toContain('badge--dark'); // Open uses badge--dark
     });
 
@@ -235,6 +235,89 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
       expect(render({ issues: [] })).not.toContain('drawer-catalog-issues');
       expect(render({ issues, loading: true })).not.toContain('drawer-catalog-issues');
       expect(render({ issues, error: 'boom' })).not.toContain('drawer-catalog-issues');
+    });
+
+    it('hides Done tasks, which can never be staged', () => {
+      const withDone: CatalogDrawerMilestone[] = [
+        {
+          id: 'm9',
+          title: 'M9 — Mixed',
+          tasks: [
+            {
+              id: 'M9·1',
+              title: 'Shipped task',
+              status: 'Done',
+              milestoneId: 'm9',
+              milestoneTitle: 'M9',
+            },
+            {
+              id: 'M9·2',
+              title: 'Open task',
+              status: 'Open',
+              milestoneId: 'm9',
+              milestoneTitle: 'M9',
+            },
+          ],
+        },
+        {
+          id: 'm10',
+          title: 'M10 — All shipped',
+          tasks: [
+            {
+              id: 'M10·1',
+              title: 'Also shipped',
+              status: 'done',
+              milestoneId: 'm10',
+              milestoneTitle: 'M10',
+            },
+          ],
+        },
+      ];
+      const manager = new CatalogStagingManager({ milestones: withDone });
+      expect(manager.getFilteredMilestones().map((m) => m.id)).toEqual(['m9']);
+      expect(manager.getAvailableFilteredTasks().map((t) => t.id)).toEqual(['M9·2']);
+      manager.setSearchQuery('shipped');
+      expect(manager.getFilteredMilestones()).toEqual([]);
+
+      const html = renderToString(
+        React.createElement(CatalogStagingDrawer, {
+          isOpen: true,
+          onClose: vi.fn(),
+          milestones: withDone,
+        }),
+      );
+      expect(html).toContain('Open task');
+      expect(html).not.toContain('Shipped task');
+      expect(html).not.toContain('M10 — All shipped');
+      expect(html).toMatch(/Select All \((?:<!-- -->)?1(?:<!-- -->)?\)/);
+    });
+
+    it('says there is nothing to stage when every task is Done', () => {
+      const allDone: CatalogDrawerMilestone[] = [
+        {
+          id: 'm1',
+          title: 'M1',
+          tasks: [
+            {
+              id: 'M1·1',
+              title: 'Shipped',
+              status: 'Done',
+              milestoneId: 'm1',
+              milestoneTitle: 'M1',
+            },
+          ],
+        },
+      ];
+      const html = renderToString(
+        React.createElement(CatalogStagingDrawer, {
+          isOpen: true,
+          onClose: vi.fn(),
+          milestones: allDone,
+        }),
+      );
+      expect(html).toContain('data-testid="drawer-all-done"');
+      expect(html).not.toContain('data-testid="drawer-empty-catalog"');
+      expect(html).not.toContain('No tasks match your search');
     });
 
     it('shows the search-miss message only when the catalog has tasks', () => {

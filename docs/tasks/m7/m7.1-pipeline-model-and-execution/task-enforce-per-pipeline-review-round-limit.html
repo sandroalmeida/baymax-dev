@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the review → rework cycle halts at the task's configured limit instead of the hard-coded 3.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.1·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — S</span>
+      <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -29,23 +29,40 @@
      snapshot instead, so each pipeline decides how many review → rework cycles a task gets.</p>
 
   <h2>Details</h2>
+  <p><b>Scope check.</b> <code>grep -rn "new DrainStateMachine\|DEFAULT_MAX_REWORK_ROUNDS\|maxReworkRounds ?? 3\|/ 3\`" src ui/src</code> finds the limit assumed to be 3 in more than the coordinator. The same defect lives in every state machine a drain phase builds, and in two UI read-outs:</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/orchestrator/stateMachine.ts</code> (<code>DEFAULT_MAX_REWORK_ROUNDS</code>, the <code>maxReworkRounds</code> option), <code>src/orchestrator/haltSupervisor.ts</code>, <code>src/orchestrator/phases/rework.ts</code>, and the <code>DrainStateMachine</code> construction in <code>src/orchestrator/drainCoordinator.ts</code>, which today passes only <code>pipeline</code>.</li>
-    <li><b>Approach</b> — pass the snapshot's <code>maxReviewRounds</code> to <code>DrainStateMachine</code> and <code>HaltSupervisor</code>. Keep 3 only as the fallback for code paths that have no pipeline.</li>
-    <li><b>Constraint</b> — rounds are still counted from failed review verdicts in the report (<code>countFailedReviewRounds</code>). The halt reason stays <code>REWORK_LIMIT_EXCEEDED</code>, so the halt dialog keeps working.</li>
+    <li><code>src/orchestrator/drainCoordinator.ts</code> — the task's <code>DrainStateMachine</code> (built from the #M7.1·2 snapshot with only <code>pipeline</code>), and <code>executePhase</code>, which passes no state machine to the phase runners.</li>
+    <li><code>src/orchestrator/phases/review.ts</code>, <code>rework.ts</code>, <code>refine.ts</code>, <code>implement.ts</code> — each builds its own <code>new DrainStateMachine({ repoRoot })</code> when <code>options.stateMachine</code> is absent, so its pre- and post-phase checks use 3. With a limit above 3, <code>runReviewPhase</code>'s post-check halts a 3rd failed round (<code>REWORK_CAP_EXCEEDED</code>) that the task's pipeline allows.</li>
+    <li><code>ui/src/components/HaltModal.tsx:236</code> — shows <code>failedRounds / (maxReworkRounds ?? 3)</code>; the drain's halt payload carries neither value today.</li>
+    <li><code>ui/src/components/ReviewHistoryDrawer.tsx:303</code> — shows <code>failedRounds / 3</code> as a literal.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched</b> — <code>src/orchestrator/stateMachine.ts</code> (<code>evaluateTaskContent</code>), <code>src/orchestrator/drainCoordinator.ts</code> (<code>run()</code> halt call, <code>executePhase</code>), <code>src/server/types.ts</code> (<code>TerminalHaltPayload</code>), <code>ui/src/components/HaltModal.tsx</code>, <code>ui/src/components/ReviewHistoryDrawer.tsx</code>, <code>ui/src/components/QueueTable.tsx</code> (<code>QueuedTaskItem</code>), <code>ui/src/App.tsx</code> (drawer props). Tests: <code>test/drain-state-machine.test.ts</code>, <code>test/serial-drain-coordinator-integration.test.ts</code> (the "halts at the rework cap after three failed review rounds" case is the model) or <code>test/pipeline-snapshot-drain.test.ts</code>, <code>test/ui-halt-modal.test.ts</code>, <code>test/ui-review-history-drawer.test.ts</code>.</li>
+    <li><b>Approach</b> —
+      <ol>
+        <li>In <code>evaluateTaskContent</code>, take the limit from <code>options.maxReworkRounds ?? options.pipeline?.maxReviewRounds ?? DEFAULT_MAX_REWORK_ROUNDS</code>, so any machine built with a pipeline uses that pipeline's limit.</li>
+        <li>In <code>executePhase</code>, pass the task's own machine to the phase runner (<code>stateMachine</code> option, which all four runners already accept), so the runners check the same limit as the coordinator.</li>
+        <li>When the drain halts with <code>REWORK_CAP_EXCEEDED</code>, include <code>failedRounds</code> and <code>maxReworkRounds</code> in the halt payload (add <code>maxReworkRounds?</code> to <code>TerminalHaltPayload</code>), so <code>HaltModal</code> shows the real limit.</li>
+        <li><code>ReviewHistoryDrawer</code> takes a <code>maxReviewRounds</code> prop. <code>App.tsx</code> computes it from the queued item's <code>pipelineSnapshot.maxReviewRounds</code>, else its assigned pipeline's <code>maxReviewRounds</code> from the loaded presets, else 3; <code>QueuedTaskItem</code> gains the optional <code>pipelineSnapshot</code> field <code>GET /api/queue</code> already returns.</li>
+      </ol>
+    </li>
+    <li><b>Semantics</b> — unchanged: the task halts when the number of failed review rounds recorded in the report reaches the limit (<code>failedRounds &gt;= limit</code>). A limit of N means at most N reviews, N−1 of them followed by rework.</li>
+    <li><b>Constraint</b> — rounds are still counted from failed review verdicts in the report (<code>countFailedReviewRounds</code>). The halt reason stays <code>REWORK_CAP_EXCEEDED</code>. A pipeline with the default 3 behaves exactly as today. <code>HaltSupervisor.checkReworkCap</code> already takes a <code>maxRounds</code> argument and has no drain caller, so it needs no change.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A task on a pipeline with <code>maxReviewRounds: 1</code> halts after its first failed review. With <code>5</code>, it gets rework after failed rounds 1–4 and halts on the 5th.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The halt message shows the configured limit, for example <code>(1/1 failed review rounds)</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Changing <code>maxReviewRounds</code> on a pipeline while a task is in rework does not change that task's limit (see #M7.1·2).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">In a drain test, a task on a pipeline with <code>maxReviewRounds: 1</code> halts <code>REWORK_CAP_EXCEEDED</code> after its first failed review, with no rework run. With <code>maxReviewRounds: 5</code>, a task whose reviews fail gets rework after failed rounds 1–4 (including after the 3rd, past the old limit) and halts on the 5th — verified by reverting the phase runners to their own default machine and watching the 5-round case halt at 3.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The halt message shows the configured limit, e.g. <code>(1/1 failed review rounds)</code>, and the halt payload carries <code>failedRounds</code> and <code>maxReworkRounds</code>; <code>HaltModal</code> renders <code>1 / 1</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Lowering <code>maxReviewRounds</code> on a pipeline while a task is in rework does not change that task's limit (it comes from the #M7.1·2 snapshot).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>ReviewHistoryDrawer</code> shows the queued task's limit (snapshot, else assigned pipeline, else 3) — covered by a UI test with a non-3 value.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.1·1 — stores <code>maxReviewRounds</code>.</li>
-    <li>#M7.1·2 — provides the per-task snapshot the limit is read from.</li>
+    <li>#M7.1·1 (Done) — stores <code>maxReviewRounds</code>.</li>
+    <li>#M7.1·2 (Done) — provides the per-task snapshot the limit is read from.</li>
   </ul>
 
   <h2>Definition of done</h2>

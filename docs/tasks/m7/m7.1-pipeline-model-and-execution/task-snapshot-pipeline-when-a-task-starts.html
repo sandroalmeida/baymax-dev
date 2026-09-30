@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: a running task keeps the pipeline it started with, the next task picks up the latest edits, and pipelines can be edited while a queue runs.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.1·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -35,24 +35,28 @@
      copy only in memory. A resume or daemon restart reads it again, so an edited pipeline could take over halfway
      through a task.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/db/drainRuns.ts</code> or a new per-task table, a new migration, and the <code>preHandler</code> in <code>src/server/routes/pipelines.ts</code>.</li>
-    <li><b>Approach</b> — when a task starts, save its pipeline as a JSON snapshot tied to that task's run. This covers every stage's harness, model and effort, plus <code>maxReviewRounds</code>. Every phase of the task reads the snapshot. After a pause, halt, resume or daemon restart, the task goes on with the same snapshot until it is Done or removed.</li>
-    <li><b>Next task</b> — each task takes its own snapshot of the pipeline's current state when it starts, even within the same drain run.</li>
-    <li><b>Editing during a run</b> — remove the <code>409 QUEUE_RUNNING</code> guard, so a pipeline can be edited or archived while a queue runs.</li>
-    <li><b>Constraint</b> — the <code>task:stage_start</code> event keeps its shape. It reports the harness and model the task actually uses, which come from the snapshot.</li>
+    <li><b>Area touched</b> — a new migration <code>src/db/migrations/008_queue_pipeline_snapshot.ts</code> (registered in <code>src/db/migrations/index.ts</code>); <code>src/db/queue.ts</code> (<code>QueueItemRecord</code>, <code>mapRow</code>, a snapshot read/write, <code>assignPipeline</code>); <code>src/orchestrator/drainCoordinator.ts</code> (<code>run()</code> at the <code>pipelines.getPipeline(item.assignedPipeline)</code> lookup, and <code>assertHarnessesCompatible</code>); the <code>preHandler</code> hook in <code>src/server/routes/pipelines.ts</code>; tests in <code>test/serial-drain-coordinator-integration.test.ts</code> (or a new drain test using the same fake-harness setup), <code>test/halt-recovery-integration.test.ts</code> patterns for halt/resume/restart, and <code>test/pipelines-routes.test.ts</code> (the "rejects every pipeline mutation while a queue run is active" case).</li>
+    <li><b>Where the snapshot lives</b> — on the queue item: <code>queue_items.pipeline_snapshot</code> (JSON of the full <code>PipelineRecord</code>: every stage's harness, model, effort and parameters, plus <code>maxReviewRounds</code>) and <code>pipeline_snapshot_at</code>. Queue items survive halts, resumes and restarts, and every resume path (<code>resolve()</code> → <code>run(items, …)</code>, and a new <code>start()</code> after an abort) re-reads them from <code>QueueStore.list</code>, so the item is the one place all of them see. <code>drain_runs</code> is per run, not per task, so it is not used.</li>
+    <li><b>Approach</b> — in <code>run()</code>, where the loop now calls <code>pipelines.getPipeline(item.assignedPipeline)</code>: if the item has a snapshot, build the <code>DrainStateMachine</code> from it; otherwise read the pipeline's current state, save it as the item's snapshot, then use it. Every phase of that task (refine, implement, each review and rework round, finalize) takes its <code>stageConfig</code> from that machine, so <code>task:stage_start</code> and the cost ledger report the snapshot's harness and model with no further change.</li>
+    <li><b>Next task</b> — each item takes its own snapshot of the pipeline's current state the first time the drain starts work on it, even within the same drain run. Items that were never started carry no snapshot, so edits reach them.</li>
+    <li><b>Preflight</b> — <code>assertHarnessesCompatible</code> checks each pending item's snapshot when it has one, and the live pipeline otherwise, so the preflight checks what will actually run.</li>
+    <li><b>Reassignment</b> — <code>QueueStore.assignPipeline</code> clears the item's snapshot. Choosing a different pipeline for one task is an explicit per-task decision; editing a pipeline is not.</li>
+    <li><b>Editing during a run</b> — remove the <code>409 QUEUE_RUNNING</code> <code>preHandler</code> in <code>src/server/routes/pipelines.ts</code>, so pipelines can be created, edited, cloned and set as default while a queue runs. (Archive routes arrive in #M7.3·2 and inherit this.)</li>
+    <li><b>Constraint</b> — the <code>task:stage_start</code> event keeps its shape; <code>QueueItemRecord</code> only gains fields; an archived pipeline (#M7.1·1) still resolves for a task that has not snapshotted yet, because <code>getPipeline</code> returns archived rows.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A pipeline edited while task A runs is accepted (no 409). Task A's later phases still use the harness, model and effort from its snapshot, as shown in <code>task:stage_start</code> and the cost ledger.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Task B, queued behind A with the same pipeline, starts with the edited pipeline.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">When A halts, its pipeline is edited, and A is then resumed or the daemon restarted, A still uses its original snapshot.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">When A's pipeline is archived mid-task, A still finishes on its snapshot.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With a fake harness, a pipeline edited while task A runs is accepted (200, not 409). A's later phases use the harness and model from its snapshot, as shown in <code>task:stage_start</code> and the cost ledger — verified by removing the snapshot read (falling back to the live pipeline) and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Task B, queued behind A with the same pipeline and not yet started, runs with the edited pipeline.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">When A halts, its pipeline is edited, and A is resumed (retry) — and separately when the daemon is restarted before resuming — A still uses its original snapshot.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Reassigning A to another pipeline with <code>PUT /api/queue/:queueId/pipeline</code> clears its snapshot, and its next phase uses the newly assigned pipeline's current state.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Migration 008 leaves existing queue items with no snapshot; <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.1·1 — the snapshot must include <code>maxReviewRounds</code>, and archiving must exist.</li>
+    <li>#M7.1·1 (Done) — the snapshot includes <code>maxReviewRounds</code>; archived pipelines still resolve by ID.</li>
   </ul>
 
   <h2>Definition of done</h2>

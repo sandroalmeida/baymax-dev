@@ -15,13 +15,26 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: one stored list, per harness, of the models and effort levels a pipeline stage can choose from, refreshed automatically where the harness can report them.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.2·1</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-30</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/build-a-harness-model-catalog-pr-writeup.html"><code>pr-writeups/build-a-harness-model-catalog-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
 
   <h2>Summary</h2>
   <p>Every pipeline stage is set up in this order: harness, then model, then effort. Today the model and effort are
@@ -55,16 +68,22 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text"><code>GET /api/harnesses/models</code> returns, per harness, its effort options and models with source, verification status, last seen and stale. The codex part comes from a fixture <code>models_cache.json</code> (hidden models excluded, per-model efforts kept), and the claude efforts come from a fixture <code>--help</code> text — verified by changing a fixture value and watching the test fail.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A refresh adds newly discovered models, updates <code>last_seen_at</code>, and marks a no-longer-reported discovered model stale. A failing source (missing cache file, unreachable home-lab server) leaves that harness's rows untouched. Tests cover the codex cache and a home-lab server whose model list changes.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After migration 009, every <code>(harness, model)</code> used by an existing pipeline stage, archived pipelines included, is in the catalog as <code>registered</code> / <code>unverified</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A discovery failure at daemon start is logged and the daemon still listens.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>GET /api/harnesses/models</code> returns, per harness, its effort options and models with source, verification status, last seen and stale. The codex part comes from a fixture <code>models_cache.json</code> (hidden models excluded, per-model efforts kept), and the claude efforts come from a fixture <code>--help</code> text — verified by changing a fixture value and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A refresh adds newly discovered models, updates <code>last_seen_at</code>, and marks a no-longer-reported discovered model stale. A failing source (missing cache file, unreachable home-lab server) leaves that harness's rows untouched. Tests cover the codex cache and a home-lab server whose model list changes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After migration 009, every <code>(harness, model)</code> used by an existing pipeline stage, archived pipelines included, is in the catalog as <code>registered</code> / <code>unverified</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A discovery failure at daemon start is logged and the daemon still listens.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>#M7.1·1 (Done) — its migration runs first. The backfill reads the pipeline schema as that task leaves it.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <ul>
+    <li><b>2026-09-30 · [ADJACENT] Discovered home-lab models are filed under <code>homelab</code>, which the planned stage editor does not offer.</b> The catalog records home-lab <code>/v1/models</code> results under the <code>homelab</code> harness, but #M7.3·3 plans harness choices <code>claude</code>, <code>codex</code>, <code>opencode</code> only (existing home-lab pipelines run as <code>opencode</code> with an endpoint parameter). As specified, a newly discovered home-lab model would never be offered in the editor. Settle the mapping while refining #M7.2·2 / #M7.3·3. Raised in review; see the <a href="../../../pr-writeups/build-a-harness-model-catalog-pr-writeup.html">PR writeup</a>.</li>
+    <li><b>2026-09-30 · [ADJACENT] The home-lab probe's timeout stops at response headers.</b> <code>probeHomeLabServer</code> (<code>src/supervisor/homelabProbe.ts</code>) clears its 2 s abort timer once <code>fetch</code> resolves, so a server that sends headers and then stalls the body keeps <code>response.json()</code> waiting (reproduced: still pending after 3 s). This report puts the probe on the daemon's start path and <code>stop()</code> awaits it, so a graceful stop could fall back to the 10 s forced exit. Fix: keep the timer (or the signal) armed until the body is read.</li>
   </ul>
 
   <h2>Definition of done</h2>

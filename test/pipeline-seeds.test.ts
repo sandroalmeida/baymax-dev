@@ -121,18 +121,46 @@ describe('Default Pipeline Preset Seeding & Cloning (M3.1·2)', () => {
     });
   });
 
-  describe('Built-in Preset Deletion Guard', () => {
-    it('blocks deletion of all seeded built-in presets', () => {
+  describe('Built-in Seed Identity', () => {
+    it('gives every built-in a stable seed key', () => {
+      seedDefaultPipelines(store);
+      expect(store.getPipelineBySeedKey('triple-check')?.name).toBe('Triple-Check');
+      expect(store.getPipelineBySeedKey('high-throughput')?.name).toBe('High Throughput');
+      expect(store.getPipelineBySeedKey('economy-local')?.name).toBe('Economy Local');
+    });
+
+    it('does not recreate a built-in the user renamed', () => {
+      seedDefaultPipelines(store);
+      const tripleCheck = store.getPipelineBySeedKey('triple-check')!;
+      store.updatePipeline(tripleCheck.id, { name: 'My Triple-Check' });
+
       seedDefaultPipelines(store);
 
-      const presets = store.listPipelines();
-      for (const preset of presets) {
-        expect(() => store.deletePipeline(preset.id)).toThrowError(
-          /Cannot delete built-in pipeline preset/,
-        );
-      }
+      expect(store.listPipelines({ includeArchived: true })).toHaveLength(3);
+      expect(store.getPipelineByName('Triple-Check')).toBeNull();
+    });
 
-      // Verify all still exist
+    it('does not recreate a built-in the user archived', () => {
+      seedDefaultPipelines(store);
+      const economy = store.getPipelineBySeedKey('economy-local')!;
+      store.archivePipeline(economy.id);
+
+      seedDefaultPipelines(store);
+
+      expect(store.listPipelines({ includeArchived: true })).toHaveLength(3);
+      expect(store.getPipeline(economy.id)?.archivedAt).toBeDefined();
+    });
+
+    it('recreates a built-in whose row is gone', () => {
+      seedDefaultPipelines(store);
+      dbManager
+        .getDatabase()
+        .prepare("DELETE FROM pipelines WHERE seed_key = 'economy-local'")
+        .run();
+
+      seedDefaultPipelines(store);
+
+      expect(store.getPipelineBySeedKey('economy-local')).not.toBeNull();
       expect(store.listPipelines()).toHaveLength(3);
     });
   });
@@ -155,11 +183,10 @@ describe('Default Pipeline Preset Seeding & Cloning (M3.1·2)', () => {
       expect(cloned.review).toEqual(tripleCheck.review);
       expect(cloned.rework).toEqual(tripleCheck.rework);
 
-      // Cloned preset CAN be deleted
-      expect(store.deletePipeline(cloned.id)).toBe(true);
-      expect(store.getPipeline(cloned.id)).toBeNull();
-      // Builtin original remains
-      expect(store.getPipeline(tripleCheck.id)).not.toBeNull();
+      const fiveRounds = store.updatePipeline(tripleCheck.id, { maxReviewRounds: 5 });
+      expect(store.clonePipeline(fiveRounds.id).maxReviewRounds).toBe(5);
+      // A clone is a user preset: no seed identity
+      expect(cloned.seedKey).toBeUndefined();
     });
 
     it('auto-increments copy count when cloning multiple times', () => {

@@ -15,13 +15,54 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the review → rework cycle halts at the task's configured limit instead of the hard-coded 3.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.1·3</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-30</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/enforce-per-pipeline-review-round-limit-pr-writeup.html"><code>pr-writeups/enforce-per-pipeline-review-round-limit-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 95 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 87</b>
+    <ul>
+      <li><b>After a started task is reassigned, the review history drawer still shows its old snapshot's limit</b> (AC 4). <code>handlePipelineChange</code> (<code>ui/src/App.tsx:762-764</code>) sets the new <code>assignedPipeline</code> but keeps the item's <code>pipelineSnapshot</code>, which the server clears on reassignment. A task halted at <code>3 / 3</code> and reassigned to a 5-round pipeline, the way an operator grants more rounds, still reads <code>3 / 3</code> until the page reloads, though the retry allows 5. Reproduced with the fake-daemon harness. Fix: set <code>pipelineSnapshot: undefined</code> in that optimistic update. Add a happy-dom test that reassigns a started task and sees the drawer change from <code>N / 3</code> to <code>N / 5</code>, and list its test file in the writeup's tour.</li>
+      <li>Not blocking: the previous blocker is fixed. <code>docs/architecture.html</code> and <code>README.md</code> now describe the per-pipeline limit. AC 1–3 and AC 5 hold, and the drain tests caught every mutation I tried. CI is green (89 files, 1239 tests). The writeup's General comments add one <code>[COSMETIC]</code> finding: <code>docs/specs-mockup.html</code> still states a fixed 3-round cap.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 88</b>
+    <ul>
+      <li><b>The docs still describe the fixed 3-round cap that this change removes</b> (Definition of done: docs and runbook updated when behavior changes). <code>docs/architecture.html</code> states a fixed 3 at lines 174, 262, 368 and 451: Pillar 5, the drain engine component, Flow 2, and §09 "3-Round Review Cap". Change them to the task's pipeline limit (<code>maxReviewRounds</code>, 3 by default, fixed when the task starts). Also add one sentence to <code>README.md</code> line 115: a task halts with <code>REWORK_CAP_EXCEEDED</code> when its failed review rounds reach its pipeline copy's <code>maxReviewRounds</code>, and the halt carries <code>failedRounds</code> and <code>maxReworkRounds</code>. Both files are now in the writeup's tour, so the drain's bundle check accepts the edits.</li>
+      <li>Not blocking: the code meets all five acceptance criteria, and each is backed by a test. CI is green (89 files, 1239 tests), and every mutation in the Test plan turns its tests red. Three optional nits are inline in the writeup. Its General comments record two out-of-scope findings: <code>[ADJACENT]</code>, a clarification halt raised by the refine runner loses its questions; and <code>[COSMETIC]</code>, <code>docs/vision.html</code> still states a hard 3-round cap.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>The drain halts a task after a fixed number of failed review rounds (<code>DEFAULT_MAX_REWORK_ROUNDS = 3</code>),
@@ -52,11 +93,11 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">In a drain test, a task on a pipeline with <code>maxReviewRounds: 1</code> halts <code>REWORK_CAP_EXCEEDED</code> after its first failed review, with no rework run. With <code>maxReviewRounds: 5</code>, a task whose reviews fail gets rework after failed rounds 1–4 (including after the 3rd, past the old limit) and halts on the 5th — verified by reverting the phase runners to their own default machine and watching the 5-round case halt at 3.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The halt message shows the configured limit, e.g. <code>(1/1 failed review rounds)</code>, and the halt payload carries <code>failedRounds</code> and <code>maxReworkRounds</code>; <code>HaltModal</code> renders <code>1 / 1</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Lowering <code>maxReviewRounds</code> on a pipeline while a task is in rework does not change that task's limit (it comes from the #M7.1·2 snapshot).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>ReviewHistoryDrawer</code> shows the queued task's limit (snapshot, else assigned pipeline, else 3) — covered by a UI test with a non-3 value.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">In a drain test, a task on a pipeline with <code>maxReviewRounds: 1</code> halts <code>REWORK_CAP_EXCEEDED</code> after its first failed review, with no rework run. With <code>maxReviewRounds: 5</code>, a task whose reviews fail gets rework after failed rounds 1–4 (including after the 3rd, past the old limit) and halts on the 5th — verified by reverting the phase runners to their own default machine and watching the 5-round case halt at 3.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The halt message shows the configured limit, e.g. <code>(1/1 failed review rounds)</code>, and the halt payload carries <code>failedRounds</code> and <code>maxReworkRounds</code>; <code>HaltModal</code> renders <code>1 / 1</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Lowering <code>maxReviewRounds</code> on a pipeline while a task is in rework does not change that task's limit (it comes from the #M7.1·2 snapshot).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>ReviewHistoryDrawer</code> shows the queued task's limit (snapshot, else assigned pipeline, else 3) — covered by a UI test with a non-3 value.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

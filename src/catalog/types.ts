@@ -55,6 +55,16 @@ export interface CatalogHubMetadata {
   childCatalogs: string[];
 }
 
+/**
+ * Task catalog discovered from the files under docs/tasks: first-level folders are milestones,
+ * deeper folder paths are groups. Unreadable or incomplete task files are reported in warnings.
+ */
+export interface DiscoveredTaskCatalog {
+  tasksDir: string;
+  milestones: MilestoneMetadata[];
+  warnings: string[];
+}
+
 export interface CatalogParser {
   parseTaskDocument(content: string, filePath?: string): TaskDocumentMetadata;
   parseCatalogHub(content: string, filePath?: string): CatalogHubMetadata;

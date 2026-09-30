@@ -68,36 +68,19 @@ describe('Catalogs and Tasks REST Endpoints', () => {
       expect(body.error.message).toContain('Project "unknown-uuid-12345" not found');
     });
 
-    it('returns catalog for a registered project in SQLite database', async () => {
-      // Create a mock git project repo with docs/tasks/index.html
+    it('returns the task files of a registered project, discovered without an index', async () => {
+      // A repo with task files in milestone folders and no docs/tasks/index.html
       const projectRepo = path.join(tempDir, 'mock-project');
       await fs.mkdir(path.join(projectRepo, '.git'), { recursive: true });
-      const tasksDir = path.join(projectRepo, 'docs', 'tasks');
-      await fs.mkdir(tasksDir, { recursive: true });
-
-      const mockCatalogHtml = `
-        <!doctype html>
-        <html>
-          <head><title>Mock Catalog Hub</title></head>
-          <body>
-            <h1>Mock Catalog Hub</h1>
-            <div class="meta-row">
-              <span><b>Owner</b> — Test Team</span>
-              <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
-            </div>
-            <section class="ms" id="m1">
-              <h2>M1 — Initial Foundation <span class="badge badge--good">Done</span></h2>
-              <div class="group">
-                <h3 id="m1.1">M1.1 — Setup</h3>
-                <ul class="tasks">
-                  <li><a class="task" href="task-one.html"><span class="tid">M1.1·1</span><span class="ttitle">Task One</span><span class="badge badge--good tstatus">Done</span></a></li>
-                </ul>
-              </div>
-            </section>
-          </body>
-        </html>
-      `;
-      await fs.writeFile(path.join(tasksDir, 'index.html'), mockCatalogHtml, 'utf-8');
+      const groupDir = path.join(projectRepo, 'docs', 'tasks', 'm1', 'm1.1-setup');
+      await fs.mkdir(groupDir, { recursive: true });
+      await fs.writeFile(
+        path.join(groupDir, 'task-one.html'),
+        `<div class="eyebrow">Issue · Task</div><h1>Task One</h1>
+         <div class="meta-row"><span><b>ID</b> — <code>M1.1·1</code></span>
+         <span><b>Status</b> <span class="badge badge--good">Done</span></span></div>`,
+        'utf-8',
+      );
 
       const store = new ProjectStore(dbManager.getDatabase());
       const registered = store.addProject({
@@ -115,12 +98,37 @@ describe('Catalogs and Tasks REST Endpoints', () => {
       const body = JSON.parse(res.payload);
       expect(body.data.project.id).toBe(registered.id);
       expect(body.data.project.name).toBe('Mock Project');
-      expect(body.data.catalog.title).toBe('Mock Catalog Hub');
+      expect(body.data.catalog.warnings).toEqual([]);
       expect(body.data.catalog.milestones).toHaveLength(1);
-      expect(body.data.catalog.milestones[0].groups[0].tasks[0].id).toBe('M1.1·1');
+      expect(body.data.catalog.milestones[0].id).toBe('m1');
+      expect(body.data.catalog.milestones[0].groups[0].id).toBe('m1/m1.1-setup');
+      expect(body.data.catalog.milestones[0].groups[0].tasks[0]).toMatchObject({
+        id: 'M1.1·1',
+        title: 'Task One',
+        status: 'Done',
+        href: 'm1/m1.1-setup/task-one.html',
+      });
     });
 
-    it('returns 404 when project exists but has no catalog index', async () => {
+    it('returns an empty catalog when docs/tasks holds no task files', async () => {
+      const bareRepo = path.join(tempDir, 'bare-repo');
+      await fs.mkdir(path.join(bareRepo, '.git'), { recursive: true });
+      await fs.mkdir(path.join(bareRepo, 'docs', 'tasks'), { recursive: true });
+      await fs.writeFile(path.join(bareRepo, 'docs', 'tasks', 'index.html'), '<h1>Hub</h1>');
+
+      const store = new ProjectStore(dbManager.getDatabase());
+      const registered = store.addProject({ name: 'Bare Project', path: bareRepo });
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/projects/${registered.id}/catalogs`,
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.payload).data.catalog.milestones).toEqual([]);
+    });
+
+    it('returns 404 when project exists but has no docs/tasks directory', async () => {
       const emptyRepo = path.join(tempDir, 'empty-repo');
       await fs.mkdir(path.join(emptyRepo, '.git'), { recursive: true });
 
@@ -138,7 +146,7 @@ describe('Catalogs and Tasks REST Endpoints', () => {
       expect(res.statusCode).toBe(404);
       const body = JSON.parse(res.payload);
       expect(body.error.code).toBe('NOT_FOUND');
-      expect(body.error.message).toContain('Catalog index not found');
+      expect(body.error.message).toContain('Task directory not found');
     });
   });
 

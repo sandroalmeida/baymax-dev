@@ -270,64 +270,73 @@ describe('Pipelines REST Endpoints', () => {
   });
 
   describe('DELETE /api/pipelines/:id', () => {
-    it('returns 400 when attempting to delete a built-in pipeline preset', async () => {
+    it('no longer exists: pipelines are archived, never hard-deleted', async () => {
       const listRes = await app.inject({ method: 'GET', url: '/api/pipelines' });
-      const builtin = JSON.parse(listRes.payload).data.find(
-        (p: PipelineRecord) => p.name === 'Triple-Check',
-      );
+      const target = JSON.parse(listRes.payload).data[0] as PipelineRecord;
 
-      const res = await app.inject({
-        method: 'DELETE',
-        url: `/api/pipelines/${builtin.id}`,
-      });
-
-      expect(res.statusCode).toBe(400);
-      const body = JSON.parse(res.payload);
-      expect(body.error.code).toBe('BAD_REQUEST');
-      expect(body.error.message).toContain('Cannot delete built-in pipeline preset');
-    });
-
-    it('deletes a custom pipeline preset', async () => {
-      const createRes = await app.inject({
-        method: 'POST',
-        url: '/api/pipelines',
-        payload: {
-          name: 'Deletable Pipeline',
-          refine: { harness: 'claude', model: 'sonnet' },
-          implement: { harness: 'agy', model: 'flash' },
-          review: { harness: 'codex', model: 'gpt' },
-          rework: { harness: 'claude', model: 'sonnet' },
-        },
-      });
-      const customId = JSON.parse(createRes.payload).data.id;
-
-      const res = await app.inject({
-        method: 'DELETE',
-        url: `/api/pipelines/${customId}`,
-      });
-
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.payload);
-      expect(body.data.deleted).toBe(true);
-      expect(body.data.id).toBe(customId);
-
-      // Verify it is gone
-      const verifyRes = await app.inject({
-        method: 'GET',
-        url: `/api/pipelines/${customId}`,
-      });
-      expect(verifyRes.statusCode).toBe(404);
-    });
-
-    it('returns 404 when deleting non-existent preset', async () => {
-      const res = await app.inject({
-        method: 'DELETE',
-        url: '/api/pipelines/non-existent-uuid',
-      });
+      const res = await app.inject({ method: 'DELETE', url: `/api/pipelines/${target.id}` });
 
       expect(res.statusCode).toBe(404);
-      const body = JSON.parse(res.payload);
-      expect(body.error.code).toBe('NOT_FOUND');
+      const verifyRes = await app.inject({ method: 'GET', url: `/api/pipelines/${target.id}` });
+      expect(verifyRes.statusCode).toBe(200);
+    });
+  });
+
+  describe('maxReviewRounds', () => {
+    const stage = { harness: 'claude', model: 'sonnet' };
+    const body = (extra: Record<string, unknown>) => ({
+      name: `Rounds ${JSON.stringify(extra)}`,
+      refine: stage,
+      implement: stage,
+      review: stage,
+      rework: stage,
+      ...extra,
+    });
+
+    it('defaults to 3 and accepts explicit values on create and update', async () => {
+      const defaulted = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: body({}),
+      });
+      expect(defaulted.statusCode).toBe(201);
+      expect(JSON.parse(defaulted.payload).data.maxReviewRounds).toBe(3);
+
+      const one = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: body({ maxReviewRounds: 1 }),
+      });
+      expect(one.statusCode).toBe(201);
+      const id = JSON.parse(one.payload).data.id;
+      expect(JSON.parse(one.payload).data.maxReviewRounds).toBe(1);
+
+      const updated = await app.inject({
+        method: 'PUT',
+        url: `/api/pipelines/${id}`,
+        payload: { maxReviewRounds: 5 },
+      });
+      expect(updated.statusCode).toBe(200);
+      expect(JSON.parse(updated.payload).data.maxReviewRounds).toBe(5);
+    });
+
+    it.each([0, -2, 1.5, '3'])('rejects maxReviewRounds %s with 400', async (value) => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: body({ maxReviewRounds: value }),
+      });
+      expect(created.statusCode).toBe(400);
+      expect(JSON.parse(created.payload).error.message).toContain('maxReviewRounds');
+
+      const listRes = await app.inject({ method: 'GET', url: '/api/pipelines' });
+      const id = (JSON.parse(listRes.payload).data[0] as PipelineRecord).id;
+      const updated = await app.inject({
+        method: 'PUT',
+        url: `/api/pipelines/${id}`,
+        payload: { maxReviewRounds: value },
+      });
+      expect(updated.statusCode).toBe(400);
     });
   });
 
@@ -532,7 +541,6 @@ describe('Pipelines REST Endpoints', () => {
           payload: { name: 'X', refine: stage, implement: stage, review: stage, rework: stage },
         },
         { method: 'PUT' as const, url: `/api/pipelines/${id}`, payload: { name: 'Renamed' } },
-        { method: 'DELETE' as const, url: `/api/pipelines/${id}` },
         { method: 'POST' as const, url: `/api/pipelines/${id}/default` },
         { method: 'POST' as const, url: `/api/pipelines/${id}/clone`, payload: {} },
       ];

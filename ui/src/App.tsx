@@ -4,6 +4,7 @@ import { NavigationTab, ProjectOption } from './components/Header.js';
 import {
   CatalogStagingDrawer,
   CatalogDrawerTask,
+  CatalogDrawerIssue,
   CatalogDrawerMilestone,
 } from './components/CatalogStagingDrawer.js';
 import { ProjectRegistryView, RegisteredProject } from './components/ProjectRegistryView.js';
@@ -109,6 +110,26 @@ async function responseError(response: Response): Promise<string> {
   }
 }
 
+/**
+ * Discovery issues from the catalog response. A daemon built before #M6.3·5 (still running after a
+ * rebuild) sends bare strings, and the UI test fake sends none; keep only usable entries.
+ */
+function catalogIssuesFrom(warnings: unknown[] | undefined): CatalogDrawerIssue[] {
+  return (warnings ?? []).flatMap((warning): CatalogDrawerIssue[] => {
+    if (typeof warning === 'string') return [{ kind: 'unknown', files: [], message: warning }];
+    const issue = warning as Partial<CatalogDrawerIssue> | null;
+    if (!issue || typeof issue.message !== 'string') return [];
+    return [
+      {
+        kind: typeof issue.kind === 'string' ? issue.kind : 'unknown',
+        files: Array.isArray(issue.files) ? issue.files : [],
+        id: issue.id,
+        message: issue.message,
+      },
+    ];
+  });
+}
+
 export function App({
   WebSocketClass = typeof WebSocket !== 'undefined' ? WebSocket : null,
   initialTitle = 'Baymax',
@@ -148,6 +169,7 @@ export function App({
   const [projectError, setProjectError] = useState<string | null>(null);
   const [catalogMilestones, setCatalogMilestones] = useState<CatalogDrawerMilestone[]>([]);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogIssues, setCatalogIssues] = useState<CatalogDrawerIssue[]>([]);
   const [queueError, setQueueError] = useState<string | null>(null);
   // Bumped when the server run finishes a task or changes state, so the rows reload their disk status.
   const [queueReloadToken, setQueueReloadToken] = useState(0);
@@ -244,11 +266,13 @@ export function App({
   React.useEffect(() => {
     if (!activeProjectId) {
       setCatalogMilestones([]);
+      setCatalogIssues([]);
       setCatalogLoading(false);
       return;
     }
     const controller = new AbortController();
     setCatalogMilestones([]);
+    setCatalogIssues([]);
     setCatalogError(null);
     setCatalogLoading(true);
     void (async () => {
@@ -277,6 +301,7 @@ export function App({
                   }>;
                 }>;
               }>;
+              warnings?: unknown[];
             };
           };
         };
@@ -295,10 +320,12 @@ export function App({
           })),
         );
         setCatalogMilestones(milestones);
+        setCatalogIssues(catalogIssuesFrom(body.data.catalog.warnings));
         setCatalogError(null);
       } catch (error) {
         if (!controller.signal.aborted) {
           setCatalogMilestones([]);
+          setCatalogIssues([]);
           setCatalogError(error instanceof Error ? error.message : String(error));
         }
       } finally {
@@ -1135,6 +1162,7 @@ export function App({
         milestones={catalogMilestones}
         loading={catalogLoading}
         error={catalogError}
+        issues={catalogIssues}
         stagedTaskIds={stagedTasks.map((t) => t.id)}
         onStageTasks={(tasks) => void handleStageTasks(tasks)}
       />

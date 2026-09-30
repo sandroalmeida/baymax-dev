@@ -171,7 +171,7 @@
     </div>
     <div class="pillar">
       <h3>Pillar 5 — Defensive Halts Over Runaway Thrashing</h3>
-      <p><i>Traces to Vision Principle 6.</i> When an agent encounters ambiguity (<code>&lt;!-- CLARIFY --&gt;</code>) or fails 3 consecutive review rounds, Baymax triggers an immediate hard halt. It pops a focused human intervention modal in the web cockpit and waits for human direction.</p>
+      <p><i>Traces to Vision Principle 6.</i> When an agent encounters ambiguity (<code>&lt;!-- CLARIFY --&gt;</code>) or reaches its pipeline's review round limit (<code>maxReviewRounds</code>, 3 by default), Baymax triggers an immediate hard halt. It pops a focused human intervention modal in the web cockpit and waits for human direction.</p>
     </div>
     <div class="pillar">
       <h3>Pillar 6 — Complete Economic Transparency Across Compute Models</h3>
@@ -259,7 +259,7 @@
 
     <div class="layer">
       <h4>Drain State Engine <span class="tag">state machine</span></h4>
-      <p>The orchestrator that executes the <code>drain-task-catalog</code> loop. Reads HTML badges from disk to determine phase dispatches (<code>Open</code> → Refine → <code>Ready</code> → Implement → <code>In Review</code> → Review → <code>QA</code> → Finalize → <code>Done</code>). Manages the 3-round rework counter and enforces uncommitted tree sanity checks.</p>
+      <p>The orchestrator that executes the <code>drain-task-catalog</code> loop. Reads HTML badges from disk to determine phase dispatches (<code>Open</code> → Refine → <code>Ready</code> → Implement → <code>In Review</code> → Review → <code>QA</code> → Finalize → <code>Done</code>). Manages the rework counter against the task's pipeline review round limit (<code>maxReviewRounds</code> from the pipeline copy taken when the task started, 3 by default) and enforces uncommitted tree sanity checks.</p>
     </div>
 
     <div class="layer">
@@ -365,7 +365,7 @@
         <p><b>Trigger:</b> Implementation completes and disk badge transitions to <code>In Review</code>.<br>
            <b>Path:</b> Drain State Engine terminates implementer process → Spawns Reviewer Harness in isolated fresh context at max reasoning effort → Reviewer evaluates diff against spec.<br>
            <b>Success:</b> Reviewer promotes badge to <code>QA</code> (confidence ≥ 90) → Finalize phase triggers atomic commit &amp; push.<br>
-           <b>Failure:</b> Confidence &lt; 90 demotes to <code>In progress</code> with bad callout → Engine counts failed rounds: if &lt; 3, advances to Rework; if ≥ 3, triggers hard HALT.</p>
+           <b>Failure:</b> Confidence &lt; 90 demotes to <code>In progress</code> with bad callout → Engine counts failed rounds: if below the task's review round limit (<code>maxReviewRounds</code>, 3 by default), advances to Rework; once it reaches the limit, triggers hard HALT.</p>
       </li>
       <li>
         <h3>Flow 3 — Interactive Halt Resolution</h3>
@@ -448,7 +448,7 @@
   <section class="arch-section" id="s9">
     <h2><span class="arch-num">09</span>Error handling &amp; halt protocol</h2>
     <ul>
-      <li><b>3-Round Review Cap:</b> If a task fails 3 review cycles (count of <code>callout--bad</code> review callouts ≥ 3), Baymax halts immediately and locks the working tree for human inspection.</li>
+      <li><b>Review Round Cap:</b> Each pipeline sets <code>maxReviewRounds</code> (3 by default). When a task's failed review cycles (count of <code>callout--bad</code> review callouts) reach the limit in the pipeline copy the task started with, Baymax halts immediately (<code>REWORK_CAP_EXCEEDED</code>) and locks the working tree for human inspection.</li>
       <li><b>Dirty Tree Guard:</b> Before starting any task, git status is checked. If foreign dirty files exist that cannot be attributed to the current active report, Baymax halts before executing.</li>
       <li><b>Subprocess Runner Failure:</b> If an agent CLI crashes with a non-zero exit code or fails to generate an updated document badge, Baymax attempts one retry before halting and surfacing logs.</li>
     </ul>

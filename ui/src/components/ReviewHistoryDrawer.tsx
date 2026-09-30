@@ -58,6 +58,8 @@ export interface ReviewHistoryDrawerProps {
   history?: ReviewHistory | null;
   loading?: boolean;
   projectId?: string;
+  /** The task's review round limit; 3 when not given. */
+  maxReviewRounds?: number;
   className?: string;
 }
 
@@ -142,6 +144,7 @@ export function ReviewHistoryDrawer({
   history: explicitHistory,
   loading: explicitLoading = false,
   projectId,
+  maxReviewRounds = 3,
   className = '',
 }: ReviewHistoryDrawerProps): React.JSX.Element | null {
   const effectiveTaskId = task?.id || taskId || '';
@@ -300,7 +303,7 @@ export function ReviewHistoryDrawer({
                 className={`review-metric-val ${activeHistory.failedRounds > 0 ? 'review-metric-val--warn' : ''}`}
                 data-testid="metric-failed-rounds"
               >
-                {`${activeHistory.failedRounds} / 3`}
+                {`${activeHistory.failedRounds} / ${maxReviewRounds}`}
               </span>
             </div>
 

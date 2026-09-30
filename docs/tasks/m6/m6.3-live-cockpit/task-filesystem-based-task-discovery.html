@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: find tasks by walking <code>docs/tasks</code> instead of reading the <code>index.html</code> hubs.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.3·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -28,7 +28,9 @@
      <code>docs/tasks/index.html</code>. That ties discovery to one HTML layout, and the managed repos
      use other layouts. For Epimetheus and Taxonomy Factory, <code>GET /api/projects/:id/catalogs</code>
      returns <code>milestones: []</code>, so the Stage Tasks drawer is empty. Instead, discover tasks
-     from the folder structure under <code>docs/tasks</code> and read each task file's own metadata.</p>
+     from the folder structure under <code>docs/tasks</code> and read each task file's own metadata, so
+     that any repo whose report files follow the <code>task-</code>/<code>bug-</code>/<code>feature-</code>
+     naming shows up in the Stage Tasks drawer and can be staged, whatever its index pages look like.</p>
 
   <h2>Details</h2>
   <p>Today <code>parseCatalogHub</code> reads only the root hub. Epimetheus's root index only links to
@@ -37,43 +39,65 @@
      which the parser does not support. Every task file already has its own title and Status badge,
      so the index pages are not needed for discovery.</p>
   <ul>
-    <li><b>Area touched</b>: <code>src/catalog/parser.ts</code> (new filesystem discovery next to
-        <code>parseCatalogHub</code>), <code>src/server/routes/catalogs.ts</code>,
-        <code>src/server/routes/tasks.ts</code> (task lookup by ID currently goes through
-        <code>parseCatalogHub</code> on the hub index), <code>ui/src/App.tsx</code> (catalog → drawer mapping),
-        <code>ui/src/components/CatalogStagingDrawer.tsx</code> (empty state).</li>
+    <li><b>Area touched</b>:
+      <ul>
+        <li><code>src/catalog/parser.ts</code>: new exported <code>discoverTaskCatalog(tasksDir)</code> (filesystem walk + grouping), and the ID extraction in <code>parseTaskDocument</code> (see <i>ID extraction</i> below).</li>
+        <li><code>src/catalog/types.ts</code>: a discovery result type (milestones → groups → <code>CatalogTaskEntry</code>, plus <code>warnings: string[]</code>).</li>
+        <li><code>src/server/routes/catalogs.ts</code>: <code>GET /api/projects/:id/catalogs</code> builds <code>catalog.milestones</code> from <code>discoverTaskCatalog</code> instead of <code>parseCatalogHub</code>.</li>
+        <li><code>src/server/routes/tasks.ts</code>: <code>locateTaskDocument</code> drops its <code>parseCatalogHub</code> step (lines 49–84). The direct-path check and the existing recursive scan stay.</li>
+        <li><code>ui/src/App.tsx</code> (catalog effect, ~lines 256–300): maps the response to drawer milestones and passes the empty-catalog state.</li>
+        <li><code>ui/src/components/CatalogStagingDrawer.tsx</code> (~lines 410–420): empty-catalog message.</li>
+        <li>Tests: <code>test/catalog-parser.test.ts</code>, <code>test/task-document-parser.test.ts</code>, <code>test/catalogs-and-tasks-routes.test.ts</code> (its registered-project case builds an inline <code>index.html</code> and asserts <code>catalog.title</code>; the "no catalog index" case expects <i>Catalog index not found</i>), <code>test/ui-catalog-staging-drawer.test.ts</code>, <code>test/ui-live-data.test.tsx</code> / <code>test/helpers/fakeDaemon.tsx</code> as needed.</li>
+      </ul>
+    </li>
     <li><b>Discovery rule</b>: walk <code>&lt;repo&gt;/docs/tasks</code> recursively. A task file is any
         <code>*.html</code> whose basename starts with <code>task-</code>, <code>bug-</code> or <code>feature-</code>.
         Every <code>index.html</code>, stylesheet and other file is ignored.</li>
     <li><b>Grouping</b>: the first-level subfolder under <code>docs/tasks</code> is the milestone, and the
         deeper subfolder path below it is the group. Files directly in <code>docs/tasks</code> go to an
-        <b>Ungrouped</b> bucket. Folder names are the display labels, and no <code>index.html</code> is required.</li>
+        <b>Ungrouped</b> bucket. Folder names are the display labels, and no <code>index.html</code> is required.
+        Files sitting directly in a milestone folder (no deeper subfolder) form a group labelled with the milestone folder name.
+        Milestone/group IDs are the folder paths relative to <code>docs/tasks</code> (for example <code>m6</code>, <code>m6/m6.3-live-cockpit</code>).</li>
+    <li><b>Task entries</b>: each entry's <code>href</code> is the file path relative to <code>docs/tasks</code>, using <code>/</code> separators.
+        That is the contract <code>POST /api/queue/stage</code> already enforces (<code>taskFile()</code> in <code>src/server/routes/queue.ts</code> resolves hrefs against <code>resolveRepositoryTaskRoot</code> = <code>&lt;repo&gt;/docs/tasks</code> and rejects <code>..</code>/absolute paths).</li>
     <li><b>Metadata</b>: read each discovered file with the existing <code>parseTaskDocument</code> to get
-        ID, title, kind and Status badge. Status always comes from the task file itself, never from an index row.</li>
-    <li><b>Ordering</b>: natural sort for folders and files (<code>task-17</code> before <code>task-103</code>).</li>
-    <li><b>Resilience</b>: an unreadable or unparseable task file becomes a warning, not a failure.
-        Symlinks that point outside the repo are not followed.</li>
-    <li><b>Response shape</b>: keep <code>/api/projects/:id/catalogs</code> compatible with the drawer
-        (milestones → groups → tasks), or update the <code>App.tsx</code> mapping to match.</li>
+        ID, title, kind and Status badge. Status always comes from the task file itself, never from an index row.
+        Status strings outside the <code>TaskStatus</code> union (Taxonomy Factory has 6 <code>Deferred</code> reports) are passed through as-is; the drawer already renders any string.</li>
+    <li><b>ID extraction (required for staging)</b>: <code>parseTaskDocument</code> reads the ID with
+        <code>/&lt;b&gt;ID&lt;\/b&gt;\s*—\s*([^&lt;\n]+)/</code>, which returns an empty ID when the value is wrapped in markup.
+        A probe over every task file found: Baymax 86/86 IDs parsed, Epimetheus 267/267, <b>Taxonomy Factory only 3/319</b>.
+        The other 316 use <code>&lt;b&gt;ID&lt;/b&gt; — &lt;code&gt;M11·19&lt;/code&gt;</code> (126 files) or
+        <code>&lt;b&gt;ID&lt;/b&gt; — &lt;a href="…/issues/243"&gt;&lt;code&gt;#243&lt;/code&gt;&lt;/a&gt;</code> (190 files).
+        <code>POST /api/queue/stage</code> rejects a document with an empty ID (<i>Invalid task document</i>), so without this fix discovered Taxonomy Factory tasks would be listed but could never be staged.
+        Fix: take the text content of the ID <code>&lt;span&gt;</code> up to <code>&lt;/span&gt;</code> and run it through <code>stripHtml</code>. Plain-text IDs (Baymax, Epimetheus) must parse exactly as today.</li>
+    <li><b>Ordering</b>: natural sort for folders and files (<code>task-17</code> before <code>task-103</code>), for example <code>localeCompare(b, undefined, { numeric: true })</code>.</li>
+    <li><b>Resilience</b>: an unreadable file, or one whose parsed ID or title is empty, becomes an entry in <code>warnings</code> and is left out of the list, not a request failure.
+        Symlinks are not followed, matching the containment rules in <code>src/orchestrator/repository.ts</code>.
+        A missing <code>docs/tasks</code> directory still returns 404 <code>NOT_FOUND</code>; an existing directory with zero task files returns 200 with <code>milestones: []</code>.</li>
+    <li><b>Response shape</b>: keep <code>data.project</code> and <code>data.catalog.milestones[].groups[].tasks[]</code> with the <code>CatalogTaskEntry</code> fields the drawer uses today (<code>id</code>, <code>title</code>, <code>status</code>, <code>type</code>, <code>href</code>), and add <code>data.catalog.warnings</code>. Hub-only fields (<code>title</code>, <code>owner</code>, <code>childCatalogs</code>…) are no longer required.</li>
     <li><b>Drawer empty state</b>: show different messages for "no task files under <code>docs/tasks</code>",
         a load error, and "no tasks match your search". Today the drawer shows <i>No tasks match your search ""</i>
         even when the catalog is empty.</li>
-    <li><b>Constraint</b>: the Done mutator's optional catalog-row update
-        (<code>src/orchestrator/doneMutator.ts</code>) stays as it is, because the index remains optional.</li>
+    <li><b>Constraint</b>: <code>parseCatalogHub</code> stays exported and unchanged (tests use it); only its use for discovery goes away.
+        The Done mutator's optional catalog-row update (<code>src/orchestrator/doneMutator.ts</code>) stays as it is, because the index remains optional.
+        <code>POST /api/queue/stage</code> and its validation are unchanged.</li>
+    <li><b>Out of scope</b>: task files that don't use the <code>task-</code>/<code>bug-</code>/<code>feature-</code> prefix (for example claw-finance's <code>m1/m1-5-providers.html</code>) are intentionally not discovered.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">For <code>/Users/sandroalmeida/professional-hub-projects/epimetheus</code> and <code>taxonomy-factory</code>, the catalogs endpoint returns their task files grouped by folder, with status read from each file, and the Stage Tasks drawer lists them (non-zero tasks).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Baymax's own repo still lists all of its tasks, grouped by the <code>m1</code>…<code>m6</code> folders.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Discovery does not depend on any <code>index.html</code> content: deleting <code>docs/tasks/index.html</code> does not change the discovered task set, and task lookup by ID in <code>routes/tasks.ts</code> still resolves.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Unit tests cover prefix filtering, nested grouping, the root-level Ungrouped bucket, natural sort, non-task HTML being ignored, and a malformed file producing a warning.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">When no task files are found, the drawer shows an empty-catalog message instead of the search-miss message.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">For <code>/Users/sandroalmeida/professional-hub-projects/epimetheus</code> (267 task files) and <code>taxonomy-factory</code> (319), <code>GET /api/projects/:id/catalogs</code> returns every task file grouped by folder, with ID, title and status read from each file, and the Stage Tasks drawer lists them.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A Taxonomy Factory task with a <code>&lt;code&gt;</code>-wrapped ID and one with a link-wrapped ID can each be staged through <code>POST /api/queue/stage</code> (verified against the real repo or an equivalent fixture).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Baymax's own repo still lists all of its task files, grouped by the <code>m1</code>…<code>m6</code> folders, and the IDs <code>parseTaskDocument</code> returns for Baymax and Epimetheus reports are unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Discovery does not depend on any <code>index.html</code> content: a fixture without <code>docs/tasks/index.html</code> discovers the same task set, and <code>GET /api/tasks/:id</code> still resolves tasks by ID and by slug.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests cover prefix filtering, nested grouping, the root-level Ungrouped bucket, natural sort, non-task HTML being ignored, a malformed file producing a warning, and both wrapped-ID forms. Each rule's test is shown to fail when that rule is removed (mutation check).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">When no task files are found, the drawer shows an empty-catalog message instead of the search-miss message (UI test).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes (typecheck, lint, format, build, full test suite).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M6.3·2 <i>Load live projects catalogs and pipelines</i> (Done): this task replaces the discovery mechanism that task wired into the cockpit.</li>
+    <li>M6.3·2 <i>Load live projects catalogs and pipelines</i> (Done): this task replaces the discovery mechanism that task wired into the cockpit. No open blockers.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -83,6 +107,7 @@
       <li>Tests added or updated where applicable.</li>
       <li>Docs / runbook updated if behavior changed.</li>
       <li>No regression in the signals we care about.</li>
+      <li>Architecture / docs mentions of hub-based catalog discovery updated if any exist.</li>
     </ul>
   </div>
 

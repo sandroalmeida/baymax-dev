@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Surface catalog discovery issues in the UI</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Surface catalog discovery issues in the UI</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m6/m6.3-live-cockpit/task-surface-catalog-discovery-issues-in-ui.html"><code>task-surface-catalog-discovery-issues-in-ui.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 12 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+417</span> / <span style="color:var(--bad)">−20</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Task discovery now reports its problems as structured issues: unreadable files, missing IDs, missing titles
+       and duplicate IDs. The daemon logs them once per catalog request, and the Stage Tasks drawer shows them in an
+       expandable warning notice above the task list. Duplicate detection compares IDs the way staging does
+       (<code>#</code> stripped, case-insensitive), and duplicate tasks stay listed. Against the real repos, this
+       reports exactly the three cases from the M6.3·4 review:
+       Epimetheus <code>184</code>/<code>185</code>, taxonomy-resolver's 16 <code>TBD</code>, and claw-finance's two reports with no ID.
+       Look hardest at the <code>warnings</code> shape change and where the notice is gated.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The M6.3·4 review found that skipped reports vanished from the drawer without a trace, and that reports
+        sharing an ID were silently selected and staged together. The user asked for a message in the UI showing these issues.</li>
+    <li><code>catalog.warnings</code> already existed, but it was a list of plain strings that nothing in the UI read, and it never covered duplicates.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m6/m6.3-live-cockpit/task-surface-catalog-discovery-issues-in-ui.html"><code>task-surface-catalog-discovery-issues-in-ui.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>DiscoveredTaskCatalog.warnings</code> was <code>string[]</code> covering skipped files only. It was not logged, and the UI never read it.</li>
+        <li>Files sharing an ID were listed with no indication; ticking one selected every twin.</li>
+        <li>A catalog where every report was skipped just said <i>No task files found</i>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>warnings</code> is <code>CatalogDiscoveryIssue[]</code> (<code>kind</code>, <code>files</code>, <code>id?</code>, <code>message</code>) and includes <code>duplicate-id</code>.</li>
+        <li>The drawer shows <i>N catalog issues: some reports were skipped or share an ID</i>, which expands to one line per issue. It is hidden when there are none, while loading, or on a load error.</li>
+        <li>The running daemon (<code>startServer</code>, now on a warn-level <code>DAEMON_LOGGER</code>) prints one JSON <code>Task catalog discovery found issues</code> line per request, with the project ID, the count and the messages. Apps built with <code>buildApp</code> (the tests) stay silent.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/catalog/parser.ts</span></h3>
+      <p>Issues are now objects, each with a <code>kind</code>. File paths are natural-sorted after the walk, so the
+         issue order no longer depends on <code>readdir</code> order. After the walk, every normalized ID held by two
+         or more files becomes one <code>duplicate-id</code> issue. The tasks themselves are not removed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">364</span>    if (!document.id || !document.title) {
+<span class="ln">365</span>  <span class="del">    warnings.push(</span>
+<span class="ln">366</span>  <span class="del">      `Skipped ${href}: missing ${document.id ? 'title' : 'ID'} in the report header`,</span>
+<span class="ln">367</span>  <span class="del">    );</span>
+<span class="ln">368</span>      continue;
+<span class="ln">369</span>    }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">382</span>    if (!document.id || !document.title) {
+<span class="ln">383</span>  <span class="add">    const missing = document.id ? 'title' : 'ID';</span>
+<span class="ln">384</span>  <span class="add">    warnings.push({</span>
+<span class="ln">385</span>  <span class="add">      kind: document.id ? 'missing-title' : 'missing-id',</span>
+<span class="ln">386</span>  <span class="add">      files: [href],</span>
+<span class="ln">387</span>  <span class="add">      message: `Skipped ${href}: missing ${missing} in the report header`,</span>
+<span class="ln">388</span>  <span class="add">    });</span>
+<span class="ln">389</span>      continue;
+<span class="ln">390</span>    }</code></pre>
+        </div>
+      </div>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no duplicate detection —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">413</span>  <span class="add">// Tasks that share an ID stay listed; the drawer tells the user they collide.</span>
+<span class="ln">414</span>  <span class="add">for (const { id, files: shared } of filesById.values()) {</span>
+<span class="ln">415</span>  <span class="add">  if (shared.length &lt; 2) continue;</span>
+<span class="ln">416</span>  <span class="add">  warnings.push({</span>
+<span class="ln">417</span>  <span class="add">    kind: 'duplicate-id',</span>
+<span class="ln">418</span>  <span class="add">    id,</span>
+<span class="ln">419</span>  <span class="add">    files: shared,</span>
+<span class="ln">420</span>  <span class="add">    message: `Duplicate ID ${id} in ${shared.length} files: ${shared.join(', ')}`,</span>
+<span class="ln">421</span>  <span class="add">  });</span>
+<span class="ln">422</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/parser.ts:317–319, 353, 366, 414–422</span></div>
+        <p><b>Duplicate detection compares IDs the same way staging does, and the issue order is deterministic.</b> <code>normalizeTaskId</code> has the same body as <code>normalizeId</code> in <code>src/server/routes/tasks.ts:23</code>. It only groups files that passed the ID and title checks, so skipped files never count as duplicates, as the spec says. Sorting after the walk means the issue order no longer depends on <code>readdir</code>. Against the real daemon, a <code>#184</code>/<code>184</code> pair came back as <code>Duplicate ID 184 in 2 files: …</code> with both tasks still listed. The tests compare whole issue objects with <code>toEqual</code>, and the recorded <code>normalizeTaskId</code> mutation still turns the duplicate test red when I re-run it.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/catalog/types.ts</span></h3>
+      <p>Adds <code>CatalogDiscoveryIssue</code> and retypes <code>DiscoveredTaskCatalog.warnings</code>. The only readers were the parser and two tests.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/catalogs.ts</span></h3>
+      <p>One <code>request.log.warn</code> per catalog request when there are issues. Nothing is logged otherwise.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">75</span>    const catalog = await discoverTaskCatalog(tasksDir);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">75</span>    const catalog = await discoverTaskCatalog(tasksDir);
+<span class="ln">76</span>  <span class="add">  if (catalog.warnings.length &gt; 0) {</span>
+<span class="ln">77</span>  <span class="add">    request.log.warn(</span>
+<span class="ln">78</span>  <span class="add">      {</span>
+<span class="ln">79</span>  <span class="add">        projectId: project.id,</span>
+<span class="ln">80</span>  <span class="add">        issueCount: catalog.warnings.length,</span>
+<span class="ln">81</span>  <span class="add">        issues: catalog.warnings.map((issue) =&gt; issue.message),</span>
+<span class="ln">82</span>  <span class="add">      },</span>
+<span class="ln">83</span>  <span class="add">      'Task catalog discovery found issues',</span>
+<span class="ln">84</span>  <span class="add">    );</span>
+<span class="ln">85</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/catalogs.ts:76–85 · src/start.ts:4 · src/server/app.ts:23</span></div>
+        <p><b>The real daemon never prints this line, so the logging part of criterion 4 is not met.</b> <code>src/start.ts</code> calls <code>startServer()</code> with no options, and <code>buildApp</code> creates Fastify with <code>logger: options?.logger ?? false</code>. With the logger off, <code>request.log.warn</code> is Fastify&#39;s <code>function noop () { }</code>.</p>
+        <p>I checked this on the built working tree. I ran <code>node dist/src/start.js</code> on a spare port with a scratch DB, against a throwaway repo with one report that has no ID and a <code>#184</code>/<code>184</code> pair, and requested the catalog twice. Both responses carried the correct <code>missing-id</code> and <code>duplicate-id</code> issues, but the daemon printed nothing except its startup banner.</p>
+        <p>The logging tests pass only because <code>catalogLogLines</code> builds its own app with <code>logger: { level: 'warn', stream }</code> (<code>test/task-discovery.test.ts:298</code>), a configuration the daemon never runs with. So they show the call is made, not that the daemon logs anything. The After card (&ldquo;The daemon logs <code>Task catalog discovery found issues</code> once per request&rdquo;) and the logging row of the Test plan claim more than ships.</p>
+        <p><b>Required:</b> make the running daemon print the line, and test it with the logger setup the daemon really uses. Either route works:</p>
+        <ul>
+          <li><b><code>console.warn</code> with a <code>[baymax]</code> prefix</b>, as <code>src/orchestrator/drainCoordinator.ts:988</code> already does for failed ledger writes. The test then spies on <code>console.warn</code> through <code>buildApp({ docsRoot })</code> with default options, which is the daemon&#39;s own path.</li>
+          <li><b>A warn-level logger in <code>src/start.ts</code></b>, so the spec&#39;s <code>request.log.warn</code> works as written. This also brings back the error handler&#39;s <code>reply.log.error</code> (see the FINDING under General comments). It needs a test that pins the logger setting the entry point passes.</li>
+        </ul>
+        <p>Then correct the After card and the logging row of the Test plan to say what the real daemon prints.</p>
+        <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed with the second route, so the spec&#39;s <code>request.log.warn</code> works as written. <code>src/server/index.ts</code> now exports <code>DAEMON_LOGGER = { level: &#39;warn&#39; }</code>, and <code>startServer</code>, which is what <code>src/start.ts</code> calls, passes it whenever the caller gives no <code>logger</code>. <code>buildApp</code> and <code>createDaemonServer</code> keep <code>logger: false</code>, so the test suite stays quiet. Tests: <code>daemon entry point logging</code> starts the real <code>startServer()</code> and asserts <code>app.log.level === &#39;warn&#39;</code> (red when the default is <code>false</code> or <code>error</code>). The two request-logging tests now build their logger from <code>DAEMON_LOGGER</code>, not from a level of their own. End to end: I rebuilt and ran <code>node dist/src/start.js</code> on port 4917 with a scratch DB, against a throwaway repo holding a report with no ID and a <code>#184</code>/<code>&lt;code&gt;184&lt;/code&gt;</code> pair. Two catalog requests printed two <code>{"level":40,…,"issueCount":2,…,"msg":"Task catalog discovery found issues"}</code> lines after the startup banner. The After card and the Test plan now say what the real daemon prints.</p>
+    </div>
+  </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/index.ts</span></h3>
+      <p>Added in rework. <code>startServer</code>, the daemon entry point that <code>src/start.ts</code> calls, now defaults to
+         the warn-level <code>DAEMON_LOGGER</code>. Without it Fastify ran with logging off, so <code>request.log.warn</code> was a no-op.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">128</span>  <span class="del">const daemon = createDaemonServer(options);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">132</span>  <span class="add">export const DAEMON_LOGGER = { level: 'warn' } as const;</span>
+…
+<span class="ln">135</span>  <span class="add">const daemon = createDaemonServer({ ...options, logger: options?.logger ?? DAEMON_LOGGER });</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/index.ts:132–135 · src/start.ts:4</span></div>
+        <p><b>The round-1 blocker is fixed, and I confirmed it on the built daemon.</b> I ran <code>node dist/src/start.js</code> on port 4937 with a scratch <code>BAYMAX_HOME</code> and DB, and registered three throwaway repos. Results:</p>
+        <ul>
+          <li>Two catalog requests for a repo with a report with no ID and a <code>#184</code>/<code>184</code> pair printed two <code>"level":40</code> <code>Task catalog discovery found issues</code> lines. Each line had the project ID, <code>issueCount: 2</code> and both messages.</li>
+          <li>A clean repo printed nothing.</li>
+          <li>A repo whose <code>docs/tasks</code> I chmodded to <code>000</code> returned 500 and printed exactly one <code>"level":50</code> line with the error. So the round-1 <code>[ADJACENT]</code> FINDING about the silent 5xx handler is fixed too.</li>
+        </ul>
+        <p>The rest is also sound:</p>
+        <ul>
+          <li><b>No new noise.</b> Registration, activation and every GET the cockpit polls printed nothing: pipelines, projects, queue, execution, halt-status, costs, harnesses, homelab, the UI shell, a 404, and a terminal WebSocket connect and terminate.</li>
+          <li><b>Opting out still works.</b> <code>??</code> keeps an explicit <code>logger: false</code>.</li>
+          <li><b><code>DAEMON_LOGGER</code> is never mutated.</b> Fastify copies logger options before it adds serializers (<code>fastify/lib/logger-factory.js:115–127</code>).</li>
+          <li><b>The mutations reproduce.</b> Dropping the default turns the entry-point test red. Level <code>error</code> turns 2 tests red.</li>
+        </ul>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Added in rework. The <i>Catalog Staging Drawer</i> bullet describes the issue notice and the daemon warning.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:94–99, 215, 222, 228, 273–283</span></div>
+        <p><b>Most of this file&#39;s diff is unrelated reformatting that the tour does not mention.</b> Only one of the 21 added and 18 removed lines carries content: the drawer bullet at line 163. A word diff that ignores whitespace and table rules shows nothing else. The rest looks like a Prettier pass:</p>
+        <ul>
+          <li>the environment-variable table is re-padded;</li>
+          <li>the <i>Available Scripts</i> table is re-padded to its widest row, so all 12 of its lines are now about 556 characters wide (only one was before);</li>
+          <li>blank lines were added around the <i>Saved Planning Queue</i> code block.</li>
+        </ul>
+        <p><code>npm run format</code> does not check Markdown, and this README has kept compact tables through every earlier commit. The rendered page is unchanged; that list was already loose at <code>HEAD</code>. But the churn would land in this task&#39;s commit and its blame.</p>
+        <p>Optional: restore the file from <code>HEAD</code> and re-apply only the one sentence. If you do, the <code>npm run ci</code> row&#39;s &ldquo;all 1178 tests&rdquo; is also stale now (1203), and earlier tasks kept that count current.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/CatalogStagingDrawer.tsx</span></h3>
+      <p>New <code>CatalogDrawerIssue</code> type and <code>issues</code> prop. A <code>&lt;div role="status"
+         data-testid="drawer-catalog-issues"&gt;</code> wrapping a <code>&lt;details&gt;</code> notice sits at the top of the drawer body, before the
+         empty-catalog, search-miss and list states. It renders only when <code>!loading &amp;&amp; !error &amp;&amp; issues.length &gt; 0</code>.
+         The summary is built as a single string, so the server-rendered output keeps it as one text node.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/CatalogStagingDrawer.tsx:421–423</span></div>
+        <p><code>role="status"</code> is set on the <code>&lt;details&gt;</code> itself, which replaces its implicit <code>group</code> role. ARIA in HTML allows no other role on <code>details</code>. Put <code>role="status"</code> and the test ID on a <code>&lt;div&gt;</code> that wraps the <code>&lt;details&gt;</code> instead. That still meets the spec (a <code>role="status"</code> notice built from <code>&lt;details&gt;</code>/<code>&lt;summary&gt;</code>), and the tests still pass, because they read the test ID and its <code>textContent</code>. Optional.</p>
+        <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. <code>role="status"</code>, the class and the test ID moved to a wrapping <code>&lt;div&gt;</code>, and the <code>&lt;details&gt;</code> keeps its implicit role. The list keys are now the array index, because issues have no stable ID and a <code>kind</code>+<code>files</code> key would collide for legacy string entries that have no files.</p>
+    </div>
+  </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>New <code>catalogIssues</code> state. The catalog effect sets it with <code>catalogIssuesFrom(body.data.catalog.warnings)</code>, which accepts the old string form and clears it
+         on project change, on reload and on error, then passes it as <code>issues</code> to the drawer.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:303–304 · ui/src/components/CatalogStagingDrawer.tsx:432</span></div>
+        <p><b>The comment is wrong about the previous daemon, and the data that daemon sends crashes the cockpit.</b> The daemon at <code>HEAD</code> does send <code>warnings</code>, as a <code>string[]</code>. It serves <code>ui/dist</code> from disk on every request (<code>src/server/routes/ui.ts</code>). So after <code>npm run build</code> (which <code>npm run ci</code> also runs), a daemon that has not been restarted hands this UI the old strings. For any project with a skipped report, <code>issue.files.join</code> then throws while the drawer renders. I rendered the compiled drawer with the old data and got <code>TypeError: Cannot read properties of undefined (reading 'join')</code>. <code>ui/src</code> has no error boundary, so the whole cockpit goes blank until the daemon restarts. Not blocking, because the window is short and a restart ends it. While this is in rework, it is cheap to keep only entries whose <code>message</code> is a string (or turn bare strings into a message) and to fix the comment. Focus area ① should also mention the old shape.</p>
+        <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. <code>catalogIssuesFrom</code> in <code>ui/src/App.tsx</code> maps bare strings to <code>{ kind: &#39;unknown&#39;, files: [], message }</code>, drops entries without a string <code>message</code>, and defaults a missing <code>kind</code> or <code>files</code>. The drawer therefore never sees an entry it could crash on. The misleading comment is replaced by one that names the pre-#M6.3·5 daemon. New App test: the fake daemon sends <code>[&#39;Skipped …&#39;, 42, null]</code>, and the notice shows <i>1 catalog issue</i> with that message (red when strings are dropped). Focus area ① now mentions the old shape.</p>
+    </div>
+  </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p><code>.drawer-catalog-issues</code> styles, using the existing <code>--warn</code> / <code>--warn-bg</code> tokens.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/task-discovery.test.ts</span>, <span class="file">test/ui-catalog-staging-drawer.test.ts</span>, <span class="file">test/ui-live-data.test.tsx</span>, <span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>The discovery tests cover:</p>
+      <ul>
+        <li>structured <code>missing-id</code> and <code>missing-title</code> issues;</li>
+        <li>duplicate IDs across folders, including <code>#184</code> vs <code>184</code> and <code>#TBD</code> vs <code>#tbd</code>, with every file kept;</li>
+        <li>no issues on a clean catalog;</li>
+        <li>exactly one log line per request, and none without issues, through a real Fastify logger stream.</li>
+      </ul>
+      <p>The drawer tests cover the notice listing every issue, the notice together with the empty-catalog state,
+         and no notice when there are no issues, while loading, or on a load error. The App test checks that the fake
+         daemon's <code>warnings</code> reach the drawer, and that there is no notice without them. The fake daemon's
+         catalog type gains an optional <code>warnings</code> field.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/task-discovery.test.ts:119 · src/catalog/parser.ts:337, 376</span></div>
+        <p>No test covers <code>unreadable</code>, one of the four kinds in the spec. I changed both <code>kind: 'unreadable'</code> sites to <code>'missing-id'</code>, and the full suite stayed green (87 files, 1200 tests). The repo already makes files unreadable in tests (<code>fs.chmod(…, 0o000)</code> in <code>test/done-mutator.test.ts:396</code>). A subfolder chmodded to <code>0o000</code> would pin <code>{ kind: 'unreadable', files: ['m1'] }</code>. Optional.</p>
+        <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. New test <i>reports an unreadable folder and an unreadable task file as structured issues</i>: <code>m2/</code> is chmodded to <code>0o000</code> and <code>m3/task-locked.html</code> to <code>0o000</code>. It asserts <code>{ kind: &#39;unreadable&#39;, files: [&#39;m2&#39;] }</code> and <code>{ kind: &#39;unreadable&#39;, files: [&#39;m3/task-locked.html&#39;] }</code>, with <code>EACCES</code> messages, and restores permissions in <code>finally</code>. Changing both <code>unreadable</code> sites to <code>missing-id</code> now turns it red.</p>
+    </div>
+  </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① <code>warnings</code> shape change</h3>
+      <p>It changes from <code>string[]</code> to objects in the <code>GET /api/projects/:id/catalogs</code> response. Nothing
+         outside this repo reads it. The UI treats a missing field as no issues, and turns the old <code>string[]</code> (sent by a daemon built before this change that has not been restarted) into issues with <code>kind: &#39;unknown&#39;</code>. The drawer declares its own mirror
+         type, because <code>ui/src</code> does not import from <code>src/</code>.</p>
+    </div>
+    <div class="card">
+      <h3>② Duplicates are flagged, not fixed</h3>
+      <p>As the spec requires, duplicate tasks stay listed and the drawer still tracks selection by ID, so ticking one
+         twin still selects both. The notice tells the user why. Keying by <code>href</code> is out of scope.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>npm run ci</code> (typecheck, lint, format, build, full suite)</td><td>Exit 0: 87 test files, 1203 tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>File with no ID → notice names the file and the reason</td><td>Drawer test plus discovery <code>missing-id</code> test.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Two files share an ID → notice names the ID and both files; both stay listed</td><td>Discovery duplicate test (6 tasks listed, 2 issues). Drawer and App tests.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No issues → no notice; every file skipped → notice with the empty-catalog message</td><td>Drawer tests and the App no-warnings test.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon logs once per request, and nothing without issues</td><td>With the daemon&#39;s own <code>DAEMON_LOGGER</code> settings (stream captured), exactly one <code>Task catalog discovery found issues</code> line with <code>issueCount: 1</code>, and zero otherwise.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon entry point uses the warn-level logger</td><td><code>startServer()</code> with no <code>logger</code> gives <code>app.log.level === 'warn'</code>. Mutations: default <code>false</code> → red, <code>DAEMON_LOGGER</code> level <code>error</code> → red (2 tests).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Built daemon prints the warning (<code>node dist/src/start.js</code>, port 4917, scratch DB, throwaway repo)</td><td>Two catalog requests → two <code>"level":40</code> lines with <code>issueCount: 2</code> (missing ID and duplicate <code>184</code>) after the startup banner.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Unreadable folder and file</td><td><code>unreadable</code> issues for <code>m2</code> and <code>m3/task-locked.html</code>. Mutation: both sites → <code>missing-id</code> → red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Pre-#M6.3·5 daemon sends plain strings</td><td>App shows them as issues and drops non-string junk. Mutation: strings dropped → red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real repos (<code>discoverTaskCatalog</code> probe)</td><td>Epimetheus: duplicate 184, duplicate 185. taxonomy-resolver: duplicate TBD (16 files). claw-finance: 2 missing IDs. Taxonomy Factory and Baymax: 0 issues.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Mutation: duplicate threshold <code>&lt; 2</code> → <code>&lt; 99</code></td><td>Red (duplicate test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: <code>normalizeTaskId</code> returns the raw ID</td><td>Red (duplicate test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: always <code>missing-id</code></td><td>Red (structured issues test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: log removed / logged even with no issues</td><td>Each red (one logging test each), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: notice never renders (<code>&gt; 999</code>)</td><td>Red (3 tests: 2 drawer, 1 App), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: notice not gated on loading/error</td><td>Red (gating test), restored → green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: App drops the warnings (<code>setCatalogIssues([])</code>)</td><td>Red (App test), restored → green. All files restored byte-identical (<code>cmp</code>).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>. This is round 2. The round-1 blocker is fixed and I confirmed it on the built daemon, and all four round-1 nits are addressed. Local CI is green (87 files, 1203 tests), and five rework mutations reproduce. Two optional nits remain: unrelated README reformatting, and some stale writeup text. There are no new FINDINGs.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 72 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress. There is one blocker: the daemon log in <code>src/server/routes/catalogs.ts</code> is a no-op in the real daemon, which runs Fastify with <code>logger: false</code>. I confirmed that by probing <code>node dist/src/start.js</code>. Everything else holds up: local CI is green, the discovery issues and the drawer notice behave to spec against the real daemon, and three of the recorded mutations reproduce. There are four optional nits and one <code>[ADJACENT]</code> FINDING.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: no blockers. What I verified independently.</b></p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed: typecheck, lint, format, build, and 87 files / 1203 tests, as the Test plan says. The header counts are right too: 12 files, +437 / −37. The test run printed no logger output, so the new default does not leak into the suite. As in round 1, I ran it on Node 25.2.1, because the <code>.nvmrc</code> pin (Node 22) is not installed here.</li>
+      <li><b>Daemon.</b> See the note on <code>src/server/index.ts</code>. The discovery warning prints once per request, and nothing prints when there are no issues. 5xx errors now print too, and routine cockpit traffic stays silent.</li>
+      <li><b>Mutations.</b> I re-ran the five added in rework, and each gives the red count the Test plan records:
+        <ul>
+          <li><code>startServer</code> without the default: 1 red.</li>
+          <li><code>DAEMON_LOGGER</code> at <code>error</code>: 2 red.</li>
+          <li>The route&#39;s log call disabled: 1 red.</li>
+          <li>Both <code>unreadable</code> sites changed to <code>missing-id</code>: 1 red across the full suite.</li>
+          <li>The App dropping bare-string warnings: 1 red.</li>
+        </ul>
+        I backed up each file first and restored it byte-identical. The hash of <code>git diff HEAD</code> is unchanged.</li>
+      <li><b>Real repos.</b> I ran the built <code>discoverTaskCatalog</code> read-only, and the results match the Test plan row:
+        <ul>
+          <li>Epimetheus: duplicates <code>184</code> and <code>185</code>, with all 267 tasks listed.</li>
+          <li>taxonomy-resolver: one duplicate <code>TBD</code> across 16 files.</li>
+          <li>claw-finance: two <code>missing-id</code> issues.</li>
+          <li>Taxonomy Factory and Baymax: no issues.</li>
+        </ul></li>
+      <li><b>Round-1 nits.</b> All four are fixed in code:
+        <ul>
+          <li><code>role="status"</code> is on a wrapping <code>div</code> (<code>CatalogStagingDrawer.tsx:420–424</code>).</li>
+          <li><code>catalogIssuesFrom</code> maps legacy strings and drops junk (<code>App.tsx:117</code>).</li>
+          <li>The <code>unreadable</code> test pins both sites.</li>
+          <li>The README bullet is at line 163.</li>
+        </ul></li>
+      <li><b>Bundle.</b> Every changed code file has a <code>&lt;span class="file"&gt;</code> entry in the tour, so the drain loop&#39;s <code>validateDirtyBundle</code> check accepts the working tree.</li>
+    </ul>
+    <p>I found nothing new worth a FINDING.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: two tests together meet round 1&#39;s &ldquo;test it with the logger setup the daemon really uses&rdquo;.</b> No single test starts the daemon through <code>startServer()</code> and then sends a catalog request. Two tests cover the chain between them:</p>
+    <ul>
+      <li>the entry-point test pins that <code>startServer()</code> runs at level <code>warn</code>;</li>
+      <li>the request tests build their logger from <code>DAEMON_LOGGER</code> itself.</li>
+    </ul>
+    <p>Between them, the level cannot drift and the route&#39;s call cannot disappear without a red test. The <code>startServer</code> mutation shows the first, and the route mutation shows the second. The one link neither covers is that <code>src/start.ts:4</code> calls <code>startServer()</code> without a <code>logger</code>, which is one line to read. The built-daemon run above covers the whole chain end to end. I accept this; no human decision is needed.</p>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general · this writeup</span></div>
+    <p>Optional; this text becomes the committed record. Three things are stale or off:</p>
+    <ul>
+      <li><b>Tests paragraph.</b> The tour paragraph for the test files still lists only the round-1 tests. It leaves out the <code>unreadable</code> folder and file test, the <code>daemon entry point logging</code> test, and the App test for plain-string warnings. The Test plan does list them.</li>
+      <li><b>Escaped markup.</b> The author reply under <code>catalogs.ts</code> shows a literal <code>&lt;code&gt;</code> tag around the second <code>184</code>, because that markup is escaped twice.</li>
+      <li><b>Unsorted folders.</b> The <code>parser.ts</code> entry says the issue order &ldquo;no longer depends on <code>readdir</code> order&rdquo;. That is true for files, but <code>unreadable</code> folder issues are still pushed during the walk, in <code>readdir</code> order.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 1: what I verified independently.</b></p>
+    <ul>
+      <li><code>npm run ci</code> is green: typecheck, lint, format, build, and 87 files / 1200 tests, as the Test plan says. The header counts are right as well: 10 files, +327 / −17.</li>
+      <li>Assumption: I ran CI on Node 25.2.1. The <code>.nvmrc</code> pin (Node 22) is not installed on this machine, and <code>engines</code> accepts <code>&gt;=22</code>.</li>
+      <li>I probed the real daemon: <code>node dist/src/start.js</code> with a scratch DB, on a spare port, against a throwaway repo. <code>GET /api/projects/:id/catalogs</code> returned the <code>missing-id</code> and <code>duplicate-id</code> issues in the shape the spec gives, and every task stayed listed. The daemon logged nothing (see the <code>catalogs.ts</code> blocker).</li>
+      <li>I re-ran three of the recorded mutations and got the same red counts: <code>normalizeTaskId</code> returning the raw ID (1 red), the notice never rendering (3 red: 2 drawer tests, 1 App test), and the App dropping the warnings (1 red). All files were restored byte-identical, and the hash of <code>git diff HEAD</code> is unchanged.</li>
+      <li>Nothing else reads the discovery <code>warnings</code>. The <code>warnings?: string[]</code> in <code>src/orchestrator/types.ts</code> belongs to the done mutator. <code>test/catalogs-and-tasks-routes.test.ts</code> still expects <code>[]</code> and passes.</li>
+      <li>Twin rows are still selected together, because selection is keyed by ID. The spec puts that out of scope, and it is already recorded in <code>docs/tasks/m6/notes.md</code> (2026-09-30, M6.3·4 Findings), so it is not repeated here.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: &ldquo;the daemon logs them&rdquo; means the running daemon actually prints them.</b> The spec&#39;s Details name <code>request.log.warn</code> as the mechanism, and the diff does call it. But criterion 4 and the Summary describe an outcome: &ldquo;log them on the daemon, so the user knows which reports are affected and why&rdquo;. M1.3 (<code>task-fastify-daemon-server-setup.html</code>) asked for logging to be &ldquo;disabled in test runs to prevent log noise&rdquo;, which means the real daemon was meant to log. Because the mechanism does not produce the outcome, I judged by the outcome. That is why the <code>catalogs.ts</code> note is a blocker, not a nit.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed; the outcome is what counts. The real daemon now prints the line (see the <code>catalogs.ts</code> reply above for the <code>node dist/src/start.js</code> run).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--nit review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general · README.md:163</span></div>
+    <p>The Definition of done asks for docs to be updated when behaviour changes. The README&#39;s <i>Catalog Staging Drawer</i> bullet does not mention the new notice or the daemon warning. One sentence would do: reports that were skipped or share an ID are listed in an expandable notice in the drawer, and the daemon logs them. Optional.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed. The README&#39;s <i>Catalog Staging Drawer</i> bullet now says that skipped reports (unreadable, or missing an ID or title) and reports sharing an ID are listed in an expandable notice at the top of the drawer, and that the daemon logs them as a warning.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] The daemon runs with Fastify&#39;s logger off, so its 5xx error handler logs nothing.</b></p>
+    <p><code>src/start.ts:4</code> calls <code>startServer()</code> without a <code>logger</code>, and <code>buildApp</code> (<code>src/server/app.ts:23</code>) defaults to <code>logger: false</code>. The error handler checks <code>app.log</code>, which is truthy even with the logger off, and then calls <code>reply.log.error(error)</code> (<code>src/server/app.ts:100–101</code>). That call is a no-op. I checked it with a <code>logger: false</code> Fastify instance: the route returned 500, <code>reply.log.error</code> was <code>function noop () { }</code>, and nothing was written. So any unhandled route error reaches the client as a 500 and leaves no trace on the daemon. M1.3 (<code>docs/tasks/m1/m1.3-fastify-http-websocket-gateway/task-fastify-daemon-server-setup.html</code>) asked for logging to be disabled in test runs, not everywhere. If this report&#39;s blocker is fixed by adding a warn-level logger in <code>src/start.ts</code>, this is fixed at the same time. If it is fixed with <code>console.warn</code>, this problem remains and needs its own fix. No task or note covers it: I searched <code>docs/tasks</code> (HTML and <code>notes.md</code>) for <code>reply.log</code>, <code>request.log</code>, <code>logger</code>, <code>setErrorHandler</code> and <code>src/start.ts</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Resolved by this rework. The daemon now starts with <code>DAEMON_LOGGER</code> (warn level), so <code>reply.log.error</code> in the 5xx handler is a real logger call, not a no-op. No separate fix is needed.</p>
+    </div>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-09-30 after review (drain-single-task; manual QA waived by loop policy). Before commit, the unrelated Prettier table padding in <code>README.md</code> (round-2 nit) was reverted; the README diff is now the single drawer-bullet line.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The running daemon picks it up on the next build and restart.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

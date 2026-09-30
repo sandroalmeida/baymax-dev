@@ -36,8 +36,14 @@ export interface PipelineRecord {
   review: PipelineStageConfig;
   rework: PipelineStageConfig;
   stageOverrides?: Record<string, Record<string, unknown>>;
+  /** Review rounds a task may use before the drain halts it. */
+  maxReviewRounds: number;
   isDefault: boolean;
   isBuiltin: boolean;
+  /** Stable identity of a built-in preset; seeding matches on it instead of the name. */
+  seedKey?: string;
+  /** Set while the pipeline is archived; archived pipelines are hidden from lists and pickers. */
+  archivedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -61,6 +67,9 @@ export interface PipelineRow {
   stage_overrides: string | null;
   is_default: number;
   is_builtin: number;
+  max_review_rounds: number;
+  seed_key: string | null;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -73,8 +82,11 @@ export interface CreatePipelineInput {
   review: PipelineStageConfig;
   rework: PipelineStageConfig;
   stageOverrides?: Record<string, Record<string, unknown>>;
+  /** Defaults to 3 when omitted. */
+  maxReviewRounds?: number;
   isDefault?: boolean;
   isBuiltin?: boolean;
+  seedKey?: string;
 }
 
 export interface UpdatePipelineInput {
@@ -85,6 +97,7 @@ export interface UpdatePipelineInput {
   review?: Partial<PipelineStageConfig>;
   rework?: Partial<PipelineStageConfig>;
   stageOverrides?: Record<string, Record<string, unknown>>;
+  maxReviewRounds?: number;
   isDefault?: boolean;
 }
 

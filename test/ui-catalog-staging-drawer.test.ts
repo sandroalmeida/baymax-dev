@@ -166,6 +166,77 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
       expect(html).not.toContain('No tasks match your search');
     });
 
+    it('lists every discovery issue in a notice above the tasks', () => {
+      const issues = [
+        {
+          kind: 'missing-id',
+          files: ['m1/task-no-id.html'],
+          message: 'Skipped m1/task-no-id.html: missing ID in the report header',
+        },
+        {
+          kind: 'duplicate-id',
+          id: '184',
+          files: ['m3/task-184-a.html', 'm4/task-184-b.html'],
+          message: 'Duplicate ID 184 in 2 files: m3/task-184-a.html, m4/task-184-b.html',
+        },
+      ];
+      const html = renderToString(
+        React.createElement(CatalogStagingDrawer, {
+          isOpen: true,
+          onClose: vi.fn(),
+          milestones: customMilestones,
+          issues,
+        }),
+      );
+
+      expect(html).toContain('data-testid="drawer-catalog-issues"');
+      expect(html).toContain('2 catalog issues');
+      expect(html).toContain('Skipped m1/task-no-id.html: missing ID in the report header');
+      expect(html).toContain('Duplicate ID 184 in 2 files: m3/task-184-a.html, m4/task-184-b.html');
+      expect(html).toContain('M1.1·1');
+    });
+
+    it('explains an empty catalog whose files were all skipped', () => {
+      const html = renderToString(
+        React.createElement(CatalogStagingDrawer, {
+          isOpen: true,
+          onClose: vi.fn(),
+          milestones: [],
+          issues: [
+            {
+              kind: 'missing-id',
+              files: ['task-a.html'],
+              message: 'Skipped task-a.html: missing ID in the report header',
+            },
+          ],
+        }),
+      );
+
+      expect(html).toContain('1 catalog issue:');
+      expect(html).toContain('Skipped task-a.html: missing ID in the report header');
+      expect(html).toContain('data-testid="drawer-empty-catalog"');
+    });
+
+    it('shows no issue notice without issues, while loading, or on a load error', () => {
+      const issues = [
+        { kind: 'missing-id', files: ['task-a.html'], message: 'Skipped task-a.html' },
+      ];
+      const render = (props: Record<string, unknown>) =>
+        renderToString(
+          React.createElement(CatalogStagingDrawer, {
+            isOpen: true,
+            onClose: vi.fn(),
+            milestones: customMilestones,
+            ...props,
+          }),
+        );
+
+      expect(render({})).not.toContain('drawer-catalog-issues');
+      expect(render({ issues: [] })).not.toContain('drawer-catalog-issues');
+      expect(render({ issues, loading: true })).not.toContain('drawer-catalog-issues');
+      expect(render({ issues, error: 'boom' })).not.toContain('drawer-catalog-issues');
+    });
+
     it('shows the search-miss message only when the catalog has tasks', () => {
       const manager = new CatalogStagingManager({ milestones: customMilestones });
       manager.setSearchQuery('NonExistentKeyword');

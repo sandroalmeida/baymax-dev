@@ -5,6 +5,7 @@ import { migration004 } from './004_subscriptions.js';
 import { migration005 } from './005_queue_items.js';
 import { migration006 } from './006_drain_runs.js';
 import { migration007 } from './007_pipeline_archive_and_review_rounds.js';
+import { migration008 } from './008_queue_pipeline_snapshot.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -15,6 +16,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration005,
   migration006,
   migration007,
+  migration008,
 ];
 
 export {
@@ -25,4 +27,5 @@ export {
   migration005,
   migration006,
   migration007,
+  migration008,
 };

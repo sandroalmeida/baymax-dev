@@ -124,8 +124,15 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
   return instance;
 }
 
+/**
+ * Logger the running daemon uses unless the caller passes its own: warnings and errors only, so
+ * catalog discovery issues and 5xx route errors reach the terminal without per-request noise.
+ * buildApp and createDaemonServer keep logging off, which is what the tests build on.
+ */
+export const DAEMON_LOGGER = { level: 'warn' } as const;
+
 export async function startServer(options?: ServerOptions): Promise<DaemonServerInstance> {
-  const daemon = createDaemonServer(options);
+  const daemon = createDaemonServer({ ...options, logger: options?.logger ?? DAEMON_LOGGER });
   await daemon.start();
   return daemon;
 }

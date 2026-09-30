@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { parseCatalogHub, parseTaskDocument } from '../../catalog/parser.js';
+import { parseTaskDocument } from '../../catalog/parser.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
 import { ProjectStore } from '../../db/projects.js';
 
@@ -42,46 +42,8 @@ async function locateTaskDocument(tasksDir: string, taskId: string): Promise<str
         return directPath;
       }
     } catch {
-      // Not at direct path, proceed with catalog / directory search
+      // Not at direct path, proceed with directory search
     }
-  }
-
-  // Check catalog hub index.html to resolve task href by ID or slug
-  const catalogHubPath = path.join(tasksDir, 'index.html');
-  try {
-    const hubContent = await fs.readFile(catalogHubPath, 'utf-8');
-    const hub = parseCatalogHub(hubContent, catalogHubPath);
-    const targetNorm = normalizeId(taskId);
-
-    for (const ms of hub.milestones) {
-      for (const grp of ms.groups) {
-        for (const t of grp.tasks) {
-          const tNorm = normalizeId(t.id);
-          const slug = path.basename(t.href, '.html');
-          if (
-            tNorm === targetNorm ||
-            t.id === taskId ||
-            slug === taskId ||
-            t.href === taskId ||
-            t.href.endsWith(`/${taskId}`) ||
-            t.href.endsWith(`/${taskId}.html`)
-          ) {
-            const resolvedHref = path.resolve(tasksDir, t.href);
-            const relHref = path.relative(tasksDir, resolvedHref);
-            if (!relHref.startsWith('..') && !path.isAbsolute(relHref)) {
-              try {
-                await fs.stat(resolvedHref);
-                return resolvedHref;
-              } catch {
-                // Sibling path in catalog doesn't exist on disk
-              }
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    // Catalog hub reading failed, fallback to recursive directory scan
   }
 
   // Recursive search within tasks directory for matching filename or task ID

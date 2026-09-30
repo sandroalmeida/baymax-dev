@@ -513,7 +513,7 @@ describe('Pipelines REST Endpoints', () => {
     });
   });
 
-  describe('Queue run lock', () => {
+  describe('Editing during a queue run', () => {
     let lockedApp: FastifyInstance;
 
     beforeEach(async () => {
@@ -529,7 +529,7 @@ describe('Pipelines REST Endpoints', () => {
       await lockedApp.close();
     });
 
-    it('rejects every pipeline mutation while a queue run is active', async () => {
+    it('accepts every pipeline mutation while a queue run is active', async () => {
       const listRes = await lockedApp.inject({ method: 'GET', url: '/api/pipelines' });
       expect(listRes.statusCode).toBe(200);
       const id = (JSON.parse(listRes.payload).data[0] as PipelineRecord).id;
@@ -546,8 +546,7 @@ describe('Pipelines REST Endpoints', () => {
       ];
       for (const request of requests) {
         const res = await lockedApp.inject(request);
-        expect(res.statusCode, `${request.method} ${request.url}`).toBe(409);
-        expect(JSON.parse(res.payload).error.code).toBe('QUEUE_RUNNING');
+        expect([200, 201], `${request.method} ${request.url}`).toContain(res.statusCode);
       }
     });
   });

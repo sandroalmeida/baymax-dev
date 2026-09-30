@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Snapshot the pipeline when a task starts</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Snapshot the pipeline when a task starts</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.1-pipeline-model-and-execution/task-snapshot-pipeline-when-a-task-starts.html"><code>task-snapshot-pipeline-when-a-task-starts.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+515</span> / <span style="color:var(--bad)">−24</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>When the drain first starts work on a queued task, it saves the pipeline's current state onto the queue item (<code>queue_items.pipeline_snapshot</code>, migration 008). From then on the task runs on that snapshot: every phase, review round, resume and daemon restart. Tasks not yet started still read the live pipeline, so edits reach them. The start preflight checks snapshots for started tasks. Reassigning a task to another pipeline clears its snapshot. The <code>409 QUEUE_RUNNING</code> lock on pipeline edits is removed. Look hardest at the resume path (the snapshot is the only thing that makes a retry keep the old pipeline) and at reassignment clearing the snapshot.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Users will edit pipelines from the UI (M7.3), including while a queue runs. The requirement: a task in progress keeps the pipeline it started with, and the next task picks up the edit.</li>
+    <li>Before this change, the drain kept the pipeline only in memory for one pass of <code>run()</code>. A halt followed by a retry, or a daemon restart, read the edited pipeline halfway through a task. To avoid that, all edits were refused while a queue ran.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.1-pipeline-model-and-execution/task-snapshot-pipeline-when-a-task-starts.html"><code>task-snapshot-pipeline-when-a-task-starts.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Pipeline create, edit, clone and set-default answered <code>409 QUEUE_RUNNING</code> during a run.</li>
+        <li>A halted task resumed with whatever the pipeline was at retry time, including after a restart.</li>
+        <li>The start preflight checked the live pipelines only.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Pipelines can be edited at any time.</li>
+        <li>Each task runs on the snapshot taken when it started, which persists across halts, retries and restarts. A task that hasn't started yet gets the live pipeline.</li>
+        <li><code>GET /api/queue</code> items carry <code>pipelineSnapshot</code> and <code>pipelineSnapshotAt</code> once started, and the preflight checks the same snapshot the task will run.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>In <code>run()</code>, the task's state machine is built from the item's snapshot. The snapshot is taken the first time the task gets here, and <code>stageConfig</code> for every phase (and so <code>task:stage_start</code> and the cost ledger) comes from that machine. <code>assertHarnessesCompatible</code> checks snapshots for started items and live pipelines for the rest.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">726</span>  <span class="del">const pipeline = pipelines.getPipeline(item.assignedPipeline);</span>
+<span class="ln">727</span>  <span class="del">if (!pipeline) {</span>
+<span class="ln">728</span>  <span class="del">  this.halt(`Unknown pipeline ID: ${item.assignedPipeline}`, 'UNEXPECTED_STATUS', item.id);</span>
+<span class="ln">729</span>  <span class="del">  return;</span>
+<span class="ln">730</span>  <span class="del">}</span>
+<span class="ln">731</span>  const machine = new DrainStateMachine({ repoRoot: repositoryPath, pipeline });</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">736</span>  <span class="add">// The task runs its whole cycle on the pipeline as it was when the task first started;</span>
+<span class="ln">737</span>  <span class="add">// edits made since then reach only tasks that have not started.</span>
+<span class="ln">738</span>  <span class="add">let pipeline = item.pipelineSnapshot;</span>
+<span class="ln">739</span>  <span class="add">if (!pipeline) {</span>
+<span class="ln">740</span>  <span class="add">  const current = pipelines.getPipeline(item.assignedPipeline);</span>
+<span class="ln">741</span>  <span class="add">  if (!current) {</span>
+<span class="ln">742</span>  <span class="add">    this.halt(`Unknown pipeline ID: ${item.assignedPipeline}`, 'UNEXPECTED_STATUS', item.id);</span>
+<span class="ln">743</span>  <span class="add">    return;</span>
+<span class="ln">744</span>  <span class="add">  }</span>
+<span class="ln">745</span>  <span class="add">  pipeline = queue.snapshotPipeline(item.queueId, current);</span>
+<span class="ln">746</span>  <span class="add">}</span>
+<span class="ln">747</span>  const machine = new DrainStateMachine({ repoRoot: repositoryPath, pipeline });</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:736-747, 352-363</span></div>
+        <p><b>The snapshot is read and written in the right place.</b> <code>getPipeline</code> and <code>snapshotPipeline</code> run back to back with no <code>await</code> between them, so a concurrent <code>PUT /api/pipelines/:id</code> can't land between the read and the write. The snapshot is taken after the <code>complete</code> check, so a Done item never gets one. The event, the adapter and <code>recordPhaseCost</code> all take <code>decision.stageConfig</code> from this one machine (lines 797–832). I found no other live-pipeline read on the run path. What's left in <code>src/</code> is the routes, staging's default pipeline, and the preflight's unstarted items, which is correct. The preflight checking snapshots of started items matches the spec. I reproduced mutation M1 on an isolated copy of the tree. The seeded-start, restart-retry and same-daemon-retry tests go red, and the mid-run edit test stays green, as the Test plan says.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/queue.ts</span></h3>
+      <p><code>QueueItemRecord</code> gains <code>pipelineSnapshot?</code> and <code>pipelineSnapshotAt?</code>, parsed in <code>mapRow</code>. The new <code>snapshotPipeline(queueId, pipeline)</code> writes only when no snapshot exists (<code>WHERE pipeline_snapshot IS NULL</code>) and returns the stored one, so a second call never replaces the first. <code>assignPipeline</code> now also clears <code>pipeline_snapshot</code> and <code>pipeline_snapshot_at</code>.</p>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/queue.ts:155-184</span></div>
+        <p><b>The write is idempotent, and reassignment clears the snapshot atomically.</b> The <code>IS NULL</code> guard, combined with returning the stored copy, means a second call can never replace a task's first snapshot. Even if <code>run()</code> skipped the in-memory read, the task would still get its stored snapshot. <code>assignPipeline</code> clears both columns in the same <code>UPDATE</code> that changes <code>pipeline_id</code>, so no reader can see a new pipeline paired with the old snapshot. Reassigning a task to the pipeline it already has also clears the snapshot, which is a handy way to pick up edits. Mutation M3 reproduces: the reassign test goes red.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/queue.ts:172-184</span></div>
+        <p><b>Optional: no test pins the <code>IS NULL</code> guard.</b> Dropping <code>AND pipeline_snapshot IS NULL</code> leaves every test green. The only test that calls <code>snapshotPipeline</code> calls it once, on an item with no snapshot, and <code>run()</code> calls it only when the item it holds has none. The guard is defensive today, but this entry and the round-1 note both rely on "a second call never replaces the first". A two-line store test would keep that true: call it twice with different pipelines and expect the first one back. Not blocking.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/008_queue_pipeline_snapshot.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Adds <code>queue_items.pipeline_snapshot TEXT</code> and <code>pipeline_snapshot_at DATETIME</code>; <code>down</code> drops them. Registered in <code>src/db/migrations/index.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers and exports <code>migration008</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p>Removes the <code>preHandler</code> that answered <code>409 QUEUE_RUNNING</code> to every non-GET request during a run (HEAD lines 61–72). A one-line comment records why no lock is needed.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-snapshot-drain.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Real daemon, real git repository, and a fake harness that records <code>task:phase:model</code> for every run. The tests cover:</p>
+      <ul>
+        <li>An edit made during A1's implement phase returns 200; A1's review uses the old model, and A2's uses the new one, as shown by the events and the cost ledger.</li>
+        <li>A snapshot seeded before start: the run uses it for A1, and the preflight receives it, while A2 uses and is checked on the live pipeline.</li>
+        <li>Halt, edit, retry in the same daemon: the retry uses the snapshot.</li>
+        <li>Halt, edit, restart the daemon, retry: the retry uses the snapshot.</li>
+        <li>Halt, reassign to a clone: the snapshot is cleared and the retry uses the clone's model.</li>
+        <li>Migration 008 leaves existing items without a snapshot.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-snapshot-drain.test.ts:96-142, 267-323</span></div>
+        <p><b>AC 1 is ticked, but no test asserts <code>task:stage_start</code>. The only cost-ledger assertion is in the one test that can't fail when the snapshot read is removed.</b> AC 1 requires A's later phases to use the snapshot's harness and model, "as shown in <code>task:stage_start</code> and the cost ledger — verified by removing the snapshot read … and watching the test fail". No test in this diff reads a <code>task:stage_start</code> frame. <code>events</code> here is the fake adapter's own record of <code>stage.model</code>, not the broadcast frame, although the Test plan's "in events and <code>cost_ledger</code>" makes it sound like the broadcast. The ledger is asserted only in the mid-run edit test, which, as the Test plan says, stays green under the mutation. The tests that do go red (seeded start, same-daemon retry, restart retry) check only the adapter's record. The behavior is right today, because the event, the adapter and the ledger all read <code>decision.stageConfig</code>. What's missing is the proof the criterion asks for, which would also catch a later change that takes the event's model or the ledger's model from somewhere else.</p>
+        <p><b>Required change.</b> In <code>daemonFor</code>, wrap <code>multiplexer.broadcast</code> to record each <code>task:stage_start</code> frame's <code>phase</code> and <code>model</code>, as <code>test/halt-recovery-integration.test.ts:642</code> does. In the same-daemon and restart retry tests, assert two things: the retried review's <code>task:stage_start</code> names the original model, and both <code>cost_ledger</code> review rows name it too. I tried this on an isolated copy. It takes about six lines, passes on this tree, and fails under mutation M1 (<code>expected 'review:review-v2' to be 'review:gpt-5-codex'</code>). Then reword the Test plan rows and this entry so each one names the observable its test actually checks.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>test/pipeline-snapshot-drain.test.ts</code>. <code>daemonFor</code> now wraps <code>multiplexer.broadcast</code> and records each <code>task:stage_start</code> frame as <code>phase:model</code>. Both retry tests assert on it: after the restart, the retried review frame names the original model, and in the same-daemon test both review frames do. Both tests also assert that every <code>cost_ledger</code> review row names the original model (<code>reviewLedgerModels</code>). Mutations:<br>• <b>M1</b> (build the machine from the live pipeline): both tests go red.<br>• <b>Frame</b> (change the frame's <code>model</code> to the live pipeline's review model): both go red on <code>expected [ 'review:review-v2' ] to deeply equal [ 'review:gpt-5-codex' ]</code>.<br>• <b>Ledger</b> (suffix the ledger model): both go red on <code>expected [ 'gpt-5-codex-x', … ]</code>.<br>All restored byte-identical (<code>cmp</code>). The Test plan rows now name the observable each test checks.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-snapshot-drain.test.ts:105-114, 313-319, 347-351</span></div>
+        <p><b>Round 2: AC 1 now has the evidence it names.</b> <code>daemonFor</code> records every broadcast <code>task:stage_start</code> frame, and both retry tests assert the frames and every <code>cost_ledger</code> review row. I reproduced all three mutations on an isolated copy:</p>
+        <ul>
+          <li><b>M1</b> (live pipeline instead of the snapshot) turns the seeded-start test and both retry tests red.</li>
+          <li><b>Frame</b> (the frame's model taken from the live pipeline) turns both retry tests red on <code>expected [ 'review:review-v2' ] to deeply equal [ 'review:gpt-5-codex' ]</code>.</li>
+          <li><b>Ledger</b> (suffix the ledger model) turns both retry tests and the mid-run edit test red.</li>
+        </ul>
+        <p>"Verified by removing the snapshot read … and watching the test fail" now holds for both observables the criterion names. The file passed six runs in a row.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/pipelines-routes.test.ts</span></h3>
+      <p>The "Queue run lock" case now asserts that create, edit, set-default and clone succeed while <code>drainCoordinator.isRunning</code> is true.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Round 1: the sentence saying pipeline edits return <code>409</code> during a run is replaced with the snapshot rule, and the <code>PUT /api/queue/:queueId/pipeline</code> sentence now says reassignment drops the task's pipeline copy. (The review added this entry.)</p>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:115, 221</span></div>
+        <p><b>The README still describes the opposite of what this change does.</b> Line 115 ends with "Pipeline edits return <code>409</code> during a queue run." After this change, create, edit, clone and set-default succeed during a run, and <code>test/pipelines-routes.test.ts</code> now asserts that. The README is the operator's runbook, and the report's Definition of done requires the docs to be updated when behavior changes. Line 221 describes <code>PUT /api/queue/:queueId/pipeline</code> only as "changes an assignment". It now also drops the task's snapshot. That makes it the only way to move a halted task off the pipeline it started with, because a retry after fixing the pipeline reruns the snapshot. An operator can't work that out from the README.</p>
+        <p><b>Required change.</b> Replace the sentence on line 115 with the new rule. Pipelines can be edited while a queue runs. Each task runs on a copy of its pipeline, taken when the drain first starts work on it and kept across halts, retries and daemon restarts, so an edit reaches only tasks that haven't started. On line 221, add that reassigning a task drops its snapshot, so its next phase uses the newly assigned pipeline as it is at that point. Keep this README entry in the tour, so the drain's bundle check accepts the README edit.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>README.md</code>. Line 115 now says pipelines can be edited while a queue runs: each task runs on a copy taken when the drain first starts it, kept across halts, retries and restarts, so an edit reaches only tasks that haven't started. The <code>PUT /api/queue/:queueId/pipeline</code> sentence now says it drops the task's copy, so the next phase uses the newly assigned pipeline as it is then, which is the way to move a halted task off the pipeline it started with. <code>README.md</code> is outside the <code>npm run format</code> globs and was already not Prettier-clean at <code>HEAD</code>, so I left its layout as is.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:115, 221</span></div>
+        <p><b>Round 2: the README now matches the code.</b> Line 115 states the rule correctly: an edit reaches only tasks that have not started, and each task's copy survives halts, retries and restarts. Line 221 tells the operator that reassignment drops the copy and that it is the way to move a task off the pipeline it started with. Line 223 is still accurate: queue edits return <code>409</code> during an active run, which is what limits reassignment to halted or idle runs.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Where the snapshot lives</h3>
+      <p>On the queue item, not in <code>drain_runs</code>. Every path that resumes a task rebuilds its <code>items</code> from <code>QueueStore.list</code>: <code>resolve()</code>, and <code>start()</code> after an abort. A run record is per run, not per task. <code>run()</code> reads the snapshot from the item loaded at start or resolve; that is sufficient because a snapshot is only ever written inside <code>run()</code> for the item being processed. Queue items outlive a finished task, so a Done task keeps its snapshot as a record of what it ran.</p>
+    </div>
+    <div class="card">
+      <h3>② Reassignment clears the snapshot</h3>
+      <p>Editing a pipeline never changes a started task, but <code>PUT /api/queue/:queueId/pipeline</code> does: choosing another pipeline for one task is an explicit per-task decision. That route is still blocked with 409 while a run is active, so this only happens while the run is halted or not running. Without it, a halted task stuck on a broken model could never be moved off it.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Edit during task A1 (AC 1, AC 2)</td><td>PUT → 200; the adapter's stage model and <code>cost_ledger</code> show A1's review on the old model and A2's on the new one; each item holds its own snapshot</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Snapshot read and preflight at start</td><td>A1, with a seeded snapshot, runs and is checked on <code>review-v1</code>; A2 on the live model</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Halt → edit → retry, same daemon and after restart (AC 1, AC 3)</td><td>The retried review's <code>task:stage_start</code> frame, the adapter's stage model and every <code>cost_ledger</code> review row all name the original model (review round 1)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Reassign a halted task (AC 4)</td><td>Snapshot cleared; the retry uses the newly assigned pipeline, whose snapshot is then stored</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Migration 008 (AC 5)</td><td>Existing items have no snapshot and keep their pipeline</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: build the machine from the live pipeline, ignoring the snapshot</td><td>The same-daemon retry, restart retry and start-snapshot tests go red; green once restored (<code>cmp</code> byte-identical). The mid-run edit test stays green: within one pass of <code>run()</code> the machine was already held in memory before this change, so the snapshot's effect shows in the resume and seeded-start tests</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: preflight checks only the live pipelines</td><td>The start-snapshot test goes red; green once restored</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: <code>assignPipeline</code> keeps the snapshot</td><td>The reassign test goes red; green once restored</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations: frame model / ledger model (review round 1)</td><td>Retry tests go red on the frame assertion and on the ledger assertion respectively; green once restored</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>typecheck, lint, format, build, tests: 89 files, 1231 tests</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-09-30 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 84 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: no blockers. Both round-1 blockers are fixed, and mutation testing confirms both fixes.</b></p>
+    <ul>
+      <li><b>README</b> (<code>README.md:115, 221</code>) now states the snapshot rule, and says reassignment is how a task leaves the pipeline it started with. See the inline note.</li>
+      <li><b>AC 1 evidence.</b> The retry tests now assert the <code>task:stage_start</code> frames and the <code>cost_ledger</code> review rows. They go red when the snapshot read, the frame model or the ledger model is broken. See the inline note on <code>test/pipeline-snapshot-drain.test.ts</code>.</li>
+    </ul>
+    <p>All five criteria are met, and each has a test. CI is green (89 files, 1231 tests). One optional nit remains: no test pins <code>snapshotPipeline</code>'s <code>IS NULL</code> guard (inline on <code>src/db/queue.ts:172-184</code>). One out-of-scope finding is recorded below; it does not block this report. Confidence 94.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified in round 2.</b></p>
+    <ul>
+      <li><b>Local CI (AC 5).</b> <code>npm run ci</code> is green on the working tree. Typecheck, lint, format and build are clean, and 89 files with 1231 tests pass. The only warning is Node's own <code>--localstorage-file</code> notice. <i>Assumption:</i> I ran it on Node v25.2.1. Node 22, the <code>.nvmrc</code> pin, is not installed here; only 24 and 25 are. The change is SQL and TypeScript only, and GitHub Actions on Node 22 remains the authority.</li>
+      <li><b>Mutation sweep.</b> I ran it on an isolated copy and never touched the working tree. Every file was restored byte-identical (<code>cmp</code>). Of 8 single-point mutations, 7 turn a test red:
+        <ul>
+          <li>M1, the live pipeline instead of the snapshot: 3 tests.</li>
+          <li>M2, the preflight on live pipelines only: the start-snapshot test.</li>
+          <li>M3, <code>assignPipeline</code> keeping the snapshot: the reassign test.</li>
+          <li>Restoring the <code>409</code> hook: the route test and the mid-run edit test.</li>
+          <li>Snapshotting every item when the run starts: the mid-run edit test, on A2 (AC 2).</li>
+          <li>The frame-model and ledger-model mutations: the retry tests.</li>
+        </ul>
+        The one survivor is the <code>IS NULL</code> guard; see the nit.</li>
+      <li><b>Upgrade on real data.</b> I copied <code>~/.baymax/baymax.db</code>, which is at migration 006, and ran the built migrations on the copy. Migrations 007 and 008 both applied. All 3 queue items kept their pipeline and have no snapshot. The original database was never opened for writing.</li>
+      <li><b>Independent read.</b>
+        <ul>
+          <li>No live pipeline read remains on the run path. Adapter resolution reads only the <code>stageConfig</code> it is given, <code>DrainStateMachine.setPipeline</code> has no caller, and <code>stageOverrides</code> has no consumer on the run path. I found no further instance of the defect class.</li>
+          <li>Every resume path rebuilds <code>items</code> from <code>QueueStore.list</code>. Retry, clarify and skip go through <code>resolve()</code>. A restart goes through <code>restore()</code> and then <code>resolve()</code>. An abort is followed by a fresh <code>start()</code>.</li>
+          <li>The pipelines router has no <code>DELETE</code> or archive route, so removing the hook unlocks exactly create, edit, set-default and clone.</li>
+          <li><code>checkPipelines</code> dedupes issues by message, so checking a live pipeline next to its own snapshot costs nothing extra.</li>
+          <li>Every changed file is declared in the tour, so the drain's bundle check accepts the tree.</li>
+        </ul></li>
+      <li><b>How I read "harness and model" in AC 1.</b> The tests change only the review model. I count the harness as covered too. The frame, the adapter and the ledger all read it from the same <code>decision.stageConfig</code> object as the model, and no code path reads one without the other.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>For QA: a retry reruns the task's copy, even after you fix the pipeline.</b> A task takes its copy before its first phase. If that pipeline is broken and the task halts, editing the pipeline and then retrying runs the broken copy again. To pick up the fix, reassign the task with <code>PUT /api/queue/:queueId/pipeline</code>; reassigning it to the same pipeline also works. This is the spec's rule, and README line 221 documents it. It is not a defect. I'm noting it so QA doesn't report it as one.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The drain works from the queue list it read at start or resolve, so an item deleted since then now halts the run. #M7.3·2's archive cleanup will hit this.</b><br><code>run()</code> in <code>src/orchestrator/drainCoordinator.ts</code> loops over the <code>items</code> array that <code>start()</code> or <code>resolve()</code> read. Suppose it reaches an item whose row has since been deleted. <code>QueueStore.snapshotPipeline</code> (<code>src/db/queue.ts</code>) finds no row and throws <code>Unknown queue item ID: &lt;queueId&gt;</code>. The throw lands outside the loop's per-task handling, so the run halts with <code>UNEXPECTED_STATUS</code>, and the run status still names the previous task. The API can already reach this. The queue routes' <code>409</code> lock checks <code>isRunning</code>, which does not include <code>resolving</code>. So <code>DELETE /api/queue/:queueId</code> returns 200 during the resolve preflight, which runs after <code>resolve()</code> has read <code>items</code> and includes a <code>git fetch</code> of up to 30 s. I reproduced this on an isolated copy by sending the <code>DELETE</code> through the real route inside that window. <code>HEAD</code> went on to implement and finalize the removed task, while this tree halts. The change therefore fails closed where <code>HEAD</code> ran a removed task, so this is not a regression, and a retry recovers because <code>resolve()</code> re-reads the queue. Two gaps remain. First, by code reading: if the halted task itself is removed or reassigned in that window, it already holds a copy, so this pass still runs it on the stale item. Second, #M7.3·2 (<code>task-confirm-archive-and-clear-waiting-queue.html</code>) plans an archive that deletes waiting items while a run is active, and #M7.4·1 requires that "the drain continues without a halt". #M7.3·2's Area touched does not include <code>drainCoordinator.ts</code>, so as planned, #M7.4·1 would halt on this throw. Suggested direction when #M7.3·2 is refined: have <code>run()</code> re-read each item before starting it and skip one that is gone, and add <code>resolving</code> to the queue routes' lock. Nothing else covers this. I searched <code>docs/tasks/**</code> and the milestone <code>notes.md</code> files by anchor (<code>snapshotPipeline</code>, <code>isRunning</code>, <code>resolving</code>, <code>drainCoordinator.ts</code>, <code>src/server/routes/queue.ts</code>), and none of the matches covers the stale list or the resolve window.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Two blockers, both small and neither in the product code. The implementation itself is right.</b></p>
+    <ul>
+      <li><b>README contradicts the change</b> (<code>README.md:115</code>, and line 221 needs a matching addition). See the inline note on the README entry above.</li>
+      <li><b>AC 1 lacks the evidence it names.</b> No test reads <code>task:stage_start</code>, and the ledger assertion sits in the one test that can't fail under the snapshot-read mutation. See the inline note on <code>test/pipeline-snapshot-drain.test.ts</code>.</li>
+    </ul>
+    <p>I traced each criterion to the code. AC 2 is met: A2 reviews on the edited model, in both the adapter record and the ledger. AC 3 is met: the same-daemon and restart retries both stay on the snapshot, and both go red under M1. AC 4 is met: the snapshot is cleared, the retry uses the clone as it is now, and the new snapshot is stored. AC 5 is met: migration 008 adds nullable columns only, and CI is green. The scope matches the spec. The only route change is removing the lock, and the queue routes keep theirs, so reassignment can still happen only while a run is halted or idle. The <code>task:stage_start</code> payload is unchanged. <code>QueueItemRecord</code> only gains optional fields. <code>GET /api/queue</code> now includes the snapshot, which carries nothing beyond what <code>GET /api/pipelines</code> already returns. Once the two fixes land, I expect this to pass.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both blockers are fixed: <code>README.md</code>, and the frame and ledger assertions in the retry tests. Local CI is green: 89 files, 1231 tests.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran.</b></p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green on the working tree. Typecheck, lint, format and build are clean, and 89 files with 1231 tests pass, the counts the Test plan gives. The only warning is Node's own <code>--localstorage-file</code> notice. <i>Assumption:</i> I ran it on Node v25.2.1. The <code>.nvmrc</code> pins Node 22, which isn't installed on this machine (only 24, 25 and a broken 16 are). The change is SQL and TypeScript only, with no native or Node-API surface, so I don't expect a version-specific difference. GitHub Actions CI on Node 22 remains the authority.</li>
+      <li><b>Mutations.</b> I ran these on an isolated copy of the tree and never touched the working tree. M1 (build the machine from the live pipeline) turns 3 tests red. M2 (preflight checks live pipelines only) turns the start-snapshot test red. M3 (<code>assignPipeline</code> keeps the snapshot) turns the reassign test red. All three match the Test plan. The copy was restored byte-identical afterwards.</li>
+      <li><b>Stability.</b> <code>test/pipeline-snapshot-drain.test.ts</code> passed in five consecutive runs, including the mid-run edit test, which issues the <code>PUT</code> from inside the fake harness.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>For QA: tasks halted before the upgrade.</b> Migration 008 leaves existing items without a snapshot, as AC 5 requires. A task that was halted before the upgrade therefore takes its snapshot at its first retry afterwards, from the pipeline as it is at that moment. A retry did the same before this change, because pipeline edits were already allowed while a run was halted. This isn't a defect. I'm noting it so QA doesn't mistake it for one.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; this is expected behavior, as you say.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Out-of-scope candidates I checked are already covered, so I recorded no findings.</b></p>
+    <ul>
+      <li><b>A mid-run edit reaches the next task without the start preflight.</b> Covered by #M7.2·2 (<code>task-register-and-verify-custom-models.html</code>, "Pipeline rule"), which refuses pipeline create and update for unknown or failed models.</li>
+      <li><b>The drain still uses the hard-coded 3-round limit instead of the snapshot's <code>maxReviewRounds</code></b> (<code>DrainStateMachine</code> is built with <code>pipeline</code> only). Covered by #M7.1·3 (<code>task-enforce-per-pipeline-review-round-limit.html</code>).</li>
+      <li><b>End-to-end proof of stage events and ledger rows during a live edit.</b> Covered by #M7.4·1 (<code>task-prove-pipeline-edits-during-a-live-drain.html</code>). That doesn't discharge AC 1 here, which is this report's own criterion.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; nothing to record.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 008 runs automatically at daemon start.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

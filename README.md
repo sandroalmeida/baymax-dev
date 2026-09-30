@@ -192,6 +192,11 @@ You can also interact with and script the daemon directly using `curl` or any HT
   ```bash
   curl -s http://127.0.0.1:4000/api/harnesses | jq .
   ```
+- **Model Catalog** (models and effort levels per harness):
+  ```bash
+  curl -s http://127.0.0.1:4000/api/harnesses/models | jq .
+  ```
+  The daemon fills the catalog in the background after it starts, and `POST /api/harnesses/models/refresh` fills it again. Codex models and their effort levels come from Codex's own `~/.codex/models_cache.json`; home-lab models come from each server's `/v1/models`; Claude Code lists no models, so only its effort levels (from `claude --help`) are discovered. A model a source stops reporting is marked `stale`, never removed. Models already used by a pipeline are kept as `registered`.
 - **Active Projects & Catalogs**:
   ```bash
   curl -s http://127.0.0.1:4000/api/projects/active/catalogs | jq .

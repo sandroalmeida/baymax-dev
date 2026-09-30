@@ -74,9 +74,7 @@ export class QueueStore {
       throw new Error('Duplicate task file in stage request');
     }
     for (const input of inputs) {
-      if (!this.db.prepare('SELECT id FROM pipelines WHERE id = ?').get(input.pipelineId)) {
-        throw new Error(`Unknown pipeline ID: ${input.pipelineId}`);
-      }
+      this.assertActivePipeline(input.pipelineId);
     }
 
     this.db.transaction(() => {
@@ -142,14 +140,21 @@ export class QueueStore {
   }
 
   assignPipeline(projectId: string, queueId: string, pipelineId: string): QueueItemRecord[] {
-    if (!this.db.prepare('SELECT id FROM pipelines WHERE id = ?').get(pipelineId)) {
-      throw new Error(`Unknown pipeline ID: ${pipelineId}`);
-    }
+    this.assertActivePipeline(pipelineId);
     const updated = this.db
       .prepare('UPDATE queue_items SET pipeline_id = ? WHERE project_id = ? AND id = ?')
       .run(pipelineId, projectId, queueId);
     if (updated.changes === 0) throw new Error(`Unknown queue item ID: ${queueId}`);
     return this.list(projectId);
+  }
+
+  /** Only an existing, non-archived pipeline can be assigned to a queued task. */
+  private assertActivePipeline(pipelineId: string): void {
+    const row = this.db
+      .prepare('SELECT archived_at FROM pipelines WHERE id = ?')
+      .get(pipelineId) as { archived_at: string | null } | undefined;
+    if (!row) throw new Error(`Unknown pipeline ID: ${pipelineId}`);
+    if (row.archived_at) throw new Error(`Pipeline ${pipelineId} is archived`);
   }
 
   private reindex(projectId: string): void {

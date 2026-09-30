@@ -12,6 +12,14 @@ export interface CatalogDrawerTask {
   groupTitle?: string;
 }
 
+/** A discovery problem reported with the catalog (mirrors CatalogDiscoveryIssue on the daemon). */
+export interface CatalogDrawerIssue {
+  kind: string;
+  files: string[];
+  id?: string;
+  message: string;
+}
+
 export interface CatalogDrawerMilestone {
   id: string;
   title: string;
@@ -30,6 +38,8 @@ export interface CatalogStagingDrawerProps {
   loading?: boolean;
   /** Why the catalog could not be loaded; shown instead of an empty list. */
   error?: string | null;
+  /** Reports discovery skipped or found sharing an ID; shown as a notice above the list. */
+  issues?: CatalogDrawerIssue[];
   className?: string;
   manager?: CatalogStagingManager;
 }
@@ -219,6 +229,7 @@ export function CatalogStagingDrawer({
   title = 'Stage Tasks into Execution Queue',
   loading = false,
   error = null,
+  issues = [],
   className = '',
   manager: externalManager,
 }: CatalogStagingDrawerProps): React.JSX.Element | null {
@@ -406,6 +417,25 @@ export function CatalogStagingDrawer({
 
         {/* Scrollable Catalog Task List */}
         <div className="drawer-body" data-testid="drawer-body">
+          {!loading && !error && issues.length > 0 && (
+            <div
+              className="drawer-catalog-issues"
+              role="status"
+              data-testid="drawer-catalog-issues"
+            >
+              <details>
+                <summary>
+                  {`${issues.length} catalog ${issues.length === 1 ? 'issue' : 'issues'}: ` +
+                    'some reports were skipped or share an ID'}
+                </summary>
+                <ul>
+                  {issues.map((issue, index) => (
+                    <li key={index}>{issue.message}</li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          )}
           {loading ? (
             <div className="drawer-state-msg" data-testid="drawer-loading">
               <p>Loading catalog tasks...</p>

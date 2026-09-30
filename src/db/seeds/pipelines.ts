@@ -4,6 +4,7 @@ import type { CreatePipelineInput, PipelineRecord } from '../types.js';
 
 export const DEFAULT_PIPELINE_SEEDS: CreatePipelineInput[] = [
   {
+    seedKey: 'triple-check',
     name: 'Triple-Check',
     description:
       'Claude Code + Opus planning, Codex + GPT-5 implementation, and Codex adversarial review',
@@ -31,6 +32,7 @@ export const DEFAULT_PIPELINE_SEEDS: CreatePipelineInput[] = [
     isBuiltin: true,
   },
   {
+    seedKey: 'high-throughput',
     name: 'High Throughput',
     description: 'Fast turnaround pipeline with Sonnet and GPT-5 across stages',
     refine: {
@@ -57,6 +59,7 @@ export const DEFAULT_PIPELINE_SEEDS: CreatePipelineInput[] = [
     isBuiltin: true,
   },
   {
+    seedKey: 'economy-local',
     name: 'Economy Local',
     description:
       'Home-lab self-hosted inference on local GPUs with Gemma 4 and Qwen 3.8 via OpenCode',
@@ -94,7 +97,13 @@ export function seedDefaultPipelines(storeOrDb: PipelineStore | SqliteDatabase):
   const results: PipelineRecord[] = [];
 
   for (const seed of DEFAULT_PIPELINE_SEEDS) {
-    const existing = store.getPipelineByName(seed.name);
+    // Match on the stable seed key: a built-in the user renamed or archived must not come back.
+    // With no keyed row, a pipeline already holding the seed's name (e.g. a user preset that took
+    // the name of a built-in renamed before migration 007) wins: seeding skips, as the name match
+    // did, because a throw here would stop the daemon from starting.
+    const existing =
+      (seed.seedKey ? store.getPipelineBySeedKey(seed.seedKey) : null) ??
+      store.getPipelineByName(seed.name);
     if (existing) {
       results.push(existing);
     } else {

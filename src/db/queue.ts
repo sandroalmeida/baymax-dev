@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
+import type { PipelineRecord } from './types.js';
 
 export interface QueueItemRecord {
   queueId: string;
@@ -12,6 +13,12 @@ export interface QueueItemRecord {
   type: string;
   order: number;
   assignedPipeline: string;
+  /**
+   * The pipeline this task runs on, copied when the drain first starts work on it. Every later
+   * phase, resume and restart uses it; editing the pipeline only reaches tasks not yet started.
+   */
+  pipelineSnapshot?: PipelineRecord;
+  pipelineSnapshotAt?: string;
   createdAt: string;
 }
 
@@ -36,6 +43,8 @@ interface QueueItemRow {
   task_type: string;
   priority_order: number;
   pipeline_id: string;
+  pipeline_snapshot: string | null;
+  pipeline_snapshot_at: string | null;
   created_at: string;
 }
 
@@ -51,6 +60,10 @@ function mapRow(row: QueueItemRow): QueueItemRecord {
     type: row.task_type,
     order: row.priority_order,
     assignedPipeline: row.pipeline_id,
+    ...(row.pipeline_snapshot
+      ? { pipelineSnapshot: JSON.parse(row.pipeline_snapshot) as PipelineRecord }
+      : {}),
+    ...(row.pipeline_snapshot_at ? { pipelineSnapshotAt: row.pipeline_snapshot_at } : {}),
     createdAt: row.created_at,
   };
 }
@@ -141,11 +154,33 @@ export class QueueStore {
 
   assignPipeline(projectId: string, queueId: string, pipelineId: string): QueueItemRecord[] {
     this.assertActivePipeline(pipelineId);
+    // Reassigning one task is an explicit choice, so it drops the snapshot of the old pipeline.
     const updated = this.db
-      .prepare('UPDATE queue_items SET pipeline_id = ? WHERE project_id = ? AND id = ?')
+      .prepare(
+        `UPDATE queue_items SET pipeline_id = ?, pipeline_snapshot = NULL, pipeline_snapshot_at = NULL
+         WHERE project_id = ? AND id = ?`,
+      )
       .run(pipelineId, projectId, queueId);
     if (updated.changes === 0) throw new Error(`Unknown queue item ID: ${queueId}`);
     return this.list(projectId);
+  }
+
+  /**
+   * Records the pipeline a task starts with, unless it already has one, and returns the
+   * snapshot the task must run on.
+   */
+  snapshotPipeline(queueId: string, pipeline: PipelineRecord): PipelineRecord {
+    this.db
+      .prepare(
+        `UPDATE queue_items SET pipeline_snapshot = ?, pipeline_snapshot_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND pipeline_snapshot IS NULL`,
+      )
+      .run(JSON.stringify(pipeline), queueId);
+    const row = this.db
+      .prepare('SELECT pipeline_snapshot FROM queue_items WHERE id = ?')
+      .get(queueId) as { pipeline_snapshot: string | null } | undefined;
+    if (!row?.pipeline_snapshot) throw new Error(`Unknown queue item ID: ${queueId}`);
+    return JSON.parse(row.pipeline_snapshot) as PipelineRecord;
   }
 
   /** Only an existing, non-archived pipeline can be assigned to a queued task. */

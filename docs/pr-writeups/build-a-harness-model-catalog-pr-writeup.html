@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Build a harness model catalog</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Build a harness model catalog</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.2-model-catalog/task-build-a-harness-model-catalog.html"><code>task-build-a-harness-model-catalog.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 12 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+736</span> / <span style="color:var(--bad)">−1</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>This change adds a global model catalog (<code>harness_models</code>, migration 009). It is filled from the sources each harness actually offers:</p>
+    <ul>
+      <li><b>Codex:</b> its own <code>~/.codex/models_cache.json</code>, giving listed models and each model's reasoning levels.</li>
+      <li><b>Claude:</b> the <code>--effort</code> line of <code>claude --help</code>, which gives effort levels only, because Claude lists no models.</li>
+      <li><b>Home lab:</b> each server's <code>/v1/models</code>.</li>
+    </ul>
+    <p>A model a source stops reporting is marked stale, only when that source answered in full, and never deleted. Every model a pipeline already uses is backfilled as <code>registered</code>. The API is <code>GET /api/harnesses/models</code> and <code>POST /api/harnesses/models/refresh</code>. The real daemon (<code>src/start.ts</code>) refreshes in the background after it listens; a failure is logged and never stops the start. Look hardest at the stale rule and at the startup opt-in.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Each pipeline stage is configured as harness → model → effort, and new models (Opus 5.5, GPT 6.1 Sol) must show up as options. Today model and effort are free text, and nothing tells the user which models exist.</li>
+    <li>This catalog is what #M7.2·2 (register and verify) and #M7.3·3 (the stage editor) build on.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.2-model-catalog/task-build-a-harness-model-catalog.html"><code>task-build-a-harness-model-catalog.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No record of which models a harness can run, or of their effort levels.</li>
+        <li>Home-lab <code>/v1/models</code> was only shown on the health view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>GET /api/harnesses/models</code> lists, for claude, codex, opencode and homelab (plus any other harness a pipeline names), the harness's effort levels and its models. Each model carries its source, per-model efforts, verification status, last seen and stale.</li>
+        <li>The catalog refreshes at daemon start and on demand. Existing pipelines' models are present as <code>registered</code> / <code>unverified</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/supervisor/modelDiscovery.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The sources and the catalog view:</p>
+      <ul>
+        <li><code>readCodexModels(cachePath)</code> keeps <code>visibility: "list"</code> models with their <code>supported_reasoning_levels</code>.</li>
+        <li><code>parseEffortLevels</code> and <code>readClaudeEfforts(helpRunner)</code> read the <code>(low, …)</code> list after <code>--effort &lt;level&gt;</code>, using the compatibility preflight's <code>HelpRunner</code>.</li>
+        <li><code>readHomeLabModels</code> wraps <code>probeAllHomeLabServers</code>, and counts as complete only when every server answered.</li>
+        <li><code>refreshModelCatalog</code> runs all three concurrently, records each report, stores the harness-level efforts, and returns the catalog plus any source errors.</li>
+        <li><code>getModelCatalog</code> builds the API shape.</li>
+      </ul>
+      <p>Every path and runner can be injected (<code>ModelDiscoveryOptions</code>), so tests use fixtures.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/harnessModels.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>HarnessModelStore</code>: <code>list</code>, <code>get</code>, <code>recordDiscovery</code>, and the per-harness effort levels. Those are kept in <code>app_config</code> under <code>model_catalog.harness_efforts</code>, so the GET never re-runs <code>--help</code>. The stale rule:</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">87</span>  <span class="add">recordDiscovery(harness: string, models: DiscoveredModel[], complete: boolean): void {</span>
+…
+<span class="ln">106</span> <span class="add">    if (!complete) return;</span>
+<span class="ln">107</span> <span class="add">    const reported = new Set(models.map((entry) =&gt; entry.model));</span>
+…
+<span class="ln">111</span> <span class="add">    for (const row of this.list(harness)) {</span>
+<span class="ln">112</span> <span class="add">      if (row.source === 'discovered' &amp;&amp; !reported.has(row.model))</span>
+<span class="ln">113</span> <span class="add">        markStale.run(harness, row.model);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/harnessModels.ts:87-116</span></div>
+        <p>The stale rule is correct, and the tests pin it down. The upsert and the <code>complete</code>-gated staling run in one transaction. <code>registered</code> rows are never staled. A model that is reported again is un-staled and gets a new <code>last_seen_at</code>. I broke each of these rules in a scratch copy, and every change turned a test red:</p>
+        <ul>
+          <li>Never clearing <code>stale</code>.</li>
+          <li>Never moving <code>last_seen_at</code>.</li>
+          <li>Staling registered rows.</li>
+          <li>Staling on an incomplete answer.</li>
+        </ul>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/migrations/009_harness_models.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Creates <code>harness_models</code> (primary key <code>(harness, model)</code>, with CHECK constraints on <code>source</code> and <code>verification_status</code>). It backfills the <code>UNION</code> of the four stages' trimmed <code>(harness, model)</code> pairs from every pipeline row, archived rows included, as <code>registered</code>. <code>down</code> drops the table. Registered in <code>src/db/migrations/index.ts</code>, and the store is exported from <code>src/db/index.ts</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/harnesses.ts</span></h3>
+      <p>Adds <code>GET /api/harnesses/models</code> (<code>{ data: { harnesses } }</code>) and <code>POST /api/harnesses/models/refresh</code>, which uses <code>app.modelDiscovery</code> or the default sources. <code>GET /api/harnesses</code> is unchanged.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/harnesses.ts:20-45</span></div>
+        <p>Optional. The new block sits between <code>app.get('/api/homelab/health', …)</code> (line 19) and its alias <code>app.get('/homelab/health', …)</code> (line 45). The alias now looks unrelated to the route it mirrors. Moving the block below line 45 keeps the two health registrations together. Behavior does not change.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/index.ts</span></h3>
+      <p>After <code>listen</code>, when <code>options.modelDiscovery</code> is set, the refresh runs in the background. Source errors go to <code>console.warn</code>, anything thrown goes to <code>console.error</code>, and <code>start()</code> is never failed. <code>stop()</code> awaits it before the database closes.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">106</span>      instance.isRunning = true;
+<span class="ln">107</span>      return address;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">109</span>      instance.isRunning = true;
+<span class="ln">110</span>  <span class="add">    if (options?.modelDiscovery) {</span>
+<span class="ln">111</span>  <span class="add">      // Background only: a source failure (or any error) is logged and never fails the start.</span>
+<span class="ln">112</span>  <span class="add">      discovery = refreshModelCatalog(db.getDatabase(), options.modelDiscovery)</span>
+…
+<span class="ln">123</span>  <span class="add">    }</span>
+<span class="ln">124</span>      return address;</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/index.ts:110-129</span></div>
+        <p>I measured both the background start and the stop ordering, and both work. With a help runner that takes 600 ms, <code>start()</code> returned in 27 ms. <code>stop()</code> waited for the refresh, and after the close the database held its rows and efforts. Nothing was logged as an error. <code>stop()</code> waits as long as the slowest source takes. The Claude help runner is capped at 10 s. The home-lab probe's 2 s cap does not cover the body read, as the second FINDING under General comments explains.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/start.ts</span></h3>
+      <p>The real daemon entry passes <code>modelDiscovery: {}</code>, so the default sources are used.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/types.ts</span>, <span class="file">src/server/app.ts</span></h3>
+      <p><code>ServerOptions.modelDiscovery</code>, decorated as <code>app.modelDiscovery</code> for the refresh route.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/index.ts</span>, <span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Export the store; register <code>migration009</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span>, <span class="file">docs/architecture.html</span></h3>
+      <p>Document the two endpoints and where each harness's models come from.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/model-catalog.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Ten tests, using fixture <code>claude --help</code> text, a temporary Codex cache and a fake home-lab fetch:</p>
+      <ul>
+        <li>The two parsers.</li>
+        <li>The full GET shape.</li>
+        <li>The refresh endpoint.</li>
+        <li>Add, last seen, stale, and un-stale.</li>
+        <li>Failing sources leave their rows untouched.</li>
+        <li>Registered models are never stale.</li>
+        <li>Migration 009 backfill from a real 008 database with an archived pipeline.</li>
+        <li>Daemon start logs source failures and keeps listening.</li>
+        <li>Daemon start fills the catalog in the background.</li>
+      </ul>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① When "missing" means "stale"</h3>
+      <p>Only a source that answered in full can make a model stale:</p>
+      <ul>
+        <li>The Codex cache counts when it was read and parsed.</li>
+        <li>The home lab counts only when every server answered, so one offline server never stales models the others still serve.</li>
+        <li>Claude's help never counts, because it reports no models.</li>
+      </ul>
+      <p>A <code>registered</code> model is never marked stale. A registered model that later shows up in discovery keeps <code>source: 'registered'</code>, which is the user's own entry, and gets its <code>last_seen_at</code> and efforts updated.</p>
+    </div>
+    <div class="card">
+      <h3>② Startup discovery is opt-in</h3>
+      <p><code>createDaemonServer</code> refreshes only when <code>modelDiscovery</code> is passed. <code>src/start.ts</code> passes it; the test daemons don't. Otherwise every test daemon would run the real <code>claude --help</code>, read the developer's <code>~/.codex</code>, and probe the home-lab hosts over the network. The refresh endpoint always works, with the default sources when none were configured.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>GET catalog shape (AC 1)</td><td>Four harnesses; Claude efforts from help; Codex model with display name, efforts, source, status, last seen and stale; home-lab models; OpenCode empty</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Refresh: add / last seen / stale / un-stale (AC 2)</td><td>New Codex model added; dropped Codex and home-lab models marked stale; <code>last_seen_at</code> moves; a re-reported model is un-staled</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Failing sources (AC 2)</td><td>Missing cache and offline server leave both harnesses' rows identical; the errors are reported</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Backfill (AC 3)</td><td>A 008 database with an active and an archived pipeline yields all 5 distinct pairs as registered / unverified</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Daemon start (AC 4)</td><td>Source failures logged, <code>/api/health</code> is 200, and the catalog is filled in the background</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations</td><td>Each of these turns a test red, and each file was restored byte-identical (<code>cmp</code>):
+        <ul>
+          <li>Keep hidden Codex models.</li>
+          <li>Never mark stale.</li>
+          <li>Treat a partial home-lab answer as complete.</li>
+          <li>Drop a Claude effort level.</li>
+          <li>Skip archived pipelines in the backfill.</li>
+          <li>Skip the startup refresh.</li>
+        </ul></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 5)</td><td>Typecheck, lint, format, build and tests: 90 files, 1250 tests</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-09-30 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>No blocking findings. All five acceptance criteria hold. I checked each against the code and ran my own tests on top of the Test plan.</b></p>
+    <ul>
+      <li><b>Local CI (AC 5):</b> <code>npm run ci</code> passes on Node 25.2.1 in the working tree. It also passes on Node 22.23.3, the <code>.nvmrc</code> pin, in a clean clone of <code>HEAD</code> with this diff applied. On both versions, typecheck, lint, format and build are clean. All 90 files and 1250 tests pass, the counts the Test plan gives.</li>
+      <li><b>Mutations (AC 1–4):</b> In a scratch copy, all 13 mutations I tried turned a test red:
+        <ul>
+          <li>The two fixture edits AC 1 names: dropping <code>xhigh</code> from the help fixture, and changing the Codex fixture's efforts.</li>
+          <li>The backfill skipping the rework stage, or skipping archived pipelines.</li>
+          <li>No refresh at startup.</li>
+          <li>An unreadable cache, or a partial home-lab answer, counted as complete.</li>
+          <li>Harness efforts dropped from the catalog.</li>
+          <li>Hidden models kept.</li>
+          <li>The four stale-rule mutations noted inline.</li>
+        </ul></li>
+      <li><b>Real sources:</b> I ran a refresh against this machine's <code>~/.codex/models_cache.json</code> (client 0.159.0) and <code>claude --help</code>. It stores the 8 listed Codex models, each with its own efforts. It leaves out the hidden <code>gpt-reserve</code> and <code>codex-auto-review</code>. It stores Claude's <code>low, medium, high, xhigh, max</code>.</li>
+      <li><b>Real data (AC 3):</b> I used a backup copy of <code>~/.baymax/baymax.db</code>, which was at migration 006. Migrations 007 to 009 apply in one run. All 5 distinct stage pairs, including the retired seed models, come out as <code>registered</code> / <code>unverified</code>.</li>
+      <li><b>Stability:</b> <code>test/model-catalog.test.ts</code> passed 12 of 12 sequential runs and 6 of 6 parallel runs.</li>
+      <li><b>Security:</b> A refresh spawns only <code>claude --help</code> (through <code>execFile</code>, with no shell). It reads one local file and calls the existing home-lab probe, and it makes no OpenAI or Anthropic call. The new <code>POST</code> goes through the global local-access hook, which requires a loopback <code>Host</code> and refuses a foreign <code>Origin</code>.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>The startup refresh is opt-in.</b> The report says the refresh runs "once after the daemon starts listening". The code runs it only when <code>ServerOptions.modelDiscovery</code> is set. <code>src/start.ts</code> sets it, and it is the only daemon entry: <code>npm start</code> runs <code>dist/src/start.js</code>. So the real daemon meets the report. Meanwhile, the test daemons in <code>test/server-daemon.test.ts</code> and <code>test/task-discovery.test.ts</code> never run <code>claude --help</code> or probe the network. I accept the deviation.</li>
+      <li><b>Partial home-lab answers.</b> Say one server answers and another does not. The code records the models of the server that answered (added, last seen, un-staled) and marks nothing stale. I read "a source that fails changes nothing for its harness" as meaning the unreachable server causes no change. That also matches "each reachable server's model IDs". The test configures only one server, and there the two readings agree.</li>
+      <li><b>Fresh databases.</b> <code>start()</code> runs migrations before it seeds. On a brand-new database, the built-in pipelines' retired models are therefore not backfilled. This task rejects no model, and #M7.2·3's first acceptance criterion covers built-ins on a fresh database. So this is not a finding.</li>
+      <li><b>Already recorded.</b> The README's test counts (86 files, 1178 tests, <code>README.md</code> lines 241 and 280) were stale before this change. They were flagged in <code>surface-catalog-discovery-issues-in-ui-pr-writeup.html</code>, so I don't restate them here.</li>
+      <li><b>Writeup header.</b> The header says 12 files, +736 / −1. The tree has 13 files, +738 / −1: the header leaves out <code>docs/architecture.html</code> (+2). Cosmetic.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Discovered home-lab models are filed under <code>homelab</code>, a harness the planned stage editor never offers.</b><br>As this report specifies, discovery writes <code>homelab/&lt;model&gt;</code> rows (<code>src/supervisor/modelDiscovery.ts:121</code>). The pipeline that actually uses the home lab stores something else. Economy Local stores harness <code>opencode</code> with an <code>endpoint</code> parameter, and <code>src/orchestrator/phases/refine.ts:52-66</code> sends it to <code>HomeLabAdapter</code>. #M7.3·3 (<code>task-edit-pipelines-stage-by-stage.html</code>) offers only <code>claude</code>, <code>codex</code> and <code>opencode</code>, and lists "only the chosen harness's catalog entries". Only the backfill writes <code>opencode</code> rows. On a copy of the real database, those rows are <code>opencode/gemma-4-26b</code> and <code>opencode/qwen-3.8-27b</code>, both <code>registered</code>. As the specs stand, then, a model newly loaded on a home-lab server is discovered but never offered, and #M7.2·2's "not in the catalog" check would look under <code>opencode</code>. Decide the mapping while refining #M7.2·2 and #M7.3·3, which are both Open. One option: stages with an endpoint read the <code>homelab</code> group. The other: discovery files home-lab models under the harness those stages use. Not already covered: I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>homelab</code>, <code>CATALOG_HARNESSES</code> and <code>harness_models</code>.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The home-lab probe's 2 s timeout ends when the headers arrive, so a stalled body hangs it. This change puts the probe on the daemon's start and stop path.</b><br><code>probeHomeLabServer</code> clears its abort timer once the headers arrive (<code>src/supervisor/homelabProbe.ts:39</code>). From then on, <code>await response.json()</code> (line 55) has no deadline, although #M5.1·2 promised that "probes must never hang". I measured it with a local server that sends headers and then stops partway through the body: with <code>timeoutMs: 200</code>, the probe was still pending after 3 s. Beyond that, Node's fetch gives up only at undici's default 300 s body timeout. <code>refreshModelCatalog</code> waits for all three sources before it records any, so one stalled server also holds back the Codex and Claude results. <code>stop()</code> waits for the startup refresh, so a graceful stop falls back to the 10 s forced exit in <code>stopOnTerminationSignals</code>. The refresh <code>POST</code> and the existing <code>GET /api/homelab/health</code> hang the same way. The fix is small: keep the timer armed until the body is parsed, or apply <code>AbortSignal.timeout</code> to the whole request, as #M5.1·2 specified. This is not a live defect: it needs a server that stalls in the middle of a response, and no data is at risk. Not already covered: <code>homelabProbe</code> appears only in #M5.1·2 and this report, and the M5 notes have only an unrelated latency note.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 009 runs at daemon start. The first refresh runs right after the daemon listens and changes no pipeline.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -770,6 +770,8 @@ export class DrainCoordinator {
         if (decision.action === 'halt') {
           this.halt(decision.message ?? `Halted: ${decision.reason}`, decision.reason, item.id, {
             clarificationQuestions: decision.clarificationQuestions,
+            failedRounds: decision.failedRounds,
+            maxReworkRounds: decision.maxReworkRounds,
           });
           return;
         }
@@ -819,6 +821,7 @@ export class DrainCoordinator {
               taskFilePath,
               repositoryPath,
               decision.stageConfig,
+              machine,
             );
             // Every harness execution costs something, so it is recorded whatever its outcome.
             this.recordPhaseCost(
@@ -832,10 +835,18 @@ export class DrainCoordinator {
             );
             if (this.shouldStop()) return;
             if (!result.success || result.shouldHalt) {
+              // A runner's cap halt carries no counts; the task's machine supplies them.
+              const capped =
+                result.haltReason === 'REWORK_CAP_EXCEEDED'
+                  ? await machine.evaluateFile(taskFilePath)
+                  : null;
               this.halt(
                 result.error ?? `Phase ${phase} failed`,
                 result.haltReason ?? 'HARNESS_EXECUTION_FAILED',
                 item.id,
+                capped?.action === 'halt'
+                  ? { failedRounds: capped.failedRounds, maxReworkRounds: capped.maxReworkRounds }
+                  : {},
               );
               return;
             }
@@ -926,7 +937,9 @@ export class DrainCoordinator {
     phase: HarnessPhase,
     taskFilePath: string,
     repositoryPath: string,
-    stageConfig?: PipelineStageConfig,
+    stageConfig: PipelineStageConfig | undefined,
+    // The task's own machine, so a runner's pre- and post-checks use the task's review limit.
+    stateMachine: DrainStateMachine,
   ) {
     if (!stageConfig) throw new Error(`No pipeline stage configured for ${phase}`);
     await this.assertProjectStillRegistered(repositoryPath);
@@ -939,6 +952,7 @@ export class DrainCoordinator {
       workingDirectory: repositoryPath,
       stageConfig,
       adapter,
+      stateMachine,
       onStdoutChunk: (chunk: string) =>
         this.options.multiplexer?.broadcast({
           type: 'task:stdout',

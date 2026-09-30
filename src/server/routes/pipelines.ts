@@ -17,6 +17,11 @@ export const updateStageConfigSchema = z.object({
   parameters: stageParametersSchema.optional(),
 });
 
+export const maxReviewRoundsSchema = z
+  .number()
+  .int('maxReviewRounds must be an integer')
+  .min(1, 'maxReviewRounds must be at least 1');
+
 export const createPipelineSchema = z.object({
   name: z.string().trim().min(1, 'Pipeline name is required and cannot be empty'),
   description: z.string().trim().optional(),
@@ -25,6 +30,7 @@ export const createPipelineSchema = z.object({
   review: stageConfigSchema,
   rework: stageConfigSchema,
   stageOverrides: stageOverridesSchema.optional(),
+  maxReviewRounds: maxReviewRoundsSchema.optional(),
   isDefault: z.boolean().optional(),
   isBuiltin: z.boolean().optional(),
 });
@@ -38,6 +44,7 @@ export const updatePipelineSchema = z
     review: updateStageConfigSchema.optional(),
     rework: updateStageConfigSchema.optional(),
     stageOverrides: stageOverridesSchema.optional(),
+    maxReviewRounds: maxReviewRoundsSchema.optional(),
     isDefault: z.boolean().optional(),
   })
   .strict();
@@ -194,58 +201,6 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         const updated = store.updatePipeline(id, parseResult.data);
         return reply.status(200).send({
           data: updated,
-        });
-      } catch (err) {
-        const message = (err as Error).message;
-        return reply.status(400).send({
-          error: {
-            code: 'BAD_REQUEST',
-            message,
-            statusCode: 400,
-          },
-        });
-      }
-    },
-  );
-
-  /**
-   * DELETE /api/pipelines/:id - Remove a custom pipeline preset
-   */
-  app.delete(
-    '/api/pipelines/:id',
-    async (request: FastifyRequest<{ Params: PipelineParams }>, reply: FastifyReply) => {
-      const store = getStore(reply);
-      if (!store) return;
-
-      const { id } = request.params;
-      const existing = store.getPipeline(id);
-      if (!existing) {
-        return reply.status(404).send({
-          error: {
-            code: 'NOT_FOUND',
-            message: `Pipeline preset "${id}" not found`,
-            statusCode: 404,
-          },
-        });
-      }
-
-      if (existing.isBuiltin) {
-        return reply.status(400).send({
-          error: {
-            code: 'BAD_REQUEST',
-            message: `Cannot delete built-in pipeline preset "${existing.name}"`,
-            statusCode: 400,
-          },
-        });
-      }
-
-      try {
-        const deleted = store.deletePipeline(id);
-        return reply.status(200).send({
-          data: {
-            deleted,
-            id,
-          },
         });
       } catch (err) {
         const message = (err as Error).message;

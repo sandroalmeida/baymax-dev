@@ -58,19 +58,7 @@ interface PipelineParams {
 }
 
 export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
-  // A running drain reads each item's pipeline when it starts; edits must not retarget it.
-  app.addHook('preHandler', async (request, reply) => {
-    if (request.method !== 'GET' && app.drainCoordinator?.isRunning) {
-      return reply.status(409).send({
-        error: {
-          code: 'QUEUE_RUNNING',
-          message: 'Cannot change pipelines during an active queue run',
-          statusCode: 409,
-        },
-      });
-    }
-  });
-
+  // No lock while a queue runs: each task runs on the snapshot it took when it started.
   const getStore = (reply: FastifyReply): PipelineStore | null => {
     if (!app.db) {
       reply.status(500).send({

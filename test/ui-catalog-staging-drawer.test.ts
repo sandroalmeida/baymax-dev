@@ -161,8 +161,26 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
         }),
       );
 
+      expect(html).toContain('data-testid="drawer-empty-catalog"');
+      expect(html).toContain('No task files found');
+      expect(html).not.toContain('No tasks match your search');
+    });
+
+    it('shows the search-miss message only when the catalog has tasks', () => {
+      const manager = new CatalogStagingManager({ milestones: customMilestones });
+      manager.setSearchQuery('NonExistentKeyword');
+      const html = renderToString(
+        React.createElement(CatalogStagingDrawer, {
+          isOpen: true,
+          onClose: vi.fn(),
+          milestones: customMilestones,
+          manager,
+        }),
+      );
+
       expect(html).toContain('data-testid="drawer-empty-msg"');
       expect(html).toContain('No tasks match your search');
+      expect(html).not.toContain('data-testid="drawer-empty-catalog"');
     });
 
     it('does not show sample milestones when none are provided', () => {
@@ -173,7 +191,7 @@ describe('Catalog Staging Drawer Component & Manager (M4.2·1)', () => {
         }),
       );
 
-      expect(html).toContain('data-testid="drawer-empty-msg"');
+      expect(html).toContain('data-testid="drawer-empty-catalog"');
       expect(html).not.toContain('M4.1·1');
     });
 

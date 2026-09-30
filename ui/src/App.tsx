@@ -69,6 +69,7 @@ interface PipelinePreset {
   name: string;
   description?: string;
   isDefault?: boolean;
+  maxReviewRounds?: number;
   refine?: PipelineStage;
   implement?: PipelineStage;
   review?: PipelineStage;
@@ -82,6 +83,23 @@ interface PipelineStage {
 }
 
 const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
+
+/**
+ * The review round limit shown for a task: a started task's pipeline copy wins, then the
+ * pipeline the queued task is assigned to, then the drain's default of 3.
+ */
+export function reviewRoundLimitFor(
+  taskId: string | undefined,
+  queued: QueuedTaskItem[],
+  presets: Array<{ id: string; maxReviewRounds?: number }>,
+): number {
+  const task = taskId ? queued.find((item) => item.id === taskId) : undefined;
+  return (
+    task?.pipelineSnapshot?.maxReviewRounds ??
+    presets.find((preset) => preset.id === task?.assignedPipeline)?.maxReviewRounds ??
+    3
+  );
+}
 
 /** Server frames that mean the run moved; each triggers a snapshot refresh. */
 const RUN_EVENT_FRAMES = new Set([
@@ -606,6 +624,11 @@ export function App({
         ? (stagedTasks.find((task) => task.id === serverTaskId) ?? null)
         : null;
   const activeOrSelectedTask = selectedTask || activeExecutingTask;
+  const reviewRoundLimit = reviewRoundLimitFor(
+    activeOrSelectedTask?.id,
+    stagedTasks,
+    pipelinePresets,
+  );
 
   const activateProject = async (projectId: string): Promise<void> => {
     if (!projectId || projectId === activeProjectId) return;
@@ -736,8 +759,13 @@ export function App({
     const queueId = task.queueId;
     const projectId = activeProjectId;
     const previous = stagedTasks;
+    // The server drops a reassigned task's pipeline copy; mirror that so its limit follows.
     setStagedTasks((prev) =>
-      prev.map((item) => (item.id === taskId ? { ...item, assignedPipeline: pipelineId } : item)),
+      prev.map((item) =>
+        item.id === taskId
+          ? { ...item, assignedPipeline: pipelineId, pipelineSnapshot: undefined }
+          : item,
+      ),
     );
     await runProjectScoped(
       projectId,
@@ -1173,6 +1201,7 @@ export function App({
         task={activeOrSelectedTask}
         history={initialReviewHistory}
         projectId={activeProjectId}
+        maxReviewRounds={reviewRoundLimit}
       />
     </Layout>
   );

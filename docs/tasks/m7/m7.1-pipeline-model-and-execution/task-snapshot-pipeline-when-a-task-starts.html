@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Snapshot the pipeline when a task starts</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Snapshot the pipeline when a task starts</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Chore: a running task keeps the pipeline it started with, the next task picks up the latest edits, and pipelines can be edited while a queue runs.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M7.1·2</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>When the drain starts a task, it should read the pipeline's current state, save a copy for that task, and run
+     the whole task on the copy: refine, implement, every review and rework round, and finalize. If the pipeline is
+     edited afterwards, the running task is unaffected, and the next task that starts gets the updated pipeline.</p>
+
+  <h2>Details</h2>
+  <p>Today the pipeline routes refuse every edit with <code>409 QUEUE_RUNNING</code> while a drain runs
+     (<code>src/server/routes/pipelines.ts</code>, the <code>preHandler</code> hook). The drain reads a task's pipeline
+     once, when the task begins (<code>src/orchestrator/drainCoordinator.ts</code>, <code>run()</code>), and keeps that
+     copy only in memory. A resume or daemon restart reads it again, so an edited pipeline could take over halfway
+     through a task.</p>
+  <ul>
+    <li><b>Area touched</b> — <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/db/drainRuns.ts</code> or a new per-task table, a new migration, and the <code>preHandler</code> in <code>src/server/routes/pipelines.ts</code>.</li>
+    <li><b>Approach</b> — when a task starts, save its pipeline as a JSON snapshot tied to that task's run. This covers every stage's harness, model and effort, plus <code>maxReviewRounds</code>. Every phase of the task reads the snapshot. After a pause, halt, resume or daemon restart, the task goes on with the same snapshot until it is Done or removed.</li>
+    <li><b>Next task</b> — each task takes its own snapshot of the pipeline's current state when it starts, even within the same drain run.</li>
+    <li><b>Editing during a run</b> — remove the <code>409 QUEUE_RUNNING</code> guard, so a pipeline can be edited or archived while a queue runs.</li>
+    <li><b>Constraint</b> — the <code>task:stage_start</code> event keeps its shape. It reports the harness and model the task actually uses, which come from the snapshot.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">A pipeline edited while task A runs is accepted (no 409). Task A's later phases still use the harness, model and effort from its snapshot, as shown in <code>task:stage_start</code> and the cost ledger.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Task B, queued behind A with the same pipeline, starts with the edited pipeline.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">When A halts, its pipeline is edited, and A is then resumed or the daemon restarted, A still uses its original snapshot.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">When A's pipeline is archived mid-task, A still finishes on its snapshot.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>#M7.1·1 — the snapshot must include <code>maxReviewRounds</code>, and archiving must exist.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

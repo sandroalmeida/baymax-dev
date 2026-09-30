@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: tell the user which reports were skipped or share an ID, instead of hiding them.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M6.3·5</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -41,26 +41,39 @@
         <code>#184</code> and <code>#185</code> twice each, and taxonomy-resolver has 16 <code>#TBD</code> reports.
         <code>CatalogStagingManager</code> (<code>ui/src/components/CatalogStagingDrawer.tsx</code>) tracks selection and
         staged state by ID, so ticking one row selects every twin, with no indication to the user.</li>
-    <li><b>Area touched</b>: <code>src/catalog/parser.ts</code> (duplicate-ID warnings),
-        <code>src/server/routes/catalogs.ts</code> (log the warnings), <code>ui/src/App.tsx</code> (pass the warnings to the drawer),
-        <code>ui/src/components/CatalogStagingDrawer.tsx</code> (notice), and their tests.</li>
-    <li><b>Approach</b>:
+    <li><b>Area touched</b>:
       <ul>
-        <li>Discovery reports each duplicate ID as a warning that names the ID and every file sharing it, alongside the existing skipped-file warnings.</li>
-        <li>The drawer shows a warning banner with the issue count. The banner expands to list each affected file and the reason.</li>
-        <li>The daemon logs the discovery warnings once per catalog request.</li>
+        <li><code>src/catalog/types.ts</code>: <code>DiscoveredTaskCatalog.warnings</code> changes from <code>string[]</code> to a structured list (see <i>Issue shape</i>).</li>
+        <li><code>src/catalog/parser.ts</code>: <code>discoverTaskCatalog</code> / <code>listTaskFiles</code> emit structured issues, and add duplicate-ID detection after the walk.</li>
+        <li><code>src/server/routes/catalogs.ts</code>: log the issues once per request.</li>
+        <li><code>ui/src/App.tsx</code>: the catalog effect (~lines 245–310) reads <code>body.data.catalog.warnings</code> into state, clears it on reload and on error, and passes it to the drawer (~line 1135).</li>
+        <li><code>ui/src/components/CatalogStagingDrawer.tsx</code>: new <code>issues</code> prop and notice; styles in <code>ui/src/theme.css</code> use the existing <code>--warn</code> / <code>--warn-bg</code> tokens.</li>
+        <li>Tests: <code>test/task-discovery.test.ts</code>, <code>test/catalogs-and-tasks-routes.test.ts</code> (asserts <code>warnings</code> equals <code>[]</code>), <code>test/ui-catalog-staging-drawer.test.ts</code>, and <code>test/ui-live-data.test.tsx</code> / <code>test/helpers/fakeDaemon.tsx</code> for the App wiring.</li>
       </ul>
+      Grep evidence: <code>grep -rn "warnings" src ui/src test</code> shows the discovery warnings are read only by the parser and two tests. <code>doneMutator.ts</code> has an unrelated local <code>warnings</code>. Nothing in <code>ui/src</code> reads them today.
     </li>
-    <li><b>Constraint</b>: this task only surfaces the issues. Changing how the drawer keys selection (for example, by <code>href</code>) is not required.</li>
-    <li><b>Out of scope</b>: project registration's <code>docs/tasks/index.html</code> requirement (M6.3·4 finding 3) stays as it is.</li>
+    <li><b>Issue shape</b>: each entry is <code>{ kind, files, id?, message }</code>:
+      <ul>
+        <li><code>kind</code> is one of <code>unreadable</code> (file or folder could not be read), <code>missing-id</code>, <code>missing-title</code>, or <code>duplicate-id</code>.</li>
+        <li><code>files</code> holds the affected paths, relative to <code>docs/tasks</code>.</li>
+        <li><code>id</code> is set for <code>duplicate-id</code> only.</li>
+        <li><code>message</code> is one human-readable line, the same text the daemon logs and the drawer shows.</li>
+      </ul>
+      The drawer declares its own matching type, because <code>ui/src</code> does not import from <code>src/</code> today.</li>
+    <li><b>Duplicate detection</b>: group the listed tasks by ID with a leading <code>#</code> stripped and compared case-insensitively. This matches how <code>POST /api/queue/stage</code> (<code>src/server/routes/queue.ts</code>) and <code>normalizeId</code> in <code>src/server/routes/tasks.ts</code> compare IDs. Any ID held by two or more files yields one <code>duplicate-id</code> issue listing every file. Duplicates stay in the task list, since they are flagged, not removed. Skipped files are not part of duplicate detection.</li>
+    <li><b>Drawer notice</b>: when <code>issues</code> is non-empty, the drawer shows a warning banner above the task list. It has <code>data-testid="drawer-catalog-issues"</code> and <code>role="status"</code>, uses a <code>&lt;details&gt;</code>/<code>&lt;summary&gt;</code>, and reads like "N catalog issues", singular for one. It expands to one line per issue showing its message. It is shown whether the catalog has tasks or not, including the empty-catalog state, because a catalog where every file was skipped must say why. It is not shown while loading or when the catalog failed to load. When there are no issues, nothing renders.</li>
+    <li><b>Daemon log</b>: when the list is non-empty, <code>request.log.warn</code> is called once per catalog request with the project ID, the issue count and the messages. Nothing is logged when there are no issues.</li>
+    <li><b>Constraint</b>: this task only surfaces the issues. Changing how the drawer keys selection (for example, by <code>href</code>) is not required. The task entries in the response (<code>milestones → groups → tasks</code>) are unchanged, and a response without <code>warnings</code> is treated as no issues, which keeps the fake daemon in the UI tests working.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
     <li><label><input type="checkbox" /> <span class="label-text">For a catalog with a task file that has no ID, the drawer shows a notice naming that file and the reason.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">For a catalog where two files share an ID, the drawer shows a notice naming the ID and both files.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">For a catalog with no issues, the drawer shows no notice.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover duplicate-ID warnings in discovery and the drawer notice, both when it should appear and when it should not.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">For a catalog where two files share an ID (including <code>#184</code> vs <code>184</code>), the drawer shows a notice naming the ID and both files, and both tasks stay listed.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">For a catalog with no issues, the drawer shows no notice. For a catalog where every file was skipped, the notice appears together with the empty-catalog message.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The App passes the <code>warnings</code> from <code>GET /api/projects/:id/catalogs</code> to the drawer (UI test through the fake daemon), and the daemon logs them once per request.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover duplicate-ID warnings in discovery, structured skipped-file issues, and the drawer notice when it should and should not appear. Each is shown to fail when the behaviour is removed (mutation check).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

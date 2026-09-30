@@ -68,6 +68,52 @@ describe('cockpit lists come from the daemon (#M6.3·2)', () => {
     expect(screen.getByTestId('drawer-task-item-M6.3·9').textContent).toContain('Live task');
   });
 
+  it('shows the discovery issues the daemon reports with the catalog', async () => {
+    const message = 'Duplicate ID 184 in 2 files: m3/task-184-a.html, m4/task-184-b.html';
+    const daemon = installFakeDaemon({
+      catalog: {
+        ...catalogWith('Open'),
+        warnings: [
+          {
+            kind: 'duplicate-id',
+            id: '184',
+            files: ['m3/task-184-a.html', 'm4/task-184-b.html'],
+            message,
+          },
+        ],
+      },
+    });
+    await renderLiveApp(daemon, { initialTab: 'queue' });
+    fireEvent.click(screen.getByTestId('empty-stage-tasks-btn'));
+    await waitFor(() => expect(screen.getByTestId('drawer-task-item-M6.3·9')).toBeTruthy());
+    const notice = screen.getByTestId('drawer-catalog-issues');
+    expect(notice.textContent).toContain('1 catalog issue');
+    expect(notice.textContent).toContain(message);
+  });
+
+  it('shows the plain-string warnings of a daemon built before structured issues', async () => {
+    const daemon = installFakeDaemon({
+      catalog: {
+        ...catalogWith('Open'),
+        warnings: ['Skipped m1/task-x.html: missing ID in the report header', 42, null],
+      },
+    });
+    await renderLiveApp(daemon, { initialTab: 'queue' });
+    fireEvent.click(screen.getByTestId('empty-stage-tasks-btn'));
+    await waitFor(() => expect(screen.getByTestId('drawer-task-item-M6.3·9')).toBeTruthy());
+    const notice = screen.getByTestId('drawer-catalog-issues');
+    expect(notice.textContent).toContain('1 catalog issue');
+    expect(notice.textContent).toContain('Skipped m1/task-x.html: missing ID in the report header');
+  });
+
+  it('shows no issue notice when the daemon sends no warnings', async () => {
+    const daemon = installFakeDaemon({ catalog: catalogWith('Open') });
+    await renderLiveApp(daemon, { initialTab: 'queue' });
+    fireEvent.click(screen.getByTestId('empty-stage-tasks-btn'));
+    await waitFor(() => expect(screen.getByTestId('drawer-task-item-M6.3·9')).toBeTruthy());
+    expect(screen.queryByTestId('drawer-catalog-issues')).toBeNull();
+  });
+
   it('re-reads the catalog when the drawer reopens, so external badge edits show', async () => {
     const daemon = installFakeDaemon({ catalog: catalogWith('Open') });
     await renderLiveApp(daemon, { initialTab: 'queue' });

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Filesystem-based task discovery</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Filesystem-based task discovery</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: find tasks by walking <code>docs/tasks</code> instead of reading the <code>index.html</code> hubs.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M6.3·4</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Task discovery only parses inline <code>&lt;section class="ms"&gt;</code> blocks in the root
+     <code>docs/tasks/index.html</code>. That ties discovery to one HTML layout, and the managed repos
+     use other layouts. For Epimetheus and Taxonomy Factory, <code>GET /api/projects/:id/catalogs</code>
+     returns <code>milestones: []</code>, so the Stage Tasks drawer is empty. Instead, discover tasks
+     from the folder structure under <code>docs/tasks</code> and read each task file's own metadata.</p>
+
+  <h2>Details</h2>
+  <p>Today <code>parseCatalogHub</code> reads only the root hub. Epimetheus's root index only links to
+     per-milestone <code>mN/index.html</code> hubs. The parser records those links as <code>childCatalogs</code>
+     but never follows them. Taxonomy Factory's milestone hubs list tasks in a <code>&lt;table&gt;</code>,
+     which the parser does not support. Every task file already has its own title and Status badge,
+     so the index pages are not needed for discovery.</p>
+  <ul>
+    <li><b>Area touched</b>: <code>src/catalog/parser.ts</code> (new filesystem discovery next to
+        <code>parseCatalogHub</code>), <code>src/server/routes/catalogs.ts</code>,
+        <code>src/server/routes/tasks.ts</code> (task lookup by ID currently goes through
+        <code>parseCatalogHub</code> on the hub index), <code>ui/src/App.tsx</code> (catalog → drawer mapping),
+        <code>ui/src/components/CatalogStagingDrawer.tsx</code> (empty state).</li>
+    <li><b>Discovery rule</b>: walk <code>&lt;repo&gt;/docs/tasks</code> recursively. A task file is any
+        <code>*.html</code> whose basename starts with <code>task-</code>, <code>bug-</code> or <code>feature-</code>.
+        Every <code>index.html</code>, stylesheet and other file is ignored.</li>
+    <li><b>Grouping</b>: the first-level subfolder under <code>docs/tasks</code> is the milestone, and the
+        deeper subfolder path below it is the group. Files directly in <code>docs/tasks</code> go to an
+        <b>Ungrouped</b> bucket. Folder names are the display labels, and no <code>index.html</code> is required.</li>
+    <li><b>Metadata</b>: read each discovered file with the existing <code>parseTaskDocument</code> to get
+        ID, title, kind and Status badge. Status always comes from the task file itself, never from an index row.</li>
+    <li><b>Ordering</b>: natural sort for folders and files (<code>task-17</code> before <code>task-103</code>).</li>
+    <li><b>Resilience</b>: an unreadable or unparseable task file becomes a warning, not a failure.
+        Symlinks that point outside the repo are not followed.</li>
+    <li><b>Response shape</b>: keep <code>/api/projects/:id/catalogs</code> compatible with the drawer
+        (milestones → groups → tasks), or update the <code>App.tsx</code> mapping to match.</li>
+    <li><b>Drawer empty state</b>: show different messages for "no task files under <code>docs/tasks</code>",
+        a load error, and "no tasks match your search". Today the drawer shows <i>No tasks match your search ""</i>
+        even when the catalog is empty.</li>
+    <li><b>Constraint</b>: the Done mutator's optional catalog-row update
+        (<code>src/orchestrator/doneMutator.ts</code>) stays as it is, because the index remains optional.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">For <code>/Users/sandroalmeida/professional-hub-projects/epimetheus</code> and <code>taxonomy-factory</code>, the catalogs endpoint returns their task files grouped by folder, with status read from each file, and the Stage Tasks drawer lists them (non-zero tasks).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Baymax's own repo still lists all of its tasks, grouped by the <code>m1</code>…<code>m6</code> folders.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Discovery does not depend on any <code>index.html</code> content: deleting <code>docs/tasks/index.html</code> does not change the discovered task set, and task lookup by ID in <code>routes/tasks.ts</code> still resolves.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Unit tests cover prefix filtering, nested grouping, the root-level Ungrouped bucket, natural sort, non-task HTML being ignored, and a malformed file producing a warning.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">When no task files are found, the drawer shows an empty-catalog message instead of the search-miss message.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>M6.3·2 <i>Load live projects catalogs and pipelines</i> (Done): this task replaces the discovery mechanism that task wired into the cockpit.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

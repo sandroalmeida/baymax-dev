@@ -4,6 +4,7 @@ import type {
   CatalogHubMetadata,
   CatalogParser,
   CatalogTaskEntry,
+  DiscoveredTaskCatalog,
   MilestoneMetadata,
   ReportKind,
   TaskDocumentMetadata,
@@ -300,6 +301,112 @@ export async function discoverMilestones(catalogPath: string): Promise<CatalogHu
   }
 }
 
+/** Report files are recognised by name alone: task-*.html, bug-*.html, feature-*.html. */
+const TASK_FILE_PATTERN = /^(?:task|bug|feature)-.*\.html$/i;
+
+/** Label and ID of the bucket holding task files that sit directly in docs/tasks. */
+export const UNGROUPED_ID = 'ungrouped';
+const UNGROUPED_TITLE = 'Ungrouped';
+
+function naturalCompare(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+/**
+ * Lists task file paths relative to tasksDir, with '/' separators. Symlinks are not followed;
+ * a subdirectory that cannot be read is reported as a warning and skipped.
+ */
+async function listTaskFiles(tasksDir: string, warnings: string[]): Promise<string[]> {
+  const found: string[] = [];
+  const walk = async (relativeDir: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await fs.readdir(path.join(tasksDir, relativeDir), { withFileTypes: true });
+    } catch (err) {
+      if (!relativeDir) throw err;
+      warnings.push(`Could not read ${relativeDir}: ${(err as Error).message}`);
+      return;
+    }
+    for (const entry of entries) {
+      const relative = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walk(relative);
+      } else if (entry.isFile() && TASK_FILE_PATTERN.test(entry.name)) {
+        found.push(relative);
+      }
+    }
+  };
+  await walk('');
+  return found;
+}
+
+/**
+ * Discovers the task catalog from the folder structure under tasksDir, independent of any
+ * index.html. The first folder below tasksDir is the milestone and the remaining folder path is
+ * the group; files directly in tasksDir go to an "Ungrouped" bucket, and files directly in a
+ * milestone folder form a group named after that folder. Each file's ID, title, kind and status
+ * come from the file itself. Throws only when tasksDir itself cannot be read.
+ */
+export async function discoverTaskCatalog(tasksDir: string): Promise<DiscoveredTaskCatalog> {
+  const warnings: string[] = [];
+  const files = await listTaskFiles(tasksDir, warnings);
+
+  const milestones = new Map<string, Map<string, CatalogTaskEntry[]>>();
+  for (const href of files) {
+    const resolvedPath = path.join(tasksDir, ...href.split('/'));
+    let document: TaskDocumentMetadata;
+    try {
+      document = parseTaskDocument(await fs.readFile(resolvedPath, 'utf-8'), resolvedPath);
+    } catch (err) {
+      warnings.push(`Could not read ${href}: ${(err as Error).message}`);
+      continue;
+    }
+    if (!document.id || !document.title) {
+      warnings.push(
+        `Skipped ${href}: missing ${document.id ? 'title' : 'ID'} in the report header`,
+      );
+      continue;
+    }
+
+    const folders = href.split('/').slice(0, -1);
+    const milestoneId = folders[0] ?? UNGROUPED_ID;
+    const groupId = folders.length > 0 ? folders.join('/') : UNGROUPED_ID;
+    const groups = milestones.get(milestoneId) ?? new Map<string, CatalogTaskEntry[]>();
+    milestones.set(milestoneId, groups);
+    const tasks = groups.get(groupId) ?? [];
+    groups.set(groupId, tasks);
+    tasks.push({
+      id: document.id.replace(/^#/, ''),
+      title: document.title,
+      status: document.status,
+      type: document.kind,
+      href,
+      resolvedPath,
+    });
+  }
+
+  const titleFor = (id: string): string =>
+    id === UNGROUPED_ID ? UNGROUPED_TITLE : (id.split('/').pop() ?? id);
+  return {
+    tasksDir,
+    warnings,
+    milestones: [...milestones.entries()]
+      .sort(([a], [b]) => naturalCompare(a, b))
+      .map(([id, groups]) => ({
+        id,
+        title: titleFor(id),
+        groups: [...groups.entries()]
+          .sort(([a], [b]) => naturalCompare(a, b))
+          .map(([groupId, tasks]) => ({
+            id: groupId,
+            title: titleFor(groupId),
+            deps: '',
+            tasks: tasks.sort((a, b) => naturalCompare(a.href, b.href)),
+          })),
+      })),
+  };
+}
+
 /**
  * Parses a Window Tide task, feature, or bug document HTML string into TaskDocumentMetadata.
  */
@@ -352,9 +459,12 @@ export function parseTaskDocument(htmlContent: string, filePath = ''): TaskDocum
     }
   }
 
-  // ID from meta-row: <span><b>ID</b>\s*—\s*#?([^<]+)</span>
+  // ID from meta-row, plain or wrapped in markup: <b>ID</b> — #12, <code>M1·2</code>,
+  // or <a href="…"><code>#12</code></a>
   let id = '';
-  const idMatch = htmlContent.match(/<b>ID<\/b>\s*—\s*([^<\n]+)/i);
+  const idMatch =
+    htmlContent.match(/<b>ID<\/b>\s*—\s*([\s\S]*?)<\/span>/i) ||
+    htmlContent.match(/<b>ID<\/b>\s*—\s*([^<\n]+)/i);
   if (idMatch) {
     id = stripHtml(idMatch[1]);
   }

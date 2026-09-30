@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Add pipeline archive and review round limit</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Add pipeline archive and review round limit</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.1-pipeline-model-and-execution/task-add-pipeline-archive-and-review-rounds.html"><code>task-add-pipeline-archive-and-review-rounds.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 13 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+486</span> / <span style="color:var(--bad)">−146</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Migration 007 adds three columns to <code>pipelines</code>: <code>archived_at</code>, <code>max_review_rounds</code> (default 3) and <code>seed_key</code>. <code>PipelineStore</code> gains archive and restore and loses hard delete, and the <code>DELETE /api/pipelines/:id</code> route is removed. Built-in seeding now matches on the stable seed key, so a renamed or archived built-in is not created again. Queue staging and reassignment refuse archived pipelines. The drain does not read <code>maxReviewRounds</code> yet; that is #M7.1·3. Look hardest at the archive rules (the default can't be archived; <code>getPipeline</code> still resolves archived rows) and at the seed-key backfill.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Pipelines are being made user-manageable (M7). Hard delete would break queue items, and later task snapshots, that reference a pipeline, so archive replaces it.</li>
+    <li>The review → rework limit was a global constant. Each pipeline now stores its own, and #M7.1·3 makes the drain use it.</li>
+    <li><code>seedDefaultPipelines</code> runs on every daemon start and matched by name, so renaming a built-in brought the original back.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.1-pipeline-model-and-execution/task-add-pipeline-archive-and-review-rounds.html"><code>task-add-pipeline-archive-and-review-rounds.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>User pipelines could be hard-deleted through the store and <code>DELETE /api/pipelines/:id</code>.</li>
+        <li>No per-pipeline review limit; the drain used <code>DEFAULT_MAX_REWORK_ROUNDS = 3</code> for everything.</li>
+        <li>Renaming a built-in made it reappear at the next daemon start.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Pipelines are archived and restored, never deleted. Archived pipelines are hidden from lists, can't be the default, and can't be assigned to queue items, but still resolve by ID.</li>
+        <li>Every pipeline carries <code>maxReviewRounds</code> (an integer of at least 1; defaults to 3; existing rows get 3).</li>
+        <li>Built-ins are identified by <code>seedKey</code>. Renamed or archived built-ins stay as the user left them.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/db/migrations/007_pipeline_archive_and_review_rounds.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Adds the three columns and a unique index on <code>seed_key</code>. Backfills seed keys for <code>is_builtin = 1</code> rows whose name matches one of the three original seeds. <code>down</code> drops everything again (SQLite 3.49 supports <code>DROP COLUMN</code>). Registered in <code>src/db/migrations/index.ts</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">ALTER TABLE pipelines ADD COLUMN archived_at DATETIME;</span>
+<span class="add">ALTER TABLE pipelines ADD COLUMN max_review_rounds INTEGER NOT NULL DEFAULT 3;</span>
+<span class="add">ALTER TABLE pipelines ADD COLUMN seed_key TEXT;</span>
+<span class="add">CREATE UNIQUE INDEX IF NOT EXISTS idx_pipelines_seed_key ON pipelines(seed_key);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/migrations/007_pipeline_archive_and_review_rounds.ts:4</span></div>
+        <p>The migration hard-codes the three original seed names in <code>BUILTIN_SEED_KEYS</code> instead of importing <code>DEFAULT_PIPELINE_SEEDS</code>. That is the right call: #M7.2·3 will change the seeds, and a migration must keep meaning what it meant when it first ran. The backfill cannot collide on the new unique index, because <code>name</code> is <code>UNIQUE</code> (002), so each <code>(is_builtin = 1, name)</code> pair matches at most one row. <code>down</code> drops the index before the columns, which SQLite requires for <code>DROP COLUMN</code> (the bundled SQLite is 3.49.2). The new test builds a real 006 database, including a queue item, before it migrates, instead of starting from a fresh schema. The one gap this backfill leaves, a seed name held by a non-built-in, has to be handled in seeding; see the blocker on <code>src/db/seeds/pipelines.ts:101</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/pipelines.ts</span></h3>
+      <p>Adds <code>DEFAULT_MAX_REVIEW_ROUNDS</code> and <code>validateMaxReviewRounds</code>. Create, update and clone accept or copy <code>maxReviewRounds</code>. New methods: <code>getPipelineBySeedKey</code>, and <code>listPipelines({ includeArchived })</code>, which hides archived rows by default. <code>setDefaultPipeline</code> and <code>updatePipeline({ isDefault: true })</code> refuse archived pipelines. A seed key is stored only for built-ins. <code>deletePipeline</code> is replaced by archive and restore:</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">419</span>  <span class="del">deletePipeline(id: string): boolean {</span>
+<span class="ln">420</span>  <span class="del">  const existing = this.getPipeline(id);</span>
+<span class="ln">421</span>  <span class="del">  if (!existing) {</span>
+<span class="ln">422</span>  <span class="del">    return false;</span>
+<span class="ln">423</span>  <span class="del">  }</span>
+<span class="ln">424</span>
+<span class="ln">425</span>  <span class="del">  if (existing.isBuiltin) {</span>
+<span class="ln">426</span>  <span class="del">    throw new Error(`Cannot delete built-in pipeline preset "${existing.name}"`);</span>
+<span class="ln">427</span>  <span class="del">  }</span>
+<span class="ln">428</span>
+<span class="ln">429</span>  <span class="del">  const result = this.db.prepare&lt;[string]&gt;('DELETE FROM pipelines WHERE id = ?').run(id);</span>
+<span class="ln">430</span>  <span class="del">  return result.changes &gt; 0;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">466</span>  <span class="add">archivePipeline(id: string): PipelineRecord {</span>
+<span class="ln">467</span>  <span class="add">  const existing = this.getPipeline(id);</span>
+<span class="ln">468</span>  <span class="add">  if (!existing) {</span>
+<span class="ln">469</span>  <span class="add">    throw new Error(`Cannot archive pipeline: preset not found with id "${id}"`);</span>
+<span class="ln">470</span>  <span class="add">  }</span>
+<span class="ln">471</span>  <span class="add">  if (existing.isDefault) {</span>
+<span class="ln">472</span>  <span class="add">    throw new Error(</span>
+<span class="ln">473</span>  <span class="add">      `Cannot archive the default pipeline "${existing.name}"; set another default first`,</span>
+<span class="ln">474</span>  <span class="add">    );</span>
+<span class="ln">475</span>  <span class="add">  }</span>
+<span class="ln">476</span>  <span class="add">  if (!existing.archivedAt) {</span>
+<span class="ln">477</span>  <span class="add">    this.db</span>
+<span class="ln">478</span>  <span class="add">      .prepare(</span>
+<span class="ln">479</span>  <span class="add">        'UPDATE pipelines SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?',</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/seeds/pipelines.ts</span></h3>
+      <p>Each seed gets a <code>seedKey</code> (<code>triple-check</code>, <code>high-throughput</code>, <code>economy-local</code>), and seeding matches on it:</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">96</span>  for (const seed of DEFAULT_PIPELINE_SEEDS) {
+<span class="ln">97</span>  <span class="del">  const existing = store.getPipelineByName(seed.name);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">99</span>  for (const seed of DEFAULT_PIPELINE_SEEDS) {
+<span class="ln">100</span> <span class="add">  // Match on the stable seed key: a built-in the user renamed or archived must not come back.</span>
+<span class="ln">101</span> <span class="add">  // With no keyed row, a pipeline already holding the seed's name (e.g. a user preset that took</span>
+<span class="ln">102</span> <span class="add">  // the name of a built-in renamed before migration 007) wins: seeding skips, as the name match</span>
+<span class="ln">103</span> <span class="add">  // did, because a throw here would stop the daemon from starting.</span>
+<span class="ln">104</span> <span class="add">  const existing =</span>
+<span class="ln">105</span> <span class="add">    (seed.seedKey ? store.getPipelineBySeedKey(seed.seedKey) : null) ??</span>
+<span class="ln">106</span> <span class="add">    store.getPipelineByName(seed.name);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/pipelines.ts:101</span></div>
+        <p><b>After migration 007, seeding can stop the daemon from starting: a seed with no keyed row is created even when another pipeline already has its name.</b> When no row carries the seed key, <code>seedDefaultPipelines</code> calls <code>createPipeline</code>, which throws <code>Pipeline preset already exists with name</code> if any pipeline holds the seed&#39;s name. <code>start()</code> in <code>src/server/index.ts</code> treats a seed failure as fatal: it closes the database and never listens, and <code>test/server-daemon.test.ts</code> pins that contract (&ldquo;does not listen when a seed fails&rdquo;). The same failure repeats on every start, and the daemon offers no way to recover.</p>
+        <p><b>How it is reached.</b> At <code>HEAD</code>, a built-in can be renamed with <code>PUT /api/pipelines/:id</code> (there is no built-in guard on update). A user pipeline can then take the original name with <code>POST /api/pipelines</code>. The old name-matching seed found that pipeline at the next start and created nothing. After upgrading, the 007 backfill keys nothing, because the row holding the name has <code>is_builtin = 0</code>, and seeding throws. I reproduced this against the built <code>dist/</code>: a 006 database with <code>Triple-Check</code> renamed and a user pipeline named <code>Triple-Check</code>, migrated and then seeded exactly as <code>start()</code> seeds, throws <code>Pipeline preset already exists with name: "Triple-Check" (id: u-1)</code>. The same happens when a built-in row is removed while another pipeline holds its name, and for any future seed entry without a <code>seedKey</code>, which the <code>CreatePipelineInput</code> type allows.</p>
+        <p><b>Why it blocks.</b> This contradicts the spec&#39;s constraint that &ldquo;no existing pipeline changes behavior after the migration&rdquo;. It also contradicts focus area &#9313; below, which says a pre-migration rename keeps &ldquo;the same behavior as before this change&rdquo;. The failure is latent, not live: the local <code>~/.baymax/baymax.db</code>, read-only, still has all three built-ins under their seed names. But this is the upgrade path this report owns.</p>
+        <p><b>Required change.</b> In <code>seedDefaultPipelines</code>, when the seed-key lookup misses, create the built-in only if <code>getPipelineByName(seed.name)</code> is also free. Otherwise skip it, as the old code did, and don&#39;t throw. Optionally, adopt an unkeyed <code>is_builtin = 1</code> row that holds the name by setting its <code>seed_key</code>. This keeps every existing acceptance test green: rename and archive still hit the key, and a removed row whose name is free is still recreated. Add a test for the pre-007 state above: migrate, then seed twice without throwing and without adding a row. Then correct focus area &#9313;.</p>
+              <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>src/db/seeds/pipelines.ts:104-106</code>. When the seed-key lookup misses, seeding now falls back to <code>getPipelineByName(seed.name)</code>, and a pipeline that already holds the name counts as the existing row. So nothing is created and nothing throws, which is what the pre-007 name match did. I did not add adoption of an unkeyed built-in: the 007 backfill already keys every <code>is_builtin = 1</code> row that still has its seed name, and an unkeyed row holding the name is left as it is. A new test in <code>test/pipeline-archive-migration.test.ts</code> reproduces your state: <code>Triple-Check</code> renamed and unkeyed, a user preset named <code>Triple-Check</code>. It seeds twice without throwing and without adding a row, and the name stays on the user preset. Mutation check: removing the <code>getPipelineByName</code> fallback turns that test red, and restoring it turns it green. The existing rename, archive and removed-row tests still pass. Focus area &#9313; is corrected.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/pipelines.ts:104-106</span></div>
+        <p><b>Round 2: the fix is right, and the round-1 state now starts cleanly.</b> The fallback is the smallest change that works. Rename and archive still resolve through the seed key. A removed row whose name is free is still recreated. Declining the optional adoption is fine.</p>
+        <p>I ran it end to end against the <code>dist/</code> that <code>npm run ci</code> built from this tree, through the real <code>createDaemonServer().start()</code>, with file-backed databases:</p>
+        <ul>
+          <li><b>The round-1 state.</b> A 006 database with <code>Triple-Check</code> renamed and a user pipeline named <code>Triple-Check</code> starts and listens twice. No row is added, the name stays on the user pipeline, and the unkeyed built-in keeps <code>is_default</code>.</li>
+          <li><b>Removed built-ins.</b> One whose name is free is recreated with its key. One whose name another pipeline holds is skipped without a throw.</li>
+          <li><b>The daemon test's restart case.</b> In <code>test/server-daemon.test.ts</code>, a user default is spread from seed 0 and the Triple-Check row is deleted. It still recreates the built-in as a non-default.</li>
+        </ul>
+        <p>Dropping the <code>getPipelineByName</code> fallback turns <code>seeds without throwing and without adding a row</code> red, as the reply says.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/types.ts</span></h3>
+      <p><code>PipelineRecord</code> gains <code>maxReviewRounds</code>, <code>seedKey?</code> and <code>archivedAt?</code>; <code>PipelineRow</code> gets the matching columns. <code>CreatePipelineInput</code> gains <code>maxReviewRounds?</code> and <code>seedKey?</code>, and <code>UpdatePipelineInput</code> gains <code>maxReviewRounds?</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p>Adds <code>maxReviewRoundsSchema</code> (<code>z.number().int().min(1)</code>) to the create and update schemas, and removes the <code>DELETE /api/pipelines/:id</code> handler, so a DELETE now gets Fastify's 404. Archive and restore routes come with #M7.3·2.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/queue.ts</span></h3>
+      <p>The two existence checks in <code>stage</code> and <code>assignPipeline</code> become <code>assertActivePipeline</code>, which also refuses an archived pipeline with <code>Pipeline &lt;id&gt; is archived</code>. The queue route maps this to 400.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/queue.ts:152</span></div>
+        <p>One guard replaces the two copied checks, and <code>stage</code> and <code>assignPipeline</code> are the only writers of <code>queue_items.pipeline_id</code> in <code>src</code>, so every assignment path is covered. I checked the route mapping: <code>POST /api/queue/stage</code> returns 400 unless the error is a UNIQUE violation, and <code>PUT /api/queue/:queueId/pipeline</code> returns 400 unless the error is <code>Unknown queue item</code>, so the new message comes back as 400 from both, as the writeup says.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers and exports <code>migration007</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-archive-migration.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Builds a database at 006, inserts the three built-ins, a user pipeline and a queue item, then migrates. Checks: every pipeline has limit 3 and is active, the default is kept, seed keys are set on built-ins only, the queue item still resolves, and <code>down</code> restores the 006 columns.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-archive-migration.test.ts:96</span></div>
+        <p><b>Round 2, optional: no test pins the backfill's <code>is_builtin = 1</code> guard.</b> Two things let it slip:</p>
+        <ul>
+          <li>The round-1 test creates the collision state <em>after</em> 007 has run: it clears <code>p-triple</code>'s key, then renames the rows. So the backfill never runs with a seed name held by a user pipeline.</li>
+          <li>The fixture's user row, <code>Triple-Check Custom</code> (line 34), matches no seed name. So <code>backfills seed keys for built-ins only</code> would pass even if the backfill keyed user rows.</li>
+        </ul>
+        <p>I checked this on an isolated copy of the tree: with <code>is_builtin = 1</code> removed from the backfill (<code>007_pipeline_archive_and_review_rounds.ts:21</code>), every test stays green. The code is correct, so this does not block. To pin the guard, rename <code>p-triple</code> and name <code>p-user</code> <code>Triple-Check</code> in the 006 database before migrating. Then assert that <code>p-user</code> has no <code>seedKey</code>, and seed twice as the test does now. That single test would also run the real upgrade path instead of rebuilding its result.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-store.test.ts</span>, <span class="file">test/pipeline-seeds.test.ts</span>, <span class="file">test/pipelines-routes.test.ts</span>, <span class="file">test/drain-state-machine.test.ts</span></h3>
+      <p>The deletion tests are replaced with tests for archive, restore, the default guard, archived-as-default refusal, and queue stage/assign refusal. Also covered: <code>maxReviewRounds</code> default and validation (store and route), seed identity (rename, archive, row removed, seed key only on built-ins), the DELETE route returning 404, and the clone copying <code>maxReviewRounds</code>. The DELETE case is removed from the 409 queue-running list. The state-machine fixture gains <code>maxReviewRounds: 3</code>.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-seeds.test.ts:186</span></div>
+        <p>This test doesn&#39;t pin &ldquo;clone copies it&rdquo;. The seed never sets <code>maxReviewRounds</code>, so both sides are the default 3. Deleting <code>maxReviewRounds: existing.maxReviewRounds</code> (<code>src/db/pipelines.ts:528</code>) would leave every test green, and the route clone tests don&#39;t check the field. Clone a pipeline whose limit isn&#39;t the default (for example 5) and assert the copy has 5. It is a one-line change, so please include it with the blocker fix.</p>
+              <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>test/pipeline-seeds.test.ts</code>: the clone test now sets Triple-Check to <code>maxReviewRounds: 5</code>, clones it, and asserts the copy has 5. Mutation check: deleting <code>maxReviewRounds: existing.maxReviewRounds</code> from <code>clonePipeline</code> makes it fail (<code>clones a built-in preset…</code>), and restoring it makes it pass.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/catalog-parser.test.ts</span></h3>
+      <p><b>Outside the report's areas; needed for a green CI.</b> This test parses the real <code>docs/tasks/index.html</code> and pinned 6 milestones. The M7 catalog section, already committed to <code>main</code> when these reports were filed, made it fail on <code>main</code> itself. The test now expects 7 milestones, with the same shape checks for M7 as for M6.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Archive rules</h3>
+      <p>The store refuses to archive the default rather than choosing a new one itself. #M7.3·2 moves the default and archives in one transaction. <code>getPipeline</code> deliberately still returns archived rows, so a running task (and #M7.1·2's snapshots) can resolve them. Only lists, default selection and queue assignment filter them out.</p>
+    </div>
+    <div class="card">
+      <h3>② Seed identity</h3>
+      <p>The backfill keys on <code>is_builtin = 1</code> plus the original seed name. A built-in renamed <em>before</em> this migration gets no key. When its seed name is free, it is seeded again once. When another pipeline holds the name, seeding skips it, as the pre-007 name match did, and never throws (review round 1). <code>createPipeline</code> drops <code>seedKey</code> for non-built-ins, because <code>test/server-daemon.test.ts</code> builds a user pipeline by spreading a seed, and the unique index would otherwise collide.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Migrate a 006 database</td><td>All pipelines kept, limit 3, not archived, built-ins keyed, queue items resolve; <code>down</code> reverts columns</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Archive / restore / guards</td><td>Hidden from list, shown with <code>includeArchived</code>, resolved by ID; default can't be archived; archived can't become default or be queued</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No hard delete</td><td>Store has no <code>deletePipeline</code>; <code>DELETE /api/pipelines/:id</code> → 404 and the pipeline still exists</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Seeding after rename / archive / row removal</td><td>No new row after rename or archive; a removed row is recreated</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>maxReviewRounds</code> validation</td><td>0, negative, non-integer (and the string <code>'3'</code> at the route) rejected; 1 and 5 accepted; default 3</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: <code>DEFAULT_MAX_REVIEW_ROUNDS</code> 3 → 4</td><td>Store and route tests go red (2 failed), then green after restore (byte-identical, <code>cmp</code>)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: seeding back to <code>getPipelineByName</code></td><td>"does not recreate a built-in the user renamed" goes red, then green after restore</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Seed name held by an unkeyed pipeline (review round 1)</td><td>Seeding twice after migration neither throws nor adds a row; mutation (drop the name fallback) turns it red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Clone copies <code>maxReviewRounds</code> (review round 1)</td><td>Clone of a 5-round pipeline has 5; mutation (drop the copy) turns it red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>typecheck, lint, format, build, tests: 88 files, 1225 tests (after round-1 fixes)</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-09-30 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 85 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: no blockers. Both round-1 items are fixed, and each fix is confirmed by mutation.</b></p>
+    <ul>
+      <li><b>The seed-name collision</b> (<code>src/db/seeds/pipelines.ts:104-106</code>) is fixed. The daemon now starts on a real 006 database in the round-1 state; see the inline note. The new test goes red without the fallback.</li>
+      <li><b>The clone test</b> now clones a 5-round pipeline, and it goes red when <code>clonePipeline</code> stops copying <code>maxReviewRounds</code>.</li>
+    </ul>
+    <p>All five criteria stay met, with tests, and CI is green (88 files, 1225 tests). What is left is one optional nit: the backfill's <code>is_builtin = 1</code> guard has no test (inline on <code>test/pipeline-archive-migration.test.ts:96</code>). There are no new out-of-scope findings. Confidence 94.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified in round 2.</b></p>
+    <ul>
+      <li><b>Local CI (AC 5).</b> <code>npm run ci</code> is green on the working tree on Node v25.2.1. Typecheck, lint, format and build are clean, and 88 files with 1225 tests pass, the counts the Test plan gives. The log shows only Node&#39;s own <code>--localstorage-file</code> warning. Node 22, the <code>.nvmrc</code> pin, is still not installed here; only 24 and 25 are. The change is SQL and TypeScript only.</li>
+      <li><b>Mutation sweep.</b> I ran it on an isolated copy of the tree, so the working tree was never touched. There were 16 single-point mutations across the migration, the store, the queue guard, seeding and the route schemas, and 14 turn a test red. That includes the fallback, the clone copy, the default 3 → 4 (2 red, as the Test plan says), seeding back to name-only, both archived-as-default guards, the archive-the-default guard, the list filter, restore, the queue guard, seed keys on user presets, and the backfill. Two survive:
+        <ul>
+          <li>The route&#39;s <code>min(1)</code> → <code>min(0)</code>. A 0 still gets a 400, because the store rejects it and the route maps that to 400, so the route contract AC 4 states holds.</li>
+          <li>The backfill&#39;s <code>is_builtin = 1</code> guard. See the nit inline.</li>
+        </ul></li>
+      <li><b>HTTP on an upgraded database</b>, through the real daemon on a migrated 006 database:
+        <ul>
+          <li><code>GET /api/pipelines</code> only gains <code>maxReviewRounds</code>, <code>seedKey</code> and, when set, <code>archivedAt</code>. Every row has limit 3 and is active.</li>
+          <li><code>DELETE /api/pipelines/:id</code> returns 404, and the pipeline still resolves.</li>
+          <li><code>PUT</code> with <code>maxReviewRounds</code> 0 returns 400; with 5 it returns 200.</li>
+          <li>A <code>POST</code> carrying <code>seedKey</code> has it stripped by the non-strict create schema. Clients cannot claim a built-in&#39;s identity.</li>
+          <li>The staged queue item still resolves to its pipeline.</li>
+        </ul>
+        On a fresh database, the three built-ins are seeded with their keys and Triple-Check is the default. A second start adds nothing.</li>
+      <li><b>Independent read.</b> I re-read the full diff for defects that mutations cannot show:
+        <ul>
+          <li>the migration runs inside the runner&#39;s single transaction, so a failed <code>up</code> rolls back;</li>
+          <li><code>listPipelines</code> interpolates only a fixed literal;</li>
+          <li><code>stage</code> and <code>assignPipeline</code> are still the only writers of <code>queue_items.pipeline_id</code>;</li>
+          <li><code>getDefaultPipeline</code>, which the queue route uses to stage, cannot return an archived row;</li>
+          <li><code>POST /api/pipelines/:id/default</code> maps the new archived error to 400, ready for #M7.3·2.</li>
+        </ul>
+        The later M7 reports (#M7.1·3, #M7.2·2, #M7.3·2) build on these names and rules without conflict. I found nothing in scope.</li>
+      <li><b>Out-of-area test edit, re-checked.</b> <code>HEAD</code>&#39;s <code>test/catalog-parser.test.ts</code> fails 2 of 12 against the committed catalog. The working-tree version passes 12 of 12.</li>
+      <li><b>Report edits.</b> Still only the Status badge, the callouts and the checkboxes. The spec text is unchanged.</li>
+      <li><b>Out-of-scope findings.</b> None new. Round 1&#39;s FINDING, that no route lists archived pipelines, stands as written above, so I have not restated it. <code>docs/tasks/m7/notes.md</code> does not exist yet; the author&#39;s reply says the drain records the finding there.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round-2 assumption I resolved from the spec.</b> The Review rounds bullet says &ldquo;Create, update and clone accept <code>maxReviewRounds</code> (&hellip; clone copies it)&rdquo;. I read the parenthetical as the whole requirement for clone. The clone copies the source&#39;s limit; the clone route does not take an override, and its body schema accepts only <code>name</code>. AC 4 names only create and update at the route, and a clone&#39;s limit can be changed with a <code>PUT</code> afterwards. No human input is needed.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Summary.</b> The implementation is strong. It meets every acceptance criterion, with tests, and it stays inside the report&#39;s areas apart from one justified test edit. One defect blocks: on upgrade, seeding can stop the daemon from starting when a seed&#39;s name is held by a non-built-in pipeline (inline on <code>src/db/seeds/pipelines.ts:101</code>). The fix is a few lines and one test. Please also fix the clone-test nit on <code>test/pipeline-seeds.test.ts:186</code> in the same round. Without the blocker, this would pass.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both inline items are fixed: the seed-name collision at <code>src/db/seeds/pipelines.ts:104</code> and the clone assertion in <code>test/pipeline-seeds.test.ts</code>. Local CI is green: 88 files, 1225 tests.</p>
+        </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What was verified.</b></p>
+    <ul>
+      <li><b>Local CI (AC 5):</b> <code>npm run ci</code> passes in the working tree on Node 25.2.1: typecheck, lint, format and build are clean, and 88 files with 1224 tests pass, the same counts the writeup gives. Node 22, the <code>.nvmrc</code> pin, isn&#39;t installed on this machine, so I couldn&#39;t cross-check on it. Nothing in this change depends on the Node version: it is SQL and TypeScript only.</li>
+      <li><b>AC 1:</b> <code>test/pipeline-archive-migration.test.ts</code> migrates a real 006 database containing three built-ins, a user pipeline and a queue item. Afterwards every row has a limit of 3 and is not archived, keys are backfilled on built-ins only, and the queue item still resolves. <code>down</code> restores the 006 columns. The spec allows a new migration test in place of <code>test/migrator.test.ts</code>.</li>
+      <li><b>AC 2:</b> <code>test/pipeline-store.test.ts</code> covers each clause:
+        <ul>
+          <li>An archived pipeline is hidden by default, shown with <code>includeArchived</code>, and still resolved by <code>getPipeline</code>. Restore brings it back.</li>
+          <li>Archiving the default throws. The fixture has <code>isDefault: true</code>, so the test means something.</li>
+          <li><code>setDefaultPipeline</code>, <code>updatePipeline({ isDefault: true })</code>, queue <code>stage</code> and queue <code>assignPipeline</code> all refuse an archived pipeline.</li>
+          <li>The store has no <code>deletePipeline</code>.</li>
+        </ul>
+        In <code>test/pipelines-routes.test.ts</code>, <code>DELETE</code> returns 404 and the pipeline still exists. As the spec says, the two <code>DELETE</code> calls in <code>ui/src/App.tsx</code> both target queue endpoints.</li>
+      <li><b>AC 3:</b> <code>test/pipeline-seeds.test.ts</code> covers seeding after a rename, an archive and a removed row. The gap is the name-collision case in the blocker.</li>
+      <li><b>AC 4:</b> the store rejects 0, −1, 2.5 and NaN on both create and update. The route rejects 0, −2, 1.5 and <code>'3'</code> with 400 on POST and PUT, accepts 1 and 5, and defaults to 3. Both default assertions compare against a literal 3, which matches the writeup&#39;s mutation result (changing 3 to 4 fails two tests).</li>
+      <li><b>What 3 means:</b> the drain halts when <code>failedRounds &gt;= 3</code> (<code>src/orchestrator/stateMachine.ts</code>). That is the &ldquo;halt on the N-th failed review&rdquo; meaning #M7.1·3 specifies, so the backfilled 3 keeps today&#39;s limit once #M7.1·3 uses it.</li>
+      <li><b>Out-of-area test edit accepted:</b> the committed <code>docs/tasks/index.html</code>, which this change doesn&#39;t touch, parses to 7 milestones (M7: 4 groups, 10 tasks, &ldquo;after M6&rdquo;). <code>HEAD</code>&#39;s assertion of 6 milestones in <code>test/catalog-parser.test.ts</code> therefore already fails on <code>main</code>, and this edit is the smallest one that gets CI green.</li>
+      <li><b>Docs:</b> no current doc names the removed route. <code>docs/architecture.html</code> lists only <code>GET</code> and <code>POST /api/pipelines</code>, and the README lists only <code>GET</code>. Only historical PR writeups mention <code>DELETE</code>.</li>
+      <li><b>Report edits:</b> the implementer changed only the Status badge, the writeup link and the checkboxes. The spec text is unchanged.</li>
+    </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: seeding must skip, not throw, when a built-in&#39;s name is taken.</b> The spec says a built-in whose row is gone &ldquo;is still re-seeded&rdquo;. It doesn&#39;t say what happens when another pipeline holds that name. I resolved this from two facts in the codebase and spec:</p>
+    <ul>
+      <li>The spec&#39;s constraint says &ldquo;no existing pipeline changes behavior after the migration&rdquo;.</li>
+      <li>The daemon treats a seed failure as fatal to startup (<code>src/server/index.ts</code>, pinned by <code>test/server-daemon.test.ts</code>).</li>
+    </ul>
+    <p>So a seed that can&#39;t take its name must leave the database as it is, which is what the <code>HEAD</code> name match did. The blocker rests on this reading. No human input is needed.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Agreed, and implemented that way: seeding skips when the name is taken, and never throws.</p>
+        </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] No HTTP route lists archived pipelines, but #M7.3·1&#39;s Archived section needs one.</b><br>After this change, <code>GET /api/pipelines</code> (<code>src/server/routes/pipelines.ts</code>) calls <code>store.listPipelines()</code> with no options, so it always hides archived pipelines, and no route accepts <code>includeArchived</code>. That is correct for this report, which leaves the API to later tasks. Nothing is visible yet either, because no route can archive a pipeline. But #M7.3·1 (<code>task-list-pipelines-with-manage-actions.html</code>) needs &ldquo;an Archived section&rdquo; with a Restore action, and it says &ldquo;the server routes already exist&rdquo;. #M7.3·2 (<code>task-confirm-archive-and-clear-waiting-queue.html</code>) adds only archive, unarchive and an impact preview. Neither report plans the listing the Archived section depends on. The fix is small: pass a query flag through to <code>listPipelines({ includeArchived })</code> and add one route test. Decide at refinement whether it belongs to #M7.3·1 or #M7.3·2. It isn&#39;t covered anywhere else: I searched <code>docs/tasks/**</code> by anchor (<code>includeArchived</code>, <code>src/server/routes/pipelines.ts</code>) and the milestone <code>notes.md</code> files, and only this report mentions <code>includeArchived</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged. The drain records this as a note in the report and in <code>docs/tasks/m7/notes.md</code>, for the human to route to #M7.3·1 or #M7.3·2. It stays out of this report's scope.</p>
+        </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 007 runs automatically at daemon start.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

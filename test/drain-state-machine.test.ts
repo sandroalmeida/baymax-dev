@@ -204,6 +204,48 @@ describe('Deterministic Drain State Machine', () => {
       }
     });
 
+    describe('review round limit from the pipeline (M7.1·3)', () => {
+      const failedRounds = (n: number) =>
+        Array.from(
+          { length: n },
+          (_, i) =>
+            `<div class="callout callout--bad"><b>Review 2026-09-30 — confidence ${70 + i}</b></div>`,
+        ).join('');
+
+      it('halts at the pipeline limit and reports it', () => {
+        const content = createSampleDoc({ status: 'In progress', extraCallouts: failedRounds(1) });
+        const decision = evaluateTaskContent(content, undefined, {
+          pipeline: { ...mockPipeline, maxReviewRounds: 1 },
+        });
+        expect(decision).toMatchObject({
+          action: 'halt',
+          reason: 'REWORK_CAP_EXCEEDED',
+          failedRounds: 1,
+          maxReworkRounds: 1,
+        });
+        if (decision.action === 'halt') {
+          expect(decision.message).toContain('(1/1 failed review rounds)');
+        }
+      });
+
+      it('dispatches rework past 3 failed rounds when the pipeline allows 5', () => {
+        const content = createSampleDoc({ status: 'In progress', extraCallouts: failedRounds(4) });
+        const decision = evaluateTaskContent(content, undefined, {
+          pipeline: { ...mockPipeline, maxReviewRounds: 5 },
+        });
+        expect(decision).toMatchObject({ action: 'dispatch', phase: 'rework', failedRounds: 4 });
+      });
+
+      it('lets an explicit maxReworkRounds override the pipeline', () => {
+        const content = createSampleDoc({ status: 'In progress', extraCallouts: failedRounds(2) });
+        const decision = evaluateTaskContent(content, undefined, {
+          pipeline: { ...mockPipeline, maxReviewRounds: 5 },
+          maxReworkRounds: 2,
+        });
+        expect(decision).toMatchObject({ action: 'halt', maxReworkRounds: 2 });
+      });
+    });
+
     it('halts with INTERRUPTED_IMPLEMENTATION when In progress has no review feedback callouts', () => {
       const content = createSampleDoc({ status: 'In progress' });
       const decision = evaluateTaskContent(content);

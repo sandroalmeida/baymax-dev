@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discoverTaskCatalog, parseTaskDocument, UNGROUPED_ID } from '../src/catalog/parser.js';
-import { createDaemonServer } from '../src/server/index.js';
+import { buildApp } from '../src/server/app.js';
+import { createDaemonServer, DAEMON_LOGGER, startServer } from '../src/server/index.js';
 
 const report = (idMarkup: string, title: string, status = 'Open', eyebrow = 'Issue · Task') =>
   `<html><body><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><div class="meta-row">` +
@@ -115,18 +116,88 @@ describe('discoverTaskCatalog', () => {
     expect(await discoverTaskCatalog(tasksDir)).toEqual(withoutIndex);
   });
 
-  it('turns a task file without an ID or title into a warning', async () => {
+  it('reports task files without an ID or title as structured issues', async () => {
     await write('m1/task-good.html', report('#1', 'Good'));
     await write('m1/task-no-id.html', '<h1>No ID here</h1>');
     await write('m1/task-empty.html', '');
+    await write('m1/task-no-title.html', '<div class="meta-row"><span><b>ID</b> — #7</span></div>');
 
     const catalog = await discoverTaskCatalog(tasksDir);
     const tasks = catalog.milestones.flatMap((m) => m.groups.flatMap((g) => g.tasks));
     expect(tasks.map((t) => t.href)).toEqual(['m1/task-good.html']);
     expect(catalog.warnings).toEqual([
-      'Skipped m1/task-empty.html: missing ID in the report header',
-      'Skipped m1/task-no-id.html: missing ID in the report header',
+      {
+        kind: 'missing-id',
+        files: ['m1/task-empty.html'],
+        message: 'Skipped m1/task-empty.html: missing ID in the report header',
+      },
+      {
+        kind: 'missing-id',
+        files: ['m1/task-no-id.html'],
+        message: 'Skipped m1/task-no-id.html: missing ID in the report header',
+      },
+      {
+        kind: 'missing-title',
+        files: ['m1/task-no-title.html'],
+        message: 'Skipped m1/task-no-title.html: missing title in the report header',
+      },
     ]);
+  });
+
+  it('reports an unreadable folder and an unreadable task file as structured issues', async () => {
+    await write('m1/task-good.html', report('#1', 'Good'));
+    await write('m2/task-hidden.html', report('#2', 'Hidden'));
+    await write('m3/task-locked.html', report('#3', 'Locked'));
+    await fs.chmod(path.join(tasksDir, 'm2'), 0o000);
+    await fs.chmod(path.join(tasksDir, 'm3', 'task-locked.html'), 0o000);
+    try {
+      const catalog = await discoverTaskCatalog(tasksDir);
+      const tasks = catalog.milestones.flatMap((m) => m.groups.flatMap((g) => g.tasks));
+      expect(tasks.map((t) => t.href)).toEqual(['m1/task-good.html']);
+      expect(catalog.warnings.map(({ kind, files }) => ({ kind, files }))).toEqual([
+        { kind: 'unreadable', files: ['m2'] },
+        { kind: 'unreadable', files: ['m3/task-locked.html'] },
+      ]);
+      expect(catalog.warnings[0].message).toMatch(/^Could not read m2: EACCES/);
+      expect(catalog.warnings[1].message).toMatch(/^Could not read m3\/task-locked.html: EACCES/);
+    } finally {
+      await fs.chmod(path.join(tasksDir, 'm2'), 0o755);
+      await fs.chmod(path.join(tasksDir, 'm3', 'task-locked.html'), 0o644);
+    }
+  });
+
+  it('reports task IDs shared by several files and keeps every file listed', async () => {
+    await write('m3/task-184-first.html', report('#184', 'First'));
+    await write('m4/task-184-second.html', report('184', 'Second'));
+    await write('m4/task-tbd-a.html', report('#TBD', 'A'));
+    await write('m5/task-tbd-b.html', report('#tbd', 'B'));
+    await write('m5/task-tbd-c.html', report('#TBD', 'C'));
+    await write('m5/task-unique.html', report('#185', 'Unique'));
+
+    const catalog = await discoverTaskCatalog(tasksDir);
+    const tasks = catalog.milestones.flatMap((m) => m.groups.flatMap((g) => g.tasks));
+    expect(tasks).toHaveLength(6);
+    expect(catalog.warnings).toEqual([
+      {
+        kind: 'duplicate-id',
+        id: '184',
+        files: ['m3/task-184-first.html', 'm4/task-184-second.html'],
+        message: 'Duplicate ID 184 in 2 files: m3/task-184-first.html, m4/task-184-second.html',
+      },
+      {
+        kind: 'duplicate-id',
+        id: 'TBD',
+        files: ['m4/task-tbd-a.html', 'm5/task-tbd-b.html', 'm5/task-tbd-c.html'],
+        message:
+          'Duplicate ID TBD in 3 files: m4/task-tbd-a.html, m5/task-tbd-b.html, m5/task-tbd-c.html',
+      },
+    ]);
+  });
+
+  it('reports nothing for a catalog without issues', async () => {
+    await write('m1/task-a.html', report('#1', 'A'));
+    await write('m1/task-b.html', report('#2', 'B'));
+    expect((await discoverTaskCatalog(tasksDir)).warnings).toEqual([]);
   });
 
   it('does not follow symlinks', async () => {
@@ -225,6 +296,72 @@ describe('discovered tasks through the daemon', () => {
       expect(byId.statusCode).toBe(200);
     } finally {
       await daemon.stop();
+    }
+  });
+});
+
+describe('catalog discovery logging', () => {
+  let docsRoot: string;
+
+  beforeEach(async () => {
+    docsRoot = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-discovery-log-')), 'docs');
+    await fs.mkdir(path.join(docsRoot, 'tasks', 'm1'), { recursive: true });
+    await fs.writeFile(path.join(docsRoot, 'tasks', 'm1', 'task-ok.html'), report('#1', 'Ok'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(path.dirname(docsRoot), { recursive: true, force: true });
+  });
+
+  const catalogLogLines = async () => {
+    const lines: Array<{ msg?: string; issueCount?: number; issues?: string[] }> = [];
+    // The daemon's own logger settings, with the output captured instead of written to stdout.
+    const app = buildApp({
+      docsRoot,
+      logger: {
+        ...DAEMON_LOGGER,
+        stream: { write: (line: string) => lines.push(JSON.parse(line)) },
+      },
+    });
+    await app.ready();
+    try {
+      const res = await app.inject({ method: 'GET', url: '/api/projects/active/catalogs' });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+    return lines.filter((line) => line.msg === 'Task catalog discovery found issues');
+  };
+
+  it('logs the discovery issues once per catalog request', async () => {
+    await fs.writeFile(path.join(docsRoot, 'tasks', 'm1', 'task-no-id.html'), '<h1>No ID</h1>');
+    const logged = await catalogLogLines();
+    expect(logged).toHaveLength(1);
+    expect(logged[0].issueCount).toBe(1);
+    expect(logged[0].issues).toEqual([
+      'Skipped m1/task-no-id.html: missing ID in the report header',
+    ]);
+  });
+
+  it('logs nothing when discovery finds no issues', async () => {
+    expect(await catalogLogLines()).toEqual([]);
+  });
+});
+
+describe('daemon entry point logging', () => {
+  it('starts the daemon with a warn-level logger unless the caller passes one', async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-daemon-logger-'));
+    const daemon = await startServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: path.join(directory, 'baymax.db'),
+    });
+    try {
+      expect(DAEMON_LOGGER).toEqual({ level: 'warn' });
+      expect(daemon.app.log.level).toBe('warn');
+    } finally {
+      await daemon.stop();
+      await fs.rm(directory, { recursive: true, force: true });
     }
   });
 });

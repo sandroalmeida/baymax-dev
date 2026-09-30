@@ -25,6 +25,7 @@ export interface ServerHalt {
   error?: string;
   exitCode?: number;
   failedRounds?: number;
+  maxReworkRounds?: number;
   clarificationQuestions?: string[];
   foreignFiles?: string[];
   timestamp?: string;

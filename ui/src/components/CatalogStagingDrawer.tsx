@@ -68,6 +68,10 @@ export interface CatalogStagingManagerOptions {
   onClose?: () => void;
 }
 
+function isDoneStatus(status: string): boolean {
+  return status.trim().toLowerCase() === 'done';
+}
+
 export class CatalogStagingManager {
   private milestones: CatalogDrawerMilestone[];
   private stagedSet: Set<string>;
@@ -132,10 +136,18 @@ export class CatalogStagingManager {
     return this.milestones;
   }
 
+  /** Milestones without Done tasks: a Done report is never refined, implemented or drained again. */
+  getStageableMilestones(): CatalogDrawerMilestone[] {
+    return this.milestones
+      .map((m) => ({ ...m, tasks: m.tasks.filter((t) => !isDoneStatus(t.status)) }))
+      .filter((m) => m.tasks.length > 0);
+  }
+
   getFilteredMilestones(): CatalogDrawerMilestone[] {
     const q = this.searchQuery.trim().toLowerCase();
-    if (!q) return this.milestones;
-    return this.milestones
+    const stageable = this.getStageableMilestones();
+    if (!q) return stageable;
+    return stageable
       .map((m) => {
         const matching = m.tasks.filter(
           (t) =>
@@ -294,6 +306,7 @@ export function CatalogStagingDrawer({
   const stagedSet = activeManager.getStagedTaskIds();
   const filteredMilestones = activeManager.getFilteredMilestones();
   const catalogIsEmpty = activeManager.getMilestones().every((m) => m.tasks.length === 0);
+  const nothingToStage = activeManager.getStageableMilestones().length === 0;
   const availableFilteredTasks = activeManager.getAvailableFilteredTasks();
   const selectedCount = selectedTaskIds.size;
   const totalAvailableCount = availableFilteredTasks.length;
@@ -450,6 +463,10 @@ export function CatalogStagingDrawer({
                 No task files found. Baymax lists <code>task-*</code>, <code>bug-*</code> and{' '}
                 <code>feature-*</code> HTML reports under <code>docs/tasks</code>.
               </p>
+            </div>
+          ) : nothingToStage ? (
+            <div className="drawer-state-msg" data-testid="drawer-all-done">
+              <p>Every task in this catalog is Done. There is nothing left to stage.</p>
             </div>
           ) : filteredMilestones.length === 0 ? (
             <div className="drawer-state-msg" data-testid="drawer-empty-msg">

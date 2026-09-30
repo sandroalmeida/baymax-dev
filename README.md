@@ -112,7 +112,7 @@ time limit (`timeoutMs` overrides it). On timeout, Baymax terminates the harness
 group. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
 `homelab`); `agy` is detected but has no adapter yet. A report reaches finalize only when its newest review
 callout (review-report places it first in the report) reads `confidence NN — promoted to QA`
-with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_CONFIDENCE_SCORE` or `INVALID_CONFIDENCE_SCORE`). Pipeline edits return `409` during a queue run.
+with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_CONFIDENCE_SCORE` or `INVALID_CONFIDENCE_SCORE`). Pipelines can be edited while a queue runs. Each task runs on a copy of its pipeline, taken when the drain first starts work on it and kept across halts, retries and daemon restarts, so an edit reaches only tasks that have not started.
 
 A queue run refuses to start while local `main` is behind `origin/main` or ahead of it with commits
 the run did not create; the `409` names the unpushed SHAs. HEAD may move only through the active
@@ -218,7 +218,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
     -H 'Content-Type: application/json' \
     -d '{"projectId":"PROJECT_ID","tasks":[{"id":"M1.1·1","href":"m1/task-example.html","milestoneId":"m1","milestoneTitle":"M1"}]}' | jq .
   ```
-  The queue is stored per project in SQLite. `GET /api/queue` reads each task's current status from its HTML report. `PUT /api/queue/reorder` accepts every queued `queueId` exactly once; `PUT /api/queue/:queueId/pipeline` changes an assignment, `DELETE /api/queue/:queueId?projectId=…` removes an item, and `DELETE /api/queue?projectId=…` clears the project's queue.
+  The queue is stored per project in SQLite. `GET /api/queue` reads each task's current status from its HTML report. `PUT /api/queue/reorder` accepts every queued `queueId` exactly once; `PUT /api/queue/:queueId/pipeline` changes an assignment and drops the task's pipeline copy, so its next phase uses the newly assigned pipeline as it is at that point (the way to move a halted task off the pipeline it started with), `DELETE /api/queue/:queueId?projectId=…` removes an item, and `DELETE /api/queue?projectId=…` clears the project's queue.
 
   Start serial execution with `POST /api/queue/start` and a JSON body such as `{ "projectId": "PROJECT_ID" }`. The daemon returns `202` with a run ID; `GET /api/queue/execution` reports the current run, task, phase, and halt or completion message. A start requires a registered Git root on `main` with a clean working tree. During a run, the daemon halts with `FOREIGN_GIT_CONFLICT` if a changed file is missing from the task writeup's file-by-file tour, or if the companion writeup or `docs/tasks/index.html` is a symlink. Queue edits, another start, and project activation return `409` while a run is active. Phase output and halt events stream through the terminal WebSocket.
 

@@ -147,6 +147,39 @@ describe('cockpit lists come from the daemon (#M6.3·2)', () => {
     await waitFor(() => expect(daemon.calls).toContain('PUT /api/queue/q1/pipeline'));
   });
 
+  it('shows the new review round limit once a started task is reassigned (M7.1·3)', async () => {
+    const started = stagedItems(1).map((item) => ({
+      ...item,
+      pipelineSnapshot: { maxReviewRounds: 3 },
+    }));
+    const daemon = installFakeDaemon({ items: started as ReturnType<typeof stagedItems> });
+    daemon.pipelines[0] = { ...daemon.pipelines[0], maxReviewRounds: 3 };
+    daemon.pipelines.push({ ...SECOND_PRESET, maxReviewRounds: 5 });
+    await renderLiveApp(daemon, {
+      initialTab: 'queue',
+      initialReviewHistoryOpen: true,
+      initialReviewHistory: {
+        rounds: [],
+        totalRounds: 3,
+        failedRounds: 3,
+        isApproved: false,
+        comments: [],
+        inlineComments: [],
+        generalComments: [],
+      },
+    });
+    const select = (await screen.findByTestId('pipeline-select-M4.2·1')) as HTMLSelectElement;
+    await waitFor(() => expect(within(select).getByText('Economy Local')).toBeTruthy());
+    expect(screen.getByTestId('metric-failed-rounds').textContent).toBe('3 / 3');
+
+    fireEvent.change(select, { target: { value: 'economy' } });
+
+    await waitFor(() => expect(daemon.calls).toContain('PUT /api/queue/q1/pipeline'));
+    await waitFor(() =>
+      expect(screen.getByTestId('metric-failed-rounds').textContent).toBe('3 / 5'),
+    );
+  });
+
   it('lists the saved presets and their stages on the Pipelines tab', async () => {
     const daemon = installFakeDaemon();
     daemon.pipelines.push(SECOND_PRESET);

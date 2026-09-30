@@ -1,0 +1,178 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Database as SqliteDatabase } from 'better-sqlite3';
+import {
+  HarnessModelStore,
+  type DiscoveredModel,
+  type HarnessModelRecord,
+} from '../db/harnessModels.js';
+import { defaultHelpRunner, type HelpRunner } from './compatibility.js';
+import { probeAllHomeLabServers } from './homelabProbe.js';
+import type { HomeLabProbeOptions } from './types.js';
+
+/** Harnesses a pipeline stage can name, in the order the catalog lists them. */
+export const CATALOG_HARNESSES = ['claude', 'codex', 'opencode', 'homelab'] as const;
+
+export interface ModelDiscoveryOptions {
+  /** Codex keeps its model list here; defaults to `~/.codex/models_cache.json`. */
+  codexCachePath?: string;
+  /** Runs `<binary> --help`; defaults to the compatibility preflight's runner. */
+  helpRunner?: HelpRunner;
+  /** Home-lab probe options (servers, fetch, timeout). */
+  homelab?: HomeLabProbeOptions;
+}
+
+/** What one source reported: `complete` means it answered in full, so absences are meaningful. */
+export interface SourceReport {
+  harness: string;
+  complete: boolean;
+  models: DiscoveredModel[];
+  efforts?: string[];
+  error?: string;
+}
+
+export interface CatalogHarness {
+  harness: string;
+  /** Effort levels the harness accepts for any model; per-model efforts are on each model. */
+  efforts: string[];
+  models: HarnessModelRecord[];
+}
+
+export interface ModelCatalog {
+  harnesses: CatalogHarness[];
+  /** Sources that could not answer during the last refresh (only on refresh responses). */
+  errors?: Array<{ harness: string; error: string }>;
+}
+
+interface CodexCache {
+  models?: Array<{
+    slug?: string;
+    display_name?: string;
+    visibility?: string;
+    supported_reasoning_levels?: Array<{ effort?: string }>;
+  }>;
+}
+
+/** Codex's own model cache: listed models with the reasoning levels each accepts. */
+export async function readCodexModels(cachePath: string): Promise<SourceReport> {
+  try {
+    const cache = JSON.parse(await fs.readFile(cachePath, 'utf8')) as CodexCache;
+    if (!Array.isArray(cache.models)) throw new Error('models_cache.json has no models list');
+    const models = cache.models
+      .filter((entry) => entry.visibility === 'list' && typeof entry.slug === 'string')
+      .map((entry) => {
+        const efforts = (entry.supported_reasoning_levels ?? [])
+          .map((level) => level.effort)
+          .filter((effort): effort is string => typeof effort === 'string' && effort.length > 0);
+        return {
+          model: entry.slug!,
+          ...(entry.display_name ? { displayName: entry.display_name } : {}),
+          ...(efforts.length > 0 ? { efforts } : {}),
+        };
+      });
+    return { harness: 'codex', complete: true, models };
+  } catch (error) {
+    return {
+      harness: 'codex',
+      complete: false,
+      models: [],
+      error: `Codex model cache unreadable (${cachePath}): ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/** The `(a, b, c)` list documented for `--effort <level>` in a CLI's help text. */
+export function parseEffortLevels(help: string): string[] | null {
+  const match = /--effort\s+<[^>]+>([\s\S]{0,400}?)\(([^)]*)\)/.exec(help);
+  if (!match) return null;
+  const levels = match[2]!
+    .split(',')
+    .map((level) => level.trim())
+    .filter((level) => /^[a-z][a-z0-9-]*$/i.test(level));
+  return levels.length > 0 ? levels : null;
+}
+
+/** Claude Code lists no models; only its effort levels are discoverable, from `--help`. */
+export async function readClaudeEfforts(helpRunner: HelpRunner): Promise<SourceReport> {
+  try {
+    const efforts = parseEffortLevels(await helpRunner('claude', ['--help']));
+    if (!efforts) throw new Error('claude --help documents no --effort levels');
+    // Not a model listing: `complete: false` so registered Claude models are never touched.
+    return { harness: 'claude', complete: false, models: [], efforts };
+  } catch (error) {
+    return {
+      harness: 'claude',
+      complete: false,
+      models: [],
+      error: `claude --help: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/** Models loaded on the home-lab servers; complete only when every server answered. */
+export async function readHomeLabModels(options?: HomeLabProbeOptions): Promise<SourceReport> {
+  const summary = await probeAllHomeLabServers(options);
+  const models = [...new Set(summary.servers.flatMap((server) => server.models))].map((model) => ({
+    model,
+  }));
+  const offline = summary.servers.filter((server) => !server.online);
+  return {
+    harness: 'homelab',
+    complete: summary.totalCount > 0 && offline.length === 0,
+    models,
+    ...(offline.length > 0
+      ? {
+          error: offline
+            .map((server) => `${server.server}: ${server.error ?? 'offline'}`)
+            .join('; '),
+        }
+      : {}),
+  };
+}
+
+/** The catalog as the API serves it: every known harness, its efforts and its models. */
+export function getModelCatalog(db: SqliteDatabase): ModelCatalog {
+  const store = new HarnessModelStore(db);
+  const rows = store.list();
+  const efforts = store.harnessEfforts();
+  const harnesses = [
+    ...CATALOG_HARNESSES,
+    ...[...new Set(rows.map((row) => row.harness))].filter(
+      (harness) => !(CATALOG_HARNESSES as readonly string[]).includes(harness),
+    ),
+  ];
+  return {
+    harnesses: harnesses.map((harness) => ({
+      harness,
+      efforts: efforts[harness] ?? [],
+      models: rows.filter((row) => row.harness === harness),
+    })),
+  };
+}
+
+/**
+ * Asks every source what it can run and records the answers. A source that fails changes
+ * nothing for its harness; the refresh itself never throws for a source failure.
+ */
+export async function refreshModelCatalog(
+  db: SqliteDatabase,
+  options: ModelDiscoveryOptions = {},
+): Promise<ModelCatalog> {
+  const reports = await Promise.all([
+    readClaudeEfforts(options.helpRunner ?? defaultHelpRunner),
+    readCodexModels(
+      options.codexCachePath ?? path.join(os.homedir(), '.codex', 'models_cache.json'),
+    ),
+    readHomeLabModels(options.homelab),
+  ]);
+  const store = new HarnessModelStore(db);
+  for (const report of reports) {
+    store.recordDiscovery(report.harness, report.models, report.complete);
+    if (report.efforts) store.setHarnessEfforts(report.harness, report.efforts);
+  }
+  const errors = reports.flatMap((report) =>
+    report.error ? [{ harness: report.harness, error: report.error }] : [],
+  );
+  return { ...getModelCatalog(db), ...(errors.length > 0 ? { errors } : {}) };
+}

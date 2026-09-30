@@ -126,6 +126,7 @@ export interface TerminalHaltPayload {
   error?: string;
   exitCode?: number;
   failedRounds?: number;
+  maxReworkRounds?: number;
   clarificationQuestions?: string[];
   foreignFiles?: string[];
   details?: unknown;

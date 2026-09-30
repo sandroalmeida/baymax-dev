@@ -81,7 +81,7 @@ export interface FakeDaemon {
   run: ServerRunStatus;
   halt: Record<string, unknown> | null;
   pipelines: Array<Record<string, unknown>>;
-  catalog: { milestones: unknown[] };
+  catalog: { milestones: unknown[]; warnings?: unknown[] };
   harnesses: unknown[];
   homelab: unknown[];
   /** Every request fails as if the daemon were down. */

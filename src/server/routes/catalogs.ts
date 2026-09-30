@@ -73,6 +73,16 @@ export const catalogsRoutes: FastifyPluginAsync<CatalogsRouteOptions> = async (
 
       try {
         const catalog = await discoverTaskCatalog(tasksDir);
+        if (catalog.warnings.length > 0) {
+          request.log.warn(
+            {
+              projectId: project.id,
+              issueCount: catalog.warnings.length,
+              issues: catalog.warnings.map((issue) => issue.message),
+            },
+            'Task catalog discovery found issues',
+          );
+        }
 
         return reply.status(200).send({
           data: {

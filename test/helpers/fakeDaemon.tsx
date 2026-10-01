@@ -92,6 +92,8 @@ export interface FakeDaemon {
   }>;
   /** `GET /api/rate-cards`; `PUT /api/rate-cards/:model` upserts here (negative rates refused). */
   rateCards: Array<Record<string, unknown>>;
+  /** `GET /api/pipelines/:id/archive-preview` answers, keyed by pipeline id. */
+  archivePreviews: Record<string, unknown>;
   /** Every request fails as if the daemon were down. */
   down: boolean;
   /** Requests whose URL starts with a held prefix wait until `release(prefix)`. */
@@ -131,6 +133,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     harnesses: [],
     homelab: [],
     modelCatalog: [],
+    archivePreviews: {},
     rateCards: [],
     down: false,
     hold(prefix) {
@@ -165,6 +168,35 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
       if (url === '/api/pipelines')
         return json({ data: daemon.pipelines.filter((pipeline) => !pipeline.archivedAt) });
       if (url === '/api/pipelines?includeArchived=true') return json({ data: daemon.pipelines });
+      const preview = /^\/api\/pipelines\/([^/]+)\/archive-preview$/.exec(url);
+      if (preview && method === 'GET') {
+        const id = decodeURIComponent(preview[1]!);
+        const target = daemon.pipelines.find((pipeline) => pipeline.id === id);
+        if (!target) return json({ error: { message: `Pipeline preset "${id}" not found` } }, 404);
+        return json({
+          data: daemon.archivePreviews[id] ?? {
+            isDefault: Boolean(target.isDefault),
+            projects: [],
+          },
+        });
+      }
+      const archive = /^\/api\/pipelines\/([^/]+)\/archive$/.exec(url);
+      if (archive && method === 'POST') {
+        const id = decodeURIComponent(archive[1]!);
+        const body = JSON.parse(String(init?.body ?? '{}')) as { newDefaultId?: string };
+        const target = daemon.pipelines.find((pipeline) => pipeline.id === id);
+        if (!target) return json({ error: { message: `Pipeline preset "${id}" not found` } }, 404);
+        if (target.isDefault && !body.newDefaultId)
+          return json({ error: { message: 'choose a new default first' } }, 400);
+        daemon.pipelines = daemon.pipelines.map((pipeline) => ({
+          ...pipeline,
+          ...(pipeline.id === id ? { archivedAt: '2026-10-01 00:00:00', isDefault: false } : {}),
+          ...(body.newDefaultId ? { isDefault: pipeline.id === body.newDefaultId } : {}),
+        }));
+        return json({
+          data: { pipeline: { ...target, archivedAt: '2026-10-01 00:00:00' }, removedTasks: 0 },
+        });
+      }
       const pipelineAction = /^\/api\/pipelines\/([^/]+)\/(clone|default|unarchive)$/.exec(url);
       if (pipelineAction && method === 'POST') {
         const [, id, action] = pipelineAction;

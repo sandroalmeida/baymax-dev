@@ -15,13 +15,40 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: give every model a price the user can record and change, so phase costs are calculated correctly.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.2·4</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-01</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/let-users-enter-model-prices-pr-writeup.html"><code>pr-writeups/let-users-enter-model-prices-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>This is round 2. The rounding blocker is fixed: rates read as stored ($0.014, $0.075), and putting the cent rounding back turns both new tests red. All four acceptance criteria hold. CI is green with 1,282 tests. The real view, rendered against a real daemon, enters, changes and refuses prices correctly. Two optional nits are in the writeup: no test pins the exact-match lookup, and some table and error-line polish is left over. There is one new <code>[ADJACENT]</code> FINDING, outside this report's scope: for opencode and home-lab runs, the ledger ignores an entered price when the model ID contains <code>gemma</code> or <code>qwen</code>. It is latent on a default install.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 82</b>
+    <ul>
+      <li>The Model prices table rounds every price to the cent (<code>ui/src/components/ModelPricesView.tsx:73</code>, <code>toFixed(2)</code>), so it shows prices that differ from the stored ones. On a fresh install, seeded cache-read prices read wrong: <code>deepseek-chat</code> 0.014 shows as $0.01, and <code>gpt-4o-mini</code> 0.075 as $0.07. Any non-zero rate below $0.005 reads $0.00, like a free model. Format rates without losing precision, and add a UI assertion that a sub-cent rate renders exactly.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Baymax prices each phase run from a rate card per model, but rate cards exist only as code seeds
@@ -49,16 +76,22 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">From the Costs tab, the user can enter and change a model's input, output, cache-read and cache-write price per million tokens. The change goes through <code>PUT /api/rate-cards/:model</code> and survives a daemon restart, including for a seeded model — the restart case tested with a real daemon on a file database.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The Model prices section lists every catalog model, and marks those with no rate card as <b>No price</b> — a happy-dom test against the fake daemon, verified by removing the marker and watching it fail.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After a price is entered, <code>recordExecutionCost</code> for a run on that model records a cost computed from that price (input × rate / 1M + output × rate / 1M, plus cache) — an exact-value assertion.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>PUT</code> rejects a negative or non-numeric rate with 400 and changes nothing; <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">From the Costs tab, the user can enter and change a model's input, output, cache-read and cache-write price per million tokens. The change goes through <code>PUT /api/rate-cards/:model</code> and survives a daemon restart, including for a seeded model — the restart case tested with a real daemon on a file database.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The Model prices section lists every catalog model, and marks those with no rate card as <b>No price</b> — a happy-dom test against the fake daemon, verified by removing the marker and watching it fail.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After a price is entered, <code>recordExecutionCost</code> for a run on that model records a cost computed from that price (input × rate / 1M + output × rate / 1M, plus cache) — an exact-value assertion.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>PUT</code> rejects a negative or non-numeric rate with 400 and changes nothing; <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>#M7.2·1 (Done) — the model catalog the prices view lists.</li>
     <li>#M7.2·3 (Done) — seeds the new models without prices; this task is where they get them.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <ul>
+    <li><b>2026-10-01 · [ADJACENT] The cockpit's <code>.badge</code>, <code>.badge--*</code> and <code>.text-muted</code> classes have no CSS.</b> The cockpit loads one stylesheet, <code>ui/src/theme.css</code>, which defines none of them, yet 17 uses across 5 existing components (and this report's Model prices view) rely on them. Colour-coded status badges therefore render as plain text. Raised in review round 1; see the <a href="../../../pr-writeups/let-users-enter-model-prices-pr-writeup.html">PR writeup</a>.</li>
+    <li><b>2026-10-01 · [ADJACENT] An entered price is ignored for <code>gemma</code> / <code>qwen</code> models on opencode.</b> <code>calculateExecutionCost</code> (<code>src/cost/ledger.ts</code>) forces $0.00 when the harness is <code>opencode</code> and the model name contains <code>gemma</code> or <code>qwen</code>, regardless of the rate card. Measured: a price that should cost $6 records $0. On a default install only the seeded home-lab models match, and they are meant to be free, so no wrong rows exist today; removing the name match leaves the suite green (home-lab cards already carry <code>isHomelab</code>). Raised in review round 2.</li>
   </ul>
 
   <h2>Definition of done</h2>

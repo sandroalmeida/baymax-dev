@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { assertLoopbackBindHost } from './localAccess.js';
 import { createDatabaseManager, type DatabaseManager } from '../db/connection.js';
 import { MigrationRunner } from '../db/migrator.js';
+import { HarnessModelStore } from '../db/harnessModels.js';
 import {
   seedDefaultPipelines,
   seedDefaultRateCards,
@@ -91,6 +92,8 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
         new MigrationRunner(connection).runPendingMigrations();
         connection.transaction(() => {
           seedDefaultPipelines(connection);
+          // Seeded pipelines are created after migration 009's backfill; their models join here.
+          new HarnessModelStore(connection).registerPipelineModels();
           seedDefaultRateCards(connection);
           seedDefaultSubscriptions(connection);
         })();

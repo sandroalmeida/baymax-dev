@@ -4,7 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createDatabaseManager, type DatabaseManager } from '../src/db/connection.js';
-import { DEFAULT_MIGRATIONS, HarnessModelStore, MigrationRunner } from '../src/db/index.js';
+import {
+  DEFAULT_MIGRATIONS,
+  HarnessModelStore,
+  MigrationRunner,
+  PipelineStore,
+} from '../src/db/index.js';
 import { seedDefaultPipelines } from '../src/db/seeds/pipelines.js';
 import { buildApp } from '../src/server/app.js';
 import type { PipelineRecord } from '../src/db/types.js';
@@ -355,6 +360,47 @@ describe('Pipelines REST Endpoints', () => {
         payload: { maxReviewRounds: value },
       });
       expect(updated.statusCode).toBe(400);
+    });
+  });
+
+  describe('archived pipelines (M7.3·1)', () => {
+    const archiveFirstUserPipeline = async () => {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: {
+          name: 'To Archive',
+          refine: { harness: 'claude', model: 'sonnet' },
+          implement: { harness: 'claude', model: 'sonnet' },
+          review: { harness: 'claude', model: 'sonnet' },
+          rework: { harness: 'claude', model: 'sonnet' },
+        },
+      });
+      const id = created.json().data.id as string;
+      new PipelineStore(dbManager.getDatabase()).archivePipeline(id);
+      return id;
+    };
+    const ids = async (url: string) =>
+      ((await app.inject({ method: 'GET', url })).json().data as PipelineRecord[]).map(
+        (pipeline) => pipeline.id,
+      );
+
+    it('lists archived pipelines only with includeArchived=true', async () => {
+      const id = await archiveFirstUserPipeline();
+      expect(await ids('/api/pipelines')).not.toContain(id);
+      expect(await ids('/api/pipelines?includeArchived=false')).not.toContain(id);
+      expect(await ids('/api/pipelines?includeArchived=true')).toContain(id);
+    });
+
+    it('restores an archived pipeline and 404s an unknown one', async () => {
+      const id = await archiveFirstUserPipeline();
+      const restored = await app.inject({ method: 'POST', url: `/api/pipelines/${id}/unarchive` });
+      expect(restored.statusCode).toBe(200);
+      expect(restored.json().data.archivedAt).toBeUndefined();
+      expect(await ids('/api/pipelines')).toContain(id);
+
+      const unknown = await app.inject({ method: 'POST', url: '/api/pipelines/nope/unarchive' });
+      expect(unknown.statusCode).toBe(404);
     });
   });
 

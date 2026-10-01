@@ -131,8 +131,8 @@ describe('harness smoke run', () => {
     expect(await listTree(project)).toEqual(before);
     expect(await fs.readFile(path.join(project, 'docs', 'keep.html'), 'utf8')).toBe('untouched');
 
-    // Identical command lines run once: 3 claude (model, effort) pairs, 2 codex efforts, 2 probes.
-    expect(execute).toHaveBeenCalledTimes(7);
+    // Identical command lines run once: 2 claude (model, effort) pairs, 2 codex efforts, 2 probes.
+    expect(execute).toHaveBeenCalledTimes(6);
     expect(matrix.versions).toEqual({ claude: 'claude 1.2.3', codex: 'codex 1.2.3' });
     const outcome = (phase: string, harness: string) =>
       matrix.cells.filter((cell) => cell.phase === phase && cell.harness === harness);
@@ -141,13 +141,13 @@ describe('harness smoke run', () => {
       outcome: 'failing',
       exitCode: 1,
       evidence: expect.stringMatching(/^….*banner error: unknown model <x>$/),
-      command: 'codex exec --model gpt-5-codex -c model_reasoning_effort="high" <prompt>',
+      command: 'codex exec --model gpt-6.1-sol -c model_reasoning_effort="high" <prompt>',
       pipelines: ['Triple-Check'],
     });
     expect(outcome('review', 'opencode')[0]).toMatchObject({ outcome: 'not-installed' });
     expect(outcome('refine', 'claude').map((cell) => [cell.model, cell.effort])).toEqual([
-      ['claude-3-opus-latest', 'high'],
-      ['claude-3-7-sonnet-latest', 'medium'],
+      ['claude-opus-5-5', 'high'],
+      ['claude-sonnet-5-5', 'medium'],
     ]);
     // OpenCode drops effort, so these two stages share one result but keep their own effort.
     expect([outcome('implement', 'opencode')[0], outcome('review', 'opencode')[0]]).toEqual([

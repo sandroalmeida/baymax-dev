@@ -9,6 +9,7 @@ import { DrainRunStore } from '../src/db/drainRuns.js';
 import { PipelineStore } from '../src/db/pipelines.js';
 import { QueueStore } from '../src/db/queue.js';
 import { CostLedgerStore } from '../src/db/costLedger.js';
+import { RateCardStore } from '../src/db/rateCards.js';
 import { recordExecutionCost } from '../src/cost/ledger.js';
 import { parseTokenUsage } from '../src/cost/tokenParser.js';
 import { DrainCoordinator, toHarnessKind } from '../src/orchestrator/drainCoordinator.js';
@@ -439,6 +440,22 @@ describe('durable halt resolution and recovery', () => {
     const USAGE = 'done\nInput tokens: 1,000\nOutput tokens: 200\n';
     const ledger = (daemon: ReturnType<typeof createDaemonServer>) =>
       new CostLedgerStore(daemon.db.getDatabase()).getAll();
+    // The seeded models have no price until the user enters one (#M7.2·4); these tests price them.
+    const priceSeedModels = (daemon: ReturnType<typeof createDaemonServer>) => {
+      const cards = new RateCardStore(daemon.db.getDatabase());
+      for (const [model, provider] of [
+        ['claude-opus-5-5', 'anthropic'],
+        ['gpt-6.1-sol', 'openai'],
+      ] as const) {
+        cards.upsertRateCard({
+          model,
+          provider,
+          displayName: model,
+          inputRatePerMillion: 5,
+          outputRatePerMillion: 25,
+        });
+      }
+    };
 
     it('records one attributed row per harness execution', async () => {
       const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
@@ -451,6 +468,7 @@ describe('durable halt resolution and recovery', () => {
         },
         [],
       );
+      priceSeedModels(daemon);
       const projectId = await registerAndStage(daemon, root, ['A1']);
       await startQueue(daemon, projectId);
       expect((await coordinator.waitForCompletion()).state).toBe('completed');
@@ -466,9 +484,9 @@ describe('durable halt resolution and recovery', () => {
         expect(row.totalCostUsd).toBeGreaterThan(0);
       }
       const refine = rows.find((row) => row.phase === 'refine')!;
-      expect([refine.harness, refine.model]).toEqual(['claude', 'claude-3-opus-latest']);
+      expect([refine.harness, refine.model]).toEqual(['claude', 'claude-opus-5-5']);
       const implement = rows.find((row) => row.phase === 'implement')!;
-      expect([implement.harness, implement.model]).toEqual(['codex', 'gpt-5-codex']);
+      expect([implement.harness, implement.model]).toEqual(['codex', 'gpt-6.1-sol']);
     }, 20_000);
 
     it('never counts one execution twice; a retry adds only the phase it re-runs', async () => {
@@ -568,6 +586,7 @@ describe('durable halt resolution and recovery', () => {
         },
         [],
       );
+      priceSeedModels(daemon);
       const projectId = await registerAndStage(daemon, root, ['A1']);
       await startQueue(daemon, projectId);
       await coordinator.waitForCompletion();

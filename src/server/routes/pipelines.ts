@@ -109,17 +109,47 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
   };
 
   /**
-   * GET /api/pipelines - List all saved pipeline presets
+   * GET /api/pipelines - List active pipeline presets; `?includeArchived=true` adds archived ones.
    */
-  app.get('/api/pipelines', async (_request, reply: FastifyReply) => {
-    const store = getStore(reply);
-    if (!store) return;
+  app.get(
+    '/api/pipelines',
+    async (
+      request: FastifyRequest<{ Querystring: { includeArchived?: string } }>,
+      reply: FastifyReply,
+    ) => {
+      const store = getStore(reply);
+      if (!store) return;
 
-    const pipelines = store.listPipelines();
-    return reply.status(200).send({
-      data: pipelines,
-    });
-  });
+      const pipelines = store.listPipelines({
+        includeArchived: request.query?.includeArchived === 'true',
+      });
+      return reply.status(200).send({
+        data: pipelines,
+      });
+    },
+  );
+
+  /**
+   * POST /api/pipelines/:id/unarchive - Restore an archived pipeline preset
+   */
+  app.post(
+    '/api/pipelines/:id/unarchive',
+    async (request: FastifyRequest<{ Params: PipelineParams }>, reply: FastifyReply) => {
+      const store = getStore(reply);
+      if (!store) return;
+      const { id } = request.params;
+      if (!store.getPipeline(id)) {
+        return reply.status(404).send({
+          error: {
+            code: 'NOT_FOUND',
+            message: `Pipeline preset "${id}" not found`,
+            statusCode: 404,
+          },
+        });
+      }
+      return reply.status(200).send({ data: store.unarchivePipeline(id) });
+    },
+  );
 
   /**
    * GET /api/pipelines/:id - Retrieve a single pipeline preset

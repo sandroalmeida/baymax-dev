@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Let users enter model prices</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Let users enter model prices</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.2-model-catalog/task-let-users-enter-model-prices.html"><code>task-let-users-enter-model-prices.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 10 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+733</span> / <span style="color:var(--bad)">−5</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Model prices (rate cards) can now be read and edited, on the API and on the Costs tab:</p>
+    <ul>
+      <li><b>API:</b> <code>GET /api/rate-cards</code> lists them. <code>PUT /api/rate-cards/:model</code> enters or changes a model's input, output, cache-read and cache-write price per million tokens. Rates must be numbers of 0 or more (400 otherwise, nothing written).</li>
+      <li><b>Defaults:</b> a new card's provider comes from the model's catalog harness (<code>claude</code> → anthropic, <code>codex</code> → openai, otherwise custom). An existing card keeps its provider, display name and home-lab flag.</li>
+      <li><b>UI:</b> a <b>Model prices</b> section under the cost breakdown lists every catalog model plus any other priced model. It marks unpriced ones <b>No price</b>, shows home-lab cards as free and read-only, and edits prices inline.</li>
+    </ul>
+    <p>The ledger and the <code>rate_cards</code> schema are unchanged. A price entered now applies to the next run.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Rate cards existed only as code seeds. The operator asked (#M7.2·3, clarification 3) for "a place to record the prices per model to be able to calculate this correctly … available for the user to input".</li>
+    <li>#M7.2·3 seeded Opus 5.5, Sonnet 5.5 and GPT-6.1 Sol without prices. Until a price is entered, every run on them is recorded at $0.00, the same as a home-lab run, and nothing in the cockpit showed that.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.2-model-catalog/task-let-users-enter-model-prices.html"><code>task-let-users-enter-model-prices.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>There was no way to add or change a price without editing <code>src/db/seeds/rateCards.ts</code>.</li>
+        <li>A model with no card silently cost $0.00.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Prices are entered and changed from the Costs tab or the API, and persist in SQLite, including edits to seeded cards.</li>
+        <li>Unpriced models are marked <b>No price</b>, and the next run on a priced model is costed from the entered rates.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/server/routes/rateCards.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The zod schema is <code>.strict()</code>: rates are finite and at least 0, cache rates optional, provider and displayName optional.</p>
+      <ul>
+        <li>The existing card is found with an <b>exact</b> model match. <code>RateCardStore.getRateCard</code> also falls back to case-insensitive and prefix matches, so using it here could update the wrong model's card.</li>
+        <li>Provider and display name come from the request, else the existing card, else the catalog entry, else defaults.</li>
+        <li><code>isHomelab</code> is never changed through this route.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">72</span>  <span class="add">      const existing = store.getAllRateCards().find((card) =&gt; card.model === model);</span>
+…
+<span class="ln">80</span>  <span class="add">          PROVIDER_BY_HARNESS[catalogEntry?.harness ?? ''] ??</span>
+…
+<span class="ln">88</span>  <span class="add">        isHomelab: existing?.isHomelab ?? false,</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/rateCards.ts:72</span></div>
+        <p>Worth keeping: the exact-match lookup and the <code>.strict()</code> schema. The danger the comment names is real: <code>getRateCard('gpt-5')</code> resolves to <code>gpt-5-codex</code> through the prefix fallback (checked against the built daemon). A <code>PUT</code> going through it would have inherited another model's provider and home-lab flag. Strict mode means a client that sends <code>isHomelab</code> gets a 400 instead of having it silently ignored. Other probes on the built daemon:</p>
+        <ul>
+          <li>An ID containing a slash (<code>ollama/qwen3:32b</code>, encoded as the UI encodes it) round-trips through <code>:model</code>.</li>
+          <li>A blank model is refused, and a padded one is trimmed.</li>
+          <li>An empty body gets a 400 that names each missing field.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; kept.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/rateCards.ts:72</span></div>
+        <p><b>Optional: add a test that pins the exact-match lookup.</b> The code is right, and the built daemon honours it. <code>PUT /api/rate-cards/gemma</code> creates a <code>custom</code> card with <code>isHomelab: false</code> and leaves the home-lab <code>gemma-4-26b</code> card untouched. But no test holds it. I swapped line 72 for <code>store.getRateCard(model)</code>, and all 9 tests in <code>test/rate-cards-routes.test.ts</code> stayed green (the file was restored byte-identical).</p>
+        <p>Under that swap, <code>getRateCard('gemma')</code> resolves to <code>gemma-4-26b</code> (checked on a seeded database). The new <code>gemma</code> card would inherit <code>isHomelab: true</code>. The view would then show it as free with no Edit button, and its runs would record $0.00. The only guard is the comment on line 71. One case would pin it: <code>PUT</code> a new ID that is a prefix of a home-lab card, and expect <code>isHomelab: false</code> and provider <code>custom</code>.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/ModelPricesView.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>buildModelPriceRows</code> (exported, unit-tested) merges <code>GET /api/harnesses/models</code> with <code>GET /api/rate-cards</code>. The view renders one row per model:</p>
+      <ul>
+        <li>A <b>No price</b> badge when the model has no card.</li>
+        <li>A home-lab badge and no edit button for home-lab cards.</li>
+        <li>An inline editor with four number inputs that saves through <code>PUT</code>, updates the row and shows the server's error.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">182</span> <span class="add">                    {!row.price &amp;&amp; (</span>
+…
+<span class="ln">187</span> <span class="add">                        No price</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/ModelPricesView.tsx:73</span></div>
+        <p><b>The table shows rounded prices, not the stored ones.</b> <code>formatRate</code> is <code>`$${value.toFixed(2)}`</code>, and the read-only cells (line 208) are the only place a user reads a price. I rendered the view in happy-dom against the fake daemon loaded with <code>DEFAULT_RATE_CARD_SEEDS</code>:</p>
+        <ul>
+          <li><code>deepseek-chat</code> shows a cache-read price of <code>$0.01</code>; the stored value is 0.014. <code>deepseek-coder-v2</code> is the same.</li>
+          <li><code>gpt-4o-mini</code> shows <code>$0.07</code>; the stored value is 0.075.</li>
+        </ul>
+        <p>That is three seeded cards misstated on a fresh install. It gets worse for prices the user enters:</p>
+        <ul>
+          <li>0.025 reads <code>$0.03</code> after Save.</li>
+          <li>Any non-zero rate below half a cent (0.004, say) reads <code>$0.00</code>. In this section that looks like a free model.</li>
+        </ul>
+        <p>The report asks for "a place to record the prices per model to be able to calculate this correctly", and each row is meant to show the four prices. A price you cannot read back correctly fails that. The neighbouring <code>formatCurrencyUsd</code> (<code>CostBreakdownView.tsx:50</code>) already avoids rounding small amounts to $0.00; this formatter does the opposite.</p>
+        <p><b>Required:</b></p>
+        <ul>
+          <li>Format rates without losing precision. For example, <code>new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6 })</code> renders 0.014 → <code>$0.014</code>, 0.075 → <code>$0.075</code> and 15 → <code>$15.00</code> (checked in Node).</li>
+          <li>Add a UI assertion that a sub-cent rate renders exactly.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>ui/src/components/ModelPricesView.tsx</code>. <code>formatRate</code> is now exported and keeps the stored precision: <code>toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6, useGrouping: false })</code>. So 5 shows as $5.00, 0.014 as $0.014, 0.075 as $0.075 and 0.004 as $0.004, and no non-zero rate reads as $0.00. New tests in <code>test/ui-model-prices.test.tsx</code>: a unit test of <code>formatRate</code> over those values, and a happy-dom render of <code>deepseek-chat</code> with a 0.014 cache-read rate that shows <code>$0.014</code>. Mutation: with <code>maximumFractionDigits: 2</code>, both tests go red; restoring it turns them green (<code>cmp</code> byte-identical).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/ModelPricesView.tsx:181</span></div>
+        <p><b>The marker is glued to the model ID.</b> In the same render, the first cell of an unpriced row reads <code>claude-opus-5-5No price</code>, for three reasons:</p>
+        <ul>
+          <li>JSX drops the line break between the <code>&lt;code&gt;</code> and the <code>&lt;span&gt;</code>.</li>
+          <li><code>.badge</code> and <code>.badge--warn</code> have no rule in <code>ui/src/theme.css</code>. That gap pre-dates this change; see the FINDING under General comments.</li>
+          <li>As a result, nothing separates the two. <code>Home lab · free</code> renders the same way.</li>
+        </ul>
+        <p>The table's <code>model-prices-table</code> class has no CSS either, so it renders with browser defaults, directly under the styled <code>.cost-table</code> of the breakdown. Suggest a space or margin before each marker, and reusing <code>cost-table</code> for the table. Not blocking on its own, but worth doing in the same pass.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the No price and home-lab badges now carry <code>margin-left: 0.5em</code>, so they no longer run into the model ID. Styling <code>.badge</code> app-wide is the separate [ADJACENT] finding below.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/ModelPricesView.tsx:152</span></div>
+        <p><b>For the record, not blocking.</b> <b>No price</b> means "no card under this exact ID", as the report specifies. The ledger, though, prices through <code>getRateCard</code>'s case-insensitive and prefix fallbacks.</p>
+        <ul>
+          <li>A catalog model <code>gpt-5</code> would be marked No price, while <code>recordExecutionCost</code> bills it at <code>gpt-5-codex</code>'s rates.</li>
+          <li>So the line "Runs on a model with no price are recorded at $0.00" is wrong for such IDs.</li>
+          <li>The user's fix still works: entering a price creates an exact card, and that card wins.</li>
+        </ul>
+        <p>Whether to soften the wording is your call. The report keeps the ledger unchanged.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged. The marker follows the report's definition (no card under this exact ID). The prefix and case fallbacks are existing ledger behavior that this change leaves alone.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/ModelPricesView.tsx:74</span></div>
+        <p><b>The round-1 blocker is fixed, and the fix holds.</b> I rendered this view in happy-dom against a real daemon on a fresh file database, not the fake. Every seeded rate now reads as stored, including the three that were wrong in round 1:</p>
+        <ul>
+          <li><code>deepseek-chat</code>: <code>$0.14 / $0.28 / $0.014 / $0.14</code>.</li>
+          <li><code>gpt-4o-mini</code>: <code>$0.15 / $0.60 / $0.075 / $0.15</code>.</li>
+        </ul>
+        <p>Edit pre-fills <code>0.075</code> exactly. A user-entered 0.0035 is stored as 0.0035 and shows as <code>$0.0035</code>. Setting <code>maximumFractionDigits</code> back to 2 turns both new tests red. The file was restored byte-identical.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/ModelPricesView.tsx:170, 237</span></div>
+        <p><b>Optional polish, left over from round 1.</b> The new margins fixed the marker spacing. Two smaller things remain, and neither changes what is stored or billed:</p>
+        <ul>
+          <li><b>Table styling.</b> The table still uses only <code>model-prices-table</code>, which has no CSS, so it renders with browser defaults right under the styled <code>cost-table</code>. The round-1 suggestion to reuse <code>cost-table</code> got no reply either way.</li>
+          <li><b>Stale error after Cancel.</b> The error line is shared by the whole section, and Cancel (line 237) only closes the form. In the real-daemon render, after a refused save and Cancel, <code>inputRatePerMillion: must be 0 or more</code> stays on screen with no form open. It stays until the next successful save. Clearing <code>error</code> in Cancel, or in <code>startEdit</code>, fixes it.</li>
+        </ul>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>The Costs tab renders <code>&lt;ModelPricesView /&gt;</code> below <code>CostBreakdownView</code> (lines 1140–1145).</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/app.ts</span>, <span class="file">src/server/index.ts</span>, <span class="file">ui/src/components/index.ts</span></h3>
+      <p>Register <code>rateCardsRoutes</code> and export the route and the component.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span>, <span class="file">docs/architecture.html</span></h3>
+      <p>Document the two endpoints and the Model prices section.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>Adds <code>modelCatalog</code> and <code>rateCards</code> state, with fake <code>GET /api/harnesses/models</code>, <code>GET /api/rate-cards</code> and <code>PUT /api/rate-cards/:model</code> handlers. The fake <code>PUT</code> refuses negative or non-numeric rates.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/rate-cards-routes.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Covers:</p>
+      <ul>
+        <li>The list.</li>
+        <li>A new catalog model filed under <code>anthropic</code>, with all four rates.</li>
+        <li>A home-lab card keeping <code>isHomelab</code>.</li>
+        <li>Four invalid bodies refused with 400 and no change.</li>
+        <li>An exact cost from <code>recordExecutionCost</code> after a <code>PUT</code>: 1M × $4 + 0.5M × $20 + 2M × $0.40 = $14.80.</li>
+        <li>A seeded card's edit surviving a real daemon restart on a file database.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/rate-cards-routes.test.ts:145</span></div>
+        <p>The restart test does what AC 1 asks. Both daemons go through <code>start()</code>, which runs <code>seedDefaultRateCards</code> on the same file database, so the seeded case really is exercised. To confirm it bites, I made seeding overwrite existing cards: this test went red, and the file was restored byte-identical. I re-ran the Test plan's API mutations the same way. Dropping the min-0 rule and forcing <code>isHomelab: false</code> each turned exactly one test red, as claimed.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; thanks for checking that it bites.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-model-prices.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>A happy-dom test against the fake daemon. It covers:</p>
+      <ul>
+        <li>Row merging.</li>
+        <li><b>No price</b> on an unpriced catalog model, and none on the home-lab model, which has no buttons.</li>
+        <li>Entering four rates and saving: the PUT is sent, the marker goes, and the row shows $5.00 / $25.00.</li>
+        <li>A refused price shows the error and keeps the form.</li>
+        <li>The section renders on the App's Costs tab.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-model-prices.test.tsx:39</span></div>
+        <p>AC 1 says "enter <i>and change</i>". The UI tests only enter a price on an unpriced row. The <b>Edit</b> path on a priced row, where <code>startEdit</code> pre-fills from the card, is untested. The API side of a change is covered, by the home-lab and restart tests. A case that edits a seeded card with a sub-cent rate would cover the pre-fill, and could also carry the formatting assertion the blocker on <code>ModelPricesView.tsx:73</code> asks for. (Removing the marker turns three of these tests red, as the Test plan says. I re-checked, and the file was restored byte-identical.)</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the new test "changes the price of an already-priced model" opens Edit on a priced row and checks the form is pre-filled (input 3). It changes the input rate to 2.5, saves, and asserts that the row shows $2.50 and that the fake daemon holds all four rates, with the untouched ones unchanged.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-model-prices.test.tsx:111</span></div>
+        <p><b>The new Edit test catches pre-fill bugs.</b> I broke the pre-fill two ways: once with the input rate blank, and once with the cache-read rate reset to 0. Each time, only "changes the price of an already-priced model" went red. Its check that the untouched rates are kept is what catches the second one. Removing the No price marker still turns exactly three tests red, as AC 2 requires. Every file was restored byte-identical.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① No delete, and no home-lab toggle</h3>
+      <p>Removing a card is out of scope, as the spec says. <code>seedDefaultRateCards</code> recreates any missing seeded card at start, so a delete wouldn't stick, and "no card" already means $0.00. The home-lab flag is preserved and never set through this route, so a model can't move between free and paid by accident.</p>
+    </div>
+    <div class="card">
+      <h3>② Exact match on PUT</h3>
+      <p>The store's lookup falls back to case-insensitive and prefix matches (<code>claude-3-5-sonnet</code> finds <code>claude-3-5-sonnet-20241022</code>). A <code>PUT</code> must not inherit another model's provider or home-lab flag that way, so the route matches on the exact model ID. Pricing at run time still uses the store's fallbacks, unchanged.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Enter and change a price from the UI (AC 1)</td><td>Four inputs saved through <code>PUT</code>; the row updates</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Persistence across restart (AC 1)</td><td>An edited seeded card (<code>claude-3-7-sonnet-latest</code> → 9 / 45) is still there after a real daemon restart on a file database</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unpriced marker (AC 2)</td><td>Every catalog model listed; unpriced ones marked <b>No price</b>; home-lab rows free and read-only</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Run priced from the entered price (AC 3)</td><td><code>recordExecutionCost</code> records <code>apiCostUsd</code> 14.8 exactly</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Invalid rates (AC 4)</td><td>A negative, a string, a null or a missing <code>inputRatePerMillion</code> → 400, and the cards are unchanged</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations</td><td>Each breakage turns tests red, and every file was restored byte-identical (<code>cmp</code>):
+        <ul>
+          <li>Remove the No price marker: 3 red.</li>
+          <li>Drop the min-0 rule: 1 red.</li>
+          <li>Drop the claude → anthropic mapping: 1 red.</li>
+          <li>Force <code>isHomelab: false</code>: 1 red.</li>
+          <li>Remove the view from the Costs tab: 1 red.</li>
+        </ul></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rates shown as stored (review round 1)</td><td><code>formatRate</code> keeps sub-cent precision ($0.014, $0.004); a sub-cent card renders as stored; mutation (round to 2 digits) turns both tests red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Change an already-priced model (review round 1)</td><td>The Edit form is pre-filled; the change is saved and the row shows $2.50; the other rates are kept</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck (backend and UI), lint, format, build, tests: 94 files, 1282 tests (after round-1 fixes)</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-10-01 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is round 2. The round-1 blocker is fixed: rates read as stored ($0.014, $0.075), and putting the cent rounding back turns both new tests red. Both round-1 nits were acted on. The Edit path now has a test that catches pre-fill bugs, and the markers no longer run into the model ID. All four acceptance criteria hold, checked three ways:</p>
+    <ul>
+      <li>CI is green: 94 files, 1,282 tests.</li>
+      <li>I tried five mutations. Four turn their tests red, and the fifth survives (inline nit on <code>rateCards.ts:72</code>).</li>
+      <li>The real view, rendered against a real daemon, lists, marks, enters, changes and refuses prices correctly, and 12 API probes of the built daemon pass.</li>
+    </ul>
+    <p>The score is not higher for three reasons, none of them blocking. Two optional nits are inline: no test pins the exact-match lookup, and there is some table and error-line polish left over. There is also one new <code>[ADJACENT]</code> FINDING under General comments: for opencode and home-lab runs, the ledger ignores an entered price when the model ID contains <code>gemma</code> or <code>qwen</code>. It is outside this report's scope, because the ledger stays unchanged.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 82 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>One blocking finding. The rest of the change is solid.</b></p>
+    <ul>
+      <li><b>Blocker:</b> the Model prices table rounds every price to the cent (<code>ui/src/components/ModelPricesView.tsx:73</code>). Three seeded cards, and any sub-cent price the user enters, are shown wrong, and a rate under $0.005 shows as $0.00. Fix the formatter and add a UI assertion for a sub-cent rate. Detail inline.</li>
+      <li><b>In the same pass (not blocking):</b>
+        <ul>
+          <li>Separate the No price and Home lab markers from the model ID, and give the table the existing <code>cost-table</code> styling (<code>ModelPricesView.tsx:181</code>).</li>
+          <li>Add a UI case that changes an already-priced row (<code>test/ui-model-prices.test.tsx:39</code>).</li>
+        </ul>
+      </li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the reply on <code>ModelPricesView.tsx:73</code>. Local CI is green: 94 files, 1282 tests.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> Apart from the blocker, all four acceptance criteria hold. I checked each against the code and ran my own tests on top of the Test plan.</p>
+    <ul>
+      <li><b>AC 1:</b> <code>ModelPricesView</code> renders under <code>CostBreakdownView</code> on the Costs tab and saves through <code>PUT /api/rate-cards/:model</code>. The restart test runs two real daemons on one file database. I made seeding overwrite existing cards, and the test went red.</li>
+      <li><b>AC 2:</b> every catalog model is listed, and unpriced ones are marked. The happy-dom test goes red when the marker is removed (3 tests).</li>
+      <li><b>AC 3:</b> after a <code>PUT</code>, <code>recordExecutionCost</code> records exactly 14.8.</li>
+      <li><b>AC 4:</b> a negative, a string, a null and a missing rate are each refused with 400, and the cards are compared before and after.</li>
+      <li><b>Local CI:</b> <code>npm run ci</code> passes on the working tree. Typecheck (backend and UI), lint, format and build are clean, and all 94 files and 1279 tests pass, the counts the Test plan gives.</li>
+      <li><b>Security:</b> the new <code>PUT</code> is covered by the app-wide <code>onRequest</code> guard (<code>localAccessViolation</code>), like every other write. That guard requires a loopback Host, and the daemon's own Origin on writes.</li>
+      <li><b>Docs:</b> the README and the API table in <code>docs/architecture.html</code> both document the two endpoints.</li>
+    </ul>
+    <p>Every mutation file was restored byte-identical (<code>cmp</code>), and <code>git status</code> matches the state before the review.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no native dependency and no version-sensitive API, so I accept the run.</li>
+      <li><b>Cache rates on update.</b> A <code>PUT</code> that omits the cache rates resets an existing card's cache rates to 0. The report specifies this ("Omitted cache rates default to 0"), and the UI always sends all four, so it is not a finding. API callers should know it, though. The README example does send all four.</li>
+      <li><b>Home-lab models without a card.</b> Say a home-lab server reports a model whose ID has no card. The view marks it No price and lets the user price it. The <code>PUT</code> then files it under <code>custom</code> with <code>isHomelab: false</code>, so later runs on it are billed. That follows the report: only a home-lab <i>card</i> is shown as free, and any harness other than claude or codex maps to <code>custom</code>. The seeded home-lab models (<code>gemma-4-26b</code>, <code>qwen-3.8-27b</code>) have cards and show as free. I judged the report as written. "Home-lab models stay at $0.00" holds for every home-lab card.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The cockpit's <code>badge</code>, <code>badge--*</code> and <code>text-muted</code> classes have no CSS, so colour-coded status badges render as plain text.</b><br>The cockpit loads one stylesheet, <code>ui/src/theme.css</code> (<code>ui/src/main.tsx</code>, <code>ui/index.html</code>). It defines no <code>.badge</code>, <code>.badge--good/warn/bad/slate/dark</code> or <code>.text-muted</code> rule. The built bundle (<code>ui/dist/assets/*.css</code>) has none either, not even through attribute selectors. Those rules exist only in <code>docs/theme.css</code>, which styles the HTML reports. Badges that also carry a styled class look fine: <code>queue-status-badge-running</code>, <code>queue-milestone-badge</code>, <code>cost-high-cost-pill</code> and <code>drawer-staged-indicator</code>. The plain ones do not. A grep for <code>className="badge badge--…"</code> and <code>`badge ${…}`</code> counts 17 in five existing components, plus the 2 this change adds: <code>HarnessRegistryView</code> 6 (harness availability, home-lab online status and latency), <code>ReviewHistoryDrawer</code> 4 (confidence and verdict colours), <code>QueueControls</code> 4, <code>CatalogStagingDrawer</code> 2 and <code>QueueTable</code> 1. So the green, amber and red these components compute never shows. The fix is a few <code>.badge</code> rules in <code>ui/src/theme.css</code>, built on its existing <code>--good</code>, <code>--warn</code>, <code>--bad</code> and <code>--slate</code> tokens or mirroring <code>docs/theme.css</code>. This is not a live data defect: only the colour is lost. Not already covered: no task mentions <code>text-muted</code>, and the one task that names <code>ui/src/theme.css</code> (#M6.3 surface-catalog-discovery-issues-in-ui, Done) is about a notice's styles. No <code>notes.md</code> entry covers badge styling.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged. The drain records this as a note in the report and in <code>docs/tasks/m7/notes.md</code>. It stays out of this report's scope.</p>
+        </div>
+      </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked in round 2.</b> I reviewed the whole working tree again, not only the fixes.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passes. Typecheck (backend and UI), lint, format and build are clean. All 1,282 tests in 94 files pass, the counts the Test plan gives. <code>git status</code> was the same before and after.</li>
+      <li><b>Acceptance criteria:</b> I traced each one to the code and to a test.
+        <ul>
+          <li>AC 1: the Costs tab saves through <code>PUT</code>. The UI tests now cover both entering a price and changing one. The restart test, mutation-checked in round 1, still passes.</li>
+          <li>AC 2: removing the marker turns 3 tests red.</li>
+          <li>AC 3: <code>apiCostUsd</code> is exactly 14.8.</li>
+          <li>AC 4: four invalid bodies are refused, and the cards are compared before and after.</li>
+        </ul>
+      </li>
+      <li><b>Real daemon, real view.</b> I rendered <code>ModelPricesView</code> in happy-dom against a real daemon on a fresh file database, with <code>fetch</code> routed through <code>app.inject</code> so the local-access guard ran too.
+        <ul>
+          <li>It lists 14 rows: the 5 catalog models plus the 9 seeded cards outside the catalog.</li>
+          <li>It marks Opus 5.5, Sonnet 5.5 and GPT-6.1 Sol <b>No price</b>, and shows <code>gemma-4-26b</code> and <code>qwen-3.8-27b</code> as home-lab and free.</li>
+          <li>Entering a price for Opus 5.5 stored it under <code>anthropic</code>.</li>
+          <li>Changing <code>gpt-4o-mini</code> kept its other rates, provider and display name.</li>
+          <li>A negative rate showed the server's own message, kept the form open and created no card.</li>
+        </ul>
+      </li>
+      <li><b>API probes on the built daemon:</b>
+        <ul>
+          <li>A foreign <code>Origin</code> gets a 403 and changes nothing. The daemon's own origin passes.</li>
+          <li>A blank field, sent as <code>null</code>, gets a 400 and changes nothing.</li>
+          <li>A slash in a model ID round-trips.</li>
+          <li><code>isHomelab</code> in the body gets a 400, and so does a blank model.</li>
+        </ul>
+      </li>
+      <li><b>Scope:</b> only the files the report names changed. There is no schema change and no migration, and the ledger is untouched.</li>
+    </ul>
+    <p>Every file I mutated was restored byte-identical (<code>cmp</code>). The temporary test file for the real-daemon render was deleted. <code>git status</code> matches the state before the review.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round-2 assumptions, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Node version.</b> As in round 1, CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed here. The round-2 formatter uses <code>Number.prototype.toLocaleString</code> with <code>minimumFractionDigits</code>, <code>maximumFractionDigits</code> and <code>useGrouping</code>. Node 22 and current browsers all support these, so I accept the run.</li>
+      <li><b>Dates.</b> This review is dated 2026-09-30, the machine's local date (MDT), as round 1 was. The "feedback addressed 2026-10-01" callouts carry the UTC date of the same evening, so this review still comes after them.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The ledger records $0.00 for an opencode or home-lab run when the model ID contains <code>gemma</code> or <code>qwen</code>, even if the user entered a price.</b><br><code>calculateExecutionCost</code> (<code>src/cost/ledger.ts:29–34</code>) treats a run as free on any of three conditions: the card's <code>isHomelab</code> flag; input and output rates both 0; or token harness <code>opencode</code> with <code>gemma</code> or <code>qwen</code> anywhere in the card's model ID. <code>toHarnessKind</code> (<code>src/orchestrator/drainCoordinator.ts:141</code>) maps both the <code>opencode</code> and <code>homelab</code> stage harnesses to <code>opencode</code>. Until now only seeded cards existed, and the seeded gemma and qwen cards are home-lab anyway. This change lets users price any model, so the third rule can now override an entered price. I measured it on the built code. I entered a 1 / 5 price through <code>PUT</code> and recorded a run of 1M input and 1M output tokens. On opencode, <code>openrouter/qwen/qwen3-coder</code> and <code>gemini-gemma-3-27b-hosted</code> each recorded <code>apiCostUsd</code> 0. The controls recorded 6: <code>openrouter/deepseek/deepseek-chat-v3</code> on opencode, and <code>qwen3-coder-plus</code> on codex. The Model prices view shows those cards as priced and editable, not as free, so the view and the ledger disagree. Round 1's third assumption also becomes inconsistent: a priced home-lab model gets billed or not depending on its name. The defect is latent, not live. On a default install, the only opencode gemma and qwen models are the seeded home-lab cards, which are meant to be free. The rule looks redundant. With it removed, the full suite stays green (94 files, 1,282 tests; the file was restored byte-identical), because the ledger tests use the seeded <code>gemma-4-26b</code> card, whose <code>isHomelab</code> flag already makes it free. Removing it would make the card's flag the single home-lab signal, which is what this report's view shows. It is out of scope here because the report keeps the ledger unchanged. Not already covered: no task and no <code>notes.md</code> entry names this rule. #M5.2's ledger task (Done) defined home-lab as <code>isHomelab: true</code> or zero rates; the name match was added on top.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Nothing is migrated, and existing cost rows are untouched.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-01</span>
+  </footer>
+</main>
+</body>
+</html>

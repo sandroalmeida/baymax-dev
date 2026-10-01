@@ -162,7 +162,38 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
       if (/^\/api\/projects\/[^/]+\/catalogs$/.test(url))
         return json({ data: { catalog: daemon.catalog } });
       if (url.startsWith('/api/queue?')) return json({ data: { items: daemon.items } });
-      if (url === '/api/pipelines') return json({ data: daemon.pipelines });
+      if (url === '/api/pipelines')
+        return json({ data: daemon.pipelines.filter((pipeline) => !pipeline.archivedAt) });
+      if (url === '/api/pipelines?includeArchived=true') return json({ data: daemon.pipelines });
+      const pipelineAction = /^\/api\/pipelines\/([^/]+)\/(clone|default|unarchive)$/.exec(url);
+      if (pipelineAction && method === 'POST') {
+        const [, id, action] = pipelineAction;
+        const target = daemon.pipelines.find((pipeline) => pipeline.id === decodeURIComponent(id!));
+        if (!target) return json({ error: { message: `Pipeline preset "${id}" not found` } }, 404);
+        if (action === 'clone') {
+          const copy = {
+            ...target,
+            id: `${target.id}-copy`,
+            name: `${String(target.name)} (Copy)`,
+            isDefault: false,
+          };
+          daemon.pipelines = [...daemon.pipelines, copy];
+          return json({ data: copy }, 201);
+        }
+        if (action === 'default') {
+          if (target.archivedAt)
+            return json({ error: { message: 'Cannot set archived pipeline as the default' } }, 400);
+          daemon.pipelines = daemon.pipelines.map((pipeline) => ({
+            ...pipeline,
+            isDefault: pipeline === target,
+          }));
+          return json({ data: { ...target, isDefault: true } });
+        }
+        daemon.pipelines = daemon.pipelines.map((pipeline) =>
+          pipeline === target ? { ...pipeline, archivedAt: undefined } : pipeline,
+        );
+        return json({ data: { ...target, archivedAt: undefined } });
+      }
       if (url === '/api/queue/execution') return json({ data: daemon.run });
       if (url === '/api/queue/halt-status')
         return json({ data: { isHalted: Boolean(daemon.halt), currentHalt: daemon.halt } });

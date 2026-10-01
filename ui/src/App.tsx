@@ -1088,7 +1088,13 @@ export function App({
             <p>Pipeline presets and their stage runners. Pipelines are shared by every project.</p>
           </div>
 
-          <PipelineListView onChanged={() => setPipelinesReloadToken((token) => token + 1)} />
+          <PipelineListView
+            onChanged={() => {
+              setPipelinesReloadToken((token) => token + 1);
+              // Archiving may have removed waiting tasks from the queue.
+              setQueueReloadToken((token) => token + 1);
+            }}
+          />
         </section>
       )}
 

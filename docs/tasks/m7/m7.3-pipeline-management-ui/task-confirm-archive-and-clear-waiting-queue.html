@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: archiving a pipeline removes the queued tasks waiting to use it, after the user confirms in a dialog.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -31,27 +31,34 @@
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — <code>src/server/routes/pipelines.ts</code> (archive, unarchive, and an impact preview), <code>src/db/queue.ts</code>, and a dialog in <code>ui/src/components/</code> started from the list (#M7.3·1).</li>
-    <li><b>Impact preview</b> — returns the waiting queue items assigned to the pipeline, grouped by project, because pipelines are global and queues are per project. The item that is running now is not included.</li>
-    <li><b>Archive</b> — archives the pipeline and deletes the waiting items in one database transaction. It then tells open cockpits that the queue changed.</li>
-    <li><b>Default pipeline</b> — Baymax needs a default to stage new tasks (<code>src/server/routes/queue.ts</code> fails with "No default pipeline is configured"). So archiving the default also asks the user to pick the new default in the same dialog.</li>
-    <li><b>Open input</b> — the rule as stated covers archiving the <em>default</em> pipeline. This task applies the same dialog and cleanup to any pipeline that has waiting tasks. Confirm during refinement.</li>
-    <li><b>Constraint</b> — the running task and its snapshot (#M7.1·2) are not affected. Cancelling the dialog changes nothing.</li>
+    <li><b>Area touched</b> — <code>src/server/routes/pipelines.ts</code> (impact preview and archive routes); <code>src/db/queue.ts</code> (list and remove the waiting items of a pipeline, across projects); <code>src/db/pipelines.ts</code> (archive and default hand-over in one transaction); <code>src/orchestrator/drainCoordinator.ts</code> (<code>run()</code> skips a queue item that is no longer queued); <code>ui/src/components/PipelineListView.tsx</code> (Archive button and confirmation dialog), with <code>App</code> reloading the queue after an archive; <code>test/helpers/fakeDaemon.tsx</code>; <code>README.md</code> and the API table in <code>docs/architecture.html</code>. Tests in <code>test/pipelines-routes.test.ts</code> (or a new route test), a drain test next to <code>test/pipeline-snapshot-drain.test.ts</code>, and <code>test/ui-pipeline-list.test.tsx</code>.</li>
+    <li><b>"Waiting" items</b> — queue items assigned to the pipeline that have <b>no</b> <code>pipelineSnapshot</code>. The drain has never started them (#M7.1·2), so none of them is the running task. Items with a snapshot (running, halted, or finished but still listed) are left in the queue and keep running on their copy.</li>
+    <li><b>Impact preview</b> — <code>GET /api/pipelines/:id/archive-preview</code> returns <code>{ isDefault, projects: [{ projectId, projectName, tasks: [{ queueId, id, title }] }] }</code> for the waiting items, grouped by project, because pipelines are global and queues are per project. 404 if the pipeline is unknown.</li>
+    <li><b>Archive</b> — <code>POST /api/pipelines/:id/archive</code> with <code>{ newDefaultId? }</code>. In one database transaction it:
+      <ol>
+        <li>for the current default, makes <code>newDefaultId</code> the default; it must be another active pipeline, otherwise 400 and nothing changes;</li>
+        <li>deletes the waiting items, reindexing each affected project's order;</li>
+        <li>archives the pipeline.</li>
+      </ol>
+      It returns the archived pipeline and the number of tasks removed. An already archived pipeline answers 400. The route has no queue-run lock (#M7.1·2), so it works during a run.</li>
+    <li><b>Drain</b> — this covers the #M7.1·2 finding in <code>docs/tasks/m7/notes.md</code>. Today <code>run()</code> works from the item list loaded at <code>start()</code> / <code>resolve()</code>, and a deleted item makes <code>QueueStore.snapshotPipeline</code> throw <code>Unknown queue item ID</code>, which halts the run (<code>UNEXPECTED_STATUS</code>). Before starting an item, <code>run()</code> now checks that the item is still queued and skips it if not, so archiving during a run removes the waiting tasks and the drain carries on.</li>
+    <li><b>UI</b> — an <b>Archive</b> button on each active card opens a dialog. It loads the preview, lists the tasks that will leave the queue by project (or says none will), and, for the default pipeline, requires choosing the new default from the other active pipelines. <b>Cancel</b> changes nothing. <b>Archive</b> calls the route, then the list, the queue dropdown and the cockpit's queue reload. Server errors show in the dialog. Other open cockpits see the change the next time they load the queue; there is no queue-change broadcast to reuse.</li>
+    <li><b>Constraint</b> — the running task and its snapshot are not affected. Cancelling changes nothing. A failure mid-transaction leaves pipelines and queues exactly as they were.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Archiving a pipeline with waiting tasks opens a dialog listing them by project. Cancel leaves the pipeline and queue unchanged.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Confirming archives the pipeline and removes exactly those waiting items, in every project. A task already running under that pipeline completes normally.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Archiving the default requires choosing a new default. Afterwards, staging new tasks uses the new default.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Route tests cover the preview, the transaction (no partial result on failure) and the default hand-over. UI tests cover the dialog.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Archiving a pipeline with waiting tasks opens a dialog listing them by project. Cancel sends no archive request and leaves the pipeline and the queue unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Confirming archives the pipeline and removes exactly its waiting items in every project, leaving items with a snapshot. Route test with two projects. In a drain test, a task already running under that pipeline completes normally and the drain does not halt — verified by removing the skip in <code>run()</code> and watching it halt.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Archiving the default requires a new default: 400 without one, or with an archived or identical one. With one, staging a new task afterwards uses the new default.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The archive is all-or-nothing — tested by forcing the archive step to fail and asserting the default and queue are unchanged. UI tests cover the dialog. <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.1·1 — archive in the store.</li>
-    <li>#M7.1·2 — the running task keeps its snapshot.</li>
-    <li>#M7.3·1 — the list the Archive action lives in.</li>
+    <li>#M7.1·1 (Done) — archive in the store.</li>
+    <li>#M7.1·2 (Done) — the running task keeps its snapshot; snapshots mark started items.</li>
+    <li>#M7.3·1 (Done) — the list the Archive action lives in.</li>
   </ul>
 
   <h2>Definition of done</h2>

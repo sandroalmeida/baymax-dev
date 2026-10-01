@@ -8,6 +8,7 @@ import {
   DatabaseManager,
   DEFAULT_MIGRATIONS,
   MigrationRunner,
+  HarnessModelStore,
   PipelineStore,
   QueueStore,
 } from '../src/db/index.js';
@@ -182,12 +183,16 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
 
   const defaultPipeline = (daemon: Daemon) =>
     new PipelineStore(daemon.db.getDatabase()).getDefaultPipeline()!;
-  const editReviewModel = (daemon: Daemon, pipelineId: string, model: string) =>
-    daemon.app.inject({
+  const editReviewModel = (daemon: Daemon, pipelineId: string, model: string) => {
+    // The catalog rule: a stage may only name a model the catalog knows.
+    const pipeline = new PipelineStore(daemon.db.getDatabase()).getPipeline(pipelineId)!;
+    new HarnessModelStore(daemon.db.getDatabase()).ensureRegistered(pipeline.review.harness, model);
+    return daemon.app.inject({
       method: 'PUT',
       url: `/api/pipelines/${pipelineId}`,
       payload: { review: { model } },
     });
+  };
   const startQueue = (daemon: Daemon, projectId: string) =>
     daemon.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
   const reviewLedgerModels = (daemon: Daemon) =>

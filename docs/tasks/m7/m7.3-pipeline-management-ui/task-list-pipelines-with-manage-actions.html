@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: replace the read-only pipeline cards with a global list the user can act on.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.3·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -31,25 +31,32 @@
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — the <code>activeTab === 'pipelines'</code> view and the pipeline loading in <code>ui/src/App.tsx</code>, moved into a new component in <code>ui/src/components/</code>. The server routes already exist in <code>src/server/routes/pipelines.ts</code>.</li>
-    <li><b>Card content</b> — the name, the description, and each stage as <code>harness · model · effort</code>. The cycle is shown as <code>review ⇄ rework, up to N rounds</code>, along with the default badge. A warning appears when a stage's model is stale or failed verification (#M7.2·1, #M7.2·2).</li>
-    <li><b>Actions</b> — New and Edit open the editor (#M7.3·3). Clone, Set default and Archive are also available; Archive runs the confirmation from #M7.3·2. An <b>Archived</b> section lists archived pipelines, each with a Restore action.</li>
-    <li><b>Queue</b> — the queue table's pipeline dropdown (<code>QueueTable</code>) lists only active pipelines.</li>
-    <li><b>Constraint</b> — the view and its wording don't depend on which project is selected.</li>
+    <li><b>Area touched</b> — <code>src/server/routes/pipelines.ts</code> (<code>GET /api/pipelines</code> query flag, new restore route); the <code>activeTab === 'pipelines'</code> view and the pipeline loading in <code>ui/src/App.tsx</code>, moved into a new <code>ui/src/components/PipelineListView.tsx</code>; <code>test/helpers/fakeDaemon.tsx</code>; tests in <code>test/pipelines-routes.test.ts</code> and a new <code>test/ui-pipeline-list.test.tsx</code>, keeping the existing <code>pipeline-preset-card-*</code> / <code>pipeline-stage-*</code> test IDs that <code>test/ui-live-data.test.tsx</code> relies on.</li>
+    <li><b>Server additions</b> — this covers the #M7.1·1 finding recorded in <code>docs/tasks/m7/notes.md</code> (no route lists archived pipelines):
+      <ul>
+        <li><code>GET /api/pipelines?includeArchived=true</code> passes the flag to <code>listPipelines({ includeArchived })</code>. Without it, the response is unchanged: archived pipelines stay hidden.</li>
+        <li><code>POST /api/pipelines/:id/unarchive</code> restores a pipeline (<code>unarchivePipeline</code>; 404 if unknown).</li>
+      </ul>
+      Archiving, with its confirmation, is #M7.3·2's route and dialog. The editor behind New and Edit is #M7.3·3. This task adds neither button.</li>
+    <li><b>Card content</b> — the name, the description, and each stage as <code>harness · model · effort</code>. The cycle is shown as <code>review ⇄ rework, up to N rounds</code> from <code>maxReviewRounds</code>, along with the default badge. A warning appears on a stage whose <code>(harness, model)</code> is <code>failed</code> or <code>stale</code> in the model catalog (<code>GET /api/harnesses/models</code>, #M7.2·1 and #M7.2·2). A model the catalog doesn't list gets no warning.</li>
+    <li><b>Actions</b> — on active pipelines: <b>Clone</b> (<code>POST /api/pipelines/:id/clone</code>) and <b>Set default</b> (<code>POST /api/pipelines/:id/default</code>; hidden on the current default). An <b>Archived</b> section lists archived pipelines with <b>Restore</b>. After each action, the list and <code>App</code>'s pipeline options (used by the queue table) reload without a page reload. A failed action shows the server's error message.</li>
+    <li><b>Queue</b> — the queue table's pipeline dropdown (<code>QueueTable</code>, fed from <code>App</code>'s <code>pipelineOptions</code>) lists only active pipelines. Because it keeps using <code>GET /api/pipelines</code> without the flag, archived pipelines are already absent; a test pins this.</li>
+    <li><b>Wording</b> — the hero text drops "for project <code>&lt;id&gt;</code>". Pipelines are global, and the view doesn't depend on which project is selected.</li>
+    <li><b>Constraint</b> — existing route responses only gain fields. The existing test IDs stay.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The tab shows the same pipelines whichever project is selected, and no project ID appears in its text.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Each card shows harness, model and effort for all four stages, plus its review round limit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Clone, Set default and Restore work from the list and update it without a page reload. Archived pipelines appear only in the Archived section and not in the queue dropdown.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the list, the archived section and each action.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tab shows the same pipelines whichever project is selected (or none), and no project ID appears in its text.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each card shows harness, model and effort for all four stages, its review round limit and, for a failed or stale catalog model, a warning on that stage — happy-dom tests against the fake daemon, each check verified by removing it and watching it fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Clone, Set default and Restore call their routes and update the list and the queue dropdown without a page reload. Archived pipelines appear only in the Archived section, never in the queue dropdown.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Route tests: <code>?includeArchived=true</code> lists archived pipelines while the plain list doesn't; <code>unarchive</code> restores (404 for unknown). <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.1·1 — archive and <code>maxReviewRounds</code>.</li>
-    <li>#M7.2·1 — model status shown on the cards.</li>
+    <li>#M7.1·1 (Done) — archive and <code>maxReviewRounds</code>.</li>
+    <li>#M7.2·1, #M7.2·2 (Done) — catalog status shown on the cards.</li>
   </ul>
 
   <h2>Definition of done</h2>

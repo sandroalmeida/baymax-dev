@@ -84,6 +84,14 @@ export interface FakeDaemon {
   catalog: { milestones: unknown[]; warnings?: unknown[] };
   harnesses: unknown[];
   homelab: unknown[];
+  /** `GET /api/harnesses/models` harness entries. */
+  modelCatalog: Array<{
+    harness: string;
+    efforts: string[];
+    models: Array<Record<string, unknown>>;
+  }>;
+  /** `GET /api/rate-cards`; `PUT /api/rate-cards/:model` upserts here (negative rates refused). */
+  rateCards: Array<Record<string, unknown>>;
   /** Every request fails as if the daemon were down. */
   down: boolean;
   /** Requests whose URL starts with a held prefix wait until `release(prefix)`. */
@@ -122,6 +130,8 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     catalog: { milestones: [] },
     harnesses: [],
     homelab: [],
+    modelCatalog: [],
+    rateCards: [],
     down: false,
     hold(prefix) {
       let resolve = () => {};
@@ -174,6 +184,21 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
           return json({ data: { message: 'aborted', run: daemon.run } });
         }
         return json({ error: { message: 'unsupported in fake' } }, 409);
+      }
+      if (url === '/api/harnesses/models')
+        return json({ data: { harnesses: daemon.modelCatalog } });
+      if (url === '/api/rate-cards' && method === 'GET') return json({ data: daemon.rateCards });
+      const rateCard = /^\/api\/rate-cards\/([^/]+)$/.exec(url);
+      if (rateCard && method === 'PUT') {
+        const model = decodeURIComponent(rateCard[1]!);
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, number | null>;
+        const bad = Object.entries(body).find(
+          ([, value]) => typeof value !== 'number' || value < 0,
+        );
+        if (bad) return json({ error: { message: `${bad[0]}: must be 0 or more` } }, 400);
+        const saved = { model, provider: 'custom', displayName: model, isHomelab: false, ...body };
+        daemon.rateCards = [...daemon.rateCards.filter((card) => card.model !== model), saved];
+        return json({ data: saved });
       }
       if (/^\/api\/queue\/[^/]+\/pipeline$/.test(url) && method === 'PUT')
         return json({ data: { items: daemon.items } });

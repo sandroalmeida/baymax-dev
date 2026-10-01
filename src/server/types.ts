@@ -1,3 +1,4 @@
+import type { ModelVerificationOptions } from '../supervisor/modelVerification.js';
 import type { ModelDiscoveryOptions } from '../supervisor/modelDiscovery.js';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { DatabaseManager } from '../db/connection.js';
@@ -15,6 +16,7 @@ declare module 'fastify' {
     drainCoordinator?: DrainCoordinator;
     multiplexer?: TerminalMultiplexer;
     modelDiscovery?: ModelDiscoveryOptions;
+    modelVerification?: ModelVerificationOptions;
   }
 }
 
@@ -36,6 +38,8 @@ export interface ServerOptions {
    * endpoint always uses these sources, or the defaults.
    */
   modelDiscovery?: ModelDiscoveryOptions;
+  /** How registering or verifying a model runs its test call (tests inject an adapter). */
+  modelVerification?: ModelVerificationOptions;
 }
 
 export interface StandardErrorPayload {

@@ -15,13 +15,44 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: archiving a pipeline removes the queued tasks waiting to use it, after the user confirms in a dialog.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.3·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-01</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/confirm-archive-and-clear-waiting-queue-pr-writeup.html"><code>pr-writeups/confirm-archive-and-clear-waiting-queue-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-01 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <ul>
+      <li>The round-1 blocker is fixed. The <code>isQueued</code> check now runs with no <code>await</code> before <code>snapshotPipeline</code>, and a new drain test archives inside the old window. I confirmed by mutation that it goes red with the check back in its old place, and that deleting the skip halts both drain tests (AC 2's own check).</li>
+      <li>All four acceptance criteria hold. <code>npm run ci</code> is green: 96 files, 1299 tests, run on Node v25.2.1 because the pinned Node 22 isn't installed here. Removing the transaction wrapper, enabling Confirm without a new default, or dropping the queue reload each turns a test red.</li>
+      <li>Optional leftovers, inline in the writeup on <code>PipelineListView.tsx</code>: focus is not returned to the Archive button when the dialog closes, there is still no hint when the default is the only active pipeline, and the component docblock is out of date. No out-of-scope findings.</li>
+    </ul>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-01 — confidence 82</b>
+    <ul>
+      <li>Drain race (AC 2): <code>run()</code> checks <code>isQueued</code> at <code>src/orchestrator/drainCoordinator.ts:734</code>, before two <code>await</code>s, but calls <code>snapshotPipeline</code> after them (line 747). An archive handled in that window still halts the run with <code>Unknown queue item ID</code>, the #M7.1·2 halt; I reproduced it deterministically. Move the check so no <code>await</code> separates it from the snapshot (verified to fix it), and add a regression test that archives inside that window.</li>
+    </ul>
+    See the PR writeup for inline detail, including two optional nits (the archive dialog is not a real modal; AC 3's staging clause is tested by proxy).
+  </div>
 
   <h2>Summary</h2>
   <p>Archiving a pipeline, and the default pipeline in particular, must not leave queued tasks pointing at it. Before
@@ -48,10 +79,10 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Archiving a pipeline with waiting tasks opens a dialog listing them by project. Cancel sends no archive request and leaves the pipeline and the queue unchanged.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Confirming archives the pipeline and removes exactly its waiting items in every project, leaving items with a snapshot. Route test with two projects. In a drain test, a task already running under that pipeline completes normally and the drain does not halt — verified by removing the skip in <code>run()</code> and watching it halt.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Archiving the default requires a new default: 400 without one, or with an archived or identical one. With one, staging a new task afterwards uses the new default.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The archive is all-or-nothing — tested by forcing the archive step to fail and asserting the default and queue are unchanged. UI tests cover the dialog. <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Archiving a pipeline with waiting tasks opens a dialog listing them by project. Cancel sends no archive request and leaves the pipeline and the queue unchanged.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Confirming archives the pipeline and removes exactly its waiting items in every project, leaving items with a snapshot. Route test with two projects. In a drain test, a task already running under that pipeline completes normally and the drain does not halt — verified by removing the skip in <code>run()</code> and watching it halt.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Archiving the default requires a new default: 400 without one, or with an archived or identical one. With one, staging a new task afterwards uses the new default.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The archive is all-or-nothing — tested by forcing the archive step to fail and asserting the default and queue are unchanged. UI tests cover the dialog. <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

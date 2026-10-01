@@ -197,6 +197,8 @@ You can also interact with and script the daemon directly using `curl` or any HT
   curl -s http://127.0.0.1:4000/api/harnesses/models | jq .
   ```
   The daemon fills the catalog in the background after it starts, and `POST /api/harnesses/models/refresh` fills it again. Codex models and their effort levels come from Codex's own `~/.codex/models_cache.json`; home-lab models come from each server's `/v1/models`; Claude Code lists no models, so only its effort levels (from `claude --help`) are discovered. A model a source stops reporting is marked `stale`, never removed. Models already used by a pipeline are kept as `registered`.
+
+  A model no source discovers is registered, and tested, with `POST /api/harnesses/models` and `{ "harness": "claude", "model": "claude-opus-5-5", "effort"?: "high" }`. Baymax runs one short real call through that harness in a temporary directory (never a managed repository, 120 s limit) and stores the entry as `verified`, or as `failed` with the harness's error text; the response is 200 either way. `POST /api/harnesses/models/verify` re-runs the test for a catalog model. Creating a pipeline, or changing a stage's harness or model, is refused with `400` when that model is not in the catalog or its latest test failed.
 - **Active Projects & Catalogs**:
   ```bash
   curl -s http://127.0.0.1:4000/api/projects/active/catalogs | jq .

@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — List pipelines with manage actions</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>List pipelines with manage actions</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.3-pipeline-management-ui/task-list-pipelines-with-manage-actions.html"><code>task-list-pipelines-with-manage-actions.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+541</span> / <span style="color:var(--bad)">−63</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The Pipelines tab used to show static cards. It is now a global, actionable list (<code>PipelineListView</code>):</p>
+    <ul>
+      <li>Each card shows harness · model · effort for every stage, and <code>review ⇄ rework, up to N rounds</code>.</li>
+      <li>A stage whose model failed verification, or is stale in the model catalog, gets a warning.</li>
+      <li>Active pipelines offer <b>Clone</b> and <b>Set default</b>. An <b>Archived</b> section offers <b>Restore</b>.</li>
+      <li>After each action, the App reloads its own pipeline list, so the queue's pipeline dropdown updates without a page reload.</li>
+    </ul>
+    <p>On the server, <code>GET /api/pipelines?includeArchived=true</code> lists archived pipelines (the #M7.1·1 finding), and <code>POST /api/pipelines/:id/unarchive</code> restores one. The project ID is gone from the tab's text. Archiving (#M7.3·2) and the New/Edit editor (#M7.3·3) are not part of this change.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The tab showed fixed cards and said the pipelines belonged to the selected project, but pipelines are global.</li>
+    <li>The #M7.1·1 review finding (<code>docs/tasks/m7/notes.md</code>) recorded that no route listed archived pipelines, which the Archived section needs.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.3-pipeline-management-ui/task-list-pipelines-with-manage-actions.html"><code>task-list-pipelines-with-manage-actions.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Read-only cards. "…for project <code>&lt;uuid&gt;</code>". No review limit, no model status, no actions.</li>
+        <li>Archived pipelines couldn't be listed or restored over HTTP.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A global list with stage warnings, the review round limit, Clone and Set default, plus an Archived section with Restore.</li>
+        <li>The queue dropdown still lists only active pipelines, and follows changes made on this tab.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/components/PipelineListView.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Loads <code>GET /api/pipelines?includeArchived=true</code>, then the model catalog. The catalog only adds warnings, so if it fails the list still renders. Cards keep the existing <code>pipeline-preset-card-*</code> and <code>pipeline-stage-*</code> IDs and the stage text format. Actions <code>POST</code> to clone, default or unarchive, then reload the list and call <code>onChanged</code>; failures show the server's message. <code>stageModelWarning</code> is exported and tested on its own:</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">39</span>  <span class="add">export function stageModelWarning(</span>
+…
+<span class="ln">48</span>  <span class="add">  if (entry.verificationStatus === 'failed') {</span>
+…
+<span class="ln">51</span>  <span class="add">  if (entry.stale) return 'Model is no longer reported by its harness';</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineListView.tsx:39</span></div>
+        <p>Good boundaries. A warning needs an exact <code>(harness, model)</code> match, the same rule <code>HarnessModelStore.get</code> applies on the server, and a catalog that fails to load leaves the list intact. I re-ran the Test plan's mutations and they reproduce exactly. No warnings: 2 red. Round limit fixed at 3: 1 red. <code>onChanged</code> dropped: 1 red. Each of these also turns at least one test red: dropping the effort, the stale rule, the failed rule, the review stage, the rework stage, the reload after an action, the hidden Set default, or the action error.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>The tab now renders <code>PipelineListView</code> instead of the inline cards. The pipeline fetch that feeds the queue dropdown, the cockpit badge and the review limit reruns when <code>pipelinesReloadToken</code> changes. The App's own pipeline loading and error state for the tab moved into the component, along with the <code>PIPELINE_STAGES</code> constant.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1094</span> <span class="del">Configure autonomous pipeline presets and multi-stage lifecycle runners for project{' '}</span>
+…
+<span class="ln">1111</span> <span class="del">{pipelinePresets.map((preset) =&gt; (</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1088</span> <span class="add">&lt;p&gt;Pipeline presets and their stage runners. Pipelines are shared by every project.&lt;/p&gt;</span>
+…
+<span class="ln">1091</span> <span class="add">&lt;PipelineListView onChanged={() =&gt; setPipelinesReloadToken((token) =&gt; token + 1)} /&gt;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:219</span></div>
+        <p>Optional. This <code>catch</code> now drops the error, and its comment says the Pipelines tab reports it. But the tab only reports errors from its own fetch. Before this change, a failure here showed on the Pipelines tab. Now, if only this fetch fails (a transient error at page load, or the reload after an action), the queue dropdown quietly keeps its old or empty options and no message appears anywhere. Consider keeping the message and showing it next to the other <code>role="alert"</code> lines under the queue table. Not blocking: when the daemon is down, both fetches fail together and the tab shows the error.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p><code>GET /api/pipelines</code> passes <code>includeArchived: request.query.includeArchived === 'true'</code> (line 124) to <code>listPipelines</code>. Any other value, or none, gives the same response as before. New <code>POST /api/pipelines/:id/unarchive</code>: 200 with the restored pipeline, 404 if unknown.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>The plain list hides <code>archivedAt</code> rows, <code>?includeArchived=true</code> returns everything, and clone, default and unarchive are faked, including a 404 for an unknown ID.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-list.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Covers:</p>
+      <ul>
+        <li>Warning rules: failed, stale, verified and unknown models.</li>
+        <li>The same list with and without a selected project, with no project ID or "for project" in the tab.</li>
+        <li>Exact stage text, the round limit (5, with 3 as the default) and the warning text on the right stages only.</li>
+        <li>Archived pipelines only in the Archived section and absent from the queue dropdown.</li>
+        <li>Clone, set default and restore, each reflected on the tab and in the queue dropdown.</li>
+        <li>A failed action showing the server's 404 message.</li>
+      </ul>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-pipeline-list.test.tsx:131</span></div>
+        <p>Optional. The test name says "only in the Archived section", but the assertions only look inside that section. I changed <code>PipelineListView.tsx:125</code> to <code>const active = pipelines;</code>, so an archived pipeline also showed among the active cards, with Clone and Set default. All 58 tests in the three pipeline test files stayed green. The code itself splits the lists correctly. One line pins it: <code>expect(screen.getAllByTestId('pipeline-preset-card-old')).toHaveLength(1);</code></p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/pipelines-routes.test.ts</span></h3>
+      <p>Covers <code>includeArchived=true</code> versus the plain list and <code>=false</code>, and unarchive with its 404.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span>, <span class="file">docs/architecture.html</span></h3>
+      <p>Document the tab's actions, the list flag and the restore route.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Two lists, two purposes</h3>
+      <p>The tab fetches active plus archived pipelines. The App keeps fetching only active ones for the queue dropdown, the cockpit badge and the review-limit fallback, so an archived pipeline can never be offered to a task. A change on the tab bumps a token that makes the App fetch again.</p>
+    </div>
+    <div class="card">
+      <h3>② Warnings only from what the catalog knows</h3>
+      <p>A stage is flagged only when its exact <code>(harness, model)</code> pair is in the catalog and is <code>failed</code> or <code>stale</code>. An unlisted pair, or a catalog that didn't load, shows nothing, so a missing catalog can't make every pipeline look broken.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Global view (AC 1)</td><td>Same cards with project <code>p1</code> active and with no project; no project ID or "for project" text</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Card content (AC 2)</td><td>Exact stage text; <code>up to 5 rounds</code> and the default of 3; failed and stale warnings only on those stages</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Actions and queue (AC 3)</td><td>Clone, set default and restore call their routes; the list and the queue dropdown update without a reload; archived pipelines never appear in the dropdown</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Routes (AC 4)</td><td><code>includeArchived=true</code> lists archived pipelines; the plain list and <code>=false</code> don't; unarchive returns 200, or 404 for an unknown ID</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations</td><td>Each breakage turns tests red, and every file was restored byte-identical (<code>cmp</code>):
+        <ul>
+          <li>No warnings: 2 red.</li>
+          <li>Round limit hard-coded to 3: 1 red.</li>
+          <li><code>onChanged</code> not called: 1 red.</li>
+          <li><code>includeArchived</code> ignored: 1 red.</li>
+          <li>Project ID back in the hero text: 1 red.</li>
+        </ul></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck (backend and UI), lint, format, build and tests: 95 files, 1290 tests; the existing pipeline tests in <code>test/ui-live-data.test.tsx</code> pass unchanged</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-10-01 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-01 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>All four acceptance criteria hold. I checked them three ways:</p>
+    <ul>
+      <li>CI is green: typecheck, lint, format, build, and 95 files with 1,290 tests, the counts the Test plan gives.</li>
+      <li>I ran 16 mutations. Every mutation claim in the Test plan reproduces, and 15 of the 16 turn tests red. The one that survives is an inline nit on the test file.</li>
+      <li>I sent the built daemon the exact requests the component sends. Clone, set default, restore and the list flag all behave as the view expects.</li>
+    </ul>
+    <p>The score is not higher because of two optional nits, both inline. No test pins archived pipelines staying out of the active list. And the App now drops its own pipeline-load error. There are no new findings.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I checked each acceptance criterion against the code, then ran my own tests on top of the Test plan.</p>
+    <ul>
+      <li><b>AC 1:</b> the hero text names no project, and <code>PipelineListView</code> takes no project and fetches without one. The test finds the same cards with project <code>p1</code> selected and with none. Putting the project ID back in the hero text turns it red.</li>
+      <li><b>AC 2:</b> all four stages are pinned. Removing the effort turns 2 tests red, removing the review stage turns 2 red, and removing the rework stage turns 1 red. The round limit and both warning rules are pinned too.</li>
+      <li><b>AC 3:</b> each action calls its route, reloads the list, and bumps <code>pipelinesReloadToken</code>, which reruns the App's active-only fetch. Making that fetch include archived pipelines turns 3 tests red. One gap: no test notices an archived pipeline also shown among the active cards (inline nit on the test file).</li>
+      <li><b>AC 4:</b> the route tests cover the flag (<code>true</code>, <code>false</code>, absent) and restore with its 404. Ignoring the flag, skipping the restore, or dropping the 404 check each turns a test red.</li>
+      <li><b>Real daemon:</b> I ran the built <code>dist/</code> on a temp database and sent the component's exact <code>POST</code> (JSON <code>{}</code>). Clone returns 201 with "(Copy)", then "(Copy 2)". Set default returns 200. Restore returns 200, and again 200 on a pipeline that is already active. An unknown ID returns 404 with the message the view shows. <code>includeArchived</code> counts only when it is exactly <code>true</code>.</li>
+      <li><b>Security:</b> like every other write, the new restore route is behind the app-wide <code>onRequest</code> guard (<code>localAccessViolation</code>). The ID reaches SQLite only as a bound parameter.</li>
+      <li><b>Scope and compatibility:</b> no Archive, New or Edit buttons were added. The plain <code>GET /api/pipelines</code> response is unchanged. <code>test/ui-live-data.test.tsx</code> is untouched and passes. The README and the API table in <code>docs/architecture.html</code> document the flag and the route. A note for #M7.3·2 (still Open): its Area touched lists an unarchive route, which this change now ships, so its refinement can drop it.</li>
+    </ul>
+    <p>Every mutated file was restored byte-identical (<code>shasum -c</code>), and <code>git status</code> matches the state before the review.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: Node version.</b> <code>.nvmrc</code> pins Node 22, but this machine has no Node 22 installed (nvm lists only <code>system</code>). I ran <code>npm run ci</code> on the active Node v25.2.1 instead, and the result matches the Test plan exactly. The change uses no version-sensitive APIs (React UI, one Fastify route, existing SQLite queries), so I treat this run as representative. GitHub Actions CI runs on 22 after the push.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Already recorded, not restated.</b> The stage warning uses <code>badge badge--warn</code> (<code>PipelineListView.tsx:149</code>), and <code>ui/src/theme.css</code> has no rule for the bare <code>.badge</code> classes. That gap is the 2026-10-01 entry in <code>docs/tasks/m7/notes.md</code> (M7.2·4 Findings), and this is one more use of it. For manual QA: the warning appears right after the stage text as plain text, not as a styled pill.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The new routes add to the API without changing existing responses.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-01</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -207,6 +207,14 @@ You can also interact with and script the daemon directly using `curl` or any HT
   ```bash
   curl -s http://127.0.0.1:4000/api/costs/summary | jq .
   ```
+- **Model Prices** (USD per million tokens; a model with no price is costed at $0.00):
+  ```bash
+  curl -s http://127.0.0.1:4000/api/rate-cards | jq .
+  curl -s -X PUT http://127.0.0.1:4000/api/rate-cards/claude-opus-5-5 \
+    -H 'Content-Type: application/json' \
+    -d '{"inputRatePerMillion":5,"outputRatePerMillion":25,"cacheReadRatePerMillion":0.5,"cacheWriteRatePerMillion":6.25}' | jq .
+  ```
+  The Costs tab's **Model prices** section lists every catalog model, marks the ones with **No price**, and edits the same values. Rates must be numbers of 0 or more. A price you change on a seeded model survives restarts; costs already recorded are not repriced.
 - **Active Repository Docs** (available after a repository is configured):
   ```bash
   curl -I http://127.0.0.1:4000/docs/tasks/index.html

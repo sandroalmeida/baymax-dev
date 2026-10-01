@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Move built-in pipelines to current models</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Move built-in pipelines to current models</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.2-model-catalog/task-move-built-in-pipelines-to-current-models.html"><code>task-move-built-in-pipelines-to-current-models.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 9 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+319</span> / <span style="color:var(--bad)">−40</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The two cloud presets move from retired models to the ones the operator chose (Clarification 1–2):</p>
+    <ul>
+      <li><b>Triple-Check:</b> <code>claude-opus-5-5</code> plans and reworks; <code>gpt-6.1-sol</code> implements and reviews; all at high effort.</li>
+      <li><b>High Throughput:</b> <code>claude-sonnet-5-5</code> and <code>gpt-6.1-sol</code> at medium effort.</li>
+      <li><b>Economy Local:</b> unchanged.</li>
+    </ul>
+    <p>New databases get the new seeds. On existing databases, migration 010 updates a built-in only when all four of its stages still equal the original seed; edited built-ins and user pipelines stay as they are. No rate cards are added (Clarification 3: prices come from #M7.2·4). The live <code>npm run smoke:harnesses</code>, re-run after the operator updated Codex to 0.159.3, reports every claude and codex seed cell as working, and its regenerated <code>docs/harness-compatibility.*</code> is part of this change.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>The #M6.4·2 findings recorded that no seeded preset ran with the installed CLIs, because the Claude 3 models are retired and <code>gpt-5-codex</code> is rejected for ChatGPT Codex accounts.</li>
+    <li>The operator answered the open inputs on 2026-09-30: use the proposed mapping, full Claude IDs, no seeded prices, and real verification calls allowed.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.2-model-catalog/task-move-built-in-pipelines-to-current-models.html"><code>task-move-built-in-pipelines-to-current-models.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The seeds named <code>claude-3-opus-latest</code>, <code>claude-3-7-sonnet-latest</code> and <code>gpt-5-codex</code>. Every claude and codex smoke cell failed (2026-09-29 matrix).</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The seeds name <code>claude-opus-5-5</code>, <code>claude-sonnet-5-5</code> and <code>gpt-6.1-sol</code>. Every claude and codex smoke cell works (2026-10-01 matrix, codex-cli 0.159.3, Claude Code 2.1.286), and both slash-skill probes are confirmed.</li>
+        <li>Unedited built-ins on existing databases are moved by migration 010. The new models start unpriced until #M7.2·4.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/db/seeds/pipelines.ts</span></h3>
+      <p>New stage models and descriptions for <code>triple-check</code> and <code>high-throughput</code>. Seed keys, names, efforts and <code>economy-local</code> are unchanged.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">13</span>  <span class="del">    model: 'claude-3-opus-latest',</span>
+…
+<span class="ln">18</span>  <span class="del">    model: 'gpt-5-codex',</span>
+…
+<span class="ln">23</span>  <span class="del">    model: 'gpt-5-codex',</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">13</span>  <span class="add">    model: 'claude-opus-5-5',</span>
+…
+<span class="ln">18</span>  <span class="add">    model: 'gpt-6.1-sol',</span>
+…
+<span class="ln">23</span>  <span class="add">    model: 'gpt-6.1-sol',</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/migrations/010_current_builtin_models.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The original and current values for both built-ins are hard-coded. For each <code>seed_key</code> row, the update runs only when every stage's harness, model and effort equals the original; the description changes only if it is still the original text. <code>down</code> reverses rows that still hold the current values. It is registered in <code>src/db/migrations/index.ts</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">78</span>  <span class="add">      const untouched = STAGES.every((stage) =&gt; {</span>
+…
+<span class="ln">86</span>  <span class="add">      if (!untouched) continue;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/migrations/010_current_builtin_models.ts:78-93</span></div>
+        <p><b>The guard is all-or-nothing against hard-coded originals, and it holds on real data.</b> The seed file's history shows the stage values and both descriptions never changed between their first commit (<code>107b5d6</code>) and this diff. So no older database holds a variant that the "original" values would miss. I ran the daemon's start sequence (migrations, seeds, <code>registerPipelineModels</code>) from the built <code>dist</code> on a backup copy of <code>~/.baymax/baymax.db</code>. That database is still at migration 006, so 007–010 applied in one transaction:</p>
+        <ul>
+          <li>Triple-Check and High Throughput moved, with their new descriptions.</li>
+          <li>Economy Local was untouched, including its <code>updated_at</code>.</li>
+          <li>The three new models were registered in the catalog, and none has a rate card.</li>
+        </ul>
+        <p>On an in-memory database, an archived unedited built-in also moved and kept its <code>archived_at</code>. A cleared (NULL) description stayed NULL. In a scratch copy, removing the guard turns the edited-pipeline test red, as the test plan says. So does overwriting the description unconditionally.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers and exports <code>migration010</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">docs/harness-compatibility.json</span>, <span class="file">docs/harness-compatibility.html</span></h3>
+      <p>Regenerated by <code>BAYMAX_HARNESS_SMOKE=1 npm run smoke:harnesses</code> on 2026-10-01. All 8 claude and codex cells are <code>working</code>, both probes are <code>confirmed</code>, and the opencode cells are <code>not-installed</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/builtin-models-migration.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Covers migration 010 from a real database at migration 009:</p>
+      <ul>
+        <li>An unedited Triple-Check moves, including its description.</li>
+        <li>A High Throughput with one edited effort, and a user pipeline with the original values, stay byte-for-byte unchanged.</li>
+        <li>An edited description is kept while unedited stages move.</li>
+        <li><code>down</code> restores the original models.</li>
+        <li>No rate card exists for the three new models.</li>
+      </ul>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/builtin-models-migration.test.ts</span></div>
+        <p>Optional: the spec says "Archived built-ins follow the same rule", but no test pins it. The code is right today, because its <code>SELECT</code> doesn't filter on <code>archived_at</code>, and I confirmed an archived Triple-Check moves. In a scratch copy, though, adding <code>AND archived_at IS NULL</code> to that <code>SELECT</code> left all 19 tests in this file and <code>test/pipeline-seeds.test.ts</code> green. One more case here (insert, set <code>archived_at</code>, migrate, expect the new models) would catch that.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-seeds.test.ts</span></h3>
+      <p>Pins each built-in's four stages as <code>[harness, model, effort]</code> tuples.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-seeds.test.ts:86-110</span></div>
+        <p>Optional: only Triple-Check and High Throughput are pinned as tuples. The Economy Local test is the old one: it pins harness, model and endpoint per stage, but not effort. AC 1 says Economy Local "is unchanged — pinned in <code>test/pipeline-seeds.test.ts</code>". In a scratch copy, changing its refine effort from <code>low</code> to <code>high</code> left this file green. No other test pins its refine or rework effort. The seed is untouched in this diff, so nothing is wrong today. Pinning Economy Local with the same tuple form would make "unchanged" fully enforced.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-smoke.test.ts</span>, <span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p>Expect the new seeded command lines. The smoke now runs 6 distinct commands instead of 7: Triple-Check's rework moved from Sonnet (high) to Opus 5.5 (high), so the claude (model, effort) pairs drop from three to two (Opus 5.5 high, Sonnet 5.5 medium).</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-smoke.test.ts:134-135</span></div>
+        <p>Writeup wording, optional: the sentence above doesn't explain the drop from 7 to 6 correctly. Only Triple-Check's refine and rework now share a pair: its rework moved from <code>claude-3-7-sonnet-latest</code> / high to <code>claude-opus-5-5</code> / high, the same as its refine. High Throughput's refine and rework run on different harnesses (claude and codex). Its refine and review shared a pair before and still do. The test's own comment (2 claude pairs, 2 codex efforts, 2 probes) is correct.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span></h3>
+      <p>The two #M6.4·1 cost-ledger tests check that costs are attributed with a non-zero price. The new models are deliberately unpriced, so these tests now enter fixture prices for them (<code>priceSeedModels</code>), and they expect the new refine and implement models.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/model-catalog.test.ts</span></h3>
+      <p>The start-refresh test used <code>gpt-6.1-sol</code> as its "discovered" fixture. That model is now a seeded, registered model, and a registered row keeps <code>source: 'registered'</code>, so the test uses <code>gpt-6-luna</code> instead.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① "Unedited" means all four stages</h3>
+      <p>A built-in is moved only if its harness, model and effort match the original seed in every stage. One edited effort is enough to leave the whole pipeline alone, because a partial move could mix the user's choices with ours. The name, <code>maxReviewRounds</code> and the archive state don't count as edits.</p>
+    </div>
+    <div class="card">
+      <h3>② Unpriced on purpose</h3>
+      <p>Following Clarification 3, there are no rate cards for the new models. Until #M7.2·4 lands, a run on them is recorded at $0.00, the existing behavior for a model without a card. The cost tests price them explicitly instead of seeding a guess.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Fresh seeds (AC 1)</td><td>Triple-Check and High Throughput stage tuples as specified; Economy Local unchanged</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Migration 010 (AC 2)</td><td>Unedited built-in moved; an edited built-in and a user pipeline unchanged byte-for-byte; an edited description kept; <code>down</code> reverses</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Live smoke (AC 3)</td><td><code>npm run smoke:harnesses</code> on 2026-10-01: 8 of 8 claude and codex cells working, both probes confirmed. The first run, on codex-cli 0.144.1, had rejected <code>gpt-6.1-sol</code> for this ChatGPT account; the operator updated Codex and the re-run passed.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>No new rate cards (AC 4)</td><td>No card for <code>claude-opus-5-5</code>, <code>claude-sonnet-5-5</code> or <code>gpt-6.1-sol</code>; <code>src/db/seeds/rateCards.ts</code> untouched</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations</td><td>Changing one seed model turns the seed test red. Removing the migration's "unedited" guard turns the edited-pipeline test red. Both files restored byte-identical (<code>cmp</code>).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 5)</td><td>Typecheck, lint, format, build and tests: 92 files, 1266 tests</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-10-01 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>All five acceptance criteria have supporting code and tests, and I checked each one independently:</p>
+    <ul>
+      <li>CI is green: 92 files, 1,266 tests, on Node 25.2.1.</li>
+      <li>One live call per new model, through the installed CLIs, replied with the smoke token.</li>
+      <li>An upgrade from migration 006, on a backup copy of the real database, moved both cloud built-ins and left Economy Local alone.</li>
+      <li>The test plan's two mutations go red, as claimed.</li>
+      <li>No rate card exists for the new models.</li>
+    </ul>
+    <p>There are three optional nits inline: two test gaps and one writeup sentence. I found nothing worth recording as a <code>FINDING</code>.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>How each criterion was checked.</b></p>
+    <ul>
+      <li><b>AC 1, seeds.</b> The Triple-Check and High Throughput tuples match the spec exactly. In a scratch copy, changing one High Throughput effort turns the seed test red. For Economy Local, see the nit at <code>test/pipeline-seeds.test.ts</code>.</li>
+      <li><b>AC 2, migration.</b> The tests start from migration 009. I also upgraded a backup copy of the real database from 006; see the note at migration 010.</li>
+      <li><b>AC 3, live smoke.</b> The installed CLIs match the regenerated matrix: Claude Code 2.1.286 and codex-cli 0.159.3. The operator approved verification calls. I made one call per new model, at its seeded effort, with the adapter's exact command and the smoke prompt, in a throwaway Git repository: <code>claude-opus-5-5</code> / high, <code>claude-sonnet-5-5</code> / medium and <code>gpt-6.1-sol</code> / high. All three exited 0 and replied <code>BAYMAX_SMOKE_OK</code>. I did not re-run <code>npm run smoke:harnesses</code>, because it would overwrite the matrix this change commits. The regenerated HTML and JSON agree: 8 claude and codex cells <code>working</code>, both probes <code>confirmed</code>, opencode <code>not-installed</code>.</li>
+      <li><b>AC 4, prices.</b> <code>src/db/seeds/rateCards.ts</code> is untouched. The prefix fallback in <code>getRateCard</code> (<code>LIKE '&lt;model&gt;%'</code>) cannot match any existing card for the three new IDs.</li>
+      <li><b>AC 5, CI.</b> <code>npm run ci</code> is green: 92 files and 1,266 tests, the writeup's numbers. The header's 9 files and +319 / −40 also match the diff.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Two assumptions, resolved without asking.</b></p>
+    <ul>
+      <li><b>Node version.</b> <code>.nvmrc</code> pins Node 22, but none is installed here. Switching would mean rebuilding <code>better-sqlite3</code> in the working tree, so CI ran on Node 25.2.1, as in earlier reviews. Nothing in this diff depends on the Node version.</li>
+      <li><b>Description.</b> The spec says an unedited built-in gets new stages "and the description". The migration changes the description only while it is still the original text, and a test pins that. A built-in with unedited stages and a rewritten description gets the new models and keeps the user's text. I read this as consistent with the spec's rule that user edits are left alone, not as a deviation.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Checked and not recorded as findings, because each is already covered or by design.</b></p>
+    <ul>
+      <li>The rate-card seeds still name retired models. Clarification 3 leaves them alone, and prices move to #M7.2·4.</li>
+      <li>Runs on the new models record $0.00, with nothing saying the price is missing. #M7.2·4 already records this as "Today's gap".</li>
+      <li>After the move, the three retired models stay in the catalog as <code>registered</code> / <code>unverified</code>, with no pipeline using them. That is #M7.2·2's design: registered rows are never marked stale, and the pipeline rule accepts unverified models.</li>
+      <li>A task that already started keeps its pipeline snapshot (#M7.1·2), so it stays on the old models until its pipeline is reassigned, which drops the snapshot. The operator's database is at migration 006 and has no snapshots, so this doesn't arise on the first upgrade.</li>
+    </ul>
+    <p><b>For manual QA:</b> the first daemon start on <code>~/.baymax/baymax.db</code> applies migrations 007–010. The Pipelines tab should then show Opus 5.5 and GPT-6.1 Sol on Triple-Check, and Sonnet 5.5 and GPT-6.1 Sol on High Throughput.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 010 runs at daemon start and touches only built-ins nobody edited.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-01</span>
+  </footer>
+</main>
+</body>
+</html>

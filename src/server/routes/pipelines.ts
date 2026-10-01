@@ -1,6 +1,9 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PipelineStore } from '../../db/pipelines.js';
+import { HarnessModelStore } from '../../db/harnessModels.js';
+import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator/phases/refine.js';
+import type { PipelineRecord } from '../../db/types.js';
 import { stageOverridesSchema, stageParametersSchema } from '../../orchestrator/stageParameters.js';
 
 export const stageConfigSchema = z.object({
@@ -52,6 +55,38 @@ export const updatePipelineSchema = z
 export const clonePipelineSchema = z.object({
   name: z.string().trim().min(1).optional(),
 });
+
+const STAGES = ['refine', 'implement', 'review', 'rework'] as const;
+type StageName = (typeof STAGES)[number];
+
+/**
+ * A stage may only name a model the catalog knows whose latest test call did not fail. Only the
+ * stages a request sets are checked, so a pipeline still naming a retired model stays editable.
+ */
+export function catalogModelProblem(
+  catalog: HarnessModelStore,
+  requested: Partial<Record<StageName, { harness?: string; model?: string } | undefined>>,
+  existing?: PipelineRecord,
+): string | null {
+  for (const stage of STAGES) {
+    const change = requested[stage];
+    if (!change || (change.harness === undefined && change.model === undefined)) continue;
+    const harness = (change.harness ?? existing?.[stage].harness ?? '').trim();
+    const model = (change.model ?? existing?.[stage].model ?? '').trim();
+    const entry = catalog.get(harness, model);
+    if (!entry) {
+      // Registering would not help a harness Baymax cannot run: say that instead.
+      if (!SUPPORTED_HARNESSES.includes(harness.toLowerCase())) {
+        return `Stage "${stage}": ${new UnsupportedHarnessError(harness).message}`;
+      }
+      return `Stage "${stage}": model "${model}" is not in the ${harness} model catalog; register it first`;
+    }
+    if (entry.verificationStatus === 'failed') {
+      return `Stage "${stage}": model "${model}" failed its ${harness} verification${entry.verificationError ? `: ${entry.verificationError}` : ''}`;
+    }
+  }
+  return null;
+}
 
 interface PipelineParams {
   id: string;
@@ -134,6 +169,16 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       });
     }
 
+    const problem = catalogModelProblem(
+      new HarnessModelStore(app.db!.getDatabase()),
+      parseResult.data,
+    );
+    if (problem) {
+      return reply.status(400).send({
+        error: { code: 'BAD_REQUEST', message: problem, statusCode: 400 },
+      });
+    }
+
     try {
       const created = store.createPipeline(parseResult.data);
       return reply.status(201).send({
@@ -182,6 +227,17 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
               .join('; '),
             statusCode: 400,
           },
+        });
+      }
+
+      const problem = catalogModelProblem(
+        new HarnessModelStore(app.db!.getDatabase()),
+        parseResult.data,
+        existing,
+      );
+      if (problem) {
+        return reply.status(400).send({
+          error: { code: 'BAD_REQUEST', message: problem, statusCode: 400 },
         });
       }
 

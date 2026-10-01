@@ -26,6 +26,7 @@ import {
   HomeLabServerHealth,
 } from './components/HarnessRegistryView.js';
 import { CostBreakdownView } from './components/CostBreakdownView.js';
+import { ModelPricesView } from './components/ModelPricesView.js';
 import type { CostViewMode } from './components/CostToggle.js';
 import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
@@ -1135,11 +1136,14 @@ export function App({
       )}
 
       {activeTab === 'costs' && (
-        <CostBreakdownView
-          projectId={activeProjectId}
-          initialData={initialCostData}
-          initialMode={initialCostViewMode}
-        />
+        <>
+          <CostBreakdownView
+            projectId={activeProjectId}
+            initialData={initialCostData}
+            initialMode={initialCostViewMode}
+          />
+          <ModelPricesView />
+        </>
       )}
 
       {activeTab === 'settings' && (

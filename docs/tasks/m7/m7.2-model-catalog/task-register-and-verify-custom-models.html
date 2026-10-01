@@ -15,13 +15,65 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the user adds a model a harness can't discover, and Baymax runs a real test call to prove the harness accepts it.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.2·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-09-30</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/register-and-verify-custom-models-pr-writeup.html"><code>pr-writeups/register-and-verify-custom-models-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 92 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>The round-2 blocker is fixed: a Codex call that times out is now stored <code>failed</code>. This was verified against the installed <code>codex</code>, by mutation, and over 120 timed-out calls. CI is green: 91 files, 1,261 tests. One optional nit: the PR writeup's Focus area ② and the Timeout bullet in its tour still describe the pre-round-2 timeout check. Consider correcting them before committing.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 75</b>
+    <ul>
+      <li>A Codex test call that times out is stored <code>verified</code> (<code>src/supervisor/modelVerification.ts:58-63</code>). The installed codex-cli 0.144.1 exits 0 when the timeout's SIGTERM arrives. The verifier accepts exit code 0 before it checks the bound, so AC 2 ("a test call that exceeds its timeout is also <code>failed</code>") is false for Codex, and the pipeline rule then accepts the model. Measured: a nonexistent model with a 1 s bound comes back <code>{"passed":true}</code>. Required:
+        <ul>
+          <li>A call that reached its bound is <code>failed</code> with <code>Timed out after …</code>, whatever its exit code. Either check the elapsed time first, or carry the supervisor's <code>timedOut</code> through the adapters.</li>
+          <li>Add a regression test with a fake <code>codex</code> that exits 0 on SIGTERM. It must be red on the current code.</li>
+          <li>Correct Focus area ② and the AC 2 test-plan row.</li>
+        </ul>
+      </li>
+    </ul>
+    <p>The round-1 blocker is fixed, and verified against the real <code>codex</code>. CI is green, and the mutations hold.</p>
+    See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 60</b>
+    <ul>
+      <li>No Codex model can pass verification (<code>src/supervisor/modelVerification.ts:40</code>). The test call runs in a bare <code>mkdtemp</code> directory, and <code>codex exec</code> refuses to run outside a Git repository: <code>Not inside a trusted directory and --skip-git-repo-check was not specified.</code> So every Codex model that is registered or re-verified is stored <code>failed</code> for a reason unrelated to the model, and the new pipeline rule then refuses it. Required:
+        <ul>
+          <li>Make the temporary directory a throwaway Git repository, as <code>createSmokeRepository</code> in <code>src/supervisor/smoke.ts</code> does, or pass <code>--skip-git-repo-check</code> for Codex only.</li>
+          <li>Add a real-adapter regression test with a fake <code>codex</code> that enforces the same check.</li>
+        </ul>
+      </li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>When Baymax can't discover a harness's models, the user must be able to register them, and Baymax must confirm
@@ -46,16 +98,21 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Registering a model whose test call exits 0 stores it as <code>registered</code> / <code>verified</code> with <code>verified_at</code> — tested with an injected adapter, and once through the real <code>resolveHarnessAdapter</code> path using a fake <code>claude</code> shim on a test-only <code>PATH</code> that accepts one model ID and rejects another.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A model ID the harness rejects is stored as <code>failed</code> with the harness's error text, and the API returns that text. A test call that exceeds its timeout is also <code>failed</code>, with a timeout message, within the bound.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The pipeline create/update API rejects a stage naming an unknown or <code>failed</code> model (400, naming the stage and model), accepts <code>unverified</code> and <code>verified</code> ones, and does not check stages a <code>PUT</code> leaves untouched — each verified by removing that check and watching its test fail.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">On a fresh database, every seeded pipeline's stage models are in the catalog after daemon start.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Registering a model whose test call exits 0 stores it as <code>registered</code> / <code>verified</code> with <code>verified_at</code> — tested with an injected adapter, and once through the real <code>resolveHarnessAdapter</code> path using a fake <code>claude</code> shim on a test-only <code>PATH</code> that accepts one model ID and rejects another.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A model ID the harness rejects is stored as <code>failed</code> with the harness's error text, and the API returns that text. A test call that exceeds its timeout is also <code>failed</code>, with a timeout message, within the bound.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The pipeline create/update API rejects a stage naming an unknown or <code>failed</code> model (400, naming the stage and model), accepts <code>unverified</code> and <code>verified</code> ones, and does not check stages a <code>PUT</code> leaves untouched — each verified by removing that check and watching its test fail.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">On a fresh database, every seeded pipeline's stage models are in the catalog after daemon start.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>#M7.2·1 (Done) — the catalog this task writes to.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <ul>
+    <li><b>2026-09-30 · [ADJACENT] The harness adapters drop the supervisor's <code>timedOut</code> flag.</b> The adapters return <code>exitCode: result.exitCode ?? (result.timedOut ? 124 : 1)</code> (<code>src/supervisor/adapters/codex.ts</code>, <code>claude.ts</code>, <code>opencode.ts</code>). codex-cli 0.144.1 exits 0 on SIGTERM, so a Codex drain phase (refine, implement, review, rework) that hits its time limit reaches the phase runner as a clean exit 0. It is then judged only by the report's disk state, and usually halts with a misleading reason (e.g. <code>STATUS_UNCHANGED</code>) instead of a timeout. The model verifier works around this by checking elapsed time first; the drain does not. Fix: carry <code>timedOut</code> through <code>HarnessExecutionResult</code> and treat it as a failure in the runners. Raised in review round 2; see the <a href="../../../pr-writeups/register-and-verify-custom-models-pr-writeup.html">PR writeup</a>.</li>
   </ul>
 
   <h2>Definition of done</h2>

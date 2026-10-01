@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseManager } from '../src/db/connection.js';
 import {
   DatabaseManager,
@@ -13,6 +13,7 @@ import {
   QueueStore,
 } from '../src/db/index.js';
 import { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
+import { DrainStateMachine } from '../src/orchestrator/stateMachine.js';
 import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
 import { createDaemonServer } from '../src/server/index.js';
 import { TerminalMultiplexer } from '../src/server/ws/terminal.js';
@@ -502,6 +503,95 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
     expect(halt.message).toContain('(5/5 failed review rounds)');
     expect(halt).toMatchObject({ failedRounds: 5, maxReworkRounds: 5 });
   }, 30_000);
+
+  it('archiving a pipeline mid-run removes its waiting task and the drain carries on (M7.3·2)', async () => {
+    const { root, dbPath } = await repository({
+      A1: report('A1', 'Open'),
+      A2: report('A2', 'Open'),
+    });
+    const events: string[] = [];
+    let archived: { statusCode: number; removedTasks?: number } | undefined;
+    let pipelineId = '';
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id }) => {
+        if (id === 'A1' && phase === 'implement' && !archived) {
+          const res = await daemons[0]!.app.inject({
+            method: 'POST',
+            url: `/api/pipelines/${pipelineId}/archive`,
+            payload: {},
+          });
+          archived = { statusCode: res.statusCode, removedTasks: res.json().data?.removedTasks };
+        }
+      },
+      events,
+    );
+    const clone = await daemon.app.inject({
+      method: 'POST',
+      url: `/api/pipelines/${defaultPipeline(daemon).id}/clone`,
+      payload: { name: 'Disposable' },
+    });
+    pipelineId = clone.json().data.id as string;
+    const projectId = await registerAndStage(daemon, root, ['A1', 'A2']);
+    for (const item of new QueueStore(daemon.db.getDatabase()).list(projectId)) {
+      const res = await daemon.app.inject({
+        method: 'PUT',
+        url: `/api/queue/${item.queueId}/pipeline`,
+        payload: { projectId, pipelineId },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    const final = await coordinator.waitForCompletion();
+
+    expect(archived).toEqual({ statusCode: 200, removedTasks: 1 });
+    expect(final.state).toBe('completed');
+    expect(final.completedTasks).toBe(1);
+    expect(events.some((event) => event.startsWith('A2:'))).toBe(false);
+    expect(new QueueStore(daemon.db.getDatabase()).list(projectId).map((item) => item.id)).toEqual([
+      'A1',
+    ]);
+  }, 20_000);
+
+  it('skips a task removed while the run awaits its pre-checks (M7.3·2, review round 1)', async () => {
+    const { root, dbPath } = await repository({
+      A1: report('A1', 'Open'),
+      A2: report('A2', 'Open'),
+    });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(dbPath, root, async () => {}, events);
+    const projectId = await registerAndStage(daemon, root, ['A1', 'A2']);
+    const queue = new QueueStore(daemon.db.getDatabase());
+    const a2 = queue.list(projectId).find((item) => item.id === 'A2')!;
+    // Remove A2 inside the run's own await of A2's "already done?" check, once A1 is Done:
+    // the narrowest window between loading the item and taking its pipeline copy.
+    const evaluate = DrainStateMachine.prototype.evaluateFile;
+    let removed = false;
+    const spy = vi
+      .spyOn(DrainStateMachine.prototype, 'evaluateFile')
+      .mockImplementation(async function (this: DrainStateMachine, file: string) {
+        const decision = await evaluate.call(this, file);
+        const a1Done = (
+          await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')
+        ).includes('>Done<');
+        if (!removed && file.endsWith('A2.html') && a1Done) {
+          queue.remove(projectId, a2.queueId);
+          removed = true;
+        }
+        return decision;
+      });
+    try {
+      expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+      const final = await coordinator.waitForCompletion();
+      expect(removed).toBe(true);
+      expect(final.state).toBe('completed');
+      expect(events.some((event) => event.startsWith('A2:'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20_000);
 });
 
 describe('migration 008: queue pipeline snapshot', () => {

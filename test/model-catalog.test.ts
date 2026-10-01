@@ -308,7 +308,9 @@ describe('harness model catalog (M7.2·1)', () => {
           const codex = (
             res.json().data.harnesses as Array<{ harness: string; models: unknown[] }>
           ).find((entry) => entry.harness === 'codex')!;
-          expect(codex.models).toEqual([expect.objectContaining({ model: 'gpt-6.1-sol' })]);
+          expect(codex.models).toContainEqual(
+            expect.objectContaining({ model: 'gpt-6.1-sol', source: 'discovered' }),
+          );
         });
       } finally {
         await daemon.stop();

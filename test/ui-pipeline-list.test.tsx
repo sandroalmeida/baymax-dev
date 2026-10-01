@@ -184,4 +184,99 @@ describe('pipeline list with manage actions (M7.3·1)', () => {
       ),
     );
   });
+
+  describe('archive confirmation (M7.3·2)', () => {
+    it('lists the waiting tasks by project, and Cancel changes nothing', async () => {
+      const daemon = installFakeDaemon({
+        archivePreviews: {
+          fast: {
+            isDefault: false,
+            projects: [
+              {
+                projectId: 'p1',
+                projectName: 'Project One',
+                tasks: [{ queueId: 'q1', id: 'A1', title: 'First' }],
+              },
+              {
+                projectId: 'p2',
+                projectName: 'Project Two',
+                tasks: [{ queueId: 'q9', id: 'B4', title: 'Other' }],
+              },
+            ],
+          },
+        },
+      });
+      daemon.pipelines.push(FAST);
+      await renderLiveApp(daemon, { initialTab: 'pipelines' });
+      fireEvent.click(await screen.findByTestId('pipeline-archive-fast'));
+
+      const dialog = await screen.findByTestId('archive-dialog');
+      // A native modal <dialog>, opened (review round 1).
+      expect(dialog.tagName).toBe('DIALOG');
+      expect((dialog as HTMLDialogElement).open).toBe(true);
+      await within(dialog).findByTestId('archive-dialog-task-q1');
+      expect(within(dialog).getByTestId('archive-dialog-project-p1').textContent).toContain(
+        'Project One',
+      );
+      expect(within(dialog).getByTestId('archive-dialog-task-q1').textContent).toBe('A1 — First');
+      expect(within(dialog).getByTestId('archive-dialog-task-q9').textContent).toBe('B4 — Other');
+      expect(within(dialog).queryByTestId('archive-new-default')).toBeNull();
+
+      fireEvent.click(within(dialog).getByTestId('archive-cancel'));
+      await waitFor(() => expect(screen.queryByTestId('archive-dialog')).toBeNull());
+      expect(daemon.calls.some((call) => call.endsWith('/archive'))).toBe(false);
+      expect(screen.queryByTestId('pipeline-archived-section')).toBeNull();
+      expect(
+        daemon.pipelines.find((pipeline) => pipeline.id === 'fast')!.archivedAt,
+      ).toBeUndefined();
+    });
+
+    it('archiving the default needs a new default, then moves the card and reloads the queue', async () => {
+      const daemon = installFakeDaemon();
+      daemon.pipelines.push(FAST);
+      await renderLiveApp(daemon, { initialTab: 'pipelines' });
+      fireEvent.click(await screen.findByTestId('pipeline-archive-standard'));
+      const dialog = await screen.findByTestId('archive-dialog');
+      await within(dialog).findByTestId('archive-dialog-none');
+      const confirm = within(dialog).getByTestId('archive-confirm') as HTMLButtonElement;
+      expect(confirm.disabled).toBe(true);
+
+      fireEvent.change(within(dialog).getByTestId('archive-new-default'), {
+        target: { value: 'fast' },
+      });
+      expect(confirm.disabled).toBe(false);
+      const queueLoads = daemon.calls.filter((call) => call.startsWith('GET /api/queue?')).length;
+      fireEvent.click(confirm);
+
+      await waitFor(() => expect(screen.queryByTestId('archive-dialog')).toBeNull());
+      expect(daemon.calls).toContain('POST /api/pipelines/standard/archive');
+      const archived = await screen.findByTestId('pipeline-archived-section');
+      expect(within(archived).getByTestId('pipeline-preset-card-standard')).toBeTruthy();
+      expect(
+        within(screen.getByTestId('pipeline-preset-card-fast')).getByText('Default Preset'),
+      ).toBeTruthy();
+      await waitFor(() =>
+        expect(
+          daemon.calls.filter((call) => call.startsWith('GET /api/queue?')).length,
+        ).toBeGreaterThan(queueLoads),
+      );
+    });
+
+    it('shows the server error in the dialog', async () => {
+      const daemon = installFakeDaemon();
+      daemon.pipelines.push(FAST);
+      await renderLiveApp(daemon, { initialTab: 'pipelines' });
+      fireEvent.click(await screen.findByTestId('pipeline-archive-fast'));
+      const dialog = await screen.findByTestId('archive-dialog');
+      await within(dialog).findByTestId('archive-dialog-none');
+      daemon.pipelines = daemon.pipelines.filter((pipeline) => pipeline.id !== 'fast');
+      fireEvent.click(within(dialog).getByTestId('archive-confirm'));
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('archive-dialog-error').textContent).toBe(
+          'Pipeline preset "fast" not found',
+        ),
+      );
+      expect(screen.getByTestId('archive-dialog')).toBeTruthy();
+    });
+  });
 });

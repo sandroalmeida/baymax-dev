@@ -115,6 +115,46 @@ export class HarnessModelStore {
     })();
   }
 
+  /** Adds a model the user names; an existing row (discovered or registered) is kept. */
+  register(harness: string, model: string): HarnessModelRecord {
+    this.ensureRegistered(harness, model);
+    return this.get(harness, model)!;
+  }
+
+  /** Makes sure a model a pipeline names is in the catalog, as registered and unverified. */
+  ensureRegistered(harness: string, model: string): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO harness_models (harness, model, source) VALUES (?, ?, 'registered')`,
+      )
+      .run(harness, model);
+  }
+
+  /** Registers every model any pipeline stage names (archived pipelines included). */
+  registerPipelineModels(): void {
+    const used = ['refine', 'implement', 'review', 'rework']
+      .map(
+        (stage) =>
+          `SELECT TRIM(${stage}_harness) AS harness, TRIM(${stage}_model) AS model FROM pipelines`,
+      )
+      .join(' UNION ');
+    this.db.exec(`
+      INSERT OR IGNORE INTO harness_models (harness, model, source)
+      SELECT harness, model, 'registered' FROM (${used})
+      WHERE harness <> '' AND model <> '';
+    `);
+  }
+
+  recordVerification(harness: string, model: string, passed: boolean, error?: string): void {
+    this.db
+      .prepare(
+        `UPDATE harness_models SET verification_status = ?, verification_error = ?,
+           verified_at = CURRENT_TIMESTAMP
+         WHERE harness = ? AND model = ?`,
+      )
+      .run(passed ? 'verified' : 'failed', passed ? null : (error ?? null), harness, model);
+  }
+
   /** Effort levels each harness accepts regardless of model (e.g. from its `--help`). */
   harnessEfforts(): Record<string, string[]> {
     const row = this.db

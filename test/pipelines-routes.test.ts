@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createDatabaseManager, type DatabaseManager } from '../src/db/connection.js';
-import { DEFAULT_MIGRATIONS, MigrationRunner } from '../src/db/index.js';
+import { DEFAULT_MIGRATIONS, HarnessModelStore, MigrationRunner } from '../src/db/index.js';
 import { seedDefaultPipelines } from '../src/db/seeds/pipelines.js';
 import { buildApp } from '../src/server/app.js';
 import type { PipelineRecord } from '../src/db/types.js';
@@ -24,6 +24,24 @@ describe('Pipelines REST Endpoints', () => {
     const runner = new MigrationRunner(dbManager.getDatabase(), DEFAULT_MIGRATIONS);
     runner.runPendingMigrations();
     seedDefaultPipelines(dbManager.getDatabase());
+    // These tests exercise the routes, not the model catalog rule: register every model they name.
+    const catalog = new HarnessModelStore(dbManager.getDatabase());
+    for (const harness of ['claude', 'codex', 'agy']) {
+      for (const model of [
+        'claude-3-7-sonnet',
+        'claude-sonnet',
+        'claude',
+        'sonnet',
+        'gpt',
+        'gpt-4.5',
+        'flash',
+        'gemini',
+        'gemini-2.5-pro',
+        'gemini-pro',
+      ]) {
+        catalog.ensureRegistered(harness, model);
+      }
+    }
 
     app = buildApp({
       db: dbManager,

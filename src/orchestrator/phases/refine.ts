@@ -13,7 +13,7 @@ import type {
   RefinementPhaseResult,
 } from '../types.js';
 
-const SUPPORTED_HARNESSES = ['claude', 'claude-code', 'codex', 'opencode', 'homelab'];
+export const SUPPORTED_HARNESSES = ['claude', 'claude-code', 'codex', 'opencode', 'homelab'];
 
 /** A pipeline stage names a harness Baymax has no adapter for; dispatch must stop, not guess. */
 export class UnsupportedHarnessError extends Error {

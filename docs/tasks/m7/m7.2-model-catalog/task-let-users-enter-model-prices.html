@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: give every model a price the user can record and change, so phase costs are calculated correctly.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.2·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -34,22 +34,31 @@
      model to be able to calculate this correctly. Let's make this available for the user to input." #M7.2·3 therefore
      seeds no prices for the new models; they get theirs here.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/db/rateCards.ts</code> (<code>RateCardStore</code> already has <code>getAllRateCards</code>, <code>upsertRateCard</code>, <code>deleteRateCard</code>), new rate-card routes next to the cost routes in <code>src/server/routes/costs.ts</code>, and a model prices view in the cockpit UI (<code>ui/src/</code>).</li>
-    <li><b>Approach</b> — expose rate cards through the API (list, create or update, remove). In the UI, list every model in the #M7.2·1 catalog with its price, show which ones have none, and let the user enter or edit a price.</li>
-    <li><b>Today's gap</b> — when a model has no rate card, <code>recordExecutionCost</code> (<code>src/cost/ledger.ts</code>) gets <code>null</code> and the run is recorded as costing $0.00, the same as a home-lab model. Nothing signals that the price is missing.</li>
-    <li><b>Constraint</b> — prices are global, like pipelines and the model catalog. Cost rows already recorded are not repriced. Home-lab models stay at $0.00.</li>
+    <li><b>Area touched</b> — <code>src/db/rateCards.ts</code> (<code>RateCardStore</code>: <code>getAllRateCards</code> and <code>upsertRateCard</code> already exist); new <code>src/server/routes/rateCards.ts</code>, registered in <code>src/server/app.ts</code> and exported from <code>src/server/index.ts</code>; a new <code>ui/src/components/ModelPricesView.tsx</code> rendered on the Costs tab under <code>CostBreakdownView</code> (<code>ui/src/App.tsx</code>, <code>activeTab === 'costs'</code>); <code>test/helpers/fakeDaemon.tsx</code> (fake routes for the UI test); <code>README.md</code> and the API table in <code>docs/architecture.html</code>. New tests.</li>
+    <li><b>API</b> — two endpoints:
+      <ul>
+        <li><code>GET /api/rate-cards</code> returns every rate card.</li>
+        <li><code>PUT /api/rate-cards/:model</code> with <code>{ inputRatePerMillion, outputRatePerMillion, cacheReadRatePerMillion?, cacheWriteRatePerMillion?, provider?, displayName? }</code> creates or updates the card through <code>upsertRateCard</code>. Rates must be finite numbers ≥ 0 (zod; 400 otherwise). Omitted cache rates default to 0, as <code>upsertRateCard</code> already does. An existing card keeps its <code>isHomelab</code> flag.</li>
+      </ul>
+      When <code>provider</code> or <code>displayName</code> is omitted for a new model, they come from the catalog entry (#M7.2·1): <code>claude</code> → <code>anthropic</code>, <code>codex</code> → <code>openai</code>, otherwise <code>custom</code>. The display name falls back to the model ID. Removing a card is out of scope: <code>seedDefaultRateCards</code> re-creates any seeded card that is missing at every start, so a delete would not stick for those.</li>
+    <li><b>UI</b> — a <b>Model prices</b> section on the Costs tab. It lists every model in <code>GET /api/harnesses/models</code>, plus any priced model that isn't in the catalog. Each row shows the harness and the four prices. A model with no rate card is marked <b>No price</b>, so every run on it records $0.00. A home-lab card (<code>isHomelab</code>) is shown as free and is not editable. Editing a row opens four number inputs; Save sends the <code>PUT</code> and updates the row; the server's error is shown on failure.</li>
+    <li><b>Persistence</b> — the cards live in <code>rate_cards</code> (SQLite). <code>seedDefaultRateCards</code> inserts only missing seed models, so a price the user edits on a seeded model survives a restart. This is already true, and a test pins it.</li>
+    <li><b>Today's gap</b> — when a model has no rate card, <code>recordExecutionCost</code> (<code>src/cost/ledger.ts</code>) gets <code>null</code> and the run is recorded as costing $0.00, the same as a home-lab model. Nothing signals that the price is missing. This task makes the gap visible on the Costs tab; the ledger itself is unchanged.</li>
+    <li><b>Constraint</b> — prices are global, like pipelines and the model catalog. Cost rows already recorded are not repriced. Home-lab models stay at $0.00. The <code>rate_cards</code> schema is unchanged.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The user can enter and change a model's input, output, cache-read and cache-write price per million tokens from the UI, and the value persists across a daemon restart.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The UI lists every catalog model and shows which ones have no price.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A phase run on a model whose price was entered records a cost calculated from that price.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">From the Costs tab, the user can enter and change a model's input, output, cache-read and cache-write price per million tokens. The change goes through <code>PUT /api/rate-cards/:model</code> and survives a daemon restart, including for a seeded model — the restart case tested with a real daemon on a file database.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The Model prices section lists every catalog model, and marks those with no rate card as <b>No price</b> — a happy-dom test against the fake daemon, verified by removing the marker and watching it fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After a price is entered, <code>recordExecutionCost</code> for a run on that model records a cost computed from that price (input × rate / 1M + output × rate / 1M, plus cache) — an exact-value assertion.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>PUT</code> rejects a negative or non-numeric rate with 400 and changes nothing; <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>#M7.2·1 (Done) — the model catalog the prices view lists.</li>
+    <li>#M7.2·3 (Done) — seeds the new models without prices; this task is where they get them.</li>
   </ul>
 
   <h2>Definition of done</h2>

@@ -7,6 +7,7 @@ import { migration006 } from './006_drain_runs.js';
 import { migration007 } from './007_pipeline_archive_and_review_rounds.js';
 import { migration008 } from './008_queue_pipeline_snapshot.js';
 import { migration009 } from './009_harness_models.js';
+import { migration010 } from './010_current_builtin_models.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -19,6 +20,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration007,
   migration008,
   migration009,
+  migration010,
 ];
 
 export {
@@ -31,4 +33,5 @@ export {
   migration007,
   migration008,
   migration009,
+  migration010,
 };

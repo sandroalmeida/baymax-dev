@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Confirm archive and clear the waiting queue</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Confirm archive and clear the waiting queue</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.3-pipeline-management-ui/task-confirm-archive-and-clear-waiting-queue.html"><code>task-confirm-archive-and-clear-waiting-queue.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 10 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+660</span> / <span style="color:var(--bad)">−4</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Pipelines can now be archived from the Pipelines tab, with a confirmation step:</p>
+    <ul>
+      <li><b>Dialog.</b> <code>GET /api/pipelines/:id/archive-preview</code> lists, by project, the queued tasks that are waiting on the pipeline. "Waiting" means the drain has never started them: they have no pipeline copy. Archiving the default requires choosing another active pipeline as the new default.</li>
+      <li><b>Archive.</b> <code>POST /api/pipelines/:id/archive</code> moves the default (if needed), removes the waiting tasks from every project's queue, and archives the pipeline, all in one SQLite transaction.</li>
+      <li><b>Drain.</b> The run now skips any item that has left the queue since it loaded its list. Before, it halted with <code>Unknown queue item ID</code>, which is the #M7.1·2 finding.</li>
+    </ul>
+    <p>Started tasks keep running on their copy. The cockpit reloads its queue after an archive.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Operator decision (2026-09-30): archiving a pipeline must remove the tasks still waiting to run on it, after a confirmation, so nothing points at an archived pipeline.</li>
+    <li>The drain would have halted on the first removed item, as recorded in the #M7.1·2 finding in <code>docs/tasks/m7/notes.md</code>.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.3-pipeline-management-ui/task-confirm-archive-and-clear-waiting-queue.html"><code>task-confirm-archive-and-clear-waiting-queue.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>There was no archive route or button. The store refused to archive the default with no way to choose another.</li>
+        <li>A queue item deleted mid-run halted the drain (<code>UNEXPECTED_STATUS</code>).</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Archive shows its impact before anything happens, hands over the default, and either everything happens or nothing does.</li>
+        <li>The drain skips items that have left the queue and finishes the rest.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p>Adds <code>GET /:id/archive-preview</code>, which groups waiting items by project and names each project, and <code>POST /:id/archive</code>. The archive route validates first: 404 for an unknown pipeline; 400 when it is already archived; 400 when it is the default and <code>newDefaultId</code> is missing, unknown, archived, or the pipeline itself. Then it runs the transaction below; any error inside rolls everything back and answers 400 with the message.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new route —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">214</span>  <span class="add">        const result = db.transaction(() =&gt; {</span>
+<span class="ln">215</span>  <span class="add">          if (pipeline.isDefault) store.setDefaultPipeline(newDefaultId!);</span>
+<span class="ln">216</span>  <span class="add">          const removedTasks = queue.removeWaitingForPipeline(pipeline.id);</span>
+<span class="ln">217</span>  <span class="add">          return { pipeline: store.archivePipeline(pipeline.id), removedTasks };</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/pipelines.ts:214</span></div>
+        <p>Validate before the transaction, hand over the default inside it: that is the right split. A bad <code>newDefaultId</code> changes nothing, and a later failure undoes the hand-over too. I confirmed it by mutation: with the <code>db.transaction</code> wrapper removed, the forced-failure test goes red on the default check. Both stores share the single connection <code>DatabaseManager.getDatabase()</code> returns, so the transaction really covers pipelines and queue items.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; kept.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>run()</code> skips an item that is no longer queued. The check sits right before the pipeline copy is taken, with nothing awaited in between, so a removal can't slip between the check and <code>snapshotPipeline</code> (review round 1).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">732</span>      if (this.status.skippedTaskIds.includes(item.id)) continue;
+<span class="ln">733</span>      const taskFilePath = await resolveTaskFile(repositoryPath, item.href);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">736</span>  <span class="add">    // Removed since the run loaded its list (e.g. its pipeline was archived): nothing to run.</span>
+<span class="ln">737</span>  <span class="add">    // Checked here, with no await before the snapshot below, so a removal can't slip between.</span>
+<span class="ln">738</span>  <span class="add">    if (!queue.isQueued(item.queueId)) continue;</span>
+<span class="ln">739</span>      // The task runs its whole cycle on the pipeline as it was when the task first started;</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:734</span></div>
+        <p><b>The skip and the snapshot are not atomic, so the #M7.1·2 halt can still happen.</b> The <code>isQueued</code> check runs at line 734. <code>run()</code> then awaits <code>resolveTaskFile</code> (735) and <code>evaluateFile</code> (736), and only after that calls <code>queue.snapshotPipeline</code> (747). An archive request handled during either await deletes the item, because it has no snapshot yet and so counts as waiting. <code>snapshotPipeline</code> then throws <code>Unknown queue item ID</code> and the run halts with <code>UNEXPECTED_STATUS</code>, which AC 2 says must not happen.</p>
+        <p><b>Reproduced deterministically</b> with a temporary test, since deleted. It copies your drain test and spies on <code>DrainStateMachine.prototype.evaluateFile</code>, sending the archive request on A2's second evaluation, the one at line 736. The archive answers 200 with <code>removedTasks: 1</code>, and the run ends <code>halted</code> with <code>Unknown queue item ID: …</code>. The window is narrow, one stretch of start-up I/O per task. But it is the guarantee this report adds, and an unattended drain then waits for a human.</p>
+        <p><b>Required:</b> make sure no <code>await</code> separates the check from the snapshot. Moving lines 733–734 to just before <code>let pipeline = item.pipelineSnapshot;</code> does it. I tried that and restored the file: the probe then ends <code>completed</code>, and your drain test stays green. Keeping the early check as well is fine. Having <code>snapshotPipeline</code> report a missing row and skipping on that would also work. Also add a regression test that sends the archive inside this window, for example the <code>evaluateFile</code> spy described above.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>src/orchestrator/drainCoordinator.ts</code>. The <code>isQueued</code> check moved from right after the skipped-tasks check to just before <code>let pipeline = item.pipelineSnapshot;</code> (now lines 737–738), with a comment saying why. Between the check and <code>snapshotPipeline</code> everything is synchronous, so no request can run in between. New regression test in <code>test/pipeline-snapshot-drain.test.ts</code>, "skips a task removed while the run awaits its pre-checks": it wraps <code>DrainStateMachine.prototype.evaluateFile</code> and deletes A2 from the queue inside the run's own await of A2's "already done?" check, once A1 is Done, which is the window you found. With the fix the run ends <code>completed</code> and A2 never runs. Mutation: with the check back in its old place, the run ends <code>halted</code> and the test goes red; restoring the fix turns it green (<code>cmp</code> byte-identical).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:736-748</span></div>
+        <p><b>Round 2: the fix is right, and it is the smallest one.</b> The check now runs after both <code>await</code>s. From line 738 to <code>snapshotPipeline</code> at line 748, the code is synchronous: <code>getPipeline</code>, then the snapshot <code>UPDATE</code>. So no archive request can run between the check and the copy, and once the copy exists the item is no longer "waiting". I re-ran both mutations myself:</p>
+        <ul>
+          <li><b>Check moved back to its old place.</b> The new round-1 test ends <code>halted</code> (<code>expected 'halted' to be 'completed'</code>). The mid-implement archive test stays green, so only the new test covers this window, as intended.</li>
+          <li><b>Skip deleted.</b> Both M7.3·2 drain tests end <code>halted</code>. This is AC 2's own check.</li>
+        </ul>
+        <p>I also checked that a blanket "row gone, so skip" can't hide a halt that should happen. Queue clear and remove get a 409 while <code>isRunning</code>, and that flag covers <code>starting</code> and <code>paused</code>. The cascading <code>ProjectStore.removeProject</code> has no route. The integration test that unregisters a project during a phase still halts, through <code>assertProjectStillRegistered</code>. So the archive route is still the only way to delete a row under a live <code>run()</code>, and skipping that row is what the spec asks for.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/queue.ts</span></h3>
+      <p>Adds <code>isQueued</code>; <code>waitingForPipeline</code>, which returns items with no <code>pipeline_snapshot</code> across all projects; and <code>removeWaitingForPipeline</code>, which deletes them and reindexes each affected project. It opens no transaction of its own, so it joins the caller's.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3>
+      <p>Each active card gets an <b>Archive</b> button that opens a dialog:</p>
+      <ul>
+        <li>It loads the preview and lists the tasks per project, or says none are waiting.</li>
+        <li>It notes that started tasks keep their copy.</li>
+        <li>For the default pipeline, it shows a "New default pipeline" select of the other active pipelines, and Archive stays disabled until one is chosen.</li>
+        <li>Cancel closes without a request. Server errors show inside the dialog.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineListView.tsx:288</span></div>
+        <p><b>The confirmation is not a modal, but it tells assistive tech that it is.</b> It is a <code>div</code> with <code>role="dialog"</code> and <code>aria-modal="true"</code>, placed in the page flow after the grid of active cards. <code>archive-dialog</code> has no CSS. This causes three problems:</p>
+        <ul>
+          <li>With a full grid, Archive on a top card opens the dialog below the fold, so the click seems to do nothing.</li>
+          <li>The rest of the page stays interactive, which <code>aria-modal</code> misreports. Escape does not cancel, and focus does not move into the dialog.</li>
+          <li><code>busy</code> is not set while the preview loads, so the other cards' Archive buttons stay enabled. A quick second click can show the first pipeline's preview under the second one's title. The server still validates, so no data is at risk.</li>
+        </ul>
+        <p>The repo's baseline for confirmations is a native <code>&lt;dialog&gt;</code> opened with <code>showModal()</code> (<code>EmergencyControls.tsx:138</code>, <code>HaltModal.tsx:105</code>, <code>theme.css:1716</code>). Reusing it fixes all three. Also, archiving the default when it is the only active pipeline shows a select holding only "Choose…" and a disabled Archive, with no explanation; one sentence would help. Non-blocking, but cheap to fix in the rework round.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the confirmation is now a native <code>&lt;dialog&gt;</code> opened with <code>showModal()</code> (with the same <code>setAttribute('open')</code> fallback as <code>EmergencyControls</code>). <code>aria-modal</code> is gone, and Escape cancels unless a request is in flight. The first dialog test now asserts that the element is a <code>DIALOG</code> and is open.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineListView.tsx:168-172, 345-361, 79</span></div>
+        <p><b>Round 2: the modal fix holds.</b> happy-dom implements <code>showModal()</code>, so the test runs the real modal path, not the fallback. While the preview loads, the confirm button is disabled, so <code>showModal()</code> puts focus on Cancel, which is a safe default. The rest of the page is inert while the dialog is open, which closes the second-click race from round 1. Three small leftovers, all optional:</p>
+        <ul>
+          <li><b>Focus is not returned on close.</b> <code>closeArchive</code> unmounts the open dialog instead of calling <code>close()</code>. The HTML close steps, which send focus back to the card's Archive button, run only on <code>close()</code>. Removing the element skips them, so after Cancel or Escape, keyboard focus drops to the page body. <code>EmergencyControls</code> and <code>HaltModal</code> call <code>close()</code>. Calling <code>archiveDialogRef.current?.close()</code> at the start of <code>closeArchive</code> fixes it.</li>
+          <li><b>The round-1 hint for a lone default is still missing.</b> When the default is the only active pipeline, the select holds only "Choose…" and Archive stays disabled with no reason given. One sentence, such as "Create or restore another pipeline to make it the default first", would explain it.</li>
+          <li><b>The component docblock is out of date.</b> Line 79 still reads "plus clone, set default and restore".</li>
+        </ul>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p><code>onChanged</code> now also bumps <code>queueReloadToken</code>, so the queue reloads after an archive.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span>, <span class="file">docs/architecture.html</span></h3>
+      <p>Document Archive, the two routes, and the drain's skip.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-archive-routes.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Two projects with waiting, started and other-pipeline items. Covers:</p>
+      <ul>
+        <li>The preview grouping, which leaves out the started item.</li>
+        <li>The archive removing exactly the waiting items in both projects and reindexing their order.</li>
+        <li>Four refused default hand-overs that change nothing, and one accepted hand-over.</li>
+        <li>All-or-nothing: with <code>archivePipeline</code> forced to throw, the default and both queues stay unchanged.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-archive-routes.test.ts:122</span></div>
+        <p><b>AC 3's last clause is only asserted by proxy.</b> "With one, staging a new task afterwards uses the new default" is checked through <code>getDefaultPipeline()</code> and a comment; nothing is staged. I confirmed the behavior with a temporary probe, since deleted. On a real repository built with the drain-test helpers, it archived the default with <code>newDefaultId</code>, then sent <code>POST /api/queue/stage</code> without a pipeline. The answer was 201, with the task on the new default. The UI's stage call sends no <code>pipelineId</code> (<code>ui/src/App.tsx:708-711</code>), so the server's per-request <code>getDefaultPipeline()</code> decides. Optional: assert it directly, for example in a few lines in <code>test/pipeline-snapshot-drain.test.ts</code>, which has a real repository.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Left as is. <code>POST /api/queue/stage</code> reads each task file from the project's repository, which this in-memory route test doesn't have, and the route takes <code>getDefaultPipeline()</code> for a task without a pipeline, which the test asserts. Your end-to-end check on a real repository covers the rest.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-snapshot-drain.test.ts</span></h3>
+      <p>A real-daemon drain. Archiving the pipeline during A1's implement phase removes A2 (<code>removedTasks: 1</code>). A1 completes, A2 never runs, and the run ends <code>completed</code>.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-snapshot-drain.test.ts:558-594</span></div>
+        <p><b>Round 2: the regression test targets the exact window.</b> The tour above describes only the first drain test. The second one, "skips a task removed while the run awaits its pre-checks", wraps <code>evaluateFile</code>. It deletes A2 inside the run's own await of A2's "already done?" check, and only once A1.html reads Done. That is deterministic: <code>start()</code>'s preflight evaluates A2 before A1 is Done, so the removal can't fire early. The test fails only when the check sits before the awaits, and the first test can't catch that. It passed in 5 runs in a row, and the spy is restored in a <code>finally</code>. It deletes the row with <code>QueueStore.remove</code> rather than the archive route. That is fine: the window is about the row disappearing, and both paths use the same <code>DELETE</code>.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-list.test.tsx</span>, <span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>Dialog tests: tasks by project; Cancel sends nothing; the default requires a choice, then the card moves to Archived, the default moves, and the queue reloads; the error shows. The fake daemon gains preview and archive handlers.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① "Waiting" means never started</h3>
+      <p>Only items without a pipeline copy are removed. The running task, a halted task and a finished task still listed all have one (#M7.1·2), so they stay. A halted task stays retryable, and a running one finishes. This holds even when the operator archives the very pipeline those tasks were started with.</p>
+    </div>
+    <div class="card">
+      <h3>② Default hand-over inside the transaction</h3>
+      <p>The new default is validated before the transaction, so a bad choice changes nothing. It is set inside the transaction, so a later failure also undoes it. <code>setDefaultPipeline</code>'s own transaction becomes a savepoint inside this one (better-sqlite3 nesting), which the forced-failure test covers.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Dialog and Cancel (AC 1)</td><td>Tasks listed by project; Cancel sends no archive request and nothing changes</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Remove exactly the waiting items; drain continues (AC 2)</td><td>Two projects: waiting items removed, started and other-pipeline items kept and reindexed. Drain: A1 completes, A2 is removed, no halt. Mutation (drop the skip) halts the run</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Default hand-over (AC 3)</td><td>400 with no new default, the same pipeline, an archived one or an unknown one, with nothing changed; accepted with an active one, which becomes the default</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>All-or-nothing (AC 4)</td><td>A forced <code>archivePipeline</code> failure leaves the default and both queues unchanged</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Removal between the check and the copy (review round 1)</td><td>A2 deleted while the run awaits its pre-checks: the run completes and A2 never runs; with the check in its old place the run halts (red)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Native modal (review round 1)</td><td>The archive confirmation is an open <code>&lt;dialog&gt;</code></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>UI mutations</td><td>Each breakage turns a test red; restored byte-identical (<code>cmp</code>):
+        <ul>
+          <li>Confirm enabled without a new default.</li>
+          <li>No queue reload after archive.</li>
+        </ul></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck (backend and UI), lint, format, build and tests: 96 files, 1299 tests (after round-1 fixes)</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-10-01 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-01 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-01 — confidence 82 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review (round 2): no blocking findings. The round-1 blocker is fixed, and all four acceptance criteria hold.</b></p>
+    <ul>
+      <li><b>AC 1.</b> The first dialog test lists the waiting tasks by project inside an open native <code>&lt;dialog&gt;</code>. Cancel sends no <code>/archive</code> request and leaves the pipeline active.</li>
+      <li><b>AC 2.</b> The two-project route test removes exactly A3 and B1. It keeps the started A1 and the items on other pipelines, and reindexes both queues. In the drain, the task running under the archived pipeline completes, and the run ends <code>completed</code>. Deleting the skip halts both drain tests. The round-1 window is closed, and its regression test fails under the old check placement (inline on <code>drainCoordinator.ts:736-748</code>).</li>
+      <li><b>AC 3.</b> Four refused hand-overs (no new default, the same pipeline, an archived one, an unknown one) answer 400 and change nothing. The accepted one moves the default. I accept the author's reply on the staging clause. <code>POST /api/queue/stage</code> reads <code>getDefaultPipeline()</code> on every request (<code>src/server/routes/queue.ts:116-123</code>), and the cockpit's staged tasks carry no <code>pipelineId</code> (<code>CatalogDrawerTask</code>). So the test's check of <code>getDefaultPipeline()</code> settles it.</li>
+      <li><b>AC 4.</b> With <code>archivePipeline</code> forced to fail, the default and both queues stay unchanged, and removing the <code>db.transaction</code> wrapper turns that test red. The UI tests cover the dialog, and <code>npm run ci</code> is green; see the next note.</li>
+    </ul>
+    <p>The round-1 modal nit is fixed. Three optional leftovers are inline on <code>PipelineListView.tsx</code>: focus is not returned on close, the lone-default hint is still missing, and the docblock is out of date. The docs match the code: the README's Pipeline Presets entry and the two new rows in the <code>docs/architecture.html</code> API table describe the routes as built. I found no out-of-scope work worth recording. I checked the other ways a queue row can disappear during a run (inline on <code>drainCoordinator.ts</code>). I also checked whether start-up seeding can bring back an archived built-in. It can't: seeding matches on <code>seed_key</code> and sets a default only when none exists.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran in round 2.</b></p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 96 files with 1299 tests pass, the counts the Test plan gives. <i>Assumption:</i> I ran it on Node v25.2.1. The <code>.nvmrc</code> pins Node 22, which isn't installed here (only 16, 24 and 25 are), so GitHub Actions on Node 22 has the final say. The change is plain TypeScript and SQL, with nothing that depends on the Node version.</li>
+      <li><b>Mutation sweep.</b> All five mutations turn tests red:
+        <ul>
+          <li>the <code>isQueued</code> check moved back before the <code>await</code>s (the round-1 test);</li>
+          <li>the skip deleted (both drain tests);</li>
+          <li>the <code>db.transaction</code> wrapper removed (the all-or-nothing test, on its default check);</li>
+          <li>Confirm enabled without a new default;</li>
+          <li>no queue reload after an archive.</li>
+        </ul>
+        After each mutation I restored the file and checked it with <code>cmp</code>. At the end, the <code>shasum</code> of every changed file and <code>git status --porcelain</code> matched the snapshot I took before the review.</li>
+      <li><b>Stability.</b> The three changed test files (23 tests) passed 5 runs in a row.</li>
+      <li><b>Header counts.</b> They match <code>git diff HEAD --stat</code> outside <code>docs/</code>, plus the new route test: 10 files, +660 / −4.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Summary.</b> The implementation is clean and close to done. The route design, the tests and the docs are good, and every mutation claim in the Test plan holds when I re-run it. One defect blocks: the drain checks <code>isQueued</code> before two <code>await</code>s but takes the snapshot after them. An archive landing in that window still halts the run with <code>Unknown queue item ID</code>. I reproduced it, and moving the check fixes it (inline on <code>src/orchestrator/drainCoordinator.ts:734</code>). There are two optional nits: the dialog is not a real modal (inline on <code>ui/src/components/PipelineListView.tsx:288</code>), and AC 3's staging clause is tested by proxy (inline on <code>test/pipeline-archive-routes.test.ts:122</code>). I found no out-of-scope work worth recording. Confidence 82; with the blocker fixed, this would pass.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the reply on <code>drainCoordinator.ts:734</code>. Local CI is green: 96 files, 1299 tests.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified.</b></p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree on Node v25.2.1: typecheck (backend and UI), lint, format and build are clean, and 96 files with 1298 tests pass, the counts the Test plan gives. Node 22, the <code>.nvmrc</code> pin, is not installed here (only 16, 24 and 25 are), so I could not cross-check on it.</li>
+      <li><b>AC 1.</b> The UI test lists the tasks by project. Cancel sends no <code>/archive</code> request, and the pipeline stays active.</li>
+      <li><b>AC 2.</b> The route test, with two projects, removes exactly the waiting items (A3, B1). It keeps the started A1 and the items on other pipelines, and reindexes both queues. I re-ran the mutation: with the skip at line 734 deleted, the new drain test ends <code>halted</code>. The skip does not cover the window between the check and the snapshot, though; that is the blocker.</li>
+      <li><b>AC 3.</b> Four refused hand-overs (no new default, the same pipeline, an archived one, an unknown one) leave the default and the queues unchanged. The accepted one moves the default, and staging afterwards uses it (probe; see the nit).</li>
+      <li><b>AC 4.</b> A forced <code>archivePipeline</code> failure leaves the default and both queues unchanged, and removing the transaction wrapper turns that test red. Both UI mutations from the Test plan also turn a test red: Confirm enabled without a new default, and no queue reload after an archive.</li>
+      <li><b>Risk scan.</b> The new <code>POST</code> sits behind the global local-only boundary in <code>src/server/app.ts:54-75</code>: a loopback Host on every request, the daemon's own Origin on writes. No table references <code>queue_items</code> by foreign key, so the delete cannot fail on, or cascade into, other tables. During a run, queue clear and remove are refused with a 409 by the queue routes' preHandler, and <code>isRunning</code> covers start-up too. So the archive route, unlocked by design, is the only path that can delete an item under a live <code>run()</code>.</li>
+      <li><b>Tree hygiene.</b> Every file I mutated was restored byte-identical (checked with <code>cmp</code>), and the probe test file was deleted. <code>git status</code> matches the snapshot taken before the review.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the spec and the codebase.</b> No human input is needed.</p>
+    <ul>
+      <li>The spec's Area touched puts the one-transaction archive and hand-over in <code>src/db/pipelines.ts</code>. The implementation instead runs <code>PipelineStore</code> and <code>QueueStore</code> under one <code>db.transaction</code> in the route. I count that as meeting "in one database transaction", since both stores use the single connection and the mutation above shows the rollback is real.</li>
+      <li>"Waiting" is decided when the user confirms, not frozen when the preview loads. If the drain starts a listed task while the dialog is open, that task keeps its snapshot and stays in the queue. This follows the spec's definition of waiting items and its rule that the running task is not affected.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Archiving removes only tasks that were never started, and only after the user confirms.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-01</span>
+  </footer>
+</main>
+</body>
+</html>

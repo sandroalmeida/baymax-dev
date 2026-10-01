@@ -192,6 +192,36 @@ export class QueueStore {
     if (row.archived_at) throw new Error(`Pipeline ${pipelineId} is archived`);
   }
 
+  /** True while the item is still in its project's queue. */
+  isQueued(queueId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM queue_items WHERE id = ?').get(queueId));
+  }
+
+  /**
+   * Items assigned to a pipeline that the drain has never started (no pipeline copy), in every
+   * project. Started items run on their copy and are not "waiting".
+   */
+  waitingForPipeline(pipelineId: string): QueueItemRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM queue_items WHERE pipeline_id = ? AND pipeline_snapshot IS NULL
+         ORDER BY project_id, priority_order, id`,
+      )
+      .all(pipelineId) as QueueItemRow[];
+    return rows.map(mapRow);
+  }
+
+  /** Removes a pipeline's waiting items and reindexes each affected queue; returns the count. */
+  removeWaitingForPipeline(pipelineId: string): number {
+    const waiting = this.waitingForPipeline(pipelineId);
+    const remove = this.db.prepare('DELETE FROM queue_items WHERE id = ?');
+    for (const item of waiting) remove.run(item.queueId);
+    for (const projectId of new Set(waiting.map((item) => item.projectId))) {
+      this.reindex(projectId);
+    }
+    return waiting.length;
+  }
+
   private reindex(projectId: string): void {
     const update = this.db.prepare('UPDATE queue_items SET priority_order = ? WHERE id = ?');
     this.list(projectId).forEach((item, index) => update.run(index + 1, item.queueId));

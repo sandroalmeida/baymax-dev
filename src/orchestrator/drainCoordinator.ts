@@ -733,6 +733,9 @@ export class DrainCoordinator {
       const taskFilePath = await resolveTaskFile(repositoryPath, item.href);
       if ((await new DrainStateMachine().evaluateFile(taskFilePath)).action === 'complete')
         continue;
+      // Removed since the run loaded its list (e.g. its pipeline was archived): nothing to run.
+      // Checked here, with no await before the snapshot below, so a removal can't slip between.
+      if (!queue.isQueued(item.queueId)) continue;
       // The task runs its whole cycle on the pipeline as it was when the task first started;
       // edits made since then reach only tasks that have not started.
       let pipeline = item.pipelineSnapshot;

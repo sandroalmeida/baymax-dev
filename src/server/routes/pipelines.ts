@@ -2,6 +2,8 @@ import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest 
 import { z } from 'zod';
 import { PipelineStore } from '../../db/pipelines.js';
 import { HarnessModelStore } from '../../db/harnessModels.js';
+import { ProjectStore } from '../../db/projects.js';
+import { QueueStore } from '../../db/queue.js';
 import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator/phases/refine.js';
 import type { PipelineRecord } from '../../db/types.js';
 import { stageOverridesSchema, stageParametersSchema } from '../../orchestrator/stageParameters.js';
@@ -51,6 +53,10 @@ export const updatePipelineSchema = z
     isDefault: z.boolean().optional(),
   })
   .strict();
+
+export const archiveRequestSchema = z.object({
+  newDefaultId: z.string().trim().min(1).optional(),
+});
 
 export const clonePipelineSchema = z.object({
   name: z.string().trim().min(1).optional(),
@@ -126,6 +132,94 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       return reply.status(200).send({
         data: pipelines,
       });
+    },
+  );
+
+  const notFound = (reply: FastifyReply, id: string) =>
+    reply.status(404).send({
+      error: { code: 'NOT_FOUND', message: `Pipeline preset "${id}" not found`, statusCode: 404 },
+    });
+  const badRequest = (reply: FastifyReply, message: string) =>
+    reply.status(400).send({ error: { code: 'BAD_REQUEST', message, statusCode: 400 } });
+
+  /**
+   * GET /api/pipelines/:id/archive-preview - The waiting tasks archiving would remove, by project
+   */
+  app.get(
+    '/api/pipelines/:id/archive-preview',
+    async (request: FastifyRequest<{ Params: PipelineParams }>, reply: FastifyReply) => {
+      const store = getStore(reply);
+      if (!store) return;
+      const pipeline = store.getPipeline(request.params.id);
+      if (!pipeline) return notFound(reply, request.params.id);
+      const db = app.db!.getDatabase();
+      const projects = new ProjectStore(db);
+      const waiting = new QueueStore(db).waitingForPipeline(pipeline.id);
+      const grouped = new Map<string, { queueId: string; id: string; title: string }[]>();
+      for (const item of waiting) {
+        grouped.set(item.projectId, [
+          ...(grouped.get(item.projectId) ?? []),
+          { queueId: item.queueId, id: item.id, title: item.title },
+        ]);
+      }
+      return reply.status(200).send({
+        data: {
+          isDefault: pipeline.isDefault,
+          projects: [...grouped].map(([projectId, tasks]) => ({
+            projectId,
+            projectName: projects.getProject(projectId)?.name ?? projectId,
+            tasks,
+          })),
+        },
+      });
+    },
+  );
+
+  /**
+   * POST /api/pipelines/:id/archive - Archive a pipeline and remove its waiting queue items, in one
+   * transaction. Archiving the default needs `newDefaultId`, which becomes the default first.
+   */
+  app.post(
+    '/api/pipelines/:id/archive',
+    async (request: FastifyRequest<{ Params: PipelineParams }>, reply: FastifyReply) => {
+      const store = getStore(reply);
+      if (!store) return;
+      const parsed = archiveRequestSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return badRequest(
+          reply,
+          parsed.error.errors.map((e) => `${e.path.join('.') || 'body'}: ${e.message}`).join('; '),
+        );
+      }
+      const pipeline = store.getPipeline(request.params.id);
+      if (!pipeline) return notFound(reply, request.params.id);
+      if (pipeline.archivedAt)
+        return badRequest(reply, `Pipeline "${pipeline.name}" is already archived`);
+      const { newDefaultId } = parsed.data;
+      if (pipeline.isDefault) {
+        const next = newDefaultId ? store.getPipeline(newDefaultId) : null;
+        if (!newDefaultId) {
+          return badRequest(
+            reply,
+            `"${pipeline.name}" is the default pipeline; choose a new default first`,
+          );
+        }
+        if (!next || next.id === pipeline.id || next.archivedAt) {
+          return badRequest(reply, 'The new default must be another active pipeline');
+        }
+      }
+      const db = app.db!.getDatabase();
+      const queue = new QueueStore(db);
+      try {
+        const result = db.transaction(() => {
+          if (pipeline.isDefault) store.setDefaultPipeline(newDefaultId!);
+          const removedTasks = queue.removeWaitingForPipeline(pipeline.id);
+          return { pipeline: store.archivePipeline(pipeline.id), removedTasks };
+        })();
+        return reply.status(200).send({ data: result });
+      } catch (error) {
+        return badRequest(reply, error instanceof Error ? error.message : String(error));
+      }
     },
   );
 

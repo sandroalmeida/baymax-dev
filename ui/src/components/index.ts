@@ -11,4 +11,5 @@ export * from './TaskIframeViewer.js';
 export * from './ReviewHistoryDrawer.js';
 export * from './HarnessRegistryView.js';
 export * from './CostBreakdownView.js';
+export * from './ModelPricesView.js';
 export * from './CostToggle.js';

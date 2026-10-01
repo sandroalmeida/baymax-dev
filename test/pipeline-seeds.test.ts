@@ -49,21 +49,18 @@ describe('Default Pipeline Preset Seeding & Cloning (M3.1·2)', () => {
       expect(defaultPreset?.isBuiltin).toBe(true);
 
       // Verify stage routing
-      expect(defaultPreset?.refine.harness).toBe('claude');
-      expect(defaultPreset?.refine.model).toBe('claude-3-opus-latest');
-      expect(defaultPreset?.refine.effort).toBe('high');
-
-      expect(defaultPreset?.implement.harness).toBe('codex');
-      expect(defaultPreset?.implement.model).toBe('gpt-5-codex');
-      expect(defaultPreset?.implement.effort).toBe('high');
-
-      expect(defaultPreset?.review.harness).toBe('codex');
-      expect(defaultPreset?.review.model).toBe('gpt-5-codex');
-      expect(defaultPreset?.review.effort).toBe('high');
-
-      expect(defaultPreset?.rework.harness).toBe('claude');
-      expect(defaultPreset?.rework.model).toBe('claude-3-7-sonnet-latest');
-      expect(defaultPreset?.rework.effort).toBe('high');
+      // Current models (#M7.2·3): Opus 5.5 plans and reworks, GPT-6.1 Sol implements and reviews.
+      const stages = (['refine', 'implement', 'review', 'rework'] as const).map((stage) => [
+        defaultPreset![stage].harness,
+        defaultPreset![stage].model,
+        defaultPreset![stage].effort,
+      ]);
+      expect(stages).toEqual([
+        ['claude', 'claude-opus-5-5', 'high'],
+        ['codex', 'gpt-6.1-sol', 'high'],
+        ['codex', 'gpt-6.1-sol', 'high'],
+        ['claude', 'claude-opus-5-5', 'high'],
+      ]);
     });
 
     it('seeds "High Throughput" with balanced models', () => {
@@ -73,10 +70,17 @@ describe('Default Pipeline Preset Seeding & Cloning (M3.1·2)', () => {
       expect(highThroughput).not.toBeNull();
       expect(highThroughput?.isDefault).toBe(false);
       expect(highThroughput?.isBuiltin).toBe(true);
-      expect(highThroughput?.refine.model).toBe('claude-3-7-sonnet-latest');
-      expect(highThroughput?.implement.model).toBe('gpt-5-codex');
-      expect(highThroughput?.review.model).toBe('claude-3-7-sonnet-latest');
-      expect(highThroughput?.rework.model).toBe('gpt-5-codex');
+      const stages = (['refine', 'implement', 'review', 'rework'] as const).map((stage) => [
+        highThroughput![stage].harness,
+        highThroughput![stage].model,
+        highThroughput![stage].effort,
+      ]);
+      expect(stages).toEqual([
+        ['claude', 'claude-sonnet-5-5', 'medium'],
+        ['codex', 'gpt-6.1-sol', 'medium'],
+        ['claude', 'claude-sonnet-5-5', 'medium'],
+        ['codex', 'gpt-6.1-sol', 'medium'],
+      ]);
     });
 
     it('seeds "Economy Local" with explicit home-lab endpoints', () => {

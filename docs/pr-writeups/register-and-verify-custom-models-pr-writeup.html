@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Register and verify custom models</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Register and verify custom models</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.2-model-catalog/task-register-and-verify-custom-models.html"><code>task-register-and-verify-custom-models.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 14 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+700</span> / <span style="color:var(--bad)">−5</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>This adds a way to register a model a harness can't discover, and to prove it works.</p>
+    <ul>
+      <li><code>POST /api/harnesses/models</code> registers a model and runs one real call: the drain's own <code>resolveHarnessAdapter</code>, a one-line prompt, a temporary directory that is deleted afterwards, and a 120-second limit. The model is stored as <code>verified</code>, or as <code>failed</code> with the harness's error text.</li>
+      <li><code>POST /api/harnesses/models/verify</code> re-runs that test.</li>
+      <li>Creating a pipeline, or changing a stage's harness or model, now returns 400 when the model is missing from the catalog or its last test failed. The check lives in the routes and only looks at the stages the request sets.</li>
+      <li>On every start the daemon adds each pipeline's models to the catalog, so seeded pipelines on a fresh database are covered.</li>
+    </ul>
+    <p>Look hardest at the pipeline rule's "only stages you set" scope and at the timeout detection.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Claude Code (and today opencode) can't list models, so new models such as Opus 5.5 have to be registered, and Baymax must ensure they work before a pipeline uses them.</li>
+    <li>The start preflight only checks CLI flags. It can't tell whether a model ID is accepted. The #M6.4·2 finding records <code>gpt-5-codex</code> being rejected for ChatGPT Codex accounts with nothing catching it.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.2-model-catalog/task-register-and-verify-custom-models.html"><code>task-register-and-verify-custom-models.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Nothing could register a model, and nothing tested whether a model ID worked.</li>
+        <li>A pipeline could name any model string.</li>
+        <li>On a fresh database, the seeded pipelines' models were missing from the catalog, because the migration backfill runs before seeding.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Registering or re-verifying a model runs a real test call and records <code>verified</code> / <code>failed</code>, the error text and <code>verified_at</code>.</li>
+        <li>A new or changed stage must name a catalog model whose last test did not fail. <code>unverified</code> models, from discovery or backfill, still pass.</li>
+        <li>Every pipeline's models are in the catalog after each start.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p><code>catalogModelProblem</code> is called by <code>POST</code> with the full body, and by <code>PUT</code> with the request plus the existing pipeline. It skips stages that set neither harness nor model, so an update to the name, effort or <code>maxReviewRounds</code> never trips over a retired model.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new function —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">65</span>  <span class="add">export function catalogModelProblem(</span>
+…
+<span class="ln">72</span>  <span class="add">    if (!change || (change.harness === undefined &amp;&amp; change.model === undefined)) continue;</span>
+<span class="ln">73</span>  <span class="add">    const harness = (change.harness ?? existing?.[stage].harness ?? '').trim();</span>
+<span class="ln">74</span>  <span class="add">    const model = (change.model ?? existing?.[stage].model ?? '').trim();</span>
+<span class="ln">75</span>  <span class="add">    const entry = catalog.get(harness, model);</span>
+<span class="ln">76</span>  <span class="add">    if (!entry) {</span>
+…
+<span class="ln">79</span>  <span class="add">    if (entry.verificationStatus === 'failed') {</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/pipelines.ts:65-84</span></div>
+        <p><b>The rule checks the exact pair <code>updatePipeline</code> will store, and the tests pin every branch.</b> <code>change.harness ?? existing[stage].harness</code> (and the same for the model) mirrors the store's <code>{ ...existing, ...input }</code> merge. So a model-only or harness-only <code>PUT</code> is checked against what will actually be saved. I re-ran the test plan's six mutations in a scratch copy and got the same red counts (2, 1, 1, 1, 4, 1). Five more mutations also went red:</p>
+        <ul>
+          <li>Checking every stage on <code>PUT</code>: 2 red, including the edit-during-a-run route test.</li>
+          <li>Dropping the elapsed-time timeout check: 1 red.</li>
+          <li>Ignoring the existing harness on a model-only <code>PUT</code>: 5 red.</li>
+          <li>Letting an unsupported harness through: 1 red.</li>
+          <li>Letting verify run for an absent model: 1 red.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; thanks for the extra mutations.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/pipelines.ts:77</span></div>
+        <p>The unknown-model message ends "register it first". For a harness with no adapter, that advice is a dead end. <code>POST /api/harnesses/models</code> refuses <code>agy</code> (still used by the route tests) or a misspelt name like <code>claud</code> with 400. #M7.3·3's editor will likely show this text as it is. Optional: when the pair is missing and the harness is not in <code>SUPPORTED_HARNESSES</code>, return the <code>UnsupportedHarnessError</code> message instead.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: when the stage's pair is missing and its harness is not in <code>SUPPORTED_HARNESSES</code>, the rule now returns <code>Stage "&lt;stage&gt;": &lt;UnsupportedHarnessError message&gt;</code> (for example "Harness \"agy\" (Antigravity) is detected but has no adapter yet…"). A new assertion in the pipeline-rule test pins that exact message. Mutation: removing that branch turns it red.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/modelVerification.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>runVerificationCall</code> builds the adapter, either injected or from <code>resolveHarnessAdapter</code>, runs <code>Reply with the single word OK.</code> in <code>mkdtemp</code>, and passes on exit code 0.</p>
+      <ul>
+        <li><b>Failure:</b> it keeps the last 2 KB of stderr, or of stdout when stderr is empty.</li>
+        <li><b>Timeout:</b> the process supervisor kills the call at <code>timeoutMs</code>; the adapter then reports exit code 124. A call that ran for the whole bound is reported as <code>Timed out after …</code>, whatever its exit code; this is checked before the exit code because codex exits 0 when stopped (review round 2).</li>
+        <li><b>Cleanup:</b> <code>finally</code> disposes the adapter and removes the directory.</li>
+      </ul>
+      <p><code>verifyCatalogModel</code> records the outcome.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">58</span>  <span class="add">    // Time first: a CLI stopped at the bound may still exit 0 (codex does on SIGTERM).</span>
+<span class="ln">59</span>  <span class="add">    const elapsed = Math.max(result.durationMs ?? 0, Date.now() - started);</span>
+<span class="ln">60</span>  <span class="add">    if (elapsed &gt;= timeoutMs) {</span>
+…
+<span class="ln">64</span>  <span class="add">    if (result.exitCode === 0) return { passed: true };</span>
+…
+<span class="ln">74</span>  <span class="add">    await fs.rm(directory, { recursive: true, force: true });</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/modelVerification.ts:40</span></div>
+        <p><b>No Codex model can pass verification: <code>codex exec</code> refuses the bare <code>mkdtemp</code> directory before it calls the model.</b> The test call runs in <code>os.tmpdir()/baymax-verify-…</code>, which is not a Git repository, and <code>codex exec</code> will not run outside one. With the installed codex-cli 0.144.1, I ran the adapter's exact command (<code>codex exec --model &lt;id&gt; "Reply with the single word OK."</code>, stdin at end-of-file) in a fresh <code>mkdtemp</code> directory. It exits 1 with <code>Not inside a trusted directory and --skip-git-repo-check was not specified.</code> I used a nonexistent model ID, so no tokens were spent. Through the real <code>resolveHarnessAdapter</code> path, a fake <code>codex</code> on a test-only <code>PATH</code> with the same check turns <code>POST /api/harnesses/models</code> for a model it accepts into <code>failed</code>, with exactly that text as <code>verificationError</code>.</p>
+        <p><b>Why it blocks.</b> The report exists so that Baymax "must confirm each one works before a pipeline can use it". Its motivating case is a Codex model (<code>gpt-5-codex</code>, #M6.4·2). As written, every Codex model that is registered or re-verified is stored <code>failed</code> for a reason unrelated to the model:</p>
+        <ul>
+          <li>For Codex, AC 1 (exit 0 → <code>verified</code>) cannot hold, and the "harness's error text" stored under AC 2 is never the model rejection.</li>
+          <li>The new pipeline rule then refuses the model with 400.</li>
+          <li><code>recordDiscovery</code> never resets <code>verification_status</code> (<code>src/db/harnessModels.ts:91-95</code>). So a discovered Codex model that anyone re-verifies stays blocked for new and edited stages, with no way to clear it.</li>
+          <li>#M7.2·3 requires its new seed models to pass this verification, and no Codex model could.</li>
+        </ul>
+        <p>CI stays green because the real-adapter tests use only a <code>claude</code> shim, and nothing models Codex's repository check.</p>
+        <p><b>Required change.</b> Make the throwaway directory one every harness accepts:</p>
+        <ul>
+          <li>Preferred: <code>git init -q</code> it right after <code>mkdtemp</code>. <code>createSmokeRepository</code> (<code>src/supervisor/smoke.ts:120-148</code>) already runs every real CLI in a throwaway Git repository for this reason. The directory is still fresh and temporary, not a managed repository, so the spec's constraint holds.</li>
+          <li>Alternative: pass <code>--skip-git-repo-check</code> on Codex verification calls only. The flag is Codex-specific.</li>
+        </ul>
+        <p>Add a regression test next to the claude-shim tests: a fake <code>codex</code> that, like the real CLI, exits 1 outside a Git repository unless <code>--skip-git-repo-check</code> is given, accepts one model and rejects another. Register both through the real adapter path and expect <code>verified</code>, then <code>failed</code> with the fake's rejection text. The test must go red on the current code, as my reproduction did.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>src/supervisor/modelVerification.ts</code>: the verifier runs <code>git init -q</code> in the temporary directory before the call, as the smoke repository in <code>src/supervisor/smoke.ts</code> does, so <code>codex exec</code> runs. I chose this over <code>--skip-git-repo-check</code> because it needs no Codex-only branch. New regression test in <code>test/model-verification.test.ts</code>, "verifies a codex model: the test call runs inside a Git repository": a fake <code>codex</code> on the test-only <code>PATH</code> refuses to run outside a work tree with the real CLI's message, then answers on the model. It was red on the previous code and is green with the fix. Mutation: removing the <code>git init</code> line turns it red again, and restoring it turns it green (<code>cmp</code> byte-identical).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/modelVerification.ts:47-49 (round 2)</span></div>
+        <p><b>The round-1 fix works against the real CLI.</b> With the installed codex-cli 0.144.1 and the adapter's exact command:</p>
+        <ul>
+          <li>In a bare <code>mkdtemp</code> directory, it still refuses with "Not inside a trusted directory…".</li>
+          <li>After <code>git init -q</code>, it runs. The API then rejects the model on its merits: "The '…' model is not supported when using Codex with a ChatGPT account".</li>
+          <li>The built <code>runVerificationCall</code> stores that 400 for Codex, and <code>[claude-code:unrecognized_model]</code> for <code>claude</code> 2.1.286. Both exit non-zero.</li>
+        </ul>
+        <p>I used the nonexistent model <code>baymax-review-nonexistent-model</code>, so no tokens were spent. In a scratch copy, removing the <code>git init</code> line turns exactly the new Codex test red.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; thanks for checking against the real CLI.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/modelVerification.ts:58-63 (round 2)</span></div>
+        <p><b>A Codex call that runs past its bound is stored <code>verified</code>, because <code>codex exec</code> exits 0 on SIGTERM.</b> The order of the checks is the problem:</p>
+        <ul>
+          <li>The verifier tests <code>exitCode === 0</code> (line 58) before the elapsed time (lines 59-63).</li>
+          <li>At the bound, the supervisor sends SIGTERM to the process group.</li>
+          <li>The adapters map only a <em>null</em> exit code to 124: <code>result.exitCode ?? (result.timedOut ? 124 : 1)</code> (<code>src/supervisor/adapters/codex.ts:92</code>). In every other case they drop <code>timedOut</code>.</li>
+        </ul>
+        <p>I ran the installed codex-cli 0.144.1 through the real <code>ProcessSupervisor</code> in a <code>git init</code>-ed temporary directory, with the nonexistent model above:</p>
+        <ul>
+          <li>Killed at 400, 800 and 1,500 ms: <code>exitCode=0 signal=null timedOut=true</code>, with empty stdout.</li>
+          <li>Left to finish (2.5 s bound): exit 1, with the API's 400.</li>
+          <li>The built <code>runVerificationCall({ harness: 'codex', model: 'baymax-review-nonexistent-model' }, { timeoutMs: 1000 })</code> returns <code>{"passed":true}</code> for a model the API rejects.</li>
+          <li>For comparison, <code>claude</code> outlives SIGTERM, is SIGKILLed after the 500 ms grace, and is correctly stored as <code>Timed out after 1s</code>.</li>
+        </ul>
+        <p><b>Why it blocks.</b> AC 2 is ticked: "A test call that exceeds its timeout is also <code>failed</code>, with a timeout message, within the bound". For Codex, that is false:</p>
+        <ul>
+          <li>A stalled call (stream retries, a rate-limit backoff, a hung MCP server start) is recorded as a pass with no error. The pipeline rule then accepts the model. That is the fail-open outcome this task exists to prevent.</li>
+          <li>Focus area ② assumes the opposite ("The adapter returns exit code 124 on a timeout").</li>
+          <li>The timeout test passes only because the <code>claude</code> shim's <code>sh</code> dies by signal.</li>
+        </ul>
+        <p><b>Required change.</b> A call that reached its bound must be stored <code>failed</code> with <code>Timed out after …</code>, whatever its exit code. Either fix is acceptable:</p>
+        <ul>
+          <li>Minimal: test <code>elapsed &gt;= timeoutMs</code> before <code>exitCode === 0</code>. In a scratch copy, this reorder turned the regression test below green in 25 runs out of 25, and the 10 existing tests stayed green.</li>
+          <li>Sturdier: carry the supervisor's <code>timedOut</code> through <code>HarnessExecutionResult</code> as an optional field that the three adapters set. Treat it as a timeout before looking at the exit code. Keep the elapsed comparison as the fallback for injected adapters. This also does half of the adjacent drain FINDING under General comments.</li>
+        </ul>
+        <p>Add a regression test next to the Codex test: a fake <code>codex</code> that, like the real CLI, exits 0 on SIGTERM (<code>trap 'exit 0' TERM</code>, and <code>sleep 5 &amp; wait $!</code> for a slow model). Give it a 300 ms bound, and expect <code>failed</code> / <code>Timed out after 300ms</code> in under 4 s. I wrote exactly this test in a scratch copy. On the current code it is red: the API returns <code>verificationStatus: "verified"</code>. Also correct Focus area ② and the AC 2 row of the test plan.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>src/supervisor/modelVerification.ts</code> (lines 58–64): the elapsed-time check now runs before the exit code, with a comment saying why. New regression test, "fails a codex call that exceeds the timeout even though codex exits 0 when stopped": the fake <code>codex</code> traps <code>TERM</code> and exits 0 for <code>gpt-slow</code>, as codex-cli 0.144.1 does. With a 300 ms bound the entry is stored <code>failed</code> / <code>Timed out after 300ms</code>, in under 4 seconds. Mutation: putting the exit-code check back first turns it red, and restoring the order turns it green (<code>cmp</code> byte-identical). It passed 3 runs in a row, and the other 10 tests stay green.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/modelVerification.ts:58-64 (round 3)</span></div>
+        <p><b>The round-2 blocker is fixed, and the fix holds against the real CLI.</b> A call that reaches its bound is now <code>failed</code>, whatever its exit code. I re-ran the round-2 reproduction: the built <code>runVerificationCall</code>, the installed codex-cli 0.144.1, and the nonexistent model <code>baymax-review-nonexistent-model</code>, so no tokens were spent.</p>
+        <ul>
+          <li>Bounds of 400 ms, 1 s and 1.5 s returned <code>Timed out after 400ms</code>, <code>1s</code> and <code>2s</code>. The message rounds to whole seconds from 1 s up. Round 2 measured <code>{"passed":true}</code> at 1 s.</li>
+          <li>A 20 s bound returned <code>failed</code>, and the stored text ends with the API's 400: "…is not supported when using Codex with a ChatGPT account".</li>
+          <li>In a scratch copy, putting the exit-code check back first (the round-2 order) turns exactly one test red: the new "fails a codex call that exceeds the timeout even though codex exits 0 when stopped".</li>
+        </ul>
+        <p><b>The time check has a real margin.</b> The timer is armed after <code>spawn</code>, and the result is read after the process has exited, so both happen inside the measured interval. In my test, Node timers fired at most 1 ms early relative to <code>Date.now()</code>. I ran 120 timed-out calls, 8 at a time, through the real <code>CodexAdapter</code> with a fake <code>codex</code> that exits 0 on SIGTERM:</p>
+        <ul>
+          <li>The adapter returned exit 0 every time. The round-2 code would have stored all 120 as <code>verified</code>.</li>
+          <li>Elapsed time minus the bound was at least +2 ms, +9 ms at the median, and never negative.</li>
+        </ul>
+        <p>The Timeout bullet at the top of this entry still describes the round-2 logic. See the nit under General comments.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/harnesses.ts</span></h3>
+      <p>Adds <code>POST /api/harnesses/models</code> (register and test) and <code>POST /api/harnesses/models/verify</code> (re-test, 404 when the model isn't in the catalog). Both validate <code>{ harness, model, effort? }</code> with zod and refuse harnesses outside <code>SUPPORTED_HARNESSES</code> with the <code>UnsupportedHarnessError</code> message. A rejected model still answers 200 with <code>failed</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/harnessModels.ts</span></h3>
+      <p>Adds <code>register</code>, <code>ensureRegistered</code> (<code>INSERT OR IGNORE</code>), <code>registerPipelineModels</code> (the union of every pipeline's four stages, like migration 009's backfill) and <code>recordVerification</code>. A pass clears the old error.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/index.ts</span></h3>
+      <p>Calls <code>registerPipelineModels()</code> right after <code>seedDefaultPipelines</code>, inside the start transaction (line 96).</p>
+      <p><b>Deviation from the spec:</b> the report places this in <code>src/db/seeds/pipelines.ts</code>. <code>seedDefaultPipelines</code> takes <code>PipelineStore | SqliteDatabase</code>, and a <code>PipelineStore</code> doesn't expose its database. Doing it at start also covers every pipeline, not only newly seeded ones. <code>src/db/seeds/pipelines.ts</code> is unchanged.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/types.ts</span>, <span class="file">src/server/app.ts</span></h3>
+      <p><code>ServerOptions.modelVerification</code> (adapter factory, timeout), decorated as <code>app.modelVerification</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p>Exports <code>SUPPORTED_HARNESSES</code>, so the endpoints refuse exactly what the drain can't run.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span>, <span class="file">docs/architecture.html</span></h3>
+      <p>Document the two endpoints, how the test call runs, and the pipeline rule.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/model-verification.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Eleven tests:</p>
+      <ul>
+        <li><b>Injected adapter:</b> verified, with the temporary directory gone afterwards; failed, with the error; verify flips failed to verified and 404s an unknown model; <code>agy</code> refused without any call.</li>
+        <li><b>Fake <code>claude</code> shim on a test-only <code>PATH</code>:</b> accepted, rejected with the CLI's stderr, and a 300 ms timeout against a 5-second sleep finishing in under 4 seconds.</li>
+        <li><b>Pipeline rule:</b> unknown and failed rejected, unverified and verified accepted. On updates, renaming and changing only the effort pass on a pipeline naming retired models, while a model change is checked.</li>
+        <li><b>Fresh daemon:</b> every seeded stage model is in the catalog.</li>
+      </ul>
+    </li>
+    <li>
+      <h3><span class="file">test/pipelines-routes.test.ts</span>, <span class="file">test/pipeline-snapshot-drain.test.ts</span>, <span class="file">test/project-configuration-integration.test.ts</span>, <span class="file">test/model-catalog.test.ts</span></h3>
+      <p>These tests create or edit pipelines with made-up models. Each now registers those models first, since that is what the new rule requires. The start-refresh test in <code>model-catalog</code> now expects the discovered model alongside the seeded ones the daemon registers.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① What the rule checks, and where</h3>
+      <p>The rule lives in the routes, not in <code>PipelineStore</code>. The built-in seeds still name retired models, so a store-level rule would break seeding, and clone would have to re-validate stages it only copies. <code>PUT</code> checks a stage only when it sets harness or model. Otherwise a rename would be blocked until #M7.2·3 replaces the seed models. <code>unverified</code> passes: the rule refuses only what is unknown or proven broken.</p>
+    </div>
+    <div class="card">
+      <h3>② Timeout detection</h3>
+      <p>The supervisor enforces the bound. The adapter returns exit code 124 on a timeout, but a CLI can also exit 124 on its own. So the verifier calls it a timeout when the call lasted the whole bound, and checks that before the exit code: codex-cli exits 0 on SIGTERM, so exit code 0 alone can't mean a pass (review round 2). A shorter non-zero exit reports the CLI's own output. The shim test proves the bound holds end to end.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Register an accepted model (AC 1)</td><td>Stored as <code>registered</code> / <code>verified</code> with <code>verifiedAt</code>, through both the injected adapter and the real adapter with the claude shim; the temporary directory is removed</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rejected model and timeout (AC 2)</td><td><code>failed</code> with the harness error (<code>API Error: model claude-9 not found</code>); a 300 ms bound against a 5-second sleep fails as <code>Timed out after 300ms</code> in under 4 seconds</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Pipeline rule (AC 3)</td><td>400 naming stage and model for unknown and failed; unverified and verified accepted; a <code>PUT</code> that changes only name, rounds or effort passes</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Fresh daemon (AC 4)</td><td>Every seeded stage model is <code>registered</code> in the catalog</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations</td><td>Each broken check turns tests red:
+        <ul>
+          <li>No unknown-model check: 2 red.</li>
+          <li>No failed-model check: 1 red.</li>
+          <li>Check untouched stages: 1 red.</li>
+          <li>No start registration: 1 red.</li>
+          <li>Any exit code passes: 4 red.</li>
+          <li>Temporary directory kept: 1 red.</li>
+        </ul>
+        All restored byte-identical (<code>cmp</code>)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Codex inside a Git repository (review round 1)</td><td>A fake <code>codex</code> that refuses to run outside a work tree verifies <code>gpt-6.1-sol</code>: red before the fix, green after; mutation (drop <code>git init</code>) turns it red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Harness with no adapter (review round 1)</td><td>The pipeline rule names the <code>agy</code> no-adapter reason instead of "register it first"; mutation turns it red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Codex timeout exits 0 (review round 2, AC 2)</td><td>A fake <code>codex</code> that exits 0 on SIGTERM is stored <code>failed</code> / <code>Timed out after 300ms</code>; mutation (exit code checked first) turns it red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 5)</td><td>Typecheck, lint, format, build and tests: 91 files, 1261 tests (after round-2 fixes)</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-09-30 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-09-30 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is round 3. The round-2 blocker is fixed: a call that reaches its bound is stored <code>failed</code>, whatever its exit code. I confirmed this three ways:</p>
+    <ul>
+      <li>With the installed <code>codex</code> at three bounds.</li>
+      <li>By mutation: the round-2 order turns the new test red.</li>
+      <li>Over 120 timed-out calls, every one caught.</li>
+    </ul>
+    <p>Everything else holds:</p>
+    <ul>
+      <li>CI is green: 91 files, 1,261 tests, on Node 25.2.1.</li>
+      <li>All seven mutations I re-ran turn tests red.</li>
+      <li>Nothing is left behind in <code>$TMPDIR</code>.</li>
+      <li>All five acceptance criteria have supporting code and tests.</li>
+    </ul>
+    <p>There is one optional nit under General comments: the writeup still describes the old timeout check in Focus area ② and in the tour. I found nothing new worth recording as a <code>FINDING</code>.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 75 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p>This is round 2. The round-1 blocker is fixed: with <code>git init</code>, the installed <code>codex</code> now runs and is judged on the model. There is one new blocker, in <code>modelVerification.ts</code>. Codex exits 0 when the timeout's SIGTERM arrives, and the verifier checks the exit code before the bound, so a Codex call that times out is stored <code>verified</code>. That breaks AC 2 for Codex and fails open. Everything else holds:</p>
+    <ul>
+      <li>CI is green: 91 files, 1,260 tests, on Node 25.2.1.</li>
+      <li>The four mutations I re-ran all turn red, with the claimed counts.</li>
+      <li>The built verifier stores the real rejection text from both installed CLIs.</li>
+      <li>Every temporary directory is removed, including on the timeout path.</li>
+    </ul>
+    <p>Below there are also one optional nit and one <code>FINDING</code> note.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-09-30 — confidence 60 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-09-30 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>One blocker. The rest is ready.</b> The blocker is inline at <code>src/supervisor/modelVerification.ts:40</code>: Codex refuses the non-Git temporary directory, so no Codex model can verify. The endpoints, the pipeline rule, the start-time registration, the README and the architecture API table match the spec. The tests are strong; mutation results are inline at <code>src/server/routes/pipelines.ts</code>. For the re-review, show three things: the new Codex test red before the fix and green after, the six mutations still red, and <code>npm run ci</code> green.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Done: the Codex test was red before the fix and is green after; all six original mutations, plus the two new ones, still go red; <code>npm run ci</code> is green with 91 files and 1260 tests.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Local CI is green, on Node 25.2.1 rather than the pinned Node 22.</b> <code>.nvmrc</code> pins 22, but this machine has only Node 25.2.1 (default), 24.11.1 and 16. Switching would mean rebuilding <code>better-sqlite3</code> inside <code>node_modules</code>, so I ran <code>npm run ci</code> on the default. Typecheck, lint, format and build are clean, and the tests pass: 91 files, 1259 tests, matching the test plan. Assumption: the Node 22 run in GitHub Actions gives the same result. Nothing in this change uses a Node-version-specific API.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The seed deviation is accepted.</b> The spec registers seeded models inside <code>seedDefaultPipelines</code>. This change registers them at daemon start instead (<code>src/server/index.ts:96</code>), in the same transaction as the seeds. It covers every pipeline, archived ones included, using migration 009's <code>TRIM</code>/<code>UNION</code> query. AC 4 is phrased "after daemon start", and daemon start is the only production caller of <code>seedDefaultPipelines</code>, so the catalog invariant holds wherever the pipeline rule runs. One correction to the tour: <code>seedDefaultPipelines</code> takes <code>PipelineStore | SqliteDatabase</code>, not only a store. The stated reason holds only for the store-typed call, whose database is private. Recorded as an assumption, not a finding.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged, and the tour entry is corrected: <code>seedDefaultPipelines</code> takes <code>PipelineStore | SqliteDatabase</code>. Registering at start still covers every pipeline, not only newly seeded ones.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified myself (round 2).</b> One blocker remains, inline at <code>src/supervisor/modelVerification.ts:58-63</code>. Everything below holds:</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green on Node 25.2.1. Typecheck, lint, format and build pass, and 1,260 tests pass in 91 files. Same assumption as round 1: this machine still has no Node 22 (only 16 and 25), and nothing new depends on the Node version.</li>
+      <li><b>Real CLIs.</b> Both installed CLIs were run with a nonexistent model, so no tokens were spent; results are inline at <code>modelVerification.ts</code>. Codex in a bare temporary directory still refuses, and after <code>git init</code> it runs. The built verifier stores each CLI's own rejection text.</li>
+      <li><b>Mutations.</b> I ran these in a scratch copy, and each was restored byte-identical (<code>cmp</code>):
+        <ul>
+          <li>Dropping <code>git init</code>: 1 red, the new Codex test.</li>
+          <li>Dropping the no-adapter branch: 1 red.</li>
+          <li>Letting any exit code pass: 4 red.</li>
+          <li>Checking every stage on <code>PUT</code>: 2 red.</li>
+        </ul></li>
+      <li><b>Cleanup.</b> A full run of <code>test/model-verification.test.ts</code> and two real-CLI runs left no new <code>baymax-verify-*</code> directory, including on the timeout path. <code>$TMPDIR</code> does hold 22 such directories, stamped 17:47, 17:54 and 18:02 in sets of 7, 7 and 8. That matches full test runs with the <code>fs.rm</code> mutation applied, so they are leftovers of earlier mutation runs, not of this code. They are safe to delete.</li>
+      <li><b>Access.</b> Both new <code>POST</code> routes sit behind the global <code>onRequest</code> local-access hook (<code>src/server/app.ts:55</code>), so a cross-origin page cannot trigger a test call.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the reply on <code>src/supervisor/modelVerification.ts:58-63</code>. Local CI is green: 91 files, 1261 tests.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Optional: the writeup's figures predate round 1.</b> The header says 14 files and +678 / −5. The working tree has 15 files: 13 modified and 2 new, not counting the report and this writeup, at +680 / −5. The tour still says "Nine tests" for <code>test/model-verification.test.ts</code>, which now has ten. The diff excerpt's line numbers (51-53, 66) have also shifted to 58-60 and 73. Refresh them with the round-2 fix.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the header now reads 14 files (12 modified, counting <code>README.md</code>, plus 2 new; docs excluded) and +700 / −5. The tour says eleven tests, and the verifier excerpt shows the new order with its line numbers.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The harness adapters drop the supervisor's <code>timedOut</code>, so a Codex drain phase that hits its time limit reaches the runner as a clean exit 0.</b></p>
+    <p>The three CLI adapters return <code>exitCode: result.exitCode ?? (result.timedOut ? 124 : 1)</code> (<code>src/supervisor/adapters/codex.ts:92</code>, <code>claude.ts:97</code>, <code>opencode.ts:107</code>; <code>HomeLabAdapter</code> inherits the last). <code>HarnessExecutionResult</code> (<code>src/supervisor/types.ts:58-63</code>) has no <code>timedOut</code> field, although #M6.2·5's constraint lists it in the adapter result shape. codex-cli 0.144.1 exits 0 on SIGTERM, as measured inline at <code>modelVerification.ts</code>. So a Codex refine, implement, review or rework run that exceeds <code>DEFAULT_PHASE_TIMEOUT_MS</code> (1 h) or <code>parameters.timeoutMs</code> gets past every runner's <code>exitCode !== 0</code> branch (<code>refine.ts:178</code>, <code>implement.ts:107</code>, <code>review.ts:95</code>, <code>rework.ts:109</code> in <code>src/orchestrator/phases/</code>) and is judged only on disk. Usually it halts with a misleading reason, such as "Task status remained 'In progress' after implementation process completed with exit code 0", rather than a timeout. If the phase changed the report status before it was cut off, a half-finished phase can be accepted as complete. Claude is not affected: it outlives SIGTERM, is SIGKILLed, and maps to 124. opencode is not installed here, so its behaviour is unverified. If this report takes the sturdier fix (carrying <code>timedOut</code> through the adapters), only the four runners remain. Not already covered: I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>adapters/codex.ts</code>, <code>CodexAdapter</code>, <code>timedOut</code>, <code>SIGTERM</code> and <code>124</code>. #M6.2·5 (Done) fixed the group kill and escalation, not this exit-code mapping.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged. The drain records this as a note, in the report and in <code>docs/tasks/m7/notes.md</code>. It stays out of this report's scope.</p>
+        </div>
+      </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified myself (round 3).</b> No blockers. The real-CLI results and the timing measurements are inline at <code>modelVerification.ts:58-64</code>.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> is green on Node 25.2.1: typecheck, lint, format and build pass, and 1,261 tests pass in 91 files, matching the test plan. Same assumption as rounds 1 and 2: this machine still has no Node 22 (only 16, 24.11.1 and 25.2.1), and nothing in this change depends on the Node version.</li>
+      <li><b>Mutations.</b> I ran these in a scratch copy against the five affected test files. Each was restored byte-identical (<code>cmp</code>).
+        <ul>
+          <li>Exit-code check before the bound (the round-2 order): 1 red, the new Codex timeout test.</li>
+          <li>No <code>git init</code>: 2 red, both Codex tests.</li>
+          <li>No unknown-model check: 2 red.</li>
+          <li>No failed-model check: 1 red.</li>
+          <li>Checking every stage on <code>PUT</code>: 2 red, including the edit-during-a-run route test.</li>
+          <li>No start registration: 1 red.</li>
+          <li>Any exit code passes: 3 red.</li>
+        </ul></li>
+      <li><b>Flakiness.</b> I ran <code>test/model-verification.test.ts</code> 12 times, 4 at a time. All runs were green.</li>
+      <li><b>Cleanup.</b> CI, the real-CLI runs and the stress runs left no new <code>baymax-verify-*</code> directory. The 22 leftovers that round 2 traced to earlier mutation runs are still in <code>$TMPDIR</code>.</li>
+      <li><b>Bypass paths.</b> <code>stageOverrides</code> accepts only <code>endpoint</code>, <code>endpointUrl</code>, <code>baseUrl</code>, <code>server</code> and <code>timeoutMs</code>, so it cannot change a stage's harness or model around the rule. Clone stays unchecked, as the spec says. The UI only reads <code>/api/pipelines</code> today, so no existing screen saves a pipeline that the rule now refuses.</li>
+      <li><b>Round-2 FINDING.</b> The <code>[ADJACENT]</code> note on adapters dropping <code>timedOut</code> is still open. The reply says the drain records it in <code>docs/tasks/m7/notes.md</code>. As of this review, that file has no entry for it, so make sure it lands.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Optional, but worth fixing before <code>/commit-push-task</code>: the writeup still describes the timeout check as it worked before round 2.</b> The round-2 blocker asked for Focus area ② to be corrected, and the reply does not mention it. The writeup is committed with the code, and the TL;DR points readers at exactly this logic. Stale spots:</p>
+    <ul>
+      <li><b>Focus area ②</b> says "The adapter returns exit code 124 on a timeout". That is false for Codex, which exits 0 when stopped. The verifier no longer uses the exit code to detect a timeout: a call that lasts the whole bound is <code>Timed out after …</code>, whatever its exit code.</li>
+      <li><b>The Timeout bullet</b> in the <code>modelVerification.ts</code> tour entry says "A non-zero exit that ran for the whole bound…". That is the round-2 logic.</li>
+      <li><b>The Mutations row</b> of the test plan: "Any exit code passes" now turns 3 tests red, not 4. The Claude timeout test is now caught by the time check first.</li>
+      <li><b>The <code>pipelines.ts</code> excerpt</b> shows old line numbers. <code>catalogModelProblem</code> now starts at line 66, not 65, and the failed check is at line 84, not 79.</li>
+      <li><b>The test list</b> for <code>test/model-verification.test.ts</code> names only the <code>claude</code> shim tests under the real adapter. It leaves out the two Codex tests, although the count of eleven is right.</li>
+    </ul>
+    <p>This is doc lag only. The code, the README and the architecture API table are correct, so it does not block.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The pipeline rule applies only to future create and update requests. Existing pipelines and running drains are unaffected.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-09-30</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -7,25 +7,25 @@ export const DEFAULT_PIPELINE_SEEDS: CreatePipelineInput[] = [
     seedKey: 'triple-check',
     name: 'Triple-Check',
     description:
-      'Claude Code + Opus planning, Codex + GPT-5 implementation, and Codex adversarial review',
+      'Claude Code + Opus 5.5 planning and rework, Codex + GPT-6.1 Sol implementation and adversarial review',
     refine: {
       harness: 'claude',
-      model: 'claude-3-opus-latest',
+      model: 'claude-opus-5-5',
       effort: 'high',
     },
     implement: {
       harness: 'codex',
-      model: 'gpt-5-codex',
+      model: 'gpt-6.1-sol',
       effort: 'high',
     },
     review: {
       harness: 'codex',
-      model: 'gpt-5-codex',
+      model: 'gpt-6.1-sol',
       effort: 'high',
     },
     rework: {
       harness: 'claude',
-      model: 'claude-3-7-sonnet-latest',
+      model: 'claude-opus-5-5',
       effort: 'high',
     },
     isDefault: true,
@@ -34,25 +34,25 @@ export const DEFAULT_PIPELINE_SEEDS: CreatePipelineInput[] = [
   {
     seedKey: 'high-throughput',
     name: 'High Throughput',
-    description: 'Fast turnaround pipeline with Sonnet and GPT-5 across stages',
+    description: 'Fast turnaround pipeline with Sonnet 5.5 and GPT-6.1 Sol across stages',
     refine: {
       harness: 'claude',
-      model: 'claude-3-7-sonnet-latest',
+      model: 'claude-sonnet-5-5',
       effort: 'medium',
     },
     implement: {
       harness: 'codex',
-      model: 'gpt-5-codex',
+      model: 'gpt-6.1-sol',
       effort: 'medium',
     },
     review: {
       harness: 'claude',
-      model: 'claude-3-7-sonnet-latest',
+      model: 'claude-sonnet-5-5',
       effort: 'medium',
     },
     rework: {
       harness: 'codex',
-      model: 'gpt-5-codex',
+      model: 'gpt-6.1-sol',
       effort: 'medium',
     },
     isDefault: false,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 export const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
 export type PipelineStageName = (typeof PIPELINE_STAGES)[number];
@@ -61,6 +61,16 @@ async function errorText(response: Response): Promise<string> {
   }
 }
 
+/** `GET /api/pipelines/:id/archive-preview`: what archiving would remove from the queues. */
+export interface ArchivePreview {
+  isDefault: boolean;
+  projects: Array<{
+    projectId: string;
+    projectName: string;
+    tasks: Array<{ queueId: string; id: string; title: string }>;
+  }>;
+}
+
 export interface PipelineListViewProps {
   /** Called after an action changed the pipelines, so other views (the queue) reload them. */
   onChanged?: () => void;
@@ -74,6 +84,23 @@ export function PipelineListView({ onChanged }: PipelineListViewProps): React.JS
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<PipelineView | null>(null);
+  const [preview, setPreview] = useState<ArchivePreview | null>(null);
+  const [newDefaultId, setNewDefaultId] = useState('');
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const archiveDialogRef = useRef<HTMLDialogElement>(null);
+
+  // A real modal, like the halt confirmation: focus and Escape stay inside it while it is open.
+  useEffect(() => {
+    const dialog = archiveDialogRef.current;
+    if (!archiveTarget || !dialog || dialog.open) return;
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();
+    } else {
+      // Fallback for test or server environments without <dialog> support.
+      dialog.setAttribute('open', 'true');
+    }
+  }, [archiveTarget]);
 
   const load = useCallback(async () => {
     try {
@@ -117,6 +144,51 @@ export function PipelineListView({ onChanged }: PipelineListViewProps): React.JS
       onChanged?.();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openArchive = async (pipeline: PipelineView) => {
+    setArchiveTarget(pipeline);
+    setPreview(null);
+    setNewDefaultId('');
+    setArchiveError(null);
+    try {
+      const response = await fetch(
+        `/api/pipelines/${encodeURIComponent(pipeline.id)}/archive-preview`,
+      );
+      if (!response.ok) throw new Error(await errorText(response));
+      setPreview(((await response.json()) as { data: ArchivePreview }).data);
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const closeArchive = () => {
+    setArchiveTarget(null);
+    setPreview(null);
+    setArchiveError(null);
+  };
+
+  const confirmArchive = async () => {
+    if (!archiveTarget) return;
+    setBusy(true);
+    try {
+      const response = await fetch(
+        `/api/pipelines/${encodeURIComponent(archiveTarget.id)}/archive`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newDefaultId ? { newDefaultId } : {}),
+        },
+      );
+      if (!response.ok) throw new Error(await errorText(response));
+      closeArchive();
+      await load();
+      onChanged?.();
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -181,6 +253,14 @@ export function PipelineListView({ onChanged }: PipelineListViewProps): React.JS
             >
               Clone
             </button>
+            <button
+              type="button"
+              disabled={busy}
+              data-testid={`pipeline-archive-${pipeline.id}`}
+              onClick={() => void openArchive(pipeline)}
+            >
+              Archive
+            </button>
             {!pipeline.isDefault && (
               <button
                 type="button"
@@ -216,6 +296,93 @@ export function PipelineListView({ onChanged }: PipelineListViewProps): React.JS
         </p>
       )}
       <div className="cockpit-grid">{active.map((pipeline) => card(pipeline, false))}</div>
+      {archiveTarget && (
+        <dialog
+          ref={archiveDialogRef}
+          aria-labelledby="archive-dialog-title"
+          className="cockpit-card archive-dialog"
+          data-testid="archive-dialog"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!busy) closeArchive();
+          }}
+        >
+          <h3 id="archive-dialog-title">Archive “{archiveTarget.name}”?</h3>
+          {archiveError && (
+            <p role="alert" data-testid="archive-dialog-error">
+              {archiveError}
+            </p>
+          )}
+          {!preview && !archiveError && <p>Checking the queues…</p>}
+          {preview && (
+            <>
+              {preview.projects.length === 0 ? (
+                <p data-testid="archive-dialog-none">No queued task is waiting on this pipeline.</p>
+              ) : (
+                <>
+                  <p>These waiting tasks will be removed from their queues:</p>
+                  {preview.projects.map((project) => (
+                    <div
+                      key={project.projectId}
+                      data-testid={`archive-dialog-project-${project.projectId}`}
+                    >
+                      <h4>{project.projectName}</h4>
+                      <ul>
+                        {project.tasks.map((task) => (
+                          <li
+                            key={task.queueId}
+                            data-testid={`archive-dialog-task-${task.queueId}`}
+                          >
+                            {task.id} — {task.title}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </>
+              )}
+              <p>Tasks already started keep running on their own copy of the pipeline.</p>
+              {preview.isDefault && (
+                <label>
+                  New default pipeline{' '}
+                  <select
+                    data-testid="archive-new-default"
+                    value={newDefaultId}
+                    onChange={(event) => setNewDefaultId(event.target.value)}
+                  >
+                    <option value="">Choose…</option>
+                    {active
+                      .filter((pipeline) => pipeline.id !== archiveTarget.id)
+                      .map((pipeline) => (
+                        <option key={pipeline.id} value={pipeline.id}>
+                          {pipeline.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+            </>
+          )}
+          <div className="pipeline-actions">
+            <button
+              type="button"
+              data-testid="archive-confirm"
+              disabled={busy || !preview || (preview.isDefault && !newDefaultId)}
+              onClick={() => void confirmArchive()}
+            >
+              Archive
+            </button>
+            <button
+              type="button"
+              data-testid="archive-cancel"
+              disabled={busy}
+              onClick={closeArchive}
+            >
+              Cancel
+            </button>
+          </div>
+        </dialog>
+      )}
       {archived.length > 0 && (
         <section data-testid="pipeline-archived-section">
           <h3>Archived</h3>

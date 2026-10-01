@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { HarnessModelStore } from '../src/db/index.js';
 import { createDaemonServer } from '../src/server/index.js';
 
 describe('project configuration on a fresh daemon', () => {
@@ -112,6 +113,10 @@ describe('project configuration on a fresh daemon', () => {
           .data.project.path,
       ).toBe(await fs.realpath(secondPath));
 
+      const catalog = new HarnessModelStore(daemon.db.getDatabase());
+      for (const stage of ['refine', 'implement', 'review', 'rework']) {
+        catalog.ensureRegistered('codex', `model-${stage}`);
+      }
       const customPipeline = await daemon.app.inject({
         method: 'POST',
         url: '/api/pipelines',

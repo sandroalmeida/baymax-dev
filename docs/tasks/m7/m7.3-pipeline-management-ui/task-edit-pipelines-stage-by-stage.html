@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: a create/edit form where each stage is set up as harness → model → effort, with the review round limit alongside and a way to register and test a missing model.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -31,27 +31,34 @@
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — a new editor component in <code>ui/src/components/</code>, opened from New and Edit in the list (#M7.3·1). It uses <code>POST</code> / <code>PUT /api/pipelines</code> and the model catalog endpoints (#M7.2·1, #M7.2·2).</li>
-    <li><b>Stage fields</b> — the harness choices are the ones with an adapter (<code>claude</code>, <code>codex</code>, <code>opencode</code>). <code>agy</code> is shown disabled with the reason from <code>src/orchestrator/phases/refine.ts</code>. The model list shows only the chosen harness's catalog entries with their status. The effort list shows only that harness's effort options. Changing the harness clears the model and effort. Changing the model keeps the effort only if the new model accepts it.</li>
-    <li><b>Register a model</b> — an "Add model" field on the model select starts a verification (#M7.2·2), shows a progress state, and then shows either success or the harness's error text. Only verified models can be selected.</li>
-    <li><b>Review rounds</b> — a number input for <code>maxReviewRounds</code>. The form shows the loop as <code>review ⇄ rework, up to N rounds</code>.</li>
-    <li><b>Saving</b> — server errors are shown on the field they concern. Saving takes effect for the next task that starts (#M7.1·2), and the form says so when a queue is running.</li>
-    <li><b>Constraint</b> — the pipeline data sent to the server keeps the existing <code>createPipelineSchema</code> shape, extended only with <code>maxReviewRounds</code>.</li>
+    <li><b>Area touched</b> — a new <code>ui/src/components/PipelineEditor.tsx</code>, opened from <b>New pipeline</b> (above the list) and an <b>Edit</b> button on each active card in <code>ui/src/components/PipelineListView.tsx</code>; <code>ui/src/App.tsx</code> (passes whether a queue run is active); <code>test/helpers/fakeDaemon.tsx</code> (fake <code>POST</code> / <code>PUT /api/pipelines</code> and <code>POST /api/harnesses/models</code>); a new <code>test/ui-pipeline-editor.test.tsx</code>; the Pipelines paragraph in <code>README.md</code>. The server already has every route the editor needs: <code>POST</code> / <code>PUT /api/pipelines</code> (#M7.2·2 rule), <code>GET</code> / <code>POST /api/harnesses/models</code> (#M7.2·1, #M7.2·2).</li>
+    <li><b>Fields</b> — name, description, the four stages (refine, implement, review, rework) and <code>maxReviewRounds</code> (a whole number ≥ 1, default 3). The form shows the loop as <code>review ⇄ rework, up to N rounds</code>.</li>
+    <li><b>Stage fields</b> — harness, then model, then effort, in that order:
+      <ul>
+        <li><b>Harness</b> — <code>claude</code>, <code>codex</code>, <code>opencode</code>, <code>homelab</code>; <code>agy</code> appears disabled with the no-adapter reason. Offering <code>homelab</code> settles the #M7.2·1 finding in <code>docs/tasks/m7/notes.md</code>: discovered home-lab models are filed under <code>homelab</code>, and the adapter already runs that harness (<code>resolveHarnessAdapter</code>).</li>
+        <li><b>Model</b> — the chosen harness's catalog models, labelled with their status. <code>failed</code> models are listed but disabled, with their error, because the server refuses them. <code>unverified</code> and <code>verified</code> are selectable, matching the server rule (#M7.2·2): discovered and backfilled models start unverified, and registering always verifies.</li>
+        <li><b>Effort</b> — the model's own efforts if it has any (codex, from the cache), else the harness's (claude, from <code>--help</code>), else no effort field at all (opencode, homelab).</li>
+      </ul>
+      Changing the harness clears the model and effort. Changing the model keeps the effort only if the new model accepts it.</li>
+    <li><b>Register a model</b> — under each model select, "Add model…" takes a model ID and calls <code>POST /api/harnesses/models</code> (one real test call). While the call runs, the form shows a pending state. On <code>verified</code> the model is added to the list and selected. On <code>failed</code> it shows the harness's error and the model stays unselectable.</li>
+    <li><b>Editing an existing pipeline</b> — a stage whose current model isn't in the catalog (for example a retired seed) is shown as its current value, marked "not in catalog". The <code>PUT</code> sends only the fields the user changed, so an untouched stage is never re-checked by the server and a rename still saves.</li>
+    <li><b>Saving</b> — <code>POST</code> for new, <code>PUT</code> for edit. Server errors (400 messages name the stage and model) show in the form, which stays open. On success the form closes and the list, the queue dropdown and the cockpit reload (<code>onChanged</code>). While a queue run is active, the form says the change applies to the next task that starts (#M7.1·2).</li>
+    <li><b>Constraint</b> — requests use the existing <code>createPipelineSchema</code> / <code>updatePipelineSchema</code> shapes. No server change is needed; if one turns out to be, that is a finding.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A pipeline created from the form appears in the list and the queue dropdown, with the harness, model and effort chosen for each stage.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Model and effort lists always match the chosen harness. Switching the harness clears the model and effort that no longer apply.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Entering an unknown model runs the test. A passing model becomes selectable. A failing model shows the harness error and can't be saved.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Editing a pipeline, including its review round limit, while a queue runs is saved, and the form states that it applies to the next task. UI tests cover these flows.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A pipeline created from the form (name, four stages with harness / model / effort, review rounds) is sent as a <code>POST</code> with exactly those values, and appears in the list and the queue dropdown.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Model and effort options always match the chosen harness and model (per-model efforts first, then the harness's); switching the harness clears model and effort; <code>failed</code> models are disabled — each verified by breaking it and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Adding an unknown model runs the register call: a verified result becomes selectable and selected; a failed one shows the harness error and stays unselectable.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Editing a pipeline that names a retired model and changing only its name or review round limit sends a <code>PUT</code> without stages and saves. While a run is active the form shows the "applies to the next task" note. A server 400 is shown in the form. <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.1·1, #M7.1·2 — <code>maxReviewRounds</code> and editing during a run.</li>
-    <li>#M7.2·1, #M7.2·2 — model and effort options, registration and verification.</li>
-    <li>#M7.3·1 — the list that opens the editor.</li>
+    <li>#M7.1·1, #M7.1·2 (Done) — <code>maxReviewRounds</code> and editing during a run.</li>
+    <li>#M7.2·1, #M7.2·2 (Done) — model and effort options, registration and verification.</li>
+    <li>#M7.3·1 (Done) — the list that opens the editor.</li>
   </ul>
 
   <h2>Definition of done</h2>

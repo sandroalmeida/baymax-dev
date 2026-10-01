@@ -26,6 +26,7 @@ import {
   HomeLabServerHealth,
 } from './components/HarnessRegistryView.js';
 import { CostBreakdownView } from './components/CostBreakdownView.js';
+import { PipelineListView } from './components/PipelineListView.js';
 import { ModelPricesView } from './components/ModelPricesView.js';
 import type { CostViewMode } from './components/CostToggle.js';
 import type { CombinedCostSummaryResponse } from './types/cost.js';
@@ -82,8 +83,6 @@ interface PipelineStage {
   model: string;
   effort?: string;
 }
-
-const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
 
 /**
  * The review round limit shown for a task: a started task's pipeline copy wins, then the
@@ -195,8 +194,8 @@ export function App({
   const [queueBusy, setQueueBusy] = useState(false);
   const [pipelineOptions, setPipelineOptions] = useState<PipelineOption[]>([]);
   const [pipelinePresets, setPipelinePresets] = useState<PipelinePreset[]>([]);
-  const [pipelineError, setPipelineError] = useState<string | null>(null);
-  const [pipelinesLoading, setPipelinesLoading] = useState(true);
+  // Bumped when the Pipelines tab changes a pipeline, so the queue's pipeline options reload.
+  const [pipelinesReloadToken, setPipelinesReloadToken] = useState(0);
   // Bumped each time the catalog drawer opens, so it shows the badges as they are on disk now.
   const [catalogReloadToken, setCatalogReloadToken] = useState(0);
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
@@ -217,16 +216,12 @@ export function App({
         const body = (await response.json()) as { data: PipelinePreset[] };
         setPipelinePresets(body.data);
         setPipelineOptions(body.data.map((pipeline) => ({ id: pipeline.id, name: pipeline.name })));
-        setPipelineError(null);
-      } catch (error) {
-        if (!controller.signal.aborted)
-          setPipelineError(error instanceof Error ? error.message : String(error));
-      } finally {
-        if (!controller.signal.aborted) setPipelinesLoading(false);
+      } catch {
+        // The Pipelines tab reports its own load errors; the queue keeps its last options.
       }
     })();
     return () => controller.abort();
-  }, []);
+  }, [pipelinesReloadToken]);
 
   React.useEffect(() => {
     if (!activeProjectId) {
@@ -1090,48 +1085,10 @@ export function App({
         >
           <div className="baymax-hero">
             <h2>Agent Pipeline Engine</h2>
-            <p>
-              Configure autonomous pipeline presets and multi-stage lifecycle runners for project{' '}
-              <strong>{activeProjectId}</strong>.
-            </p>
+            <p>Pipeline presets and their stage runners. Pipelines are shared by every project.</p>
           </div>
 
-          {pipelineError && <p role="alert">Pipelines: {pipelineError}</p>}
-          {pipelinesLoading && (
-            <p className="cockpit-card" data-testid="pipeline-presets-loading">
-              Loading pipeline presets…
-            </p>
-          )}
-          {!pipelinesLoading && !pipelineError && pipelinePresets.length === 0 && (
-            <p className="cockpit-card" data-testid="pipeline-presets-empty">
-              No pipeline presets are saved.
-            </p>
-          )}
-          <div className="cockpit-grid">
-            {pipelinePresets.map((preset) => (
-              <div
-                key={preset.id}
-                className="cockpit-card"
-                data-testid={`pipeline-preset-card-${preset.id}`}
-              >
-                <h3>{preset.name}</h3>
-                {preset.description && <p>{preset.description}</p>}
-                <ol className="pipeline-stage-list">
-                  {PIPELINE_STAGES.map((stage) =>
-                    preset[stage] ? (
-                      <li key={stage} data-testid={`pipeline-stage-${preset.id}-${stage}`}>
-                        {stage}: {preset[stage]!.harness} · {preset[stage]!.model}
-                        {preset[stage]!.effort ? ` · ${preset[stage]!.effort}` : ''}
-                      </li>
-                    ) : null,
-                  )}
-                </ol>
-                {preset.isDefault && (
-                  <span className="status-pill status-pill--ready">Default Preset</span>
-                )}
-              </div>
-            ))}
-          </div>
+          <PipelineListView onChanged={() => setPipelinesReloadToken((token) => token + 1)} />
         </section>
       )}
 

@@ -206,13 +206,13 @@ describe('release gate: a disposable end-to-end drain', () => {
     expect(invoked[0]).toEqual([
       'claude',
       '--model',
-      'claude-3-opus-latest',
+      'claude-opus-5-5',
       '--effort',
       'high',
       '-p',
       `/refine-report ${path.join(root, 'docs', 'tasks', REPORT)}`,
     ]);
-    expect(invoked[1].slice(0, 5)).toEqual(['codex', 'exec', '--model', 'gpt-5-codex', '-c']);
+    expect(invoked[1].slice(0, 5)).toEqual(['codex', 'exec', '--model', 'gpt-6.1-sol', '-c']);
 
     // Cost: one attributed row per harness execution, with the tokens each CLI printed.
     const rows = new CostLedgerStore(instance.app.db!.getDatabase()).getByProject(projectId);

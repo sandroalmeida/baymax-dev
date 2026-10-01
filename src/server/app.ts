@@ -8,6 +8,7 @@ import { tasksRoutes } from './routes/tasks.js';
 import { pipelinesRoutes } from './routes/pipelines.js';
 import { haltResolutionRoutes } from './routes/haltResolution.js';
 import { costsRoutes } from './routes/costs.js';
+import { rateCardsRoutes } from './routes/rateCards.js';
 import { projectsRoutes } from './routes/projects.js';
 import { queueRoutes } from './routes/queue.js';
 import { queueExecutionRoutes } from './routes/queueExecution.js';
@@ -136,6 +137,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.register(pipelinesRoutes);
   app.register(haltResolutionRoutes);
   app.register(costsRoutes);
+  app.register(rateCardsRoutes);
   app.register(uiRoutes, { uiDistRoot: options?.uiDistRoot });
 
   return app;

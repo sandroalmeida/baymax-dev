@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — prove pipeline edits during a live drain</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Prove pipeline edits during a live drain</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.4-release-proof/task-prove-pipeline-edits-during-a-live-drain.html"><code>task-prove-pipeline-edits-during-a-live-drain.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 1 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+268</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A new end-to-end test, <code>test/pipeline-edits-live-drain-e2e.test.ts</code>, runs the real daemon on a disposable repository with the fake harness CLI. It drains three reports and changes pipelines through the HTTP API while the drain runs. T1 had already started, so it keeps its snapshot: both its reviews run on <code>gpt-6.1-sol</code>, and it survives a failed round under its own limit of 3, even though the edit set the limit to 1. T3 starts after the edit and runs on <code>gpt-5.5</code> with a limit of 1. T2's pipeline was archived, so T2 never runs. No production code changes. Look hardest at <b>where the edit lands</b> (Focus ①): during T1's first review, as the report's Scenario now says.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>M7.1·2, M7.1·3 and M7.3·2 each prove their rule in isolation: the per-task snapshot, the per-pipeline round limit, and archive with queue cleanup. Nothing proved them together on a live drain. That is the moment the user's rule ("a running task keeps the pipeline it started with; new tasks pick up the edits") actually matters.</p>
+  <ul>
+    <li>Unit tests feed the coordinator a fixed list. Only a real run shows that an HTTP edit made mid-run reaches the next task and not the current one.</li>
+    <li>It closes M7 with a CI-runnable proof, built like the M6.4·3 release gate.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.4-release-proof/task-prove-pipeline-edits-during-a-live-drain.html"><code>task-prove-pipeline-edits-during-a-live-drain.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The snapshot, round-limit and archive rules were each covered by unit or route tests.</li>
+        <li>No test edited or archived a pipeline while a real drain was running.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>One e2e test drives the whole scenario through the HTTP API, the WebSocket and the default adapters.</li>
+        <li>It checks the model each review ran on in three places (stage events, CLI command lines, cost ledger), the queue snapshots, and what reached <code>origin</code>.</li>
+        <li>It fails if the drain reads the live pipeline instead of the snapshot, or if it runs a removed queue item.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Show the old code and the new code
+    side by side — old on the left, new on the right — and drop review notes
+    right under the lines they're about.</p>
+
+  <ol class="steps">
+    <li>
+      <h3><span class="file">test/pipeline-edits-live-drain-e2e.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The world mirrors <code>test/release-gate-e2e.test.ts</code>, with three reports. P is the seeded default (Triple-Check). Q is its clone, and T2 is staged on it. The fake CLI blocks the first review. While it is blocked, the test registers <code>codex/gpt-5.5</code> in the catalog, edits P with <code>PUT</code>, and archives Q, which removes T2 (<code>removedTasks: 1</code>). Then it releases the block. The test then checks four things:</p>
+      <ul>
+        <li>The run ends <code>completed</code>.</li>
+        <li>Each review's model, in three places: <code>task:stage_start</code> frames, <code>calls.log</code> argv after <code>--model</code>, and ledger rows by report file.</li>
+        <li>T2 has no frames and no CLI calls.</li>
+        <li>The queue snapshots (T1 has 3 rounds and <code>gpt-6.1-sol</code>; T3 has 1 and <code>gpt-5.5</code>), Done on <code>origin</code> for T1 and T3, and T2 left Open.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">169</span> <span class="add">    // T1 is in its first review: it has started, so it runs on its snapshot from here on.</span>
+<span class="ln">170</span> <span class="add">    await waitFor(() =&gt; existsSync(path.join(controlDir, 'blocked-review')));</span>
+<span class="ln">171</span> <span class="add">    new HarnessModelStore(db).register('codex', 'gpt-5.5');</span>
+<span class="ln">172</span> <span class="add">    const edited = await api.inject({</span>
+<span class="ln">173</span> <span class="add">      method: 'PUT',</span>
+<span class="ln">174</span> <span class="add">      url: `/api/pipelines/${p.id}`,</span>
+<span class="ln">175</span> <span class="add">      payload: { review: { model: 'gpt-5.5' }, maxReviewRounds: 1 },</span>
+<span class="ln">176</span> <span class="add">    });</span>
+…
+<span class="ln">178</span> <span class="add">    const archived = await api.inject({</span>
+<span class="ln">179</span> <span class="add">      method: 'POST',</span>
+<span class="ln">180</span> <span class="add">      url: `/api/pipelines/${q.id}/archive`,</span>
+…
+<span class="ln">198</span> <span class="add">    const reviews = frames</span>
+…
+<span class="ln">201</span> <span class="add">    expect(reviews).toEqual([</span>
+<span class="ln">202</span> <span class="add">      ['E2E·1', 'gpt-6.1-sol'],</span>
+<span class="ln">203</span> <span class="add">      ['E2E·1', 'gpt-6.1-sol'],</span>
+<span class="ln">204</span> <span class="add">      ['E2E·3', 'gpt-5.5'],</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-edits-live-drain-e2e.test.ts:50</span></div>
+        <p><b>If an assertion in the edit window fails, teardown hangs and leaves a harness process that never exits.</b> Lines 166–181 run while T1's first review is held inside the fake CLI, which polls for <code>control/release</code> with no time limit. If any of them throws (the catalog registration, the <code>PUT</code> or archive status, or <code>removedTasks</code>), line 181 is never reached and the review stays blocked. <code>afterEach</code> then awaits <code>drainCoordinator.waitForCompletion()</code> (line 50). That is waiting on a phase whose timeout is <code>DEFAULT_PHASE_TIMEOUT_MS</code> (60 minutes), so vitest's 10 s hook timeout fires first. <code>stop()</code>, the <code>PATH</code> and <code>BAYMAX_E2E_CONTROL</code> restore, and the temp-dir removal never run. The harness is spawned <code>detached: true</code>, so it outlives the vitest worker.</p>
+        <p><b>Reproduced</b> in a scratch copy of the repo, never the working tree. The mutation is a plausible regression: the drain snapshots every item when the run starts instead of when each task starts. T2 then counts as started, the archive removes 0 tasks, and line 180 fails. The output is <code>AssertionError: expected +0 to be 1</code>, then <code>Error: Hook timed out in 10000ms</code> at line 47, after 12 s. Once vitest exits, <code>node fakeHarnessCli.mjs codex exec --model gpt-6.1-sol … /review-report …/task-e2e-1.html</code> is still running with PPID 1, and a <code>baymax-edits-*</code> directory remains in the temp dir (I killed and removed mine). Every failing run leaves one more. In this project's unattended drain loop, which reruns <code>npm run ci</code> while it fixes a regression, they pile up unseen. And the window holds exactly the regressions this test exists to catch: the catalog rule, the <code>PUT</code> merge, the archive route and snapshot timing.</p>
+        <p><b>Why it blocks.</b> The report's constraint says the test restores <code>PATH</code> and the control variable after it runs, and on this path it doesn't. The teardown fails exactly when the test is doing its job. The release gate's teardown has the same <code>waitForCompletion()</code> call, but its blocked scenario calls <code>stop()</code> right after the block, with nothing in between, so it never reaches this state.</p>
+        <p><b>Required change.</b> In <code>afterEach</code>, drop the <code>waitForCompletion()</code> call and let <code>instance.stop()</code> settle the run: <code>DrainCoordinator.shutdown()</code> sends SIGTERM to the harness group and awaits the run. On the green path the run has already completed, so nothing changes there. I checked this in the scratch copy. Under the same mutation, the failure is reported alone, with no hook timeout, in 3 s, and it leaves no process and no temp dir. Unmutated, the test passes 3 of 3. A <code>try/finally</code> that writes <code>release</code> would also unblock the fake, but then teardown has to drive the drain to the end, so <code>stop()</code> is the cleaner fix.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>test/pipeline-edits-live-drain-e2e.test.ts</code>. <code>afterEach</code> no longer awaits <code>waitForCompletion()</code>. It calls <code>instance?.stop()</code>, which ends the run and kills a harness still blocked in the edit window, then restores <code>PATH</code> and <code>BAYMAX_E2E_CONTROL</code> and removes the temp dir. Proof: forcing a failure inside the window (<code>removedTasks</code> expected as 2) now fails in about 2 s, <code>pgrep -f fakeHarnessCli</code> finds nothing, and no <code>baymax-edits-*</code> dir is left. The unmodified test still passes.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-edits-live-drain-e2e.test.ts:107</span></div>
+        <p><b>Optional: keep the release gate's check that the CLIs resolve to the fakes.</b> <code>world()</code> keeps the <code>origin</code> check but drops <code>expect(await defaultFingerprint(cli)).toMatch(…)</code> for <code>claude</code> and <code>codex</code> (<code>release-gate-e2e.test.ts:103-105</code>). Today the check is redundant. The adapters spawn the bare name, stage parameters can't set <code>binaryPath</code>, <code>${bin}</code> comes first on the test <code>PATH</code>, and the <code>calls.log</code> assertions show afterwards that the fakes ran. But the README describes that check as what keeps the release gate away from an installed agent CLI, and this report's constraint is "no real harness CLI". Restoring it takes three lines plus the import, and it would fail before the daemon starts if binary resolution ever changes.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: <code>world()</code> again asserts that <code>defaultFingerprint</code> of <code>claude</code> and <code>codex</code> resolves to <code>${bin}</code>, as the release gate does. Mutation: a decoy <code>claude</code> placed ahead of the fakes on <code>PATH</code> turns the test red. A first attempt that only reordered the system dirs could not fail, because there is no <code>claude</code> in <code>/usr/bin</code>, so I replaced it with the decoy.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-edits-live-drain-e2e.test.ts:165-181</span></div>
+        <p><b>Making the edits during T1's first review is right, and it is needed.</b> I tested Focus ① directly with a drain that reads only the round limit live and takes the stages from the snapshot. With the edits during the first review, as written, the run halts with <code>REWORK_CAP_EXCEEDED</code> and line 190 goes red. With the block moved to <code>rework</code> (the report's original wording), the same mutated drain passes. The limit is read only after a failed review, and by the time rework runs that read has happened. So in the original placement, AC 2's "watching the test fail" could never have held for the limit. The report's Scenario is updated to match, and the writeup explains why.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; kept as it is.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-edits-live-drain-e2e.test.ts:48-59</span></div>
+        <p><b>Round 2: the teardown fix holds, and I verified it independently.</b> In a scratch copy of the repo (never the working tree), I forced two different failures inside the edit window while T1's review was held by the fake CLI:</p>
+        <ul>
+          <li>The round-1 regression: the drain snapshots every item when the run starts. Line 184 fails (<code>removedTasks</code> is 0).</li>
+          <li>Skipping the catalog registration on line 171. The catalog rule then rejects the <code>PUT</code> at line 177, and the response body appears in the failure message.</li>
+        </ul>
+        <p>Each run fails on its own in 2–3 s, with no hook timeout. No <code>fakeHarnessCli</code> process and no <code>baymax-edits-*</code> directory is left behind. I also added a probe test, in the scratch copy only, that runs after this one. It asserts that <code>PATH</code> is back to its original value and that <code>BAYMAX_E2E_CONTROL</code> is unset. The probe passed after both the failing run and the green run. The comment on lines 50–51 says why teardown must not wait for the run, which guards against copying the release gate's pattern back in.</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/pipeline-edits-live-drain-e2e.test.ts:109-111</span></div>
+        <p><b>Round 2: the restored guard works.</b> In the scratch copy, I put a decoy <code>claude</code> ahead of the fakes on <code>PATH</code>. <code>defaultFingerprint</code> then resolves to <code>decoy/claude</code>, and the check on line 110 fails inside <code>world()</code> in about 0.2 s, before the daemon starts.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The edits land during T1's first review, not its rework</h3>
+      <p>The report said "while T1's <b>rework</b> is blocked". By then, though, the drain has already decided on rework. After rework comes review and then QA, so the round limit is never read again. An edit during rework could not show that T1 keeps its limit of 3. The edits therefore land while T1's <b>first review</b> is blocked. That review returns a failed round, and the drain then reads the limit, from the snapshot (3) and so dispatches rework. A live read would see 1 and halt with <code>REWORK_CAP_EXCEEDED</code>, and that is exactly the first mutation. T1's second review still comes after the edit, so the model check is unchanged. The report's Scenario is updated to match.</p>
+    </div>
+    <div class="card">
+      <h3>② The catalog registration goes through the store</h3>
+      <p>The edit names <code>gpt-5.5</code>, so the pipeline rule needs it in the catalog. The test calls <code>HarnessModelStore.register</code> directly rather than <code>POST /api/harnesses/models</code>. The route verifies a model by running the CLI with a test prompt, which the fake CLI rejects. Verification is not under test here, and a registered model counts as unverified, not failed, which is what the rule allows.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1: models per task</td><td>Stage events, CLI argv and ledger rows name <code>gpt-6.1-sol</code> for both T1 reviews and <code>gpt-5.5</code> for T3's. Mutation: the decision uses the live pipeline's stages with the snapshot's limit; the model assertion goes red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2: round limits</td><td>T1 reaches Done after a failed round despite the edit to 1. Queue snapshots: T1 has 3, T3 has 1. Mutation: the drain decides on the live pipeline; the run halts and the test goes red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3: archive mid-run</td><td>Archive removes 1 waiting task. T2 has no frames and no CLI calls, its report stays Open, and the run ends <code>completed</code> with T1 and T3 Done on <code>origin/main</code>. Mutation: the removed-item skip is dropped; the test goes red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4: stability</td><td>The test passed five runs in a row (about 6 s each)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Teardown after a failure in the edit window (review round 1)</td><td>A forced failure while T1's review is blocked (<code>removedTasks</code> expected as 2) fails in about 2 s, with no fake-CLI process and no temp dir left behind</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Fakes resolve first (review round 1)</td><td>The <code>defaultFingerprint</code> guard is restored. A decoy <code>claude</code> placed ahead of the fakes on <code>PATH</code> turns the test red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck, lint, format and build clean; 98 files, 1316 tests</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-10-01 after review round 2 (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-01 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>. The round-1 teardown blocker is fixed and independently verified: two different failures inside the edit window each fail on their own in 2–3 s, with no hook timeout, no leftover process or temp dir, and <code>PATH</code> and the control variable restored. The restored fingerprint guard catches a decoy CLI. All four acceptance criteria hold again on the reworked file. <code>npm run ci</code> is green (98 files, 1316 tests), the test passed five runs in a row, and the three mutations in the Test plan still turn it red, as do two more I added. There is one optional writeup nit under General comments and no new FINDING.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-01 — confidence 86 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: no blockers. The round-1 blocker and both nits are fixed, and I verified each one myself.</b> The teardown and guard checks are inline. Everything else I ran:</p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 98 files with 1316 tests pass, as the Test plan says. <i>Assumption:</i> I ran it on Node v25.2.1 again, because the <code>.nvmrc</code> pin (Node 22) is not installed here. Outside evidence: GitHub Actions (Ubuntu, Node 22) is green at <code>HEAD</code> (<code>611dbba</code>). That run includes the release gate, which uses the same throwaway repo, local bare origin, <code>/bin/sh</code> shims and test-only <code>PATH</code> as this test.</li>
+      <li><b>Stability (AC 4).</b> I ran the test alone five times in a row. All five passed, in 6–7 s each, and left no processes or temp dirs behind.</li>
+      <li><b>Mutations (AC 1–3).</b> I applied each one alone in a fresh scratch copy that <code>diff -rq</code> showed was identical to the working tree. Results:
+        <ul>
+          <li>The whole decision on the live pipeline: line 194 fails (<code>REWORK_CAP_EXCEEDED</code>).</li>
+          <li>Live stages with the snapshot's limit: line 201 fails (stage-event models).</li>
+          <li>Dropping the removed-item skip: line 194 fails (<code>UNEXPECTED_STATUS</code>).</li>
+          <li>Only the limit read live: line 194 fails.</li>
+          <li>Snapshotting every item at run start: line 184 fails. This run also re-tests the teardown, as the inline note says.</li>
+        </ul></li>
+      <li><b>Focus ①, re-checked in the code.</b> <code>evaluateTaskContent</code> reads the limit only for an <code>In progress</code> report that has failed rounds. That happens in three places, all on the task's snapshot machine: the review runner's post-check, the coordinator's decision, and the rework runner's pre-flight. All three run after the failed review and before the rework harness starts. So an edit made during rework would come after every read, and the edit has to land during the first review, as the updated Scenario says.</li>
+      <li><b>Scope.</b> The only code change is still the new test file (268 lines, as the header says). No production code changed. The report's only content change is the Scenario wording, which Focus ① justifies; the rest is the status badge and callouts.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: no new <code>FINDING:</code> notes.</b> I searched <code>docs/tasks</code> and <code>docs/tasks/m7/notes.md</code> by code anchor: <code>pipeline-edits-live-drain-e2e</code>, <code>waitForCompletion</code>, <code>fakeHarnessCli</code>, <code>isQueued</code>, <code>snapshotPipeline</code> and <code>removeWaitingForPipeline</code>. The only hit is the 2026-09-30 [ADJACENT] note about the drain halting on a removed queue item. M7.3·2 fixed that, and this test covers the fix, as round 1 said. I also looked for other instances of the round-1 defect, meaning every teardown that awaits <code>waitForCompletion()</code>:</p>
+    <ul>
+      <li><code>release-gate-e2e.test.ts:49</code>: already covered by the round-1 blocker note. Its only blocked scenario stops right after the block.</li>
+      <li><code>pipeline-snapshot-drain.test.ts:79</code> and <code>serial-drain-coordinator-integration.test.ts:27</code>: their phases run in-process, always finish, and never wait on a release file, so they cannot hang this way.</li>
+    </ul>
+    <p>Nothing to record.</p>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Optional, writeup only.</b> The TL;DR still says where the edit lands "differs from the report's wording". Since round 1, the report's Scenario says "first review", so the two now agree, and Focus ① already tells the history. Suggested: "…where the edit lands (Focus ①): during T1's first review, not during its rework as the report first said."</p>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 1: one blocker, in the test's teardown. The scenario itself is sound, and all four acceptance criteria hold on the green path.</b> The blocker is inline on <code>test/pipeline-edits-live-drain-e2e.test.ts:50</code>. If an assertion fails while T1's review is blocked, teardown hangs on the vitest hook timeout and leaves a detached fake-CLI process and a temp dir behind. The fix is one line, and I tested it. Everything below holds as it stands.</p>
+    <ul>
+      <li><b>AC 1.</b> The model each review ran on is checked three independent ways: <code>task:stage_start</code> frames, the argv after <code>--model</code> in <code>calls.log</code>, and ledger rows by report file. The ledger rows are sorted, since <code>recorded_at</code> has one-second resolution. All three give <code>gpt-6.1-sol</code> for T1's two reviews and <code>gpt-5.5</code> for T3's one.</li>
+      <li><b>AC 2.</b> T1 reaches Done after a confidence-70 round, which the published report carries, and its phases are exactly <code>refine, implement, review, rework, review, finalize</code>. The queue snapshots read <code>[3, gpt-6.1-sol]</code> for T1 and <code>[1, gpt-5.5]</code> for T3. Reading the live pipeline turns it red: see the Focus ① note inline.</li>
+      <li><b>AC 3.</b> The archive answers <code>removedTasks: 1</code>. T2 has no frames and no CLI calls, and stays Open on <code>origin</code>. The run ends <code>completed</code> with no halt, T1 and T3 are Done on <code>origin/main</code>, and local main equals remote main with a clean tree.</li>
+      <li><b>AC 4.</b> <code>npm run ci</code> is green, and the test passed five runs in a row. Details in the next note.</li>
+      <li><b>Focus ②.</b> Confirmed. <code>POST /api/harnesses/models</code> runs <code>verifyCatalogModel</code> with the prompt "Reply with the single word OK.". The fake exits 2 on that prompt, so the entry would be recorded as <code>failed</code>, and <code>catalogModelProblem</code> would then reject the <code>PUT</code>. Registering through the store, which leaves the model unverified, is the right setup step, and verification is not what this test is about.</li>
+      <li><b>Scope.</b> The only code change is the new test file. No production code changed, as the report expected. The report's Scenario edit (rework → first review) is justified inline. The README already states the rules this test proves (a pipeline copy taken when a task starts, the cap read from that copy, waiting tasks removed on archive, removed items skipped mid-run), and the report asks for no docs, so none are owed.</li>
+    </ul>
+    <p><b>Findings.</b> No out-of-scope work met the bar, so there are no FINDING notes. For context: <code>docs/tasks/m7/notes.md</code> has a 2026-09-30 [ADJACENT] note from M7.1·2 that the drain halts on a queue item removed mid-run. M7.3·2 fixed that with the drain's removed-item skip (<code>QueueStore.isQueued</code> in <code>src/orchestrator/drainCoordinator.ts</code>, commit 8694d9a). This test now covers that fix end to end: dropping the skip turns it red.</p>
+    <p>Confidence 86.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the reply on line 50. Local CI is green: 98 files, 1316 tests.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran in round 1.</b></p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 98 files with 1316 tests pass, as the Test plan says. <i>Assumption:</i> I ran it on Node v25.2.1. <code>.nvmrc</code> pins Node 22, which isn't installed here (only 24 and 25 are), so GitHub Actions on Node 22 has the final say. Nothing in this test depends on the Node version: the shims exec <code>process.execPath</code>.</li>
+      <li><b>Stability (AC 4).</b> I ran the test alone five times in a row. All five passed, in 6–7 s each, and left no processes or temp dirs behind.</li>
+      <li><b>Mutations.</b> I applied each one alone in a scratch copy of the repo, never the working tree. All three mutations in the Test plan reproduce exactly. Live stages with the snapshot's limit fail at line 197 (the stage-event models). The whole decision on the live pipeline fails at line 190 (<code>REWORK_CAP_EXCEEDED</code>). Dropping the removed-item skip fails at line 190 (<code>UNEXPECTED_STATUS</code>). I added two more. Reading only the limit live fails at line 190. Snapshotting every item at run start fails at line 180 (<code>removedTasks</code> is 0), and that run is what exposed the teardown blocker. I also ran the limit-only mutation with the block moved to <code>rework</code>; it passes, which is the Focus ① check. Last, I ran the teardown fix both with that mutation and without it.</li>
+      <li><b>Cleanup.</b> The one leaked fake-CLI process and temp dir from the reproduction were mine, and I killed and removed them. Nothing I ran touched the working tree. My only edits are this writeup and the report.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Optional, writeup only.</b> In the tour's first excerpt, the line numbers are one too low. The comment is on line 165, not 164, and <code>const archived</code> is on 174, not 173; the 194–200 block is right. The Test plan table also ends with a doubled <code>&lt;/tbody&gt;&lt;/tbody&gt;</code>.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the excerpt is regenerated from the file (lines 169–204 after this round's additions), and the doubled <code>&lt;/tbody&gt;</code> is removed.</p>
+        </div>
+      </div>
+
+  <h2>Rollout</h2>
+  <p>Test-only change: a direct commit once approved, with no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-01</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { PipelineEditor } from './PipelineEditor.js';
 
 export const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
 export type PipelineStageName = (typeof PIPELINE_STAGES)[number];
@@ -25,6 +26,8 @@ export interface PipelineView {
 
 interface CatalogModel {
   model: string;
+  displayName?: string;
+  efforts?: string[];
   verificationStatus?: string;
   verificationError?: string;
   stale?: boolean;
@@ -32,6 +35,7 @@ interface CatalogModel {
 
 interface CatalogHarness {
   harness: string;
+  efforts?: string[];
   models: CatalogModel[];
 }
 
@@ -74,10 +78,15 @@ export interface ArchivePreview {
 export interface PipelineListViewProps {
   /** Called after an action changed the pipelines, so other views (the queue) reload them. */
   onChanged?: () => void;
+  /** True while a queue run is active; the editor says saved changes reach later tasks only. */
+  queueRunning?: boolean;
 }
 
 /** The Pipelines tab: every pipeline with its stages, plus clone, set default and restore. */
-export function PipelineListView({ onChanged }: PipelineListViewProps): React.JSX.Element {
+export function PipelineListView({
+  onChanged,
+  queueRunning = false,
+}: PipelineListViewProps): React.JSX.Element {
   const [pipelines, setPipelines] = useState<PipelineView[]>([]);
   const [catalog, setCatalog] = useState<CatalogHarness[]>([]);
   const [loading, setLoading] = useState(true);
@@ -89,6 +98,8 @@ export function PipelineListView({ onChanged }: PipelineListViewProps): React.JS
   const [newDefaultId, setNewDefaultId] = useState('');
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const archiveDialogRef = useRef<HTMLDialogElement>(null);
+  /** The pipeline open in the editor: 'new', an existing one, or none. */
+  const [editing, setEditing] = useState<PipelineView | 'new' | null>(null);
 
   // A real modal, like the halt confirmation: focus and Escape stay inside it while it is open.
   useEffect(() => {
@@ -256,6 +267,14 @@ export function PipelineListView({ onChanged }: PipelineListViewProps): React.JS
             <button
               type="button"
               disabled={busy}
+              data-testid={`pipeline-edit-${pipeline.id}`}
+              onClick={() => setEditing(pipeline)}
+            >
+              Edit
+            </button>
+            <button
+              type="button"
+              disabled={busy}
               data-testid={`pipeline-archive-${pipeline.id}`}
               onClick={() => void openArchive(pipeline)}
             >
@@ -284,6 +303,42 @@ export function PipelineListView({ onChanged }: PipelineListViewProps): React.JS
         <p role="alert" data-testid="pipeline-action-error">
           {actionError}
         </p>
+      )}
+      {editing ? (
+        <PipelineEditor
+          key={editing === 'new' ? 'new' : editing.id}
+          pipeline={editing === 'new' ? undefined : editing}
+          catalog={catalog}
+          queueRunning={queueRunning}
+          onCancel={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void load();
+            onChanged?.();
+          }}
+          onCatalogEntry={(harness, entry) =>
+            setCatalog((current) => {
+              const base = current.some((item) => item.harness === harness)
+                ? current
+                : [...current, { harness, models: [] }];
+              return base.map((item) =>
+                item.harness === harness
+                  ? {
+                      ...item,
+                      models: [
+                        ...item.models.filter((model) => model.model !== entry.model),
+                        entry,
+                      ],
+                    }
+                  : item,
+              );
+            })
+          }
+        />
+      ) : (
+        <button type="button" data-testid="pipeline-new" onClick={() => setEditing('new')}>
+          New pipeline
+        </button>
       )}
       {loading && (
         <p className="cockpit-card" data-testid="pipeline-presets-loading">

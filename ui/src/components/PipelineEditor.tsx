@@ -1,0 +1,472 @@
+import React, { useState } from 'react';
+import { PIPELINE_STAGES, type PipelineStageName, type PipelineView } from './PipelineListView.js';
+
+/** A catalog model as `GET /api/harnesses/models` returns it. */
+export interface EditorCatalogModel {
+  model: string;
+  displayName?: string;
+  efforts?: string[];
+  verificationStatus?: string;
+  verificationError?: string;
+  stale?: boolean;
+}
+
+export interface EditorCatalogHarness {
+  harness: string;
+  efforts?: string[];
+  models: EditorCatalogModel[];
+}
+
+/** Harnesses a stage can run; `agy` is listed but has no adapter yet. */
+export const EDITOR_HARNESSES = ['claude', 'codex', 'opencode', 'homelab'] as const;
+export const AGY_REASON =
+  'Harness "agy" (Antigravity) is detected but has no adapter yet; choose another harness for this stage';
+
+export interface StageForm {
+  harness: string;
+  model: string;
+  effort: string;
+}
+
+export interface PipelineForm {
+  name: string;
+  description: string;
+  maxReviewRounds: string;
+  stages: Record<PipelineStageName, StageForm>;
+}
+
+/** The chosen harness's catalog models. */
+export function modelOptions(
+  catalog: EditorCatalogHarness[],
+  harness: string,
+): EditorCatalogModel[] {
+  return catalog.find((entry) => entry.harness === harness)?.models ?? [];
+}
+
+/** Effort levels for a stage: the model's own first, else its harness's, else none. */
+export function effortOptions(
+  catalog: EditorCatalogHarness[],
+  harness: string,
+  model: string,
+): string[] {
+  const entry = catalog.find((candidate) => candidate.harness === harness);
+  const own = entry?.models.find((candidate) => candidate.model === model)?.efforts;
+  if (own && own.length > 0) return own;
+  return entry?.efforts ?? [];
+}
+
+export function formFromPipeline(pipeline?: PipelineView): PipelineForm {
+  const stage = (name: PipelineStageName): StageForm => ({
+    harness: pipeline?.[name]?.harness ?? 'claude',
+    model: pipeline?.[name]?.model ?? '',
+    effort: pipeline?.[name]?.effort ?? '',
+  });
+  return {
+    name: pipeline?.name ?? '',
+    description: pipeline?.description ?? '',
+    maxReviewRounds: String(pipeline?.maxReviewRounds ?? 3),
+    stages: {
+      refine: stage('refine'),
+      implement: stage('implement'),
+      review: stage('review'),
+      rework: stage('rework'),
+    },
+  };
+}
+
+const stageBody = (stage: StageForm) => ({
+  harness: stage.harness,
+  model: stage.model.trim(),
+  ...(stage.effort ? { effort: stage.effort } : {}),
+});
+
+/**
+ * The request body: everything for a new pipeline; for an edit, only what changed, so the
+ * server's model rule never re-checks a stage the user left alone (#M7.2·2).
+ */
+export function buildPipelineRequest(
+  form: PipelineForm,
+  original?: PipelineView,
+): Record<string, unknown> {
+  const rounds = Number(form.maxReviewRounds);
+  if (!original) {
+    return {
+      name: form.name.trim(),
+      ...(form.description.trim() ? { description: form.description.trim() } : {}),
+      maxReviewRounds: rounds,
+      ...Object.fromEntries(PIPELINE_STAGES.map((name) => [name, stageBody(form.stages[name])])),
+    };
+  }
+  const before = formFromPipeline(original);
+  const body: Record<string, unknown> = {};
+  if (form.name.trim() !== before.name) body.name = form.name.trim();
+  if (form.description.trim() !== before.description) body.description = form.description.trim();
+  if (form.maxReviewRounds !== before.maxReviewRounds) body.maxReviewRounds = rounds;
+  for (const name of PIPELINE_STAGES) {
+    const now = form.stages[name];
+    const was = before.stages[name];
+    if (now.harness !== was.harness || now.model !== was.model) {
+      body[name] = stageBody(now);
+    } else if (now.effort !== was.effort && now.effort) {
+      // Effort only: harness and model stay out, so the server's model rule doesn't re-check
+      // a stage whose model is retired (it checks only stages that set harness or model).
+      body[name] = { effort: now.effort };
+    }
+  }
+  return body;
+}
+
+/**
+ * The server merges stage fields and can't store an empty effort, so an edit can't clear one:
+ * a stage left on "Default" would keep its saved effort, possibly one its new model rejects.
+ * Where the stage offers efforts, the user must pick one instead.
+ */
+export function staleEffortProblem(
+  form: PipelineForm,
+  original: PipelineView | undefined,
+  catalog: EditorCatalogHarness[],
+): string | null {
+  for (const name of PIPELINE_STAGES) {
+    const problem = stageStaleEffort(name, form, original, catalog);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/** Harnesses whose adapters pass an effort to the CLI (claude --effort, codex -c …). */
+export const EFFORT_HARNESSES = ['claude', 'claude-code', 'codex'];
+
+/**
+ * One stage's version of `staleEffortProblem`. It is decided by harness, not by whether the
+ * form shows effort choices: a codex model with no listed efforts (one registered in the editor)
+ * would still have the saved effort passed to the CLI. OpenCode and home-lab adapters ignore it.
+ */
+export function stageStaleEffort(
+  name: PipelineStageName,
+  form: PipelineForm,
+  original: PipelineView | undefined,
+  catalog: EditorCatalogHarness[],
+): string | null {
+  if (!original) return null;
+  const now = form.stages[name];
+  const was = formFromPipeline(original).stages[name];
+  if (now.effort || !was.effort) return null;
+  // Lowercased like resolveHarnessAdapter, so an API-made `Codex` stage is guarded too.
+  if (!EFFORT_HARNESSES.includes(now.harness.toLowerCase())) return null;
+  if (effortOptions(catalog, now.harness, now.model).length > 0) {
+    return `Choose an effort for the ${name} stage: its saved effort (${was.effort}) can't be cleared`;
+  }
+  return `The ${name} stage would keep its saved effort (${was.effort}), which ${now.model || 'this model'} lists no efforts for and an edit can't clear: choose a model with effort options, or create a new pipeline`;
+}
+
+/** Client-side checks; the server re-validates everything. */
+export function formProblem(form: PipelineForm): string | null {
+  if (!form.name.trim()) return 'Name is required';
+  const rounds = Number(form.maxReviewRounds);
+  if (!Number.isInteger(rounds) || rounds < 1)
+    return 'Review rounds must be a whole number of 1 or more';
+  for (const name of PIPELINE_STAGES) {
+    if (!form.stages[name].model.trim()) return `Choose a model for the ${name} stage`;
+  }
+  return null;
+}
+
+async function errorText(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { error?: { message?: string } };
+    return body.error?.message ?? `HTTP ${response.status}`;
+  } catch {
+    return `HTTP ${response.status}`;
+  }
+}
+
+export interface PipelineEditorProps {
+  /** The pipeline being edited; absent for a new one. */
+  pipeline?: PipelineView;
+  catalog: EditorCatalogHarness[];
+  /** True while a queue run is active: saved changes reach only tasks that start later. */
+  queueRunning?: boolean;
+  onSaved: () => void;
+  onCancel: () => void;
+  /** A model was registered: the catalog the editor and list show should include it. */
+  onCatalogEntry?: (harness: string, entry: EditorCatalogModel) => void;
+}
+
+/** Create or edit a pipeline: each stage is harness → model → effort, plus the review rounds. */
+export function PipelineEditor({
+  pipeline,
+  catalog,
+  queueRunning = false,
+  onSaved,
+  onCancel,
+  onCatalogEntry,
+}: PipelineEditorProps): React.JSX.Element {
+  const [form, setForm] = useState<PipelineForm>(() => formFromPipeline(pipeline));
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [newModel, setNewModel] = useState<Record<string, string>>({});
+  const [registering, setRegistering] = useState<string | null>(null);
+  const [registerStatus, setRegisterStatus] = useState<Record<string, string>>({});
+  const original = formFromPipeline(pipeline);
+
+  const setStage = (name: PipelineStageName, patch: Partial<StageForm>) =>
+    setForm((current) => ({
+      ...current,
+      stages: { ...current.stages, [name]: { ...current.stages[name], ...patch } },
+    }));
+
+  const changeHarness = (name: PipelineStageName, harness: string) =>
+    setStage(name, { harness, model: '', effort: '' });
+
+  const changeModel = (name: PipelineStageName, model: string) => {
+    const allowed = effortOptions(catalog, form.stages[name].harness, model);
+    const effort = allowed.includes(form.stages[name].effort) ? form.stages[name].effort : '';
+    setStage(name, { model, effort });
+  };
+
+  const register = async (name: PipelineStageName) => {
+    const model = (newModel[name] ?? '').trim();
+    const { harness, effort } = form.stages[name];
+    if (!model) return;
+    setRegistering(name);
+    setRegisterStatus((current) => ({ ...current, [name]: `Testing ${model} on ${harness}…` }));
+    try {
+      const response = await fetch('/api/harnesses/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // A leftover effort is sent only if the harness accepts it for any model.
+        body: JSON.stringify({
+          harness,
+          model,
+          ...(effort && effortOptions(catalog, harness, '').includes(effort) ? { effort } : {}),
+        }),
+      });
+      if (!response.ok) throw new Error(await errorText(response));
+      const entry = ((await response.json()) as { data: EditorCatalogModel }).data;
+      onCatalogEntry?.(harness, entry);
+      if (entry.verificationStatus === 'failed') {
+        setRegisterStatus((current) => ({
+          ...current,
+          [name]: `${model} failed: ${entry.verificationError ?? 'the harness rejected it'}`,
+        }));
+      } else {
+        // Select it only if the stage still has the harness the test ran on.
+        setForm((current) =>
+          current.stages[name].harness === harness
+            ? {
+                ...current,
+                stages: {
+                  ...current.stages,
+                  [name]: { ...current.stages[name], model: entry.model, effort: '' },
+                },
+              }
+            : current,
+        );
+        setNewModel((current) => ({ ...current, [name]: '' }));
+        setRegisterStatus((current) => ({ ...current, [name]: `${model} works and is selected` }));
+      }
+    } catch (err) {
+      setRegisterStatus((current) => ({
+        ...current,
+        [name]: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setRegistering(null);
+    }
+  };
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const problem = formProblem(form) ?? staleEffortProblem(form, pipeline, catalog);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setSaving(true);
+    try {
+      const response = await fetch(
+        pipeline ? `/api/pipelines/${encodeURIComponent(pipeline.id)}` : '/api/pipelines',
+        {
+          method: pipeline ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildPipelineRequest(form, pipeline)),
+        },
+      );
+      if (!response.ok) throw new Error(await errorText(response));
+      setError(null);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form className="cockpit-card pipeline-editor" data-testid="pipeline-editor" onSubmit={save}>
+      <h3>{pipeline ? `Edit “${pipeline.name}”` : 'New pipeline'}</h3>
+      {queueRunning && (
+        <p data-testid="pipeline-editor-running-note">
+          A queue is running: saved changes apply to the next task that starts; running tasks keep
+          their own copy.
+        </p>
+      )}
+      {error && (
+        <p role="alert" data-testid="pipeline-editor-error">
+          {error}
+        </p>
+      )}
+      <label>
+        Name{' '}
+        <input
+          data-testid="pipeline-editor-name"
+          value={form.name}
+          onChange={(event) => setForm({ ...form, name: event.target.value })}
+        />
+      </label>
+      <label>
+        Description{' '}
+        <input
+          data-testid="pipeline-editor-description"
+          value={form.description}
+          onChange={(event) => setForm({ ...form, description: event.target.value })}
+        />
+      </label>
+      {PIPELINE_STAGES.map((name) => {
+        const stage = form.stages[name];
+        const models = modelOptions(catalog, stage.harness);
+        const efforts = effortOptions(catalog, stage.harness, stage.model);
+        const known = models.some((entry) => entry.model === stage.model);
+        const keptRetired =
+          !known && stage.model !== '' && stage.model === original.stages[name].model;
+        return (
+          <fieldset key={name} data-testid={`stage-${name}`}>
+            <legend>{name}</legend>
+            <label>
+              Harness{' '}
+              <select
+                data-testid={`stage-${name}-harness`}
+                value={stage.harness}
+                onChange={(event) => changeHarness(name, event.target.value)}
+              >
+                {!(EDITOR_HARNESSES as readonly string[]).includes(stage.harness) && (
+                  <option value={stage.harness}>{stage.harness}</option>
+                )}
+                {EDITOR_HARNESSES.map((harness) => (
+                  <option key={harness} value={harness}>
+                    {harness}
+                  </option>
+                ))}
+                <option value="agy" disabled title={AGY_REASON}>
+                  agy (no adapter yet)
+                </option>
+              </select>
+            </label>
+            <label>
+              Model{' '}
+              <select
+                data-testid={`stage-${name}-model`}
+                value={stage.model}
+                onChange={(event) => changeModel(name, event.target.value)}
+              >
+                <option value="">Choose a model…</option>
+                {keptRetired && <option value={stage.model}>{stage.model} (not in catalog)</option>}
+                {models.map((entry) => (
+                  <option
+                    key={entry.model}
+                    value={entry.model}
+                    disabled={entry.verificationStatus === 'failed'}
+                    title={entry.verificationError}
+                  >
+                    {entry.displayName ?? entry.model} ·{' '}
+                    {entry.verificationStatus === 'failed'
+                      ? `failed: ${entry.verificationError ?? 'rejected'}`
+                      : (entry.verificationStatus ?? 'unverified')}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {efforts.length > 0 && (
+              <label>
+                Effort{' '}
+                <select
+                  data-testid={`stage-${name}-effort`}
+                  value={stage.effort}
+                  onChange={(event) => setStage(name, { effort: event.target.value })}
+                >
+                  <option value="">Default</option>
+                  {efforts.map((effort) => (
+                    <option key={effort} value={effort}>
+                      {effort}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {stageStaleEffort(name, form, pipeline, catalog) && (
+              <p role="note" data-testid={`stage-${name}-stale-effort`}>
+                {stageStaleEffort(name, form, pipeline, catalog)}
+              </p>
+            )}
+            <div className="pipeline-editor-add-model">
+              <input
+                aria-label={`Add a ${stage.harness} model for ${name}`}
+                placeholder="Add model…"
+                data-testid={`stage-${name}-add-model`}
+                value={newModel[name] ?? ''}
+                onChange={(event) =>
+                  setNewModel((current) => ({ ...current, [name]: event.target.value }))
+                }
+                onKeyDown={(event) => {
+                  // Enter tests the model; it must not submit the whole pipeline.
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    if (registering === null) void register(name);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                data-testid={`stage-${name}-add-model-submit`}
+                disabled={registering !== null || !(newModel[name] ?? '').trim()}
+                onClick={() => void register(name)}
+              >
+                Test &amp; add
+              </button>
+              {registerStatus[name] && (
+                <span data-testid={`stage-${name}-add-model-status`}>{registerStatus[name]}</span>
+              )}
+            </div>
+          </fieldset>
+        );
+      })}
+      <label>
+        Review rounds{' '}
+        <input
+          type="number"
+          min="1"
+          step="1"
+          data-testid="pipeline-editor-rounds"
+          value={form.maxReviewRounds}
+          onChange={(event) => setForm({ ...form, maxReviewRounds: event.target.value })}
+        />
+      </label>
+      <p data-testid="pipeline-editor-loop">
+        review ⇄ rework, up to {form.maxReviewRounds || '?'} rounds
+      </p>
+      <div className="pipeline-actions">
+        <button type="submit" disabled={saving} data-testid="pipeline-editor-save">
+          Save
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          data-testid="pipeline-editor-cancel"
+          onClick={onCancel}
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}

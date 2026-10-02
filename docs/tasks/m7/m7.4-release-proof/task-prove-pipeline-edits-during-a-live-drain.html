@@ -15,13 +15,40 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: an end-to-end test proving that edits and archives made during a drain follow the per-task snapshot rules.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.4·1</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-01</b> via drain-task-catalog run (post-review; manual QA waived by loop policy).
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/prove-pipeline-edits-during-a-live-drain-pr-writeup.html"><code>pr-writeups/prove-pipeline-edits-during-a-live-drain-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-01 — confidence 95 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>The round-1 teardown blocker is fixed. A failure inside the edit window now fails on its own in 2–3 s. It leaves no harness process and no temp dir, and <code>PATH</code> and the control variable are restored. All four acceptance criteria were re-verified independently: <code>npm run ci</code> is green, the test passed five runs in a row, and the mutations from the writeup still turn it red.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-01 — confidence 86</b>
+    <ul>
+      <li>The test's teardown hangs, and leaks a process that never exits, if an assertion fails while T1's review is blocked (<code>test/pipeline-edits-live-drain-e2e.test.ts:50</code>). <code>afterEach</code> awaits <code>waitForCompletion()</code> on a run held by the fake CLI, which waits for <code>release</code> with no time limit. Vitest's hook timeout fires, <code>stop()</code> and the <code>PATH</code> and env restore never run, and the detached <code>fakeHarnessCli.mjs</code> is left polling forever, along with its temp dir. Reproduced with a snapshot-at-run-start regression that fails line 180. Fix: drop <code>waitForCompletion()</code> and let <code>instance.stop()</code> settle the run; tested to fail cleanly in 3 s with no leftovers, and to stay green.</li>
+    </ul>
+    Everything else holds: all four acceptance criteria, <code>npm run ci</code>, five runs in a row, and all three mutations from the writeup. The Scenario change to edits during the first review is confirmed necessary. See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Run a real drain on a disposable repository with the fake harness CLI, then change pipelines while the drain
@@ -31,7 +58,7 @@
   <h2>Details</h2>
   <ul>
     <li><b>Area touched</b> — a new <code>test/pipeline-edits-live-drain-e2e.test.ts</code>, built like <code>test/release-gate-e2e.test.ts</code> (#M6.4·3): a disposable repository with a local bare <code>origin</code>, the real daemon (<code>createDaemonServer</code>, default coordinator, default adapters, finalize and push), and <code>test/helpers/fakeHarnessCli.mjs</code> installed as <code>claude</code> and <code>codex</code> on a test-only <code>PATH</code>. The fake's <code>block</code> control pauses a phase until the test writes <code>release</code>, which is how the edits land at a known point. No production code is expected to change; if the test exposes a defect, that is a finding.</li>
-    <li><b>Scenario</b> — three Open reports. T1 and T3 are on the default pipeline P (seeded Triple-Check: review <code>codex · gpt-6.1-sol · high</code>, 3 rounds). T2 is on Q, a clone of P. Scripted reviews: T1 fails once (70) then passes (95); T3 passes. While T1's <b>rework</b> is blocked:
+    <li><b>Scenario</b> — three Open reports. T1 and T3 are on the default pipeline P (seeded Triple-Check: review <code>codex · gpt-6.1-sol · high</code>, 3 rounds). T2 is on Q, a clone of P. Scripted reviews: T1 fails once (70) then passes (95); T3 passes. While T1's <b>first review</b> is blocked (so the failed round is judged against the limit after the edit; by rework, the limit has already been read):
       <ul>
         <li><code>PUT /api/pipelines/P</code> changes the review model to <code>gpt-5.5</code> (registered in the catalog first, as the pipeline rule requires) and <code>maxReviewRounds</code> to 1.</li>
         <li><code>POST /api/pipelines/Q/archive</code> removes T2, which is still waiting, from the queue.</li>
@@ -50,10 +77,10 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The test checks that the stage events, the CLI command lines and the cost-ledger rows name <code>gpt-6.1-sol</code> for T1's reviews and <code>gpt-5.5</code> for T3's review.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">T1 passes on its original 3-round limit despite the edit to 1 (its snapshot says 3, and it reaches Done after a failed round); T3's snapshot carries the new limit of 1 — verified by making the drain read the live pipeline instead of the snapshot and watching the test fail.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Archiving Q mid-run removes T2, which never runs, and the run ends <code>completed</code> with both T1 and T3 commits on <code>origin/main</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes with the new test, and the test passes five runs in a row.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The test checks that the stage events, the CLI command lines and the cost-ledger rows name <code>gpt-6.1-sol</code> for T1's reviews and <code>gpt-5.5</code> for T3's review.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">T1 passes on its original 3-round limit despite the edit to 1 (its snapshot says 3, and it reaches Done after a failed round); T3's snapshot carries the new limit of 1 — verified by making the drain read the live pipeline instead of the snapshot and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Archiving Q mid-run removes T2, which never runs, and the run ends <code>completed</code> with both T1 and T3 commits on <code>origin/main</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes with the new test, and the test passes five runs in a row.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

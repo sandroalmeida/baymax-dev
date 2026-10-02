@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: an end-to-end test proving that edits and archives made during a drain follow the per-task snapshot rules.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M7.4·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -30,23 +30,37 @@
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — a new test in <code>test/</code> modeled on the #M6.4·3 disposable end-to-end drain, using <code>test/helpers/fakeHarnessCli.mjs</code>.</li>
-    <li><b>Scenario</b> — queue three tasks on pipeline P. While task 1 is in rework, change P's review model and lower <code>maxReviewRounds</code>. Task 1 must finish with its original model and limit, and task 2 must start with the new ones. Then archive a second pipeline Q that has a waiting task: that task must leave the queue and the drain continues.</li>
-    <li><b>Constraint</b> — no real harness CLI or network access, so the test runs in CI.</li>
+    <li><b>Area touched</b> — a new <code>test/pipeline-edits-live-drain-e2e.test.ts</code>, built like <code>test/release-gate-e2e.test.ts</code> (#M6.4·3): a disposable repository with a local bare <code>origin</code>, the real daemon (<code>createDaemonServer</code>, default coordinator, default adapters, finalize and push), and <code>test/helpers/fakeHarnessCli.mjs</code> installed as <code>claude</code> and <code>codex</code> on a test-only <code>PATH</code>. The fake's <code>block</code> control pauses a phase until the test writes <code>release</code>, which is how the edits land at a known point. No production code is expected to change; if the test exposes a defect, that is a finding.</li>
+    <li><b>Scenario</b> — three Open reports. T1 and T3 are on the default pipeline P (seeded Triple-Check: review <code>codex · gpt-6.1-sol · high</code>, 3 rounds). T2 is on Q, a clone of P. Scripted reviews: T1 fails once (70) then passes (95); T3 passes. While T1's <b>rework</b> is blocked:
+      <ul>
+        <li><code>PUT /api/pipelines/P</code> changes the review model to <code>gpt-5.5</code> (registered in the catalog first, as the pipeline rule requires) and <code>maxReviewRounds</code> to 1.</li>
+        <li><code>POST /api/pipelines/Q/archive</code> removes T2, which is still waiting, from the queue.</li>
+      </ul>
+      Then the test releases the block.</li>
+    <li><b>Expected</b> —
+      <ul>
+        <li><b>T1</b> keeps its snapshot. Its second review runs <code>codex … --model gpt-6.1-sol</code>, and with the new limit of 1 it would have halted on its first failed round. Instead it reaches Done and is pushed.</li>
+        <li><b>T2</b> never runs.</li>
+        <li><b>T3</b> snapshots the edited P: its review runs <code>--model gpt-5.5</code>, and its queue item's snapshot has <code>maxReviewRounds: 1</code>. It reaches Done.</li>
+        <li>The run ends <code>completed</code> with no halt.</li>
+      </ul></li>
+    <li><b>Evidence checked</b> — the fake CLI's <code>calls.log</code> (the exact command line per phase), the <code>task:stage_start</code> frames on the terminal WebSocket, the <code>cost_ledger</code> rows (model per task and phase), the queue items (T2 gone, snapshots on T1 and T3), the report badges, and <code>origin/main</code> having both task commits.</li>
+    <li><b>Constraint</b> — no real harness CLI and no network beyond the local bare remote, so it runs in CI. It restores <code>PATH</code> and the control environment variable after the test, as the release gate does.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The test checks that the stage events and cost-ledger rows for task 1 name the old model, and those for task 2 name the new one.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Task 1 halts or passes by its original round limit, and task 2 by the new limit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Archiving Q removes its waiting task, and the drain continues without a halt.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes with the new test.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The test checks that the stage events, the CLI command lines and the cost-ledger rows name <code>gpt-6.1-sol</code> for T1's reviews and <code>gpt-5.5</code> for T3's review.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">T1 passes on its original 3-round limit despite the edit to 1 (its snapshot says 3, and it reaches Done after a failed round); T3's snapshot carries the new limit of 1 — verified by making the drain read the live pipeline instead of the snapshot and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Archiving Q mid-run removes T2, which never runs, and the run ends <code>completed</code> with both T1 and T3 commits on <code>origin/main</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes with the new test, and the test passes five runs in a row.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M7.1·2, #M7.1·3 — the snapshot and round-limit behavior under test.</li>
-    <li>#M7.3·2 — archive with queue cleanup.</li>
+    <li>#M7.1·2, #M7.1·3 (Done) — the snapshot and the round limit under test.</li>
+    <li>#M7.2·2 (Done) — the catalog rule the edit must satisfy.</li>
+    <li>#M7.3·2 (Done) — archive with queue cleanup and the drain's skip.</li>
   </ul>
 
   <h2>Definition of done</h2>

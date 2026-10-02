@@ -92,6 +92,12 @@ export interface FakeDaemon {
   }>;
   /** `GET /api/rate-cards`; `PUT /api/rate-cards/:model` upserts here (negative rates refused). */
   rateCards: Array<Record<string, unknown>>;
+  /** JSON bodies of write requests, keyed `"METHOD url"`, in order. */
+  bodies: Record<string, unknown[]>;
+  /** `POST /api/harnesses/models` outcome per model: an error message fails it, else verified. */
+  registerFailures: Record<string, string>;
+  /** When set, `POST`/`PUT /api/pipelines…` answer 400 with this message. */
+  rejectPipelineWrite: string | null;
   /** `GET /api/pipelines/:id/archive-preview` answers, keyed by pipeline id. */
   archivePreviews: Record<string, unknown>;
   /** Every request fails as if the daemon were down. */
@@ -134,6 +140,9 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     homelab: [],
     modelCatalog: [],
     archivePreviews: {},
+    bodies: {},
+    registerFailures: {},
+    rejectPipelineWrite: null,
     rateCards: [],
     down: false,
     hold(prefix) {
@@ -156,6 +165,10 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
       const url = String(input);
       const method = init?.method ?? 'GET';
       daemon.calls.push(`${method} ${url}`);
+      if (method !== 'GET' && init?.body) {
+        const key = `${method} ${url}`;
+        daemon.bodies[key] = [...(daemon.bodies[key] ?? []), JSON.parse(String(init.body))];
+      }
       for (const [prefix, gate] of held) if (url.startsWith(prefix)) await gate.promise;
       if (daemon.down) throw new TypeError('Failed to fetch');
       if (url === '/api/projects' && method === 'GET')
@@ -165,7 +178,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
       if (/^\/api\/projects\/[^/]+\/catalogs$/.test(url))
         return json({ data: { catalog: daemon.catalog } });
       if (url.startsWith('/api/queue?')) return json({ data: { items: daemon.items } });
-      if (url === '/api/pipelines')
+      if (url === '/api/pipelines' && method === 'GET')
         return json({ data: daemon.pipelines.filter((pipeline) => !pipeline.archivedAt) });
       if (url === '/api/pipelines?includeArchived=true') return json({ data: daemon.pipelines });
       const preview = /^\/api\/pipelines\/([^/]+)\/archive-preview$/.exec(url);
@@ -248,8 +261,51 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         }
         return json({ error: { message: 'unsupported in fake' } }, 409);
       }
+      if (url === '/api/harnesses/models' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { harness: string; model: string };
+        const failure = daemon.registerFailures[body.model];
+        const entry = {
+          model: body.model,
+          source: 'registered',
+          verificationStatus: failure ? 'failed' : 'verified',
+          ...(failure ? { verificationError: failure } : {}),
+        };
+        const harness = daemon.modelCatalog.find((item) => item.harness === body.harness);
+        if (harness)
+          harness.models = [...harness.models.filter((m) => m.model !== body.model), entry];
+        else daemon.modelCatalog.push({ harness: body.harness, efforts: [], models: [entry] });
+        return json({ data: entry });
+      }
       if (url === '/api/harnesses/models')
         return json({ data: { harnesses: daemon.modelCatalog } });
+      if (url === '/api/pipelines' && method === 'POST') {
+        if (daemon.rejectPipelineWrite)
+          return json({ error: { message: daemon.rejectPipelineWrite } }, 400);
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const created = { id: `p-${daemon.pipelines.length + 1}`, isDefault: false, ...body };
+        daemon.pipelines = [...daemon.pipelines, created];
+        return json({ data: created }, 201);
+      }
+      const pipelinePut = /^\/api\/pipelines\/([^/]+)$/.exec(url);
+      if (pipelinePut && method === 'PUT') {
+        if (daemon.rejectPipelineWrite)
+          return json({ error: { message: daemon.rejectPipelineWrite } }, 400);
+        const id = decodeURIComponent(pipelinePut[1]!);
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        let updated: Record<string, unknown> | undefined;
+        daemon.pipelines = daemon.pipelines.map((pipeline) => {
+          if (pipeline.id !== id) return pipeline;
+          const merged: Record<string, unknown> = { ...pipeline, ...body };
+          for (const stage of ['refine', 'implement', 'review', 'rework']) {
+            if (body[stage])
+              merged[stage] = { ...(pipeline[stage] as object), ...(body[stage] as object) };
+          }
+          updated = merged;
+          return merged;
+        });
+        if (!updated) return json({ error: { message: `Pipeline preset "${id}" not found` } }, 404);
+        return json({ data: updated });
+      }
       if (url === '/api/rate-cards' && method === 'GET') return json({ data: daemon.rateCards });
       const rateCard = /^\/api\/rate-cards\/([^/]+)$/.exec(url);
       if (rateCard && method === 'PUT') {

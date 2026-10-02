@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Edit pipelines stage by stage</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Edit pipelines stage by stage</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m7/m7.3-pipeline-management-ui/task-edit-pipelines-stage-by-stage.html"><code>task-edit-pipelines-stage-by-stage.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1106</span> / <span style="color:var(--bad)">−3</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The Pipelines tab now has a <b>New pipeline</b> button and an <b>Edit</b> button on every active card. Both open <code>PipelineEditor</code>:</p>
+    <ul>
+      <li><b>Stages:</b> each stage is set as harness → model → effort. Harnesses are <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>homelab</code>; <code>agy</code> is shown disabled with its reason. Models come from the catalog, and failed ones are disabled. Efforts are the model's own if it has any, else the harness's, else there's no effort field.</li>
+      <li><b>Register a model:</b> "Test &amp; add" registers a missing model through the real verification call. A model that passes is selected; a failure shows the harness's error.</li>
+      <li><b>Review rounds:</b> the form sets the limit and shows the loop as <code>review ⇄ rework, up to N rounds</code>.</li>
+      <li><b>Edits:</b> only the fields you changed are sent, so a pipeline that still names a retired model can be renamed.</li>
+      <li><b>During a run:</b> the form says saved changes apply to the next task that starts.</li>
+    </ul>
+    <p>No server change was needed.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>This is the last piece of the operator's request: users create and edit pipelines from the UI, each stage configured as harness → model → effort, with missing models entered and tested in place.</li>
+    <li>Offering <code>homelab</code> as a harness settles the #M7.2·1 finding: discovered home-lab models are filed under <code>homelab</code>, and are now selectable there.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m7/m7.3-pipeline-management-ui/task-edit-pipelines-stage-by-stage.html"><code>task-edit-pipelines-stage-by-stage.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Pipelines could be created or edited only through the API.</li>
+        <li>Nothing in the UI tied a stage's choices to what the catalog actually offers.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The tab creates and edits pipelines, with harness, model and effort options drawn from the catalog and kept consistent with each other.</li>
+        <li>A missing model can be registered and tested without leaving the form.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/components/PipelineEditor.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>The form plus exported pure helpers, tested on their own: <code>modelOptions</code>, <code>effortOptions</code>, <code>formFromPipeline</code>, <code>buildPipelineRequest</code> and <code>formProblem</code>. Behavior:</p>
+      <ul>
+        <li>Changing the harness clears the model and effort.</li>
+        <li>Changing the model keeps the effort only if the new model accepts it.</li>
+        <li>An existing stage whose model isn't in the catalog is shown as "(not in catalog)".</li>
+        <li>Saving <code>POST</code>s a new pipeline, or <code>PUT</code>s only the changed fields; server errors stay in the form.</li>
+      </ul>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">47</span>  <span class="add">export function effortOptions(</span>
+…
+<span class="ln">54</span>  <span class="add">  if (own &amp;&amp; own.length &gt; 0) return own;</span>
+<span class="ln">55</span>  <span class="add">  return entry?.efforts ?? [];</span>
+…
+<span class="ln">87</span>  <span class="add">export function buildPipelineRequest(</span>
+…
+<span class="ln">100</span> <span class="add">  const before = formFromPipeline(original);</span>
+…
+<span class="ln">108</span> <span class="add">    if (now.harness !== was.harness || now.model !== was.model) {</span>
+…
+<span class="ln">144</span> <span class="add">export function stageStaleEffort(</span>
+…
+<span class="ln">155</span> <span class="add">  if (!EFFORT_HARNESSES.includes(now.harness.toLowerCase())) return null;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:77-81, 105-111</span></div>
+        <p><b>An edit can save a different effort from the one the form shows: the stored effort survives a harness or model change.</b> On an edit, a changed stage is sent as <code>{ harness, model }</code> with no <code>effort</code> whenever the form's effort is Default (<code>stageBody</code>, 77–81). That is what <code>changeHarness</code> always leaves, and what <code>changeModel</code> leaves when the new model rejects the old effort. <code>PipelineStore.updatePipeline</code> merges each stage over the stored one (<code>{ ...existing.review, ...input.review }</code>, <code>src/db/pipelines.ts:313-328</code>), so the old effort stays.</p>
+        <p><b>Reproduced against the real server</b> with a temporary test, since deleted. It used <code>buildApp</code>, the real migrations and store, and this file's own <code>formFromPipeline</code>, <code>effortOptions</code> and <code>buildPipelineRequest</code>. Starting pipeline: review <code>codex / gpt-6.1-sol / ultra</code>, refine <code>claude / claude-opus-5-5 / max</code>. The user switches review to <code>gpt-5.5</code> (which accepts <code>low</code> and <code>medium</code>) and refine to <code>codex / gpt-6.1-sol</code>; both show Default. The <code>PUT</code> is <code>{"refine":{"harness":"codex","model":"gpt-6.1-sol"},"review":{"harness":"codex","model":"gpt-5.5"}}</code> and returns 200. The saved stages are <code>gpt-5.5 · ultra</code> and <code>gpt-6.1-sol · max</code>.</p>
+        <p><b>Impact.</b> <code>CodexAdapter</code> then runs with <code>-c model_reasoning_effort="ultra"</code> / <code>"max"</code>, and <code>ClaudeCodeAdapter</code> passes <code>--effort</code>. So on claude and codex the stale effort reaches the CLI. Focus area ② covers only opencode and homelab, where the adapter does ignore it. Every seeded pipeline sets an effort on every stage, so this is the normal path for a user's first edits. The saved result breaks the spec's own stage rules ("Changing the harness clears the model and effort. Changing the model keeps the effort only if the new model accepts it."). After the reload, the card shows the old effort the form had hidden.</p>
+        <p><b>Required</b> (UI only, within the existing schema, as the spec's constraint asks): the editor must never save a changed stage while showing Default, or no effort field, when the server will keep a stored effort. One way, for a stage that ends on Default while its stored stage has an effort and its harness passes efforts (claude, codex):</p>
+        <ul>
+          <li>Require an explicit effort from the stage's options before saving, with a <code>formProblem</code>-style message naming the stage and the stored effort.</li>
+          <li>If the stage offers no effort options, refuse with that message, or at least show that the stored effort stays.</li>
+        </ul>
+        <p>Opencode and homelab stages can save as they do now. Add a test that fails if a hidden effort reaches the store: for example, edit a stage that has an effort, switch its model or harness, and assert the save is refused or the body carries the chosen effort. Update Focus area ②. The server-side fix, letting a <code>PUT</code> clear an effort, is recorded as a FINDING under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>ui/src/components/PipelineEditor.tsx</code>. A new <code>staleEffortProblem(form, original, catalog)</code> runs before every save. On an edit, if a stage's effort is now empty, the saved pipeline had one, and the stage offers efforts, Save stops with "Choose an effort for the &lt;stage&gt; stage: its saved effort (&lt;x&gt;) can't be cleared" and nothing is sent. Picking an effort sends it explicitly. Stages with no effort options (opencode, homelab) can't pick one; the adapter ignores effort there. New UI test: <code>gpt-6.1-sol · ultra</code> switched to <code>gpt-5.5</code> on Default shows the error with no <code>PUT</code>, then choosing <code>low</code> sends <code>{ implement: { harness: 'codex', model: 'gpt-5.5', effort: 'low' } }</code>. Mutations: dropping the guard turns it red, and so does your <code>changeModel</code> mutation that keeps the effort unconditionally. The underlying server limit is the [ADJACENT] finding below.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:135, 368</span></div>
+        <p><b>Round 2: on claude and codex stages that list no efforts, the guard still lets a hidden effort through.</b> <code>staleEffortProblem</code> skips any stage whose <code>effortOptions</code> are empty (line 135). The reply above assumes those stages are opencode or homelab, which is not true for codex:</p>
+        <ul>
+          <li>The codex harness never has harness-level efforts. <code>getModelCatalog</code> fills them only from <code>report.efforts</code>, which only <code>readClaudeEfforts</code> sets.</li>
+          <li>Per-model efforts come only from the codex cache, and <code>HarnessModelStore.register</code> stores none. So a codex model the cache doesn't list has no efforts. That is the case "Test &amp; add" exists for, and it also covers a retired model backfilled from a pipeline.</li>
+        </ul>
+        <p>Such a stage renders no effort field (line 368), the guard passes, and the <code>PUT</code> omits <code>effort</code>. The server keeps the old effort, and <code>CodexAdapter</code> passes it to the CLI. Claude does the same whenever <code>claude --help</code> gave no effort list.</p>
+        <p><b>Reproduced on the real server</b> with a temporary test in a scratch copy, since deleted. It used <code>buildApp</code>, the real migrations, seeds and store, the real register route, and this file's own helpers.</p>
+        <ul>
+          <li><b>Setup.</b> Triple-Check with refine set to <code>claude · claude-opus-5-5 · max</code>. I registered <code>gpt-7</code> on codex; it verified, with no efforts.</li>
+          <li><b>Edit.</b> Refine switched to codex / <code>gpt-7</code>, and implement (<code>gpt-6.1-sol · high</code>) to <code>gpt-7</code>.</li>
+          <li><b>Result.</b> <code>staleEffortProblem</code> returns <code>null</code>. The <code>PUT</code> is <code>{"refine":{"harness":"codex","model":"gpt-7"},"implement":{"harness":"codex","model":"gpt-7"}}</code> and returns 200. The saved stages are <code>codex · gpt-7 · max</code> and <code>codex · gpt-7 · high</code>. <code>resolveHarnessAdapter(saved.refine).buildArgs()</code> gives <code>exec --model gpt-7 -c model_reasoning_effort="max"</code>.</li>
+        </ul>
+        <p><b>Reproduced in the UI</b> with the fake daemon. I registered <code>gpt-7</code> on an edited <code>gpt-6.1-sol · ultra</code> stage and saved. The editor closed, and the card reads <code>implement: codex · gpt-7 · ultra</code>, an effort the form never showed.</p>
+        <p><b>Impact.</b> This is the case round 1's Required list named: "If the stage offers no effort options, refuse with that message, or at least show that the stored effort stays."</p>
+        <ul>
+          <li>It is reachable from this report's own register flow, and every seeded stage has an effort.</li>
+          <li>The saved result breaks AC 2's "switching the harness clears model and effort" (claude <code>max</code> to codex).</li>
+          <li><code>register()</code> sends no effort on codex, so <code>gpt-7</code> was tested only at its default effort. The drain then runs it with an effort nobody tested or chose.</li>
+        </ul>
+        <p><b>Required</b> (UI only, within the existing schema):</p>
+        <ul>
+          <li>Base the skip on whether the harness passes efforts, not on whether the stage lists any. <code>resolveHarnessAdapter</code> passes <code>reasoningEffort</code> only to claude and codex, so skip only opencode and homelab.</li>
+          <li>When a claude or codex stage ends with no effort and offers no options, refuse the save with a message that says the saved effort would be kept, or at least show that effort in the stage before saving.</li>
+          <li>Add a test with a codex model that lists no efforts (for example, one registered in the editor) on an edited stage that has an effort. Assert that no <code>PUT</code> is sent, or that the kept effort is shown. Confirm that putting the options-based skip back turns the test red.</li>
+          <li>Correct the reply above and Focus area ②, which still describes the behavior before the guard.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>ui/src/components/PipelineEditor.tsx</code>. The guard is now <code>stageStaleEffort</code>, decided by harness rather than by whether the form shows choices. It applies whenever the stage's effort is empty, the saved pipeline had one, and the harness passes efforts to its CLI (<code>EFFORT_HARNESSES</code>: <code>claude</code>, <code>claude-code</code>, <code>codex</code>, the adapters that read <code>reasoningEffort</code>). With effort options, the message asks for a choice. Without any, as for a codex model registered in the editor, Save is refused with "The &lt;stage&gt; stage would keep its saved effort (&lt;x&gt;), which &lt;model&gt; lists no efforts for and an edit can't clear: choose a model with effort options, or create a new pipeline". The same text shows on the stage itself (<code>stage-&lt;name&gt;-stale-effort</code>) before saving, so nothing is hidden. OpenCode and home-lab stages still save, since their adapters ignore effort. New UI test, your repro: refine <code>claude · max</code> switched to a registered codex <code>gpt-7</code> shows the warning, refuses Save with no <code>PUT</code>, then switching to <code>homelab · gemma-4-26b</code> saves <code>{ refine: { harness: 'homelab', model: 'gemma-4-26b' } }</code>. A unit case covers <code>gpt-7</code> too. Mutations, each turning tests red: the old options-based skip (2), dropping the harness check (2), dropping the inline warning (1).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:343-360</span></div>
+        <p><b>Enter in "Add model…" saves the pipeline instead of testing the model.</b> The add-model inputs are inside the <code>&lt;form&gt;</code>, whose only submit button is Save. Pressing Enter in one triggers the browser's implicit submission, which runs <code>save()</code>, not <code>register()</code>. On an edit every stage already has a model, so the pipeline is saved and the editor closes, and the typed model is never tested. I checked the path by calling <code>requestSubmit()</code> on the edit form (happy-dom doesn't emulate the Enter key): it sent <code>PUT /api/pipelines/standard</code> with <code>{}</code>, closed the editor, and made no register call. On a new pipeline, Enter shows "Choose a model for the refine stage" instead. Suggest an <code>onKeyDown</code> on the input that, for Enter, calls <code>preventDefault()</code> and runs <code>register(name)</code>, with a test.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: Enter in an "Add model…" input calls <code>preventDefault()</code> and runs the test call. The test asserts that the keydown's default was prevented (<code>fireEvent</code> returns <code>false</code>), that the model was registered and selected, and that no <code>POST /api/pipelines</code> was sent. Mutation: without <code>preventDefault()</code>, it goes red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:180-204</span></div>
+        <p><b>The test call reuses an effort picked for another model, and switching the harness during a test selects the model under the wrong harness.</b></p>
+        <ul>
+          <li><b>Leftover effort.</b> <code>register()</code> sends the stage's current effort, which was chosen for the previously selected model, and resets the effort to Default on success. A model that rejects that leftover effort (for example a codex model without <code>ultra</code>) is recorded <code>failed</code> for every pipeline, because <code>verifyCatalogModel</code> stores the outcome per model, not per effort. It might have passed at Default.</li>
+          <li><b>Harness switch mid-test.</b> The stage's harness select stays enabled while the test runs (up to 120 s). If the user switches it, the success branch selects a model registered under the old harness, and the save then fails with "not in the … catalog".</li>
+        </ul>
+        <p>Suggest registering without the leftover effort (or keeping it on success when the new model accepts it). Also ignore the result if the stage's harness changed, or disable that stage's harness select while its test runs.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed both. (1) Registration sends the stage's effort only when the harness accepts it for any model (<code>effortOptions(catalog, harness, '')</code>), so a codex per-model <code>ultra</code> is dropped, while a claude <code>max</code> is kept. Both cases are tested, and removing the filter turns the test red. (2) A passing model is selected only if the stage still has the harness the test ran on. New test: hold the register request, switch the stage to codex, release; the model isn't selected, and Save fails with "Choose a model for the refine stage" with no <code>POST</code>. Mutation: selecting regardless turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:108-110</span></div>
+        <p><b>Changing only the effort of a stage that names a retired model is refused.</b> When only the effort changes, the stage is re-sent with its unchanged <code>harness</code> and <code>model</code>. The server's #M7.2·2 rule then checks the model and answers 400 "… is not in the claude model catalog; register it first", which is the wrong advice for an effort change. Reproduced against the real server: the editor's body <code>{"refine":{"harness":"claude","model":"claude-3-opus-latest","effort":"low"}}</code> gets 400, while <code>{"refine":{"effort":"low"}}</code> gets 200 and the effort is saved. By design, the rule checks only stages "whose harness or model the request sets". I don't block on this: I read the spec's "only the fields the user changed" at the level of its own "Fields" bullet (name, description, each stage, rounds). But sending only the changed keys inside a stage would let this case save, and would match the README's "an edit sends only the fields you changed".</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: when only a stage's effort changes, the <code>PUT</code> sends <code>{ &lt;stage&gt;: { effort } }</code> without harness or model, so the server's model rule doesn't re-check that stage. Unit test plus UI test: on the default with retired models, setting refine's effort to <code>high</code> sends <code>[{ refine: { effort: 'high' } }]</code> and saves. Mutation: sending the full stage turns two tests red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx</span></div>
+        <p><b>Clean split, and the Test plan's mutation claims hold.</b> The pure exported helpers keep the stage rules testable without the DOM. The harness, model and effort options match the catalog's real shape (<code>getModelCatalog</code>). Failed models and <code>agy</code> are disabled, and a retired model shows as "(not in catalog)". I re-ran the six mutations in the Test plan and got the same counts (2, 1, 2, 3, 1 and 1 red).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; kept.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:136-159, 405-409</span></div>
+        <p><b>Round 3: the round-2 guard is correct. Keep it as it is.</b> Deciding by harness matches <code>resolveHarnessAdapter</code>, which passes <code>reasoningEffort</code> only to <code>ClaudeCodeAdapter</code> (<code>claude</code>, <code>claude-code</code>) and <code>CodexAdapter</code>. Only <code>claude.ts</code> and <code>codex.ts</code> read it, so the opencode and home-lab adapters ignore a kept effort. The warning on the stage shows the kept effort before Save, as round 2 asked. Your mutation counts reproduce: options-based skip 2 red, no harness check 2, no inline warning 1. On the current code, both paths in the test-file blocker below behave correctly; only their tests are missing.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; kept as it is.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:154</span></div>
+        <p><b>Optional: compare the harness in lowercase, as the server does.</b> <code>resolveHarnessAdapter</code> lowercases the stage's harness, and the register route accepts any capitalization of a supported harness (<code>SUPPORTED_HARNESSES.includes(harness.toLowerCase())</code>). A pipeline made through the API with harness <code>Codex</code> runs on <code>CodexAdapter</code>. But <code>EFFORT_HARNESSES.includes('Codex')</code> is false, so the guard skips that stage, and a model change there can keep a hidden effort. The editor never offers such a name, so this needs API-made data. Checking <code>EFFORT_HARNESSES.includes(now.harness.toLowerCase())</code> closes it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the guard now checks <code>EFFORT_HARNESSES.includes(now.harness.toLowerCase())</code>, like <code>resolveHarnessAdapter</code>. A unit case with harness <code>Codex</code> is guarded. Mutation: the case-sensitive check turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:137, 144-160, 260</span></div>
+        <p><b>Round 4: the guard and the "Test &amp; add" reset are right, and the lowercase nit is fixed.</b> Line 155 compares <code>now.harness.toLowerCase()</code>, as <code>resolveHarnessAdapter</code> does, and the helper test at test lines 132–136 covers <code>Codex</code>. I re-checked the server contracts the guard relies on:</p>
+        <ul>
+          <li><code>resolveHarnessAdapter</code> gives <code>reasoningEffort</code> only to <code>ClaudeCodeAdapter</code> (<code>claude</code>, <code>claude-code</code>) and <code>CodexAdapter</code>. Only <code>claude.ts</code> and <code>codex.ts</code> read it, so <code>EFFORT_HARNESSES</code> lists exactly the right harnesses.</li>
+          <li><code>PipelineStore.updatePipeline</code> still merges stages, and <code>updateStageConfigSchema</code> still needs a non-empty effort.</li>
+        </ul>
+        <p>I found no path where the current code saves an effort the form doesn't show. The only stage that keeps a hidden effort is one the user left untouched, and the <code>PUT</code> doesn't send it. Every mutation of this file I ran turns a test red, except a description-only edit; see the test file.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:156-159, 406-410</span></div>
+        <p><b>Optional: before a model is chosen, the stage warning gives the wrong advice.</b> On an edit, switching a stage that has a saved effort to codex shows this at once: "The refine stage would keep its saved effort (max), which this model lists no efforts for and an edit can't clear: choose a model with effort options, or create a new pipeline". No model has been chosen yet. Choosing <code>gpt-6.1-sol</code> turns the warning into "Choose an effort for the refine stage…", and it clears once an effort is picked. I checked this with a temporary UI probe on the fake daemon, since deleted. Suggest hiding the inline warning while the stage has no model, since <code>formProblem</code> already refuses that save, or using the "Choose an effort" wording there.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3>
+      <p>Adds <b>New pipeline</b> above the list and <b>Edit</b> on each active card, both opening the editor. Saving closes it and reloads the list and the App (<code>onChanged</code>). A model registered in the editor is merged into the catalog the cards use. The catalog types gain <code>efforts</code> and <code>displayName</code>, and there is a new <code>queueRunning</code> prop.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Passes <code>queueRunning</code> (<code>queueState</code> is running or paused) to the list.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>Adds fake <code>POST</code> and <code>PUT /api/pipelines</code> and <code>POST /api/harnesses/models</code>, which verify unless <code>registerFailures</code> names the model. A <code>bodies</code> log records each write request's JSON, and <code>rejectPipelineWrite</code> forces a 400. It also fixes a latent fake bug: the <code>/api/pipelines</code> list handler matched any method, so it answered <code>POST</code>s too. It is now <code>GET</code>-only.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-editor.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>Sixteen tests: four helper tests (effort and model options; request bodies for new and edit; effort-only bodies and the stale-effort guard, including a lowercase check; client checks) and twelve App-level flows. Review rounds 1–3 added the stale-effort (codex model change, codex model with no efforts, claude half, "Test &amp; add" selection), effort-only, Enter and harness-race flows to the five below:</p>
+      <ul>
+        <li>Create a pipeline mixing claude, codex with a per-model <code>ultra</code> effort, and homelab with no effort, with 4 rounds. The exact <code>POST</code> body is checked, and the pipeline appears in the list and the queue dropdown.</li>
+        <li>Harness, model and effort consistency, including switching back to the first harness; failed and <code>agy</code> options are disabled.</li>
+        <li>Register a model that passes (selected) and one that fails (error shown, disabled).</li>
+        <li>Edit the default, which names retired models, during a run: the running note shows, and a rename plus a rounds change sends only <code>{ name, maxReviewRounds }</code>.</li>
+        <li>A server 400 is shown and the form stays open.</li>
+      </ul>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-pipeline-editor.test.tsx:191-197</span></div>
+        <p><b>The check for "keep the effort only if the new model accepts it" can't fail.</b> Lines 194 and 197 read <code>select('stage-refine-effort').value</code>. When a controlled <code>&lt;select&gt;</code>'s value matches no option, React selects the first enabled option, here "Default". So the DOM reads <code>''</code> whatever the state holds.</p>
+        <p>I mutated <code>changeModel</code> (<code>PipelineEditor.tsx:176</code>) to keep the effort unconditionally, and all 8 tests still pass. A temporary probe running the same steps, then saving, read the DOM effort as <code>''</code> while the <code>POST</code> carried <code>review: { harness: 'codex', model: 'gpt-6.1-sol', effort: 'medium' }</code>, an effort <code>gpt-6.1-sol</code> doesn't accept. On the real code the same probe sends no effort, so the code is right today, but nothing guards this spec rule. The other 17 mutations I ran turn tests red; see General comments.</p>
+        <p><b>Required:</b> assert on what is sent, not on the select's DOM value. For example, end this flow with a save and check the body has no <code>effort</code> for that stage, or keeps it when the new model accepts it (the <code>low</code> case). Confirm the <code>changeModel</code> mutation then turns it red. The same trap applies to any new effort assertion added for the edit blocker above.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the effort-reset rule is now checked through what actually gets sent, not the dropdown's displayed value. With your mutation, the stale-effort test sends <code>ultra</code> and goes red. The harness-switch race test likewise checks the outcome of saving instead of the displayed model.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-pipeline-editor.test.tsx:224</span></div>
+        <p><b>Round 2: the round-1 blocker here is fixed, but one dead assertion is left.</b> Under round 1's mutation (<code>changeModel</code> keeps the effort unconditionally), the stale-effort flow now goes red, so the rule is guarded by what gets sent. Line 224 still reads the effort select's DOM value after a switch to a model that lacks <code>medium</code>. React shows "Default" whatever the state holds, so this test stays green under that mutation. Optional: drop the line, or end the flow with a save and assert on the body.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the dead assertion is removed. The effort-reset rule is guarded by the stale-effort flows, which assert on what is sent.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved review-note--blocker">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-pipeline-editor.test.tsx:302-371 (code: ui/src/components/PipelineEditor.tsx:137, 259)</span></div>
+        <p><b>Round 3: the hidden-effort fix is pinned only for codex. Either of two one-line breaks brings the defect back, and every test still passes.</b> The code is right today; the gap is in the tests. I ran each mutation against the whole suite in a scratch copy, and a temporary UI probe on the fake daemon (since deleted) showed what each one saves.</p>
+        <ul>
+          <li><b>Drop <code>'claude'</code> from <code>EFFORT_HARNESSES</code> (line 137).</b> Every stale-effort test edits a codex stage, so nothing covers the claude half of the guard. Probe: an edit switches implement from <code>codex · gpt-6.1-sol · ultra</code> to claude / <code>claude-opus-5-5</code> and leaves Default.
+            <ul>
+              <li><b>Today:</b> Save is refused with "Choose an effort for the implement stage: its saved effort (ultra) can't be cleared", and nothing is sent.</li>
+              <li><b>Under the mutation:</b> the <code>PUT</code> is <code>{"implement":{"harness":"claude","model":"claude-opus-5-5"}}</code>, and the stored stage becomes <code>claude · claude-opus-5-5 · ultra</code>. <code>ClaudeCodeAdapter</code> then passes <code>--effort ultra</code>.</li>
+            </ul>
+            This is round 2's repro in reverse, on the harness of half the seeded stages.</li>
+          <li><b>Keep the effort when <code>register()</code> selects the model (line 259 without <code>effort: ''</code>).</b> No test saves after "Test &amp; add" on a stage that had an effort. Probe: a new pipeline's refine is <code>codex · gpt-6.1-sol · ultra</code>, then "Test &amp; add" <code>gpt-7</code>, which lists no efforts. The effort field disappears.
+            <ul>
+              <li><b>Today:</b> the <code>POST</code> sends refine as <code>{"harness":"codex","model":"gpt-7"}</code>.</li>
+              <li><b>Under the mutation:</b> it adds <code>"effort":"ultra"</code>. The form never shows that effort, and <code>gpt-7</code> was never tested with it.</li>
+            </ul></li>
+        </ul>
+        <p><b>Why this blocks.</b> AC 2 asks for each rule to be "verified by breaking it and watching the test fail". Round 2 counted what an edit saves after a harness switch as part of AC 2. Round 1 blocked on the same kind of gap: a <code>changeModel</code> mutation that left a hidden effort in the <code>POST</code>. These two paths reopen the defect this report has already been reworked for twice.</p>
+        <p><b>Required</b> (tests only; leave the code as it is):</p>
+        <ul>
+          <li><b>A claude-side guard test.</b> The first probe works: Save is refused with no <code>PUT</code>, and choosing an effort then sends it. Confirm that dropping <code>'claude'</code> from <code>EFFORT_HARNESSES</code> turns it red.</li>
+          <li><b>A save after a registration on a stage that had an effort.</b> Assert that the body for that stage has no <code>effort</code>, or on an edit, that Save is refused. The Enter flow at lines 383–413 already registers <code>gpt-7</code> over <code>ultra</code>, so extending it with a save would do. Confirm that keeping the effort on success turns it red.</li>
+        </ul>
+        <p>Optional, same file: lines 229–230 are setup steps left with no assertion after round 2 removed it. Drop them, or end that flow with a save.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed with two UI tests in <code>test/ui-pipeline-editor.test.tsx</code>, each confirmed by its mutation:<br>• "guards claude stages too": <code>codex · gpt-6.1-sol · ultra</code> switched to <code>claude / claude-opus-5-5</code> on Default is refused with "Choose an effort for the implement stage: its saved effort (ultra) can't be cleared" and sends nothing. Dropping <code>'claude'</code> from <code>EFFORT_HARNESSES</code> turns it red.<br>• "a model selected by Test &amp; add starts on no effort": registering <code>gpt-7</code> on that stage selects it, shows the stage warning ("…which gpt-7 lists no efforts for…") and refuses Save with no <code>PUT</code>. Keeping the effort on selection turns it red.<br>All files restored byte-identical (<code>cmp</code>).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-pipeline-editor.test.tsx:389-423, 132-136</span></div>
+        <p><b>Round 4: round 3's test blocker is fixed. Each new test fails under the mutation it was written for.</b> I applied each mutation to a scratch copy of the repo, never the working tree, and restored the file byte-identical after each:</p>
+        <ul>
+          <li><b>Dropping <code>'claude'</code> from <code>EFFORT_HARNESSES</code>:</b> 1 red, "guards claude stages too…". It asserts the refusal message and that no <code>PUT</code> is sent.</li>
+          <li><b>Keeping the effort when "Test &amp; add" selects the model:</b> 1 red, "a model selected by "Test &amp; add" starts on no effort…". It asserts the stage warning, the refused save and that no <code>PUT</code> is sent. That is the edit-side check round 3 asked for.</li>
+          <li><b>The case-sensitive harness check:</b> 1 red, the helper test's <code>Codex</code> case.</li>
+        </ul>
+        <p>Both UI tests start from a <code>structuredClone</code> of one fixture (<code>SOL</code>), so neither leaks state into the other.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-pipeline-editor.test.tsx:234-235, 72-100</span></div>
+        <p><b>Optional: two small gaps in this file.</b></p>
+        <ul>
+          <li><b>Dead setup steps.</b> Lines 234–235 still choose <code>medium</code> and switch back to <code>gpt-6.1-sol</code>, with no assertion after them. This was round 3's optional note, and the round-3 reply doesn't mention it. Drop them, or end the flow with a save and assert on the body.</li>
+          <li><b>No description-only edit test.</b> Deleting the description diff in <code>buildPipelineRequest</code> (<code>PipelineEditor.tsx:103</code>) leaves all 16 tests green. The code is right: on the real server, the body it builds for a cleared description gets 200. No acceptance criterion names description edits, so this doesn't block, but the Details' "Fields" bullet lists description. One more assertion in the helper test at lines 72–100 would cover it.</li>
+        </ul>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Describes New, Edit and the editor.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Unverified models are selectable</h3>
+      <p>The report's earlier wording said "only verified models can be selected". Refinement aligned it with the server rule (#M7.2·2): only <code>failed</code> models are refused. Discovered and backfilled models start <code>unverified</code>, and registering always verifies. So <code>unverified</code> and <code>verified</code> are both selectable, and each option shows its status.</p>
+    </div>
+    <div class="card">
+      <h3>② An edit can't clear a saved effort, so the editor refuses to hide one</h3>
+      <p><code>updatePipelineSchema</code> requires a non-empty effort, and the store merges stage fields, so a stage sent without <code>effort</code> keeps the saved one. On harnesses whose adapters pass effort to the CLI (<code>claude</code>, <code>claude-code</code>, <code>codex</code>, compared in lowercase), an edit that would keep a saved effort the form doesn't show is <b>refused</b>:</p>
+      <ul>
+        <li>When the stage offers efforts, the message is "Choose an effort for the &lt;stage&gt; stage: its saved effort (&lt;x&gt;) can't be cleared".</li>
+        <li>When the stage offers none (a codex model with no listed efforts, such as one registered in the editor), the message is "…would keep its saved effort (&lt;x&gt;), which &lt;model&gt; lists no efforts for and an edit can't clear…". It is shown on the stage before Save, and Save is refused.</li>
+      </ul>
+      <p>OpenCode and home-lab stages save as before, because their adapters ignore effort. A changed model on a new pipeline has no saved effort, so it is unaffected. Manual QA should check both refusals on an existing pipeline.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Create (AC 1)</td><td>The exact <code>POST</code> body; the pipeline appears in the list and the queue dropdown</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Options follow harness and model (AC 2)</td><td>Per-model then harness efforts; a harness switch clears model and effort; failed and <code>agy</code> options disabled</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Register a model (AC 3)</td><td>A passing model is selected; a failing one shows the error and stays unselectable</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Edit, running note, server error (AC 4)</td><td>The <code>PUT</code> body is only <code>{ name, maxReviewRounds }</code>; the note shows during a run; a 400 is shown and the form stays open</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations</td><td>Each breakage turns tests red, and the file was restored byte-identical each time (<code>cmp</code>):
+        <ul>
+          <li>Send all stages on edit: 2 red.</li>
+          <li>Harness switch keeps the model: 1 red, after strengthening the test to switch back.</li>
+          <li>Failed model enabled: 2 red.</li>
+          <li>No per-model efforts: 3 red.</li>
+          <li>Registered model not selected: 1 red.</li>
+          <li>No running note: 1 red.</li>
+        </ul></td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Stale effort (review round 1)</td><td>A changed model on Default with a saved effort is refused with no request; an explicit effort is sent. Both <code>changeModel</code>-keeps-effort and no-guard mutations go red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Effort-only edit, Enter key, register effort, harness race (review round 1)</td><td>Effort-only <code>PUT</code> body; Enter prevented and runs the test; a leftover per-model effort is not sent; no selection after a harness switch. Each mutation goes red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Harness-based stale effort (review round 2)</td><td>A codex model with no efforts on a stage with a saved effort shows the warning and refuses Save; a home-lab stage saves. Mutations (options-based skip, no harness check, no inline warning) go red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Claude half and "Test &amp; add" selection (review round 3)</td><td>codex · ultra → claude on Default refused; a registered <code>gpt-7</code> starts with no effort and is refused with the stage warning; lowercase harness guarded. Mutations (drop <code>claude</code>, keep effort on selection, case-sensitive check) each go red</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck (backend and UI), lint, format, build and tests: 97 files, 1315 tests (after round-3 fixes)</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <p>Committed to <code>main</code> 2026-10-01 after review round 4, which the operator authorized beyond the drain's three-round cap (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-01 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-01 — confidence 87 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-01 — confidence 82 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-01 — confidence 78 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-01 (round 3, extra round authorized by the operator)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review (round 4): no blocking findings. Round 3's blockers are fixed, and all four acceptance criteria hold.</b></p>
+    <ul>
+      <li><b>Round 3's tests.</b> The claude half of the guard and the "Test &amp; add" selection each have a UI test, and each goes red under its mutation. Inline on <code>test/ui-pipeline-editor.test.tsx:389-423</code>.</li>
+      <li><b>Round 3's writeup fix.</b> Focus area ② now describes what ships. An edit can't clear a saved effort, so on claude, claude-code and codex stages the editor refuses to keep a hidden one, with either message; opencode and homelab stages save. The tour's snippet line numbers (47–155) match the file. So does the test count: four helper tests and twelve App flows, sixteen in all.</li>
+      <li><b>Round 3's optional nit.</b> The harness check is lowercased, with a unit case.</li>
+      <li><b>AC 1.</b> The create test checks the exact <code>POST</code> body and the new pipeline in the list and the queue dropdown. The same body, built by the editor's own <code>buildPipelineRequest</code>, gets 201 from the real server, and the stages are stored as sent.</li>
+      <li><b>AC 2.</b> Options follow the harness and the model, a harness switch clears model and effort, and failed models and <code>agy</code> are disabled. The saved result never carries an effort the form hides. Every one of these rules I broke turned a test red.</li>
+      <li><b>AC 3.</b> A verified registration is merged into the catalog and selected, with no effort. A failed one shows the harness error, and its option is disabled.</li>
+      <li><b>AC 4.</b> The edit test renames a pipeline naming retired models and changes its rounds, and sends only <code>{ name, maxReviewRounds }</code>. On the real server that body gets 200 on a pipeline whose four models are missing from the catalog. The running note and the 400 message are tested, and <code>npm run ci</code> is green.</li>
+    </ul>
+    <p><b>Optional leftovers.</b> Three nits are inline: one on <code>PipelineEditor.tsx</code> and two on the test file. One more here: the header's diff size is stale. It says +1053 / −3, but after round 3's additions the tree is +1106 / −3 (115 lines in tracked files, plus 472 and 519 in the two new files).</p>
+    <p><b>Findings.</b> I found no new out-of-scope work worth recording. Round 1's [ADJACENT] FINDING below (a <code>PUT</code> can't clear an effort) still stands, and it is why the editor refuses. <code>docs/tasks/m7/notes.md</code> doesn't list it yet; the round-1 reply says the drain records it there. This change settles the notes' 2026-09-30 [ADJACENT] entry about home-lab models, since the editor now offers <code>homelab</code>.</p>
+    <p>Confidence 93.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran in round 4.</b></p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 97 files with 1315 tests pass, as the Test plan says. <i>Assumption:</i> I ran it on Node v25.2.1, as in rounds 1–3. <code>.nvmrc</code> pins Node 22, which isn't installed here (only 24 and 25 are), so GitHub Actions on Node 22 has the final say. Nothing in this change depends on the Node version.</li>
+      <li><b>Mutation sweep.</b> I applied 41 mutations one at a time, in a scratch copy of the repo, never the working tree, and restored each file byte-identical (<code>cmp</code>) afterwards. 40 turn tests red:
+        <ul>
+          <li><b>Guard.</b> Options-based skip: 3. No harness check: 2. No inline warning: 2. Not run on save: 4. Ignores the saved effort: 3. Ignores the chosen effort: 8. The three round-3 mutations: 1 each.</li>
+          <li><b>Stage rules.</b> <code>changeModel</code> keeps the effort: 1. Drops it: 1. A harness switch keeps the model: 1. Keeps the effort: 1. Failed model enabled: 2. No per-model efforts: 6. No harness fallback: 6. <code>agy</code> enabled: 1. Retired-model option dropped: 1.</li>
+          <li><b>Requests.</b> All stages sent on edit: 6. An effort-only change sends the full stage: 2. A new stage drops its effort: 3. Name not diffed: 2. Rounds not diffed: 2. New description dropped: 1. No rounds check: 1. No stage-model check: 2.</li>
+          <li><b>Register.</b> Enter without <code>preventDefault()</code>: 1. Enter doesn't register: 1. Leftover effort always sent: 1. Never sent: 1. Selected despite a harness switch: 1. Not selected: 4. Failure treated as verified: 1. Catalog entry not merged in <code>PipelineListView</code>: 4.</li>
+          <li><b>Save and wiring.</b> Server error hidden: 1. Running note removed: 1. <code>queueRunning</code> not passed by the list: 1. Not passed by <code>App</code>: 1. List not reloaded after save: 1. <code>onChanged</code> not called: 1.</li>
+        </ul>
+        The one survivor is the description-only edit (nit, inline on the test file).</li>
+      <li><b>Real-server probe.</b> A temporary test in the scratch copy, since deleted, used <code>buildApp</code>, the real migrations, seeds, store, the startup catalog backfill (<code>registerPipelineModels</code>) and the register route. The request bodies came from the editor's own helpers:
+        <ul>
+          <li><b>Create.</b> claude <code>high</code>, codex per-model <code>ultra</code>, homelab with no effort, claude on Default, 4 rounds: 201, stored as sent.</li>
+          <li><b>Retired models.</b> A rename plus a rounds change gets 200 with the stages untouched. <code>{"refine":{"effort":"low"}}</code> gets 200, where the full stage would get 400 ("…not in the claude model catalog; register it first").</li>
+          <li><b>Stale-effort guard.</b> Triple-Check's refine went from <code>claude · high</code> to codex / <code>gpt-6.1-sol</code> on Default. The guard returns "Choose an effort…". With <code>low</code> chosen, the save stores <code>codex · gpt-6.1-sol · low</code>, and <code>CodexAdapter</code> builds <code>-c model_reasoning_effort="low"</code>.</li>
+          <li><b>Registered model.</b> <code>gpt-7</code> verified through the real route with no efforts, and the guard returns the "lists no efforts" message.</li>
+          <li><b>Homelab.</b> A stage switched to homelab saves. The stored effort stays, and <code>resolveHarnessAdapter</code> picks <code>HomeLabAdapter</code>, which ignores it.</li>
+        </ul></li>
+      <li><b>UI probe.</b> A temporary fake-daemon test, since deleted, read the stage warning after a harness switch, after a model choice and after an effort choice. The result is the nit inline on <code>PipelineEditor.tsx</code>.</li>
+      <li><b>Writeup accuracy.</b> The TL;DR, the tour, Focus area ② and the Test plan match the code, apart from the header's diff size (see the note above). The six files listed are the six changed.</li>
+      <li><b>Tree hygiene.</b> I changed nothing in the working tree except this writeup and the report. Before I edited them, <code>git status --porcelain</code> and the SHA-256 of all eight changed files matched the snapshot I took at the start. After the edits, the six code files still match.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the report and the code in round 4.</b> No human input is needed.</p>
+    <ul>
+      <li>Round 3's second required test allowed either check: "the body for that stage has no <code>effort</code>, or on an edit, that Save is refused". The edit-side test meets it, so I don't also require a new-pipeline save after "Test &amp; add".</li>
+      <li>Description edits appear in the spec's "Fields" bullet but in no acceptance criterion, and the code handles them. So the missing test is a nit, not a gap against AC 2's "verified by breaking it".</li>
+      <li>Refusing an edit that would keep a hidden effort is the behavior rounds 1 and 2 accepted under the spec's no-server-change constraint, rather than saving it. The cost: an existing claude or codex stage with a saved effort can't move to a codex model that lists no efforts, and the message says to create a new pipeline instead. Removing that limit is round 1's FINDING, not this report's work.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review (round 3): changes requested. Round 2's blocker and nit are fixed in the code. What's left is two tests and the writeup.</b></p>
+    <ul>
+      <li><b>Fixed.</b> The stale-effort guard now goes by harness, not by the options a stage lists. A codex model with no listed efforts is refused, and the stage shows the effort it would keep. I found no path where the current code saves an effort the form doesn't show. The dead DOM assertion is gone.</li>
+      <li><b>Blocking: tests.</b> The fix is pinned only for codex. Either of two one-line breaks brings the hidden effort back with every test green: dropping <code>'claude'</code> from <code>EFFORT_HARNESSES</code>, or keeping the old effort when "Test &amp; add" selects a model. Inline on <code>test/ui-pipeline-editor.test.tsx:302-371</code>.</li>
+      <li><b>Blocking: the writeup.</b> Focus area ② still describes the behavior from before the guard, and round 2 required that fix. See the next note.</li>
+    </ul>
+    <p>AC 1, 3 and 4 hold. AC 2 holds in the code, but its "each verified by breaking it" is not met for the claude half of the guard or for the register path. One optional nit is inline on <code>PipelineEditor.tsx:154</code>.</p>
+    <p>I found no new out-of-scope work worth recording. Round 1's [ADJACENT] FINDING (a <code>PUT</code> can't clear an effort) still stands and is the root cause. It is recorded below. The milestone index, <code>docs/tasks/m7/notes.md</code>, doesn't list it yet.</p>
+    <p>Confidence 87. No code change is needed. With the two tests added and the Focus area corrected, this would pass.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: both tests are added (reply on <code>test/ui-pipeline-editor.test.tsx:302-371</code>), and Focus area ② and the tour are rewritten (reply below). Local CI is green: 97 files, 1315 tests.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: Focus area ② still describes the behavior from before the guard.</b> It says an edit that leaves the effort on Default sends the stage without <code>effort</code> and the stored effort stays, harmless on opencode and homelab. It doesn't say that on claude and codex the editor now refuses that save, which is what manual QA needs to check. Round 2's Required list asked for this correction ("Correct the reply above and Focus area ②"), and the round-2 reply doesn't mention it.</p>
+    <p><b>Required:</b> rewrite ② to describe what ships:</p>
+    <ul>
+      <li>An edit can't clear a saved effort: the schema needs a non-empty effort, and the store merges stages.</li>
+      <li>So when a claude or codex stage would silently keep one, Save is refused. It asks for an effort, or, if the model lists none, says so on the stage.</li>
+      <li>Opencode and homelab stages save, and their adapters ignore the kept effort.</li>
+    </ul>
+    <p>While you're there, two stale details in the tour:</p>
+    <ul>
+      <li>The <code>PipelineEditor.tsx</code> snippet's line 108 still shows <code>|| now.effort !== was.effort</code>. The effort-only branch is now at lines 110–114.</li>
+      <li>The test-file entry says nine App-level flows. There are ten, and 14 tests in all.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: Focus area ② now describes what ships. An edit can't clear a saved effort; on claude, claude-code and codex stages (compared in lowercase) the editor refuses an edit that would keep a hidden effort, with either message, and shows the warning on a stage with no options. OpenCode and home-lab stages save as before. It also says what manual QA should check. The tour excerpt is re-derived from the file (lines 47–155, now including <code>stageStaleEffort</code>), and the test count is corrected to sixteen: four helper tests and twelve App flows.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran in round 3.</b></p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 97 files with 1313 tests pass, as the Test plan says. <i>Assumption:</i> I ran it on Node v25.2.1, as in rounds 1 and 2. <code>.nvmrc</code> pins Node 22, which isn't installed here (only 16, 24 and 25 are), so GitHub Actions on Node 22 has the final say. Nothing in this change depends on the Node version.</li>
+      <li><b>Mutation sweep.</b> I applied 23 mutations of <code>PipelineEditor.tsx</code>, one at a time, to a scratch copy of the repo, never the working tree, restoring the file byte-identical after each. 21 turn tests red, including:
+        <ul>
+          <li>The options-based skip put back: 2.</li>
+          <li>No harness check: 2.</li>
+          <li>No inline warning: 1.</li>
+          <li>Codex dropped from <code>EFFORT_HARNESSES</code>: 3.</li>
+          <li>The guard ignoring the saved effort: 3. Ignoring the chosen effort: 6.</li>
+          <li>The guard not run on save: 2.</li>
+          <li><code>changeModel</code> keeping the effort: 1.</li>
+          <li>Every round-1 and round-2 mutation: still red.</li>
+        </ul>
+        Neither survivor makes any further test fail anywhere in the suite. Under each one, the suite's failing set matches the unmutated baseline. The baseline has 16 failures, all because the scratch copy has no <code>.git</code> or <code>ui/dist</code>.</li>
+      <li><b>Probes.</b> A temporary UI test on the fake daemon ran on the current code and under each survivor, and was then deleted. The results are inline on the test file.</li>
+      <li><b>Server contracts behind the guard.</b> These match <code>EFFORT_HARNESSES</code> and the two messages:
+        <ul>
+          <li><code>resolveHarnessAdapter</code> passes <code>reasoningEffort</code> only to <code>ClaudeCodeAdapter</code> and <code>CodexAdapter</code>, and only <code>claude.ts</code> and <code>codex.ts</code> read it.</li>
+          <li><code>PipelineStore.updatePipeline</code> still merges stages (<code>src/db/pipelines.ts:313-328</code>).</li>
+          <li><code>getModelCatalog</code> gives codex no harness-level efforts, and <code>HarnessModelStore.register</code> stores none.</li>
+        </ul></li>
+      <li><b>Writeup accuracy.</b> The header's 6 files and +1053 / −3 match <code>git diff HEAD --stat</code> outside <code>docs/</code> (+115 / −3) plus the two new files (471 + 467 lines). The round-2 reply's mutation counts reproduce. The stale parts are listed in the note above.</li>
+      <li><b>Tree hygiene.</b> I changed nothing in the working tree except this writeup and the report. <code>git status --porcelain</code> matches the snapshot taken before the review, and the six code files' checksums are unchanged.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the report and the code in round 3.</b> No human input is needed.</p>
+    <ul>
+      <li>AC 2's "each verified by breaking it and watching the test fail" covers the guard. Round 2 counted what an edit saves after a harness switch as part of AC 2. So a mutation that saves a hidden effort while every test passes counts against AC 2, as it did for round 1's test-gap blocker.</li>
+      <li>The rule "Changing the model keeps the effort only if the new model accepts it" (Details) also applies when "Test &amp; add" selects the model. Selecting it is a model change, and AC 3 says the verified model is selected.</li>
+      <li>The lowercase gap can only be reached with pipelines made through the API, so it is an optional nit, not a blocker.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; agreed. Both new tests are confirmed by their mutations.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Re-review (round 2): changes requested. Round 1's test-gap blocker and all three nits are fixed. The stale-effort blocker is only partly fixed.</b></p>
+    <ul>
+      <li><b>Still blocking: on claude and codex stages that list no efforts, the old effort is saved without being shown.</b> The guard skips every stage whose effort list is empty, on the assumption that such stages are opencode or homelab. But codex never has harness-level efforts, and a codex model registered through this editor has no per-model ones. So when an edit switches a stage to such a model, the old effort is saved, and <code>CodexAdapter</code> passes it to the CLI. Reproduced on the real server: <code>claude · max</code> became <code>codex · gpt-7 · max</code>. Inline on <code>PipelineEditor.tsx:135, 368</code>.</li>
+      <li><b>Fixed.</b>
+        <ul>
+          <li>Effort assertions now go through what is sent: round 1's <code>changeModel</code> mutation turns the stale-effort flow red.</li>
+          <li>Enter in "Add model…" runs the test call and no longer saves the pipeline.</li>
+          <li><code>register()</code> drops per-model leftover efforts and ignores a harness switch made during the test.</li>
+          <li>An effort-only change sends just <code>{ effort }</code>, so a stage that names a retired model saves.</li>
+        </ul></li>
+    </ul>
+    <p>AC 1, 3 and 4 hold. AC 2 holds in the form, but its harness rule fails in the saved result in the case above. One optional nit is inline on <code>test/ui-pipeline-editor.test.tsx:224</code>.</p>
+    <p>I found no new out-of-scope work worth recording. Round 1's FINDING (a <code>PUT</code> can't clear an effort) still stands and is the root cause here. The fix asked for stays in the UI.</p>
+    <p>Confidence 82. With the guard widened and tested, this would pass.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the reply on <code>PipelineEditor.tsx:135, 368</code>. Local CI is green: 97 files, 1313 tests.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran in round 2.</b></p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 97 files with 1312 tests pass, matching the Test plan's counts. <i>Assumption:</i> I ran it on Node v25.2.1. The <code>.nvmrc</code> pins Node 22, which isn't installed here (only 16, 24 and 25 are), so GitHub Actions on Node 22 has the final say. The change is UI and test code, and nothing in it depends on the Node version.</li>
+      <li><b>Mutation sweep.</b> I applied 11 mutations of <code>PipelineEditor.tsx</code>, one at a time, to a scratch copy of the repo, restoring the file byte-identical after each (<code>cmp</code>). All 11 turn tests red:
+        <ul>
+          <li><code>changeModel</code> keeps the effort unconditionally: 1 test red.</li>
+          <li>No stale-effort guard: 1.</li>
+          <li>An effort-only change sends the full stage: 2.</li>
+          <li>Enter without <code>preventDefault()</code>: 1.</li>
+          <li><code>register()</code> sends any leftover effort: 1.</li>
+          <li><code>register()</code> selects the model despite a harness switch: 1.</li>
+          <li>A harness switch keeps the effort: 1.</li>
+          <li>The guard loses its no-options skip: 1.</li>
+          <li><code>register()</code> never sends an effort: 1.</li>
+          <li>Failed models are enabled: 2.</li>
+          <li>A registered model is not selected: 2.</li>
+        </ul>
+        The no-options skip is pinned only by a homelab unit case. No test covers a claude or codex stage with no options, which is where the blocker lives.</li>
+      <li><b>Probes.</b> Two temporary tests in the scratch copy reproduced the blocker; both are deleted. One ran against the real server: <code>buildApp</code>, the real migrations, seeds, store and register route, and the editor's helpers. The other went through the UI with the fake daemon. Their results are inline.</li>
+      <li><b>Real contracts.</b> The editor's assumptions match the server:
+        <ul>
+          <li><code>POST /api/harnesses/models</code> answers <code>{ data: HarnessModelRecord }</code>, including <code>verificationStatus</code> and <code>verificationError</code>.</li>
+          <li><code>createPipelineSchema</code> and the strict <code>updatePipelineSchema</code> accept every body the editor builds, including an effort-only stage and an empty <code>description</code>.</li>
+          <li>Errors come back as <code>{ error: { message } }</code>.</li>
+          <li><code>AGY_REASON</code> matches <code>UnsupportedHarnessError</code>'s message word for word.</li>
+        </ul></li>
+      <li><b>Writeup accuracy.</b> The header's 6 files and +982 / −3 match <code>git diff HEAD --stat</code> outside <code>docs/</code> plus the two new files (446 + 421 lines). The tour's test count also matches: 4 helper tests and 9 App flows. Two parts are stale:
+        <ul>
+          <li>The tour snippet's line 108 still shows the old condition, <code>|| now.effort !== was.effort</code>. The file now has a separate effort-only branch at lines 110–114.</li>
+          <li>Focus area ② still describes the behavior from before the guard.</li>
+        </ul></li>
+      <li><b>Tree hygiene.</b> I changed nothing in the working tree except this writeup and the report. <code>git status --porcelain</code> matches the snapshot taken before the review, and the six code files' checksums are unchanged.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the code in round 2.</b> No human input is needed.</p>
+    <ul>
+      <li>"A harness that passes efforts" means claude and codex. <code>resolveHarnessAdapter</code> gives <code>reasoningEffort</code> only to <code>ClaudeCodeAdapter</code> and <code>CodexAdapter</code>, and <code>OpenCodeAdapter</code> and <code>HomeLabAdapter</code> never read it. So round 1's "opencode and homelab stages can save as they do now" still stands.</li>
+      <li>I judged the remaining case reachable from the code, without a live daemon or a real codex cache:
+        <ul>
+          <li><code>getModelCatalog</code> and <code>refreshModelCatalog</code> always leave the codex harness's efforts empty.</li>
+          <li><code>HarnessModelStore.register</code> stores no efforts.</li>
+        </ul></li>
+      <li>As in round 1, refusing the save and showing the kept effort both satisfy the requirement; which one to build is the author's call. Actually clearing the effort needs the server change from round 1's FINDING, which stays out of scope.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged, and the fix follows it: <code>EFFORT_HARNESSES</code> lists exactly the adapters that read <code>reasoningEffort</code>.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved review-note--blocker">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Summary.</b> The create flow is solid. All four acceptance criteria are implemented and tested, and CI is green. The code is clean and consistent with <code>PipelineListView</code>, and the Test plan's mutation claims reproduce exactly. Two things block, both about effort:</p>
+    <ul>
+      <li><b>Edit saves a stale effort.</b> An edit that changes a stage's harness or model and leaves the effort on Default keeps the stored effort on the server. The saved stage can then carry an effort the new model or harness rejects, which claude and codex pass to their CLI. The form shows Default throughout. Every seeded stage has an effort, so this is the common edit path. Inline on <code>PipelineEditor.tsx:77-81, 105-111</code>; reproduced against the real server.</li>
+      <li><b>Test gap.</b> The test meant to guard "keep the effort only if the new model accepts it" reads the select's DOM value, which React resets to "Default" whenever the state holds an effort with no matching option. Breaking <code>changeModel</code> leaves all 8 tests green. Inline on <code>test/ui-pipeline-editor.test.tsx:191-197</code>.</li>
+    </ul>
+    <p>Three optional nits are inline on <code>PipelineEditor.tsx</code>: Enter in "Add model…" saves the form, <code>register()</code> reuses a leftover effort and ignores a mid-test harness switch, and an effort-only change on a retired-model stage is refused. When you fix the first blocker, also correct the TL;DR's "only the fields you changed are sent", the README's matching sentence, and Focus area ②, which says only the harmless opencode/homelab case. Confidence 78; with both blockers fixed, this would pass.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: see the replies on <code>PipelineEditor.tsx:77-81</code> and <code>test/ui-pipeline-editor.test.tsx:191-197</code>. Local CI is green: 97 files, 1312 tests.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I verified.</b></p>
+    <ul>
+      <li><b>Local CI (AC 4).</b> <code>npm run ci</code> is green on the working tree. Typecheck (backend and UI), lint, format and build are clean, and 97 files with 1307 tests pass, the counts the Test plan gives. The two <code>--localstorage-file</code> warnings come from the Node 25 environment, not this change. <i>Assumption:</i> I ran it on Node v25.2.1. The <code>.nvmrc</code> pins Node 22, which isn't installed here (only Homebrew 16 and 25; nvm has no versions), so GitHub Actions on Node 22 has the final say. The change is UI and test code with nothing that depends on the Node version.</li>
+      <li><b>AC 1.</b> The create test checks the exact <code>POST</code> body (claude <code>high</code>, codex per-model <code>ultra</code>, homelab with no effort field, 4 rounds) and the new pipeline in the list and the queue dropdown. Requests use <code>createPipelineSchema</code>'s shape, and the real catalog shape (<code>getModelCatalog</code>) matches the editor's types.</li>
+      <li><b>AC 2.</b> The per-model, then harness, then no-effort order; the harness switch clearing model and effort (including switching back); and the disabled failed and <code>agy</code> options are each guarded: breaking any of them turns a test red. The model-switch effort rule is not guarded (blocker).</li>
+      <li><b>AC 3.</b> A verified registration is merged into the catalog and selected. A failed one shows the harness error, and its option is disabled. A pending state is shown while the call runs.</li>
+      <li><b>AC 4.</b> The edit test sends only <code>{ name, maxReviewRounds }</code> for the default pipeline, which names models missing from the catalog, during a run, and the running note shows. A 400 stays in the open form. <code>queueRunning</code> is wired from <code>App</code>; breaking it turns the test red.</li>
+      <li><b>Mutation sweep.</b> 19 mutations, each applied to a scratch copy of the repo, not the working tree. 17 turn tests red, including the Test plan's six with the same counts and: <code>changeModel</code> always dropping the effort (1), a harness switch clearing the model but keeping the effort (1), no harness effort fallback (3), registration failure selected anyway (1), catalog entry not merged (1), retired-model option dropped (1), <code>agy</code> enabled (1), server error not shown (1), list not reloaded after save (1), effort dropped from a new stage (2), and <code>App</code> passing <code>queueRunning={false}</code> (1). Two survive:
+        <ul>
+          <li><code>changeModel</code> keeping the effort unconditionally. This is the blocker.</li>
+          <li>Dropping the effort from the register request. Not a spec rule; see the <code>register()</code> nit.</li>
+        </ul></li>
+      <li><b>Server probes.</b> Temporary tests in the scratch copy, since deleted, used <code>buildApp</code>, the real migrations and store, and the editor's own helpers. They covered the stale-effort edit (blocker) and the effort-only change on a retired-model stage (nit).</li>
+      <li><b>Tree hygiene.</b> I changed nothing in the working tree except this writeup and the report. <code>git status --porcelain</code> matches the snapshot taken before the review, and the scratch copy's source files compare byte-identical (<code>cmp</code>) to the working tree's.</li>
+      <li><b>Header counts.</b> 6 files and +799 / −3 match <code>git diff HEAD --stat</code> outside <code>docs/</code> plus the two new files (397 + 287 lines). The tour's line numbers match the file.</li>
+      <li><b>Risk scan.</b> UI and test code only; no server, schema or migration change. Requests go to the existing routes behind the daemon's local-only boundary, and no secrets are involved. The fake daemon's <code>/api/pipelines</code> handler is now <code>GET</code>-only. That fixes a real latent bug, and no existing test relied on it (CI is green).</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I resolved from the spec and the codebase.</b> No human input is needed.</p>
+    <ul>
+      <li>"The PUT sends only the fields the user changed": the spec's own "Fields" bullet lists name, description, the four stages and <code>maxReviewRounds</code>. So I accept whole-stage deltas as meeting it, and raise field-level deltas only as a nit.</li>
+      <li>"While a queue run is active" means <code>queueState</code> is <code>running</code> or <code>paused</code>. That matches the guards <code>App</code> already uses for project switching. A halted run is not counted.</li>
+      <li>Edit is offered on built-in pipelines too. The spec says "an Edit button on each active card", and the server allows a <code>PUT</code> on them.</li>
+      <li>The server change the first blocker would ideally use is out of scope: the spec says "if one turns out to be [needed], that is a finding". The blocker asks only for the UI not to hide the stored effort.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged; no change.</p>
+        </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] <code>PUT /api/pipelines/:id</code> cannot clear a stage's effort (<code>updateStageConfigSchema</code> in <code>src/server/routes/pipelines.ts</code>; <code>PipelineStore.updatePipeline</code> in <code>src/db/pipelines.ts</code>).</b></p>
+    <p><b>Cause.</b> <code>effort</code> is <code>z.string().trim().min(1).optional()</code>, and <code>updatePipeline</code> merges each stage over the stored one (<code>{ ...existing.refine, ...input.refine }</code>). So no request can take a stage back to the harness's default effort. A request that changes a stage's harness or model without an effort keeps the old one, even when the new harness or model rejects it.</p>
+    <p><b>Impact.</b> The <code>claude</code> and <code>codex</code> adapters pass the stored effort to the CLI (<code>--effort</code>, <code>-c model_reasoning_effort=…</code>), so a stale effort can fail a drain phase. Today this is reachable only through the API. This report's editor makes it the normal edit path: blocker 1 asks the editor not to hide it, but only a server change removes it. For example, accept <code>effort: null</code> on <code>PUT</code> to clear it, or treat a stage whose harness or model changes as replacing the stored stage.</p>
+    <p><b>Why a finding.</b> The report's constraint says a needed server change is a finding, not part of this report.</p>
+    <p><b>Not covered elsewhere.</b> I searched <code>docs/tasks/**</code> and the notes for <code>updateStageConfigSchema</code>, <code>updatePipelineSchema</code>, <code>updatePipeline</code> and <code>PipelineEditor</code>. The only hits are #M6.2's restriction of <code>parameters</code> and #M7.1·1's Area touched, and neither is about effort.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged. The drain records this as a note in the report and in <code>docs/tasks/m7/notes.md</code>. The editor now refuses to save a stage where it would bite.</p>
+        </div>
+      </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. This is UI only, on top of existing routes.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-01</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -1089,6 +1089,7 @@ export function App({
           </div>
 
           <PipelineListView
+            queueRunning={queueState === 'running' || queueState === 'paused'}
             onChanged={() => {
               setPipelinesReloadToken((token) => token + 1);
               // Archiving may have removed waiting tasks from the queue.

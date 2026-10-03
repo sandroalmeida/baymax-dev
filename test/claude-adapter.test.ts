@@ -28,6 +28,11 @@ if (prompt === 'failing task') {
   process.exit(42);
 } else if (prompt === 'infinite loop') {
   setInterval(() => {}, 1000);
+} else if (prompt === 'env') {
+  for (const key of ['CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', 'BASH_DEFAULT_TIMEOUT_MS', 'BASH_MAX_TIMEOUT_MS']) {
+    process.stdout.write(key + '=' + (process.env[key] ?? 'unset') + '\\n');
+  }
+  process.exit(0);
 } else if (prompt === 'streaming') {
   process.stdout.write('chunk-one\\n');
   process.stderr.write('warn-one\\n');
@@ -139,6 +144,33 @@ if (prompt === 'failing task') {
     expect(result.stdout).toContain('PROMPT:test-task');
     expect(result.stderr).toContain('LOG:ready');
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('runs headless with background tasks disabled and long Bash timeouts', async () => {
+    const adapter = new ClaudeCodeAdapter();
+
+    const result = await adapter.execute('env', tmpDir, {
+      binaryPath: process.execPath,
+      extraArgs: [mockClaudeScript],
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n');
+    expect(result.stdout).toContain(`BASH_DEFAULT_TIMEOUT_MS=${30 * 60 * 1000}\n`);
+    expect(result.stdout).toContain(`BASH_MAX_TIMEOUT_MS=${60 * 60 * 1000}\n`);
+  });
+
+  it('lets execute-time env override the headless defaults', async () => {
+    const adapter = new ClaudeCodeAdapter();
+
+    const result = await adapter.execute('env', tmpDir, {
+      binaryPath: process.execPath,
+      extraArgs: [mockClaudeScript],
+      env: { BASH_MAX_TIMEOUT_MS: '1000' },
+    });
+
+    expect(result.stdout).toContain('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1\n');
+    expect(result.stdout).toContain('BASH_MAX_TIMEOUT_MS=1000\n');
   });
 
   it('streams real-time stdout and stderr chunk events', async () => {

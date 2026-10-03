@@ -8,6 +8,19 @@ import type {
 } from '../types.js';
 import { ProcessSupervisor } from '../supervisor.js';
 
+/**
+ * Environment for headless `claude -p` phase runs. In print mode the process exits
+ * as soon as the agent ends its turn, killing any backgrounded command (e.g. local CI)
+ * and leaving the report badge un-flipped. Disabling background tasks forces every
+ * command to run in the foreground; the raised Bash timeouts let long CI runs finish
+ * in the foreground instead of being pushed to the background.
+ */
+export const CLAUDE_HEADLESS_ENV: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+  BASH_DEFAULT_TIMEOUT_MS: String(30 * 60 * 1000),
+  BASH_MAX_TIMEOUT_MS: String(60 * 60 * 1000),
+};
+
 export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'claude';
   readonly name = 'Claude Code';
@@ -73,7 +86,7 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     const binary = options?.binaryPath ?? this.options.binaryPath ?? 'claude';
     const args = this.buildArgs(prompt, options);
     const timeoutMs = options?.timeoutMs ?? this.options.timeoutMs;
-    const env = options?.env;
+    const env = { ...CLAUDE_HEADLESS_ENV, ...options?.env };
 
     const result = await this.supervisor.spawnProcess({
       command: binary,

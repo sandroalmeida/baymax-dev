@@ -24,6 +24,12 @@ import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
 import { DrainStateMachine } from './stateMachine.js';
 import { applyClarification } from './clarification.js';
+import {
+  applyHumanApproval,
+  applyHumanApprovalToWriteup,
+  isHumanApprovableHalt,
+} from './humanApproval.js';
+import { extractReviewVerdictHeadings } from './reviewHeadings.js';
 import { evaluateReportReviewGate } from './evaluator.js';
 import { assertRepositoryFileContained, resolveRepositoryTaskRoot } from './repository.js';
 import type {
@@ -502,6 +508,30 @@ export class DrainCoordinator {
         }
       }
 
+      if (input.action === 'approve') {
+        if (!isHumanApprovableHalt(this.haltEvent?.reason) || !taskFilePath) {
+          throw new DrainResolveError(
+            'Only a review halt (rework cap or review gate) can be approved as is',
+            409,
+          );
+        }
+        if (!input.note?.trim()) {
+          throw new DrainResolveError('Approving as is needs a note giving the reason', 400);
+        }
+        // Refused before it is recorded: an approval the report cannot carry must leave no trace.
+        try {
+          applyHumanApproval(await fs.readFile(taskFilePath, 'utf8'), {
+            note: input.note.trim(),
+            date: new Date().toISOString().slice(0, 10),
+          });
+        } catch (error) {
+          throw new DrainResolveError(
+            `The report cannot record an approval: ${error instanceof Error ? error.message : String(error)}`,
+            409,
+          );
+        }
+      }
+
       // Skip leaves the halted task behind, so its bundle cannot ride along into the next task.
       await this.assertResumable(repositoryPath, input.action === 'skip' ? null : taskFilePath);
 
@@ -530,6 +560,30 @@ export class DrainCoordinator {
         if (this.stopped) {
           throw new DrainResolveError(
             'The daemon is stopping; the answers were written to the report and a retry resumes with them',
+            503,
+          );
+        }
+      }
+
+      if (input.action === 'approve') {
+        // The audit entry above is what authorizes the commit; these edits only make it visible.
+        const approval = {
+          note: input.note!.trim(),
+          date: new Date().toISOString().slice(0, 10),
+          haltMessage: previousHalt?.message,
+        };
+        const report = await fs.readFile(taskFilePath!, 'utf8');
+        await fs.writeFile(taskFilePath!, applyHumanApproval(report, approval), 'utf8');
+        const writeupPath = resolveCompanionWriteupPath(taskFilePath!, repositoryPath);
+        try {
+          const writeup = await fs.readFile(writeupPath, 'utf8');
+          await fs.writeFile(writeupPath, applyHumanApprovalToWriteup(writeup, approval), 'utf8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        if (this.stopped) {
+          throw new DrainResolveError(
+            'The daemon is stopping; the approval was written to the report and a retry resumes with it',
             503,
           );
         }
@@ -775,6 +829,7 @@ export class DrainCoordinator {
             clarificationQuestions: decision.clarificationQuestions,
             failedRounds: decision.failedRounds,
             maxReworkRounds: decision.maxReworkRounds,
+            latestReview: await this.latestReview(taskFilePath, decision.reason),
           });
           return;
         }
@@ -787,9 +842,15 @@ export class DrainCoordinator {
         const phase = decision.phase;
         if (phase === 'finalize') {
           // A QA badge alone never authorizes a commit; the report's newest review must pass.
-          const gate = evaluateReportReviewGate(await fs.readFile(taskFilePath, 'utf8'));
+          const gate = evaluateReportReviewGate(await fs.readFile(taskFilePath, 'utf8'), {
+            humanApproved: this.resolutions.some(
+              (resolution) => resolution.action === 'approve' && resolution.taskId === item.id,
+            ),
+          });
           if (!gate.authorized) {
-            this.halt(gate.message, gate.haltReason ?? 'REVIEW_GATE_FAILED', item.id);
+            this.halt(gate.message, gate.haltReason ?? 'REVIEW_GATE_FAILED', item.id, {
+              latestReview: gate.latestReview,
+            });
             return;
           }
         }
@@ -847,9 +908,15 @@ export class DrainCoordinator {
                 result.error ?? `Phase ${phase} failed`,
                 result.haltReason ?? 'HARNESS_EXECUTION_FAILED',
                 item.id,
-                capped?.action === 'halt'
-                  ? { failedRounds: capped.failedRounds, maxReworkRounds: capped.maxReworkRounds }
-                  : {},
+                {
+                  ...(capped?.action === 'halt'
+                    ? {
+                        failedRounds: capped.failedRounds,
+                        maxReworkRounds: capped.maxReworkRounds,
+                      }
+                    : {}),
+                  latestReview: await this.latestReview(taskFilePath, result.haltReason),
+                },
               );
               return;
             }
@@ -1329,6 +1396,19 @@ export class DrainCoordinator {
       throw new UnsafeBundleError(
         `Task document containment failed: ${error instanceof Error ? error.message : String(error)}`,
       );
+    }
+  }
+
+  /** The newest review verdict heading, for the halts an operator may approve past. */
+  private async latestReview(
+    taskFilePath: string,
+    reason: string | undefined,
+  ): Promise<string | undefined> {
+    if (!isHumanApprovableHalt(reason)) return undefined;
+    try {
+      return extractReviewVerdictHeadings(await fs.readFile(taskFilePath, 'utf8'))[0]?.text;
+    } catch {
+      return undefined;
     }
   }
 

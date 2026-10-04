@@ -1,6 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify';
+export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve';
+
+/** Review halts the operator may approve past; mirrors the server's list. */
+const APPROVABLE_HALT_REASONS = [
+  'REWORK_CAP_EXCEEDED',
+  'REVIEW_GATE_FAILED',
+  'MISSING_CONFIDENCE_SCORE',
+  'INVALID_CONFIDENCE_SCORE',
+];
+
+export function isApprovableHalt(reason?: string): boolean {
+  return APPROVABLE_HALT_REASONS.includes(reason ?? '');
+}
 
 export interface HaltModalData {
   taskId?: string;
@@ -12,6 +24,8 @@ export interface HaltModalData {
   failedRounds?: number;
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** Heading of the report's newest review verdict, sent with halts that can be approved. */
+  latestReview?: string;
   foreignFiles?: string[];
   timestamp?: string;
   metadata?: Record<string, unknown>;
@@ -40,7 +54,10 @@ export function formatHaltReasonLabel(reason?: string): string {
   if (!reason) return 'System Halt';
   switch (reason) {
     case 'REWORK_LIMIT_EXCEEDED':
+    case 'REWORK_CAP_EXCEEDED':
       return 'Rework Cap Exceeded';
+    case 'REVIEW_GATE_FAILED':
+      return 'Review Gate Failed';
     case 'PROCESS_CRASH':
       return 'CLI Subprocess Crash';
     case 'NON_ZERO_EXIT':
@@ -87,9 +104,15 @@ export function HaltModal({
         : [];
   const [answers, setAnswers] = useState<string[]>([]);
 
-  // A new halt never inherits the previous halt's answers.
+  const canApprove = isApprovableHalt(haltData?.reason) && Boolean(haltData?.taskId);
+  // Approving commits and pushes the work, so it takes a second, explicit click.
+  const [confirmingApproval, setConfirmingApproval] = useState<boolean>(false);
+  const hasNote = resolutionNote.trim().length > 0;
+
+  // A new halt never inherits the previous halt's answers or a half-made approval.
   useEffect(() => {
     setAnswers([]);
+    setConfirmingApproval(false);
   }, [haltData]);
   const answersComplete =
     questions.length > 0 && questions.every((_q, idx) => (answers[idx] ?? '').trim().length > 0);
@@ -163,6 +186,7 @@ export function HaltModal({
       }
     } finally {
       setInternalResolving(false);
+      setConfirmingApproval(false);
       if (applied !== false) setResolutionNote('');
     }
   };
@@ -290,6 +314,28 @@ export function HaltModal({
             </div>
           )}
 
+          {/* Human approval of a review halt */}
+          {canApprove && (
+            <div
+              className="halt-modal-section halt-modal-approval"
+              data-testid="halt-modal-approval"
+            >
+              <h4 className="halt-modal-section-title">Approve as is</h4>
+              {haltData?.latestReview && (
+                <p className="halt-modal-approval-review" data-testid="halt-modal-latest-review">
+                  <span className="halt-modal-meta-label">Latest review</span>
+                  <strong>{haltData.latestReview}</strong>
+                </p>
+              )}
+              <p className="halt-modal-approval-text">
+                The work is finished and only the review outcome is holding it back. If you have
+                checked it yourself, you can approve it as it is: Baymax records your approval in
+                the report, moves the task to QA, then commits and pushes it and continues with the
+                queue. A note giving your reason is required.
+              </p>
+            </div>
+          )}
+
           {/* Foreign Modified Files */}
           {haltData?.foreignFiles && haltData.foreignFiles.length > 0 && (
             <div
@@ -310,7 +356,9 @@ export function HaltModal({
           {/* Optional Resolution Note Input */}
           <div className="halt-modal-section halt-modal-note-section">
             <label htmlFor="halt-resolution-note" className="halt-modal-note-label">
-              Resolution Note or Instruction (Optional):
+              {canApprove
+                ? 'Resolution Note (required to approve as is):'
+                : 'Resolution Note or Instruction (Optional):'}
             </label>
             <input
               id="halt-resolution-note"
@@ -333,6 +381,39 @@ export function HaltModal({
           >
             {resolveError}
           </p>
+        )}
+
+        {confirmingApproval && (
+          <div
+            className="halt-modal-approval-confirm"
+            role="alert"
+            data-testid="halt-modal-approval-confirm"
+          >
+            <span>
+              Approve {haltData?.taskId} as is? It will be committed and pushed without a passing
+              review.
+            </span>
+            <div className="halt-modal-approval-confirm-actions">
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--secondary"
+                data-testid="halt-approve-cancel-btn"
+                onClick={() => setConfirmingApproval(false)}
+                disabled={effectiveResolving}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--success"
+                data-testid="halt-approve-confirm-btn"
+                onClick={() => handleAction('approve')}
+                disabled={effectiveResolving || !hasNote}
+              >
+                {effectiveResolving ? 'Approving...' : 'Confirm Approval'}
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Modal Actions Footer */}
@@ -370,6 +451,23 @@ export function HaltModal({
                 title="Write the answers into the report and resume"
               >
                 Submit Answers
+              </button>
+            )}
+
+            {canApprove && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--success"
+                data-testid="halt-resolve-approve-btn"
+                onClick={() => setConfirmingApproval(true)}
+                disabled={effectiveResolving || !hasNote || confirmingApproval}
+                title={
+                  hasNote
+                    ? 'Approve the work as it is, then commit and push it'
+                    : 'Write a note giving your reason first'
+                }
+              >
+                Approve as is
               </button>
             )}
 

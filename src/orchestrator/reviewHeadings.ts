@@ -12,6 +12,8 @@ export interface ReviewVerdictHeading {
   promotesToQa: boolean;
   /** True for a scored round that neither promotes, approves nor ships: a failed review round. */
   failed: boolean;
+  /** True for the operator's `human approval — Approved → QA` verdict, which carries no score. */
+  humanApproval: boolean;
 }
 
 const EMPHASIS_ELEMENT_REGEX = /<(b|strong|h[1-6])\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
@@ -57,7 +59,13 @@ export function extractReviewVerdictHeadings(html: string): ReviewVerdictHeading
     const confidence = score === undefined ? undefined : Number(score);
     const promotesToQa = /(?:promoted to QA|approved\s*→\s*QA)\s*$/i.test(text);
     const passes = promotesToQa || /—\s*(?:approved|shipped)\b/i.test(text);
-    headings.push({ text, confidence, promotesToQa, failed: confidence !== undefined && !passes });
+    headings.push({
+      text,
+      confidence,
+      promotesToQa,
+      failed: confidence !== undefined && !passes,
+      humanApproval: promotesToQa && /—\s*human approval\s*—/i.test(text),
+    });
   }
   return headings;
 }

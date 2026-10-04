@@ -375,3 +375,69 @@ describe('Halt resolution against the server run (#M6.2·3)', () => {
     expect(outcome.message).toContain('connection refused');
   });
 });
+
+describe('Approve as is on a review halt', () => {
+  const cappedHalt: HaltModalData = {
+    taskId: 'M14·17',
+    reason: 'REWORK_CAP_EXCEEDED',
+    message: 'Halted: Rework attempt cap exceeded (3/3 failed review rounds).',
+    failedRounds: 3,
+    maxReworkRounds: 3,
+    latestReview: 'Review 2026-10-04 — confidence 88 — Changes requested',
+  };
+
+  it('offers the approval, the latest review and a required note on a review halt', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, { isOpen: true, haltData: cappedHalt }),
+    );
+    expect(html).toContain('data-testid="halt-modal-approval"');
+    expect(html).toContain('data-testid="halt-resolve-approve-btn"');
+    expect(html).toContain('Review 2026-10-04 — confidence 88 — Changes requested');
+    expect(html).toContain('required to approve as is');
+    expect(html).toContain('Rework Cap Exceeded');
+    // Nothing to confirm until the operator asks for it.
+    expect(html).not.toContain('data-testid="halt-modal-approval-confirm"');
+  });
+
+  it('does not offer the approval on any other halt, or without a task', () => {
+    for (const haltData of [
+      { taskId: 'A1', reason: 'STATUS_UNCHANGED', message: 'm' },
+      { taskId: 'A1', reason: 'BLOCKED_SELF_CHECK', message: 'm' },
+      { reason: 'REWORK_CAP_EXCEEDED', message: 'm' },
+    ]) {
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).not.toContain('halt-resolve-approve-btn');
+      expect(html).not.toContain('halt-modal-approval');
+      expect(html).toContain('(Optional)');
+    }
+  });
+
+  it('needs a note, then a confirmation, before it sends the approval', async () => {
+    const { render, fireEvent } = await import('@testing-library/react');
+    const onResolve = vi.fn().mockResolvedValue(true);
+    const view = render(
+      React.createElement(HaltModal, { isOpen: true, haltData: cappedHalt, onResolve }),
+    );
+    const approve = view.getByTestId('halt-resolve-approve-btn') as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+
+    fireEvent.change(view.getByTestId('halt-modal-note-input'), {
+      target: { value: ' Checked by hand ' },
+    });
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(view.getByTestId('halt-modal-approval-confirm').textContent).toContain('M14·17');
+
+    // Cancel backs out without sending anything.
+    fireEvent.click(view.getByTestId('halt-approve-cancel-btn'));
+    expect(view.queryByTestId('halt-modal-approval-confirm')).toBeNull();
+    expect(onResolve).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByTestId('halt-resolve-approve-btn'));
+    fireEvent.click(view.getByTestId('halt-approve-confirm-btn'));
+    await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+    expect(onResolve).toHaveBeenCalledWith('approve', 'Checked by hand', undefined);
+    view.unmount();
+  });
+});

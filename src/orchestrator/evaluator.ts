@@ -1,6 +1,7 @@
 import type {
   ConfidenceEvaluationResult,
   ConfidenceEvaluatorOptions,
+  ReportReviewGateOptions,
   ReportReviewGateResult,
 } from './types.js';
 import { extractReviewVerdictHeadings } from './reviewHeadings.js';
@@ -107,7 +108,7 @@ const STATUS_BADGE_REGEX =
  */
 export function evaluateReportReviewGate(
   reportHtml: string,
-  options?: ConfidenceEvaluatorOptions,
+  options?: ReportReviewGateOptions,
 ): ReportReviewGateResult {
   const threshold = options?.threshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
   const deny = (
@@ -136,6 +137,26 @@ export function evaluateReportReviewGate(
     return deny('MISSING_CONFIDENCE_SCORE', 'Report is at QA but carries no review verdict.');
   }
   const latestReview = newest.text;
+
+  // An operator approval carries no score; it counts only when the run recorded the action,
+  // so a harness writing the same heading into the report cannot authorize its own commit.
+  if (newest.humanApproval) {
+    if (!options?.humanApproved) {
+      return deny(
+        'REVIEW_GATE_FAILED',
+        `Latest review "${latestReview}" claims a human approval this run has no record of.`,
+        null,
+        latestReview,
+      );
+    }
+    return {
+      authorized: true,
+      score: null,
+      threshold,
+      latestReview,
+      message: `Latest review "${latestReview}" authorizes finalization by operator approval.`,
+    };
+  }
 
   const evaluation = evaluateConfidenceScore(newest.confidence, { threshold });
   if (evaluation.haltReason) {

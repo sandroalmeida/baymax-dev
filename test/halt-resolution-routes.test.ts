@@ -101,7 +101,9 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       expect(res.statusCode).toBe(400);
       const body = JSON.parse(res.payload);
       expect(body.error.code).toBe('BAD_REQUEST');
-      expect(body.error.message).toContain("Must be 'retry', 'skip', 'abort', or 'clarify'");
+      expect(body.error.message).toContain(
+        "Must be 'retry', 'skip', 'abort', 'clarify', or 'approve'",
+      );
     });
 
     it('returns 400 Bad Request if taskId is not a string', async () => {

@@ -178,7 +178,10 @@ export type ConfidenceEvaluationRouting = 'QA' | 'rework' | 'halt';
 export type ConfidenceHaltReason = 'MISSING_CONFIDENCE_SCORE' | 'INVALID_CONFIDENCE_SCORE';
 
 export interface ReportReviewGateResult {
-  /** True only when the report is at QA and its newest review is a passing score at or above the threshold. */
+  /**
+   * True only when the report is at QA and its newest review is a passing score at or above the
+   * threshold, or an operator approval the run recorded.
+   */
   authorized: boolean;
   score: number | null;
   threshold: number;
@@ -190,6 +193,14 @@ export interface ReportReviewGateResult {
 
 export interface ConfidenceEvaluatorOptions {
   threshold?: number;
+}
+
+export interface ReportReviewGateOptions extends ConfidenceEvaluatorOptions {
+  /**
+   * True only when the run's own audit trail holds an operator `approve` resolution for this
+   * task. A `human approval` verdict in the report counts for nothing without it.
+   */
+  humanApproved?: boolean;
 }
 
 export interface ConfidenceEvaluationResult {
@@ -214,6 +225,8 @@ export interface HaltEventPayload {
   /** The review round limit a REWORK_CAP_EXCEEDED halt was raised against. */
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** Heading of the report's newest review verdict, on halts an operator may approve past. */
+  latestReview?: string;
   foreignFiles?: string[];
   metadata?: Record<string, unknown>;
   /** Set only when re-raising a recorded halt; a new halt is stamped with the current time. */
@@ -232,7 +245,7 @@ export interface HaltSupervisorOptions {
   };
 }
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify';
+export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve';
 
 export interface HaltResolutionOptions {
   action: HaltResolutionAction;

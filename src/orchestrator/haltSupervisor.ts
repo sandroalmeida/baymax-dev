@@ -284,6 +284,10 @@ export class HaltSupervisor extends EventEmitter {
         message = `Clarification recorded${taskId ? ` for task ${taskId}` : ''}; execution resuming.${options.note ? ` Note: ${options.note}` : ''}`;
         frameType = 'task:resumed';
         break;
+      case 'approve':
+        message = `Approved as is by the operator${taskId ? ` for task ${taskId}` : ''}; proceeding to commit.${options.note ? ` Note: ${options.note}` : ''}`;
+        frameType = 'task:resumed';
+        break;
     }
 
     if (this._multiplexer) {
@@ -314,7 +318,11 @@ export class HaltSupervisor extends EventEmitter {
 
     this.emit('resolve', result);
     this.emit(options.action, result);
-    if (options.action === 'retry' || options.action === 'clarify') {
+    if (
+      options.action === 'retry' ||
+      options.action === 'clarify' ||
+      options.action === 'approve'
+    ) {
       this.emit('resume', result);
     }
 

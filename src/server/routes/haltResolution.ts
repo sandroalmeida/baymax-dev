@@ -62,7 +62,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
 
       const { action, taskId, note, force, answers } = body;
 
-      const validActions: HaltResolutionAction[] = ['retry', 'skip', 'abort', 'clarify'];
+      const validActions: HaltResolutionAction[] = ['retry', 'skip', 'abort', 'clarify', 'approve'];
       if (
         !action ||
         typeof action !== 'string' ||
@@ -71,7 +71,8 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(400).send({
           error: {
             code: 'BAD_REQUEST',
-            message: "Invalid resolution action. Must be 'retry', 'skip', 'abort', or 'clarify'.",
+            message:
+              "Invalid resolution action. Must be 'retry', 'skip', 'abort', 'clarify', or 'approve'.",
             statusCode: 400,
           },
         });
@@ -154,11 +155,14 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         }
       }
 
-      if (resolutionAction === 'clarify') {
+      if (resolutionAction === 'clarify' || resolutionAction === 'approve') {
         return reply.status(409).send({
           error: {
             code: 'CONFLICT',
-            message: 'Clarification needs a queue run to write the answers to.',
+            message:
+              resolutionAction === 'approve'
+                ? 'Approval needs a queue run to record it and a report to write it to.'
+                : 'Clarification needs a queue run to write the answers to.',
             statusCode: 409,
           },
         });

@@ -4,7 +4,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { DatabaseManager } from '../db/connection.js';
 import type { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import type { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
-import type { ProcessSupervisor } from '../supervisor/index.js';
+import type { HarnessEvent, ProcessSupervisor } from '../supervisor/index.js';
 import type { DaemonConfig } from '../types/index.js';
 import type { TerminalMultiplexer } from './ws/terminal.js';
 
@@ -79,6 +79,7 @@ export type TerminalFrameType =
   | 'task:stage_start'
   | 'task:stdout'
   | 'task:stderr'
+  | 'task:event'
   | 'task:error'
   | 'task:stage_complete'
   | 'task:halt'
@@ -107,6 +108,11 @@ export interface TerminalStdoutPayload {
 
 export interface TerminalStderrPayload {
   chunk: string;
+}
+
+/** One structured step of a harness run; `task:stdout` carries the same step as readable text. */
+export interface TerminalEventPayload {
+  event: HarnessEvent;
 }
 
 export interface TerminalErrorPayload {

@@ -1,0 +1,418 @@
+/** Token counts a CLI reported for a run, as its own usage event gave them. */
+export interface HarnessUsage {
+  /** Input tokens that were not served from the cache. */
+  inputTokens: number;
+  /** Input tokens read from the cache. */
+  cachedInputTokens: number;
+  /** Input tokens written to the cache. */
+  cacheWriteTokens: number;
+  outputTokens: number;
+  reasoningTokens?: number;
+}
+
+/**
+ * One step of a harness run, in the shape both CLIs' event streams are parsed into. `raw` is the
+ * CLI's own object (or the part of it the event came from), kept whole.
+ */
+export type HarnessEvent =
+  | { kind: 'session'; sessionId: string; raw: unknown }
+  | { kind: 'text'; text: string; raw: unknown }
+  | { kind: 'tool_call'; id?: string; name: string; input: unknown; raw: unknown }
+  | { kind: 'tool_result'; id?: string; output: string; isError: boolean; raw: unknown }
+  | { kind: 'error'; message: string; raw: unknown }
+  | { kind: 'turn_completed'; usage?: HarnessUsage; raw: unknown }
+  /** An event this version does not know; nothing is lost, and nothing is shown for it. */
+  | { kind: 'unknown'; raw: unknown }
+  /** A line that is not an event at all; it is passed on as text, exactly as printed. */
+  | { kind: 'raw_text'; text: string };
+
+/** Turns one parsed event object from a CLI into zero or more shared events. */
+export type HarnessEventParser = (event: Record<string, unknown>) => HarnessEvent[];
+
+const TOOL_RESULT_MAX_LINES = 20;
+const TOOL_RESULT_MAX_CHARS = 2000;
+const TOOL_INPUT_MAX_CHARS = 200;
+
+function clip(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+/** A tool call is shown on one line, so a multi-line input (a heredoc) is folded onto it. */
+function oneLine(text: string, limit: number): string {
+  return clip(text.replace(/\s+/g, ' ').trim(), limit);
+}
+
+/** The one input that says what a tool call does: its command or its file, else compact JSON. */
+function describeToolInput(input: unknown): string {
+  if (typeof input === 'string') return oneLine(input, TOOL_INPUT_MAX_CHARS);
+  if (input && typeof input === 'object') {
+    const fields = input as Record<string, unknown>;
+    for (const key of ['command', 'file_path', 'path', 'pattern', 'query', 'url']) {
+      if (typeof fields[key] === 'string') return oneLine(fields[key], TOOL_INPUT_MAX_CHARS);
+    }
+  }
+  if (input === undefined || input === null) return '';
+  return clip(JSON.stringify(input), TOOL_INPUT_MAX_CHARS);
+}
+
+/** A tool result cut to a bounded length for the terminal; the event keeps all of it. */
+function clipToolResult(output: string): string {
+  const lines = output.replace(/\n+$/, '').split('\n');
+  let shown = lines.slice(0, TOOL_RESULT_MAX_LINES).join('\n');
+  let cut = lines.length > TOOL_RESULT_MAX_LINES;
+  if (shown.length > TOOL_RESULT_MAX_CHARS) {
+    shown = shown.slice(0, TOOL_RESULT_MAX_CHARS);
+    cut = true;
+  }
+  if (!shown && !cut) return '';
+  return cut ? `${shown}\n… (output cut; ${lines.length} lines in all)\n` : `${shown}\n`;
+}
+
+/**
+ * The readable terminal text for an event: assistant text as the CLI wrote it, one line per tool
+ * call, a bounded tool result, and errors. Session, usage and unknown events print nothing.
+ */
+export function renderEventText(event: HarnessEvent): string {
+  switch (event.kind) {
+    case 'text':
+      return event.text.endsWith('\n') ? event.text : `${event.text}\n`;
+    case 'tool_call': {
+      const input = describeToolInput(event.input);
+      return input ? `→ ${event.name}: ${input}\n` : `→ ${event.name}\n`;
+    }
+    case 'tool_result':
+      return clipToolResult(event.output);
+    case 'error':
+      return `error: ${event.message}\n`;
+    case 'raw_text':
+      return event.text;
+    default:
+      return '';
+  }
+}
+
+function addUsage(total: HarnessUsage | undefined, usage: HarnessUsage): HarnessUsage {
+  if (!total) return { ...usage };
+  const reasoning = (total.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0);
+  return {
+    inputTokens: total.inputTokens + usage.inputTokens,
+    cachedInputTokens: total.cachedInputTokens + usage.cachedInputTokens,
+    cacheWriteTokens: total.cacheWriteTokens + usage.cacheWriteTokens,
+    outputTokens: total.outputTokens + usage.outputTokens,
+    ...(total.reasoningTokens !== undefined || usage.reasoningTokens !== undefined
+      ? { reasoningTokens: reasoning }
+      : {}),
+  };
+}
+
+export interface HarnessEventStreamHandlers {
+  onEvent?: (event: HarnessEvent) => void;
+  /** Readable text for the terminal, as each event arrives. */
+  onText?: (text: string) => void;
+}
+
+/**
+ * Reads a CLI's output as one JSON event per line. Output arrives in chunks that can end
+ * mid-line, so it is buffered to whole lines first. A line that is not an event object (not JSON,
+ * or JSON without a string `type`) is passed on as text and never stops the lines after it.
+ */
+export class HarnessEventStream {
+  private buffer = '';
+  private rendered = '';
+  private session: string | undefined;
+  private total: HarnessUsage | undefined;
+  private lastText: string | undefined;
+  private readonly errors: string[] = [];
+
+  constructor(
+    private readonly parse: HarnessEventParser,
+    private readonly handlers: HarnessEventStreamHandlers = {},
+  ) {}
+
+  /** Everything rendered so far: what the adapter returns as its result's stdout. */
+  get text(): string {
+    return this.rendered;
+  }
+
+  /** The first session ID the CLI reported. */
+  get sessionId(): string | undefined {
+    return this.session;
+  }
+
+  /** The reported usage, summed over every turn that completed; undefined when none did. */
+  get usage(): HarnessUsage | undefined {
+    return this.total;
+  }
+
+  /** The assistant's last message: what a text-mode run would have printed. */
+  get lastMessage(): string | undefined {
+    return this.lastText;
+  }
+
+  /** Every distinct error the CLI reported in its events, one per line; undefined when none. */
+  get errorText(): string | undefined {
+    return this.errors.length ? this.errors.join('\n') : undefined;
+  }
+
+  push(chunk: string): void {
+    this.buffer += chunk;
+    let newline = this.buffer.indexOf('\n');
+    while (newline !== -1) {
+      this.line(this.buffer.slice(0, newline), true);
+      this.buffer = this.buffer.slice(newline + 1);
+      newline = this.buffer.indexOf('\n');
+    }
+  }
+
+  /** Call once the process has exited: a last line with no newline is still a line. */
+  flush(): void {
+    if (this.buffer) this.line(this.buffer, false);
+    this.buffer = '';
+  }
+
+  private line(line: string, terminated: boolean): void {
+    const original = terminated ? `${line}\n` : line;
+    const candidate = line.trim();
+    let parsed: unknown;
+    if (candidate.startsWith('{')) {
+      try {
+        parsed = JSON.parse(candidate);
+      } catch {
+        parsed = undefined;
+      }
+    }
+    const isEvent =
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      typeof (parsed as { type?: unknown }).type === 'string';
+    if (!isEvent) {
+      this.emit({ kind: 'raw_text', text: original });
+      return;
+    }
+    let events: HarnessEvent[];
+    try {
+      events = this.parse(parsed as Record<string, unknown>);
+    } catch {
+      // A shape the parser did not expect is still an event: keep it raw rather than lose it.
+      events = [{ kind: 'unknown', raw: parsed }];
+    }
+    for (const event of events) this.emit(event);
+  }
+
+  private emit(event: HarnessEvent): void {
+    if (event.kind === 'session' && !this.session) this.session = event.sessionId;
+    if (event.kind === 'turn_completed' && event.usage) {
+      this.total = addUsage(this.total, event.usage);
+    }
+    let text = renderEventText(event);
+    if (event.kind === 'error') {
+      const message = event.message.trim();
+      // A CLI may say the same error twice: as its last message and again as the run's result,
+      // or as an error event and again as the failed turn. It is shown, and kept, once.
+      if (this.lastText?.trim() === message || this.errors.includes(message)) text = '';
+      if (message && !this.errors.includes(message)) this.errors.push(message);
+    }
+    if (event.kind === 'text') this.lastText = event.text;
+    if (text) {
+      this.rendered += text;
+      this.handlers.onText?.(text);
+    }
+    this.handlers.onEvent?.(event);
+  }
+}
+
+const count = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+
+/** A tool result's content is a string or a list of content blocks; only the text is kept. */
+function contentText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((block) => {
+        const text = asRecord(block)?.text;
+        return typeof text === 'string' ? text : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return content === undefined || content === null ? '' : JSON.stringify(content);
+}
+
+/**
+ * Parser for `claude -p --output-format stream-json --verbose`. Every event carries
+ * `session_id`, so the session is reported once, with the first event. `assistant` and `user`
+ * events hold a message whose content blocks become text, tool calls and tool results. The final
+ * `result` event holds the run's usage: uncached input, cache reads and cache writes separately.
+ */
+export function createClaudeEventParser(): HarnessEventParser {
+  let sessionSeen = false;
+  return (event) => {
+    const events: HarnessEvent[] = [];
+    if (!sessionSeen && typeof event.session_id === 'string' && event.session_id) {
+      sessionSeen = true;
+      events.push({ kind: 'session', sessionId: event.session_id, raw: event });
+    }
+    const content = asRecord(event.message)?.content;
+    if ((event.type === 'assistant' || event.type === 'user') && Array.isArray(content)) {
+      for (const item of content) {
+        const block = asRecord(item);
+        if (
+          event.type === 'assistant' &&
+          block?.type === 'text' &&
+          typeof block.text === 'string'
+        ) {
+          events.push({ kind: 'text', text: block.text, raw: block });
+        } else if (event.type === 'assistant' && block?.type === 'tool_use') {
+          events.push({
+            kind: 'tool_call',
+            id: typeof block.id === 'string' ? block.id : undefined,
+            name: typeof block.name === 'string' ? block.name : 'tool',
+            input: block.input,
+            raw: block,
+          });
+        } else if (event.type === 'user' && block?.type === 'tool_result') {
+          events.push({
+            kind: 'tool_result',
+            id: typeof block.tool_use_id === 'string' ? block.tool_use_id : undefined,
+            output: contentText(block.content),
+            isError: block.is_error === true,
+            raw: block,
+          });
+        } else {
+          events.push({ kind: 'unknown', raw: item });
+        }
+      }
+      return events;
+    }
+    if (event.type === 'result') {
+      if (event.is_error === true) {
+        const message =
+          typeof event.result === 'string' && event.result
+            ? event.result
+            : `run ended with ${String(event.subtype ?? 'an error')}`;
+        events.push({ kind: 'error', message, raw: event });
+      }
+      const usage = asRecord(event.usage);
+      events.push({
+        kind: 'turn_completed',
+        usage: usage
+          ? {
+              inputTokens: count(usage.input_tokens),
+              cachedInputTokens: count(usage.cache_read_input_tokens),
+              cacheWriteTokens: count(usage.cache_creation_input_tokens),
+              outputTokens: count(usage.output_tokens),
+            }
+          : undefined,
+        raw: event,
+      });
+      return events;
+    }
+    events.push({ kind: 'unknown', raw: event });
+    return events;
+  };
+}
+
+/** Codex item types that are the agent's own words or thoughts, not a tool it ran. */
+const CODEX_NON_TOOL_ITEMS = new Set(['agent_message', 'reasoning', 'todo_list', 'error']);
+
+/** A Codex item without the given fields, for showing what is left of it. */
+function without(item: Record<string, unknown>, fields: string[]): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(item).filter(([key]) => !fields.includes(key)));
+}
+
+function codexToolOutput(item: Record<string, unknown>): string {
+  if (typeof item.aggregated_output === 'string') return item.aggregated_output;
+  const rest = without(item, ['id', 'type', 'status']);
+  return Object.keys(rest).length ? JSON.stringify(rest) : '';
+}
+
+function codexToolInput(item: Record<string, unknown>): unknown {
+  if (typeof item.command === 'string') return { command: item.command };
+  return without(item, ['id', 'type', 'status', 'aggregated_output']);
+}
+
+/**
+ * Parser for `codex exec --json`. `thread.started` carries the session's `thread_id`; items are
+ * the agent's messages and the tools it ran; each `turn.completed` carries that turn's usage.
+ * Codex's `input_tokens` includes `cached_input_tokens`, so the uncached input is the difference.
+ */
+export function createCodexEventParser(): HarnessEventParser {
+  const started = new Set<string>();
+  return (event) => {
+    if (event.type === 'thread.started' && typeof event.thread_id === 'string') {
+      return [{ kind: 'session', sessionId: event.thread_id, raw: event }];
+    }
+    if (event.type === 'turn.completed') {
+      const usage = asRecord(event.usage);
+      const cached = count(usage?.cached_input_tokens);
+      return [
+        {
+          kind: 'turn_completed',
+          usage: usage
+            ? {
+                inputTokens: Math.max(0, count(usage.input_tokens) - cached),
+                cachedInputTokens: cached,
+                cacheWriteTokens: count(usage.cache_write_input_tokens),
+                outputTokens: count(usage.output_tokens),
+                reasoningTokens: count(usage.reasoning_output_tokens),
+              }
+            : undefined,
+          raw: event,
+        },
+      ];
+    }
+    if (event.type === 'turn.failed' || event.type === 'error') {
+      const detail = asRecord(event.error)?.message ?? event.message;
+      return [
+        {
+          kind: 'error',
+          message: typeof detail === 'string' && detail ? detail : String(event.type),
+          raw: event,
+        },
+      ];
+    }
+    const item = asRecord(event.item);
+    if (item && typeof item.type === 'string') {
+      const id = typeof item.id === 'string' ? item.id : undefined;
+      if (item.type === 'agent_message') {
+        return event.type === 'item.completed' && typeof item.text === 'string'
+          ? [{ kind: 'text', text: item.text, raw: event }]
+          : [{ kind: 'unknown', raw: event }];
+      }
+      if (item.type === 'error' && event.type === 'item.completed') {
+        return [{ kind: 'error', message: String(item.message ?? 'error'), raw: event }];
+      }
+      if (!CODEX_NON_TOOL_ITEMS.has(item.type)) {
+        const call: HarnessEvent = {
+          kind: 'tool_call',
+          id,
+          name: item.type,
+          input: codexToolInput(item),
+          raw: event,
+        };
+        if (event.type === 'item.started') {
+          if (id) started.add(id);
+          return [call];
+        }
+        if (event.type === 'item.completed') {
+          const result: HarnessEvent = {
+            kind: 'tool_result',
+            id,
+            output: codexToolOutput(item),
+            isError:
+              item.status === 'failed' ||
+              (typeof item.exit_code === 'number' && item.exit_code !== 0),
+            raw: event,
+          };
+          // Some tools are reported only once they are done: the call is then shown with them.
+          return id && started.delete(id) ? [result] : [call, result];
+        }
+      }
+    }
+    return [{ kind: 'unknown', raw: event }];
+  };
+}

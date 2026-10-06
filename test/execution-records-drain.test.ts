@@ -1,0 +1,406 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDatabaseManager } from '../src/db/connection.js';
+import { ExecutionStore, type ExecutionRecord } from '../src/db/executions.js';
+import { PipelineStore } from '../src/db/pipelines.js';
+import { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
+import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
+import { createDaemonServer } from '../src/server/index.js';
+import { TerminalMultiplexer } from '../src/server/ws/terminal.js';
+import { CLAUDE_HEADLESS_ENV, ClaudeCodeAdapter } from '../src/supervisor/adapters/claude.js';
+import { CodexAdapter } from '../src/supervisor/adapters/codex.js';
+import type { HarnessAdapter } from '../src/supervisor/types.js';
+
+const INHERITED = 'BAYMAX_TEST_INHERITED_ONLY';
+const PASSING_REVIEW =
+  '<div class="callout callout--good"><b>Review 2026-09-28 — confidence 95 — promoted to QA</b></div>';
+
+function report(id: string, status: string): string {
+  return `<html><body><div class="eyebrow">Issue · Task</div><h1>Task ${id}</h1><div class="meta-row"><span><b>ID</b> — #${id}</span><span><b>Status</b> <span class="badge">${status}</span></span></div><!--verdict--></body></html>`;
+}
+
+/**
+ * A stand-in for both CLIs, run through the real adapters and the real supervisor. It logs what
+ * it was spawned with to `calls.log`, then plays the phase named by the prompt. `control.json`
+ * scripts one phase: `fail` exits 3, `stall` exits 0 without touching the report, and `hang` does
+ * the phase's work, then waits and exits 0 on SIGTERM, as codex does at its time limit.
+ */
+const FAKE_CLI = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const control = JSON.parse(fs.readFileSync(path.join(__dirname, 'control.json'), 'utf8'));
+const args = process.argv.slice(2);
+const prompt = args[args.length - 1];
+const [command, reportPath] = prompt.split(' ');
+const phase = {
+  '/refine-report': 'refine',
+  '/implement-report': 'implement',
+  '/review-report': 'review',
+  '/address-report-review': 'rework',
+}[command];
+const env = Object.fromEntries(control.reportEnv.map((name) => [name, process.env[name] ?? null]));
+fs.appendFileSync(
+  path.join(__dirname, 'calls.log'),
+  JSON.stringify({ phase, args, cwd: process.cwd(), env }) + '\\n',
+);
+if (control.fail === phase) {
+  process.stderr.write('fake harness failed\\n');
+  process.exit(3);
+}
+if (control.stall === phase) process.exit(0);
+const next = { refine: 'Ready', implement: 'In Review', review: 'QA', rework: 'In Review' }[phase];
+let report = fs.readFileSync(reportPath, 'utf8');
+report = report.replace(/(<b>Status<\\/b> <span class="badge">)[^<]*/, '$1' + next);
+if (next === 'QA') report = report.replace('<!--verdict-->', ${JSON.stringify(PASSING_REVIEW)});
+fs.writeFileSync(reportPath, report);
+if (control.hang === phase) {
+  process.on('SIGTERM', () => process.exit(0));
+  setInterval(() => {}, 1000);
+}
+`;
+
+interface Call {
+  phase: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string | null>;
+}
+
+describe('Execution records written by a queue run (M8.1·1)', () => {
+  let directory: string | undefined;
+  let daemon: ReturnType<typeof createDaemonServer> | undefined;
+  let coordinator: DrainCoordinator | undefined;
+
+  afterEach(async () => {
+    await coordinator?.waitForCompletion();
+    await daemon?.stop();
+    daemon = undefined;
+    coordinator = undefined;
+    delete process.env[INHERITED];
+    vi.restoreAllMocks();
+    if (directory) await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const git = (root: string, args: string[]) =>
+    execFileSync('git', ['-C', root, ...args], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    });
+
+  /** One registered repository with task A1 queued, and both CLIs replaced by the fake. */
+  async function setup(control: { fail?: string; stall?: string; hang?: string } = {}) {
+    directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-executions-')));
+    process.env[INHERITED] = 'from-the-daemon';
+    const bin = path.join(directory, 'bin');
+    await fs.mkdir(bin);
+    const binary = path.join(bin, 'fake-cli');
+    await fs.writeFile(binary, FAKE_CLI, { mode: 0o755 });
+    await fs.writeFile(
+      path.join(bin, 'control.json'),
+      JSON.stringify({ ...control, reportEnv: [...Object.keys(CLAUDE_HEADLESS_ENV), INHERITED] }),
+    );
+    const root = path.join(directory, 'repo');
+    const tasks = path.join(root, 'docs', 'tasks');
+    await fs.mkdir(tasks, { recursive: true });
+    await fs.writeFile(path.join(tasks, 'index.html'), '<html>Catalog</html>');
+    await fs.writeFile(path.join(tasks, 'A1.html'), report('A1', 'Open'));
+    git(root, ['init', '-q', '-b', 'main']);
+    git(root, ['add', '.']);
+    git(root, ['commit', '-q', '-m', 'initial']);
+
+    const dbPath = path.join(directory, 'baymax.db');
+    const db = createDatabaseManager({ dbPath });
+    const multiplexer = new TerminalMultiplexer();
+    const haltSupervisor = new HaltSupervisor({ multiplexer });
+    coordinator = new DrainCoordinator({
+      db,
+      multiplexer,
+      haltSupervisor,
+      // The real adapters, pointed at the fake CLI.
+      adapterFactory: (_phase, stage, supervisor): HarnessAdapter => {
+        const options = {
+          binaryPath: binary,
+          model: stage.model,
+          reasoningEffort: stage.effort,
+          supervisor,
+        };
+        return stage.harness === 'claude'
+          ? new ClaudeCodeAdapter(options)
+          : new CodexAdapter(options);
+      },
+      async finalize(taskFile) {
+        await fs.writeFile(taskFile, report('A1', 'Done'));
+        git(root, ['add', '.']);
+        git(root, ['commit', '-q', '-m', 'finalize A1']);
+      },
+    });
+    daemon = createDaemonServer({
+      db,
+      dbPath,
+      port: 0,
+      multiplexer,
+      haltSupervisor,
+      drainCoordinator: coordinator,
+    });
+    await daemon.start();
+    const registered = await daemon.app.inject({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { path: root },
+    });
+    expect(registered.statusCode).toBe(201);
+    const projectId = registered.json().data.id as string;
+    if (control.hang) {
+      // A hanging phase gets a short time limit, set the way an operator sets it: on the stage.
+      const pipelines = new PipelineStore(db.getDatabase());
+      pipelines.updatePipeline(pipelines.getDefaultPipeline()!.id, {
+        [control.hang]: { parameters: { timeoutMs: 400 } },
+      });
+    }
+    const staged = await daemon.app.inject({
+      method: 'POST',
+      url: '/api/queue/stage',
+      payload: {
+        projectId,
+        tasks: [{ id: 'A1', href: 'A1.html', milestoneId: 'm1', milestoneTitle: 'M1' }],
+      },
+    });
+    expect(staged.statusCode).toBe(201);
+
+    const calls = async (): Promise<Call[]> =>
+      (await fs.readFile(path.join(bin, 'calls.log'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Call);
+    const records = async (): Promise<ExecutionRecord[]> => {
+      const response = await daemon!.app.inject({
+        method: 'GET',
+        url: `/api/executions?projectId=${projectId}&taskId=A1`,
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json().data as ExecutionRecord[];
+    };
+    const run = async () => {
+      const started = await daemon!.app.inject({
+        method: 'POST',
+        url: '/api/queue/start',
+        payload: { projectId },
+      });
+      expect(started.statusCode).toBe(202);
+      const runId = started.json().data.runId as string;
+      return { runId, final: await coordinator!.waitForCompletion() };
+    };
+    return { root, binary, db, dbPath, projectId, calls, records, run };
+  }
+
+  it('writes one finished record per harness run, matching what was spawned', async () => {
+    const { root, binary, db, projectId, calls, records, run } = await setup();
+
+    const { runId, final } = await run();
+    expect(final.state).toBe('completed');
+
+    const spawned = await calls();
+    const recorded = await records();
+    expect(spawned.map((call) => call.phase)).toEqual(['refine', 'implement', 'review']);
+    // Newest first, and exactly one record per process the run started.
+    expect(recorded.map((record) => record.phase)).toEqual(['review', 'implement', 'refine']);
+
+    const queueId = (
+      await daemon!.app.inject({ method: 'GET', url: `/api/queue?projectId=${projectId}` })
+    ).json().data.items[0].queueId as string;
+    for (const call of spawned) {
+      const record = recorded.find((candidate) => candidate.phase === call.phase)!;
+      expect(record.command).toBe(binary);
+      expect(record.args).toEqual(call.args);
+      expect(record.cwd).toBe(call.cwd);
+      expect(record.cwd).toBe(root);
+      expect(record).toMatchObject({
+        runId,
+        projectId,
+        queueId,
+        taskId: 'A1',
+        taskFile: 'docs/tasks/A1.html',
+        state: 'finished',
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        haltReason: null,
+      });
+      expect(record.durationMs).toBeGreaterThanOrEqual(0);
+      expect(Date.parse(record.endedAt!)).toBeGreaterThanOrEqual(Date.parse(record.startedAt));
+      // The process inherited the daemon's variable; the record never holds it.
+      expect(call.env[INHERITED]).toBe('from-the-daemon');
+      expect(record.env).not.toHaveProperty(INHERITED);
+      // Every variable the record holds reached the process with that value.
+      for (const [name, value] of Object.entries(record.env)) expect(call.env[name]).toBe(value);
+    }
+
+    // The default pipeline refines on Claude and implements and reviews on Codex.
+    const refine = recorded.find((record) => record.phase === 'refine')!;
+    expect(refine).toMatchObject({ harness: 'claude', model: 'claude-opus-5-5', effort: 'high' });
+    expect(refine.env).toEqual({ ...CLAUDE_HEADLESS_ENV });
+    expect(refine.args).toEqual([
+      '--model',
+      'claude-opus-5-5',
+      '--effort',
+      'high',
+      '-p',
+      `/refine-report ${path.join(root, 'docs', 'tasks', 'A1.html')}`,
+    ]);
+    const review = recorded.find((record) => record.phase === 'review')!;
+    expect(review).toMatchObject({ harness: 'codex', model: 'gpt-6.1-sol', effort: 'high' });
+    expect(review.env).toEqual({});
+
+    // Each record shares its ID with that execution's cost ledger row.
+    const ledger = db
+      .getDatabase()
+      .prepare('SELECT id, phase FROM cost_ledger ORDER BY phase')
+      .all() as { id: string; phase: string }[];
+    expect(ledger).toEqual(
+      recorded
+        .map((record) => ({ id: record.id, phase: record.phase }))
+        .sort((a, b) => a.phase.localeCompare(b.phase)),
+    );
+
+    const one = await daemon!.app.inject({ method: 'GET', url: `/api/executions/${refine.id}` });
+    expect(one.json().data).toEqual(refine);
+    expect(JSON.stringify(recorded)).not.toContain('from-the-daemon');
+  }, 20_000);
+
+  it('records a timed-out phase and halts, though the CLI exits 0 and the report advanced', async () => {
+    const { root, records, run } = await setup({ hang: 'implement' });
+
+    const { final } = await run();
+
+    // The fake finished the phase's work before hanging: only the time limit explains the halt.
+    expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
+      '<span class="badge">In Review',
+    );
+    expect(final.state).toBe('halted');
+    expect(final.haltReason).toBe('HARNESS_EXECUTION_FAILED');
+    expect(final.message).toBe(
+      'Phase implement timed out after its 400ms time limit and was stopped',
+    );
+    const [implement, refine] = await records();
+    expect(implement).toMatchObject({
+      phase: 'implement',
+      state: 'finished',
+      timedOut: true,
+      exitCode: 0,
+      signal: null,
+      haltReason: 'HARNESS_EXECUTION_FAILED',
+    });
+    expect(refine).toMatchObject({ phase: 'refine', timedOut: false, haltReason: null });
+    expect(await records()).toHaveLength(2);
+  }, 20_000);
+
+  it('writes the halt reason onto the record of a failed phase only', async () => {
+    const { records, run } = await setup({ fail: 'implement' });
+
+    const { final } = await run();
+
+    expect(final.state).toBe('halted');
+    const [implement, refine] = await records();
+    expect(implement).toMatchObject({
+      phase: 'implement',
+      state: 'finished',
+      exitCode: 3,
+      timedOut: false,
+      haltReason: 'HARNESS_EXECUTION_FAILED',
+    });
+    expect(final.haltReason).toBe(implement!.haltReason);
+    expect(refine).toMatchObject({ phase: 'refine', exitCode: 0, haltReason: null });
+  }, 20_000);
+
+  it('writes the halt reason of a phase that exits 0 without advancing the report', async () => {
+    const { records, run } = await setup({ stall: 'refine' });
+
+    const { final } = await run();
+
+    expect(final.state).toBe('halted');
+    expect(final.haltReason).toBe('STATUS_UNCHANGED');
+    const recorded = await records();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      phase: 'refine',
+      state: 'finished',
+      exitCode: 0,
+      haltReason: 'STATUS_UNCHANGED',
+    });
+  }, 20_000);
+
+  it('reports a record left unfinished by a killed daemon as interrupted after the restart', async () => {
+    const { db, dbPath } = await setup();
+    // What a daemon killed mid-phase leaves behind: the start write and nothing else.
+    new ExecutionStore(db.getDatabase()).start({
+      id: 'cut-off',
+      taskId: 'A1',
+      taskFile: 'docs/tasks/A1.html',
+      phase: 'implement',
+      harness: 'codex',
+      model: 'gpt-6.1-sol',
+      command: 'codex',
+      args: ['exec', '/implement-report A1.html'],
+      cwd: '/repo',
+      env: {},
+    });
+    const before = await daemon!.app.inject({ method: 'GET', url: '/api/executions/cut-off' });
+    expect(before.json().data.state).toBe('running');
+    await daemon!.stop();
+
+    // The restart: a fresh daemon and coordinator over the same database file.
+    const restartedDb = createDatabaseManager({ dbPath });
+    const multiplexer = new TerminalMultiplexer();
+    const haltSupervisor = new HaltSupervisor({ multiplexer });
+    coordinator = new DrainCoordinator({ db: restartedDb, multiplexer, haltSupervisor });
+    daemon = createDaemonServer({
+      db: restartedDb,
+      dbPath,
+      port: 0,
+      multiplexer,
+      haltSupervisor,
+      drainCoordinator: coordinator,
+    });
+    await daemon.start();
+
+    const after = await daemon.app.inject({ method: 'GET', url: '/api/executions/cut-off' });
+    expect(after.statusCode).toBe(200);
+    expect(after.json().data).toMatchObject({
+      id: 'cut-off',
+      state: 'interrupted',
+      endedAt: null,
+      exitCode: null,
+    });
+  }, 20_000);
+
+  it('logs a failed record write and reaches the same outcome', async () => {
+    const { root, db, calls, run } = await setup();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Every record write now throws: the table is gone.
+    db.getDatabase().exec('DROP TABLE executions');
+
+    const { final } = await run();
+
+    expect(final.state).toBe('completed');
+    expect(final.completedTasks).toBe(1);
+    expect((await calls()).map((call) => call.phase)).toEqual(['refine', 'implement', 'review']);
+    expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
+      '<span class="badge">Done',
+    );
+    const logged = errors.mock.calls.map((call) => String(call[0]));
+    // A start and an end write failed for each of the three phases.
+    expect(logged.filter((line) => line.includes('execution record write failed'))).toHaveLength(6);
+    // The cost ledger is untouched by the failure.
+    expect(
+      (db.getDatabase().prepare('SELECT COUNT(*) AS n FROM cost_ledger').get() as { n: number }).n,
+    ).toBe(3);
+  }, 20_000);
+});

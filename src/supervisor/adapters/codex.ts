@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import { ProcessSupervisor } from '../supervisor.js';
 import { describeInvocation, toHarnessResult } from '../invocation.js';
+import { HarnessEventStream, createCodexEventParser } from '../events.js';
 
 export class CodexAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'codex';
@@ -50,6 +51,8 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
       args.push(...extraArgs);
     }
 
+    // The event stream: one JSON object per line, for every step of the run.
+    args.push('--json');
     args.push(prompt);
     return args;
   }
@@ -72,17 +75,23 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
     const env = options?.env;
     options?.onInvocation?.(describeInvocation(binary, args, cwd, env));
 
+    // Listeners get readable text rendered from the events, never the raw JSON lines.
+    const events = new HarnessEventStream(createCodexEventParser(), {
+      onEvent: options?.onEvent,
+      onText: (text) => {
+        this.emit('stdout', text);
+        this.emit('data:stdout', text);
+        options?.onStdoutChunk?.(text);
+      },
+    });
+
     const result = await this.supervisor.spawnProcess({
       command: binary,
       args,
       cwd,
       env,
       timeoutMs,
-      onStdout: (chunk: string) => {
-        this.emit('stdout', chunk);
-        this.emit('data:stdout', chunk);
-        options?.onStdoutChunk?.(chunk);
-      },
+      onStdout: (chunk: string) => events.push(chunk),
       onStderr: (chunk: string) => {
         this.emit('stderr', chunk);
         this.emit('data:stderr', chunk);
@@ -90,7 +99,16 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
       },
     });
 
-    return toHarnessResult(result);
+    events.flush();
+    return {
+      ...toHarnessResult(result),
+      stdout: events.text,
+      sessionId: events.sessionId,
+      usage: events.usage,
+      errorText: events.errorText,
+      lastMessage: events.lastMessage,
+      renderedFromEvents: true,
+    };
   }
 }
 

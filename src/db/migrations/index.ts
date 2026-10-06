@@ -9,6 +9,8 @@ import { migration008 } from './008_queue_pipeline_snapshot.js';
 import { migration009 } from './009_harness_models.js';
 import { migration010 } from './010_current_builtin_models.js';
 import { migration011 } from './011_executions.js';
+import { migration012 } from './012_execution_session_id.js';
+import { migration013 } from './013_cost_ledger_estimate_flag.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -23,6 +25,8 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration009,
   migration010,
   migration011,
+  migration012,
+  migration013,
 ];
 
 export {
@@ -37,4 +41,6 @@ export {
   migration009,
   migration010,
   migration011,
+  migration012,
+  migration013,
 };

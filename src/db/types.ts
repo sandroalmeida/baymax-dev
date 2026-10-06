@@ -153,6 +153,7 @@ export interface CostLedgerRow {
   sub_split_usd: number;
   total_cost_usd: number;
   recorded_at: string;
+  is_estimated: number | null;
 }
 
 export interface CostLedgerRecord {
@@ -170,6 +171,11 @@ export interface CostLedgerRecord {
   subSplitUsd: number;
   totalCostUsd: number;
   recordedAt: string;
+  /**
+   * True when the token counts are a character-count estimate, false when the CLI reported them,
+   * and null for a row written before the flag existed.
+   */
+  isEstimated: boolean | null;
 }
 
 export interface CreateCostLedgerInput {
@@ -186,6 +192,7 @@ export interface CreateCostLedgerInput {
   apiCostUsd?: number;
   subSplitUsd?: number;
   totalCostUsd?: number;
+  isEstimated?: boolean | null;
 }
 
 export interface DeveloperSubscriptionRow {

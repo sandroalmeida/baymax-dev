@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Require a structured outcome report from each phase</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Require a structured outcome report from each phase</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: every agent run ends with a report saying it completed, halted, or needs an owner decision.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M8.3·1</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — L</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Today Baymax infers what happened from the exit code and from HTML the agent edited. When an
+     agent stops to ask something, the phase exits 0 with the badge unchanged. Baymax then halts with
+     <code>STATUS_UNCHANGED</code> and its own generic text, and the agent's message is lost. In the first real
+     run this cost an 18-hour wait and a blind retry. This task makes each agent end with a structured report.</p>
+
+  <h2>Details</h2>
+  <p>Checked on 2026-10-06 with <code>claude</code> 2.1.288 and <code>codex-cli</code> 0.159.3. Claude returns the report as <code>structured_output</code> on its <code>result</code>
+     event; Codex returns it as the JSON text of its final <code>agent_message</code>.</p>
+  <ul>
+    <li><b>Area touched</b> — the adapters in <code>src/supervisor/adapters/</code>, the phase runners in <code>src/orchestrator/phases/</code>, a new module in <code>src/orchestrator/</code> for the contract, <code>src/orchestrator/types.ts</code> (<code>HaltReason</code>), <code>src/orchestrator/haltSupervisor.ts</code> and <code>src/server/types.ts</code> (halt payload), the execution store, <code>src/supervisor/compatibility.ts</code>, and <code>test/helpers/fakeHarnessCli.mjs</code>.</li>
+    <li><b>Report</b> — <code>outcome</code> is <code>completed</code>, <code>halted</code> or <code>needs_owner_decision</code>; <code>summary</code> says what was done or why it stopped; <code>questions</code> lists what the owner must answer and is not empty for <code>needs_owner_decision</code>.</li>
+    <li><b>Enforcement</b> — Claude: <code>--json-schema</code>. Codex: <code>--output-schema &lt;file&gt;</code>. Baymax appends a short instruction to every phase prompt: end with the report, and choose <code>needs_owner_decision</code> over guessing.</li>
+    <li><b>The badge still decides</b> — <code>completed</code> with the expected badge change is a success. <code>completed</code> with the badge unchanged still halts as <code>STATUS_UNCHANGED</code>. A report can never promote a task, and the review gate is unchanged.</li>
+    <li><b>New halts</b> — <code>needs_owner_decision</code> halts as <code>NEEDS_OWNER_DECISION</code> with the questions, even on exit code 0. <code>halted</code> halts as <code>AGENT_HALTED</code> with the agent's reason.</li>
+    <li><b>Every halt after a harness ran</b> — carries the agent's summary in its payload, and the report is stored on the execution record.</li>
+    <li><b>Missing or invalid report</b> — today's behavior applies, and the execution is marked unreported. OpenCode and home-lab stages, which have no verified schema flag, are always unreported in this task.</li>
+    <li><b>Constraint</b> — the existing known halts (<code>NEEDS_CLARIFICATION</code>, the review halts, the git and finalize halts) keep their reasons and their resolution paths.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">An agent that ends by asking a question halts the run as <code>NEEDS_OWNER_DECISION</code>, and the halt lists its questions.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A <code>STATUS_UNCHANGED</code> halt shows the agent's own summary next to Baymax's message.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A report that says <code>completed</code> while the badge did not change still halts, and never advances the task.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A missing or malformed report does not fail the run by itself; the execution is recorded as unreported.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when the installed CLI does not list <code>--json-schema</code> or <code>--output-schema</code>.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>M8.1·2 — the report is read from the event stream.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

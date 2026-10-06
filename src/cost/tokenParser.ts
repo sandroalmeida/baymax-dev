@@ -1,4 +1,5 @@
 import type { HarnessKind } from '../types/index.js';
+import type { HarnessUsage } from '../supervisor/events.js';
 import type { ParsedTokenUsage, TokenEstimationOptions, TokenParserOptions } from './types.js';
 
 /**
@@ -298,6 +299,46 @@ function extractByHarness(cleaned: string, harness: HarnessKind): Partial<Parsed
     default:
       return parseClaudeUsage(cleaned) || parseCodexUsage(cleaned) || parseOpenCodeUsage(cleaned);
   }
+}
+
+/**
+ * The token counts a CLI reported in its own usage event. They are what the CLI said, so the
+ * result is never an estimate.
+ */
+export function tokenUsageFromEvents(usage: HarnessUsage, harness: HarnessKind): ParsedTokenUsage {
+  return {
+    harness,
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    cacheReadTokens: usage.cachedInputTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    reasoningTokens: usage.reasoningTokens,
+    // As the text parser counts it: uncached input plus output; cache tokens are held apart.
+    totalTokens: usage.inputTokens + usage.outputTokens,
+    isEstimated: false,
+  };
+}
+
+/**
+ * An estimate from the character count alone, flagged as one. For a CLI run in event mode that
+ * reported no usage: its output holds tool results, so a usage-looking line in it is never the
+ * CLI's own report and must not be read as one.
+ */
+export function estimateTokenUsage(
+  stdout: string,
+  harness: HarnessKind,
+  options?: TokenParserOptions,
+): ParsedTokenUsage {
+  const estimation = estimateTokensFromText(stripAnsi(stdout ?? ''), options);
+  return {
+    harness,
+    inputTokens: estimation.inputTokens,
+    outputTokens: estimation.outputTokens,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: estimation.totalTokens,
+    isEstimated: true,
+  };
 }
 
 /**

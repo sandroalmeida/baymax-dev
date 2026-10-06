@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: each agent run gets a stored record with the exact command, its timing and how it ended.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.1·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -27,31 +27,55 @@
   <p>Baymax keeps no record of the agent runs it starts. The command line is never shown, and
      once a phase ends only its cost row remains. The architecture document already promises per-stage audit
      records in SQLite (start time, duration, exit code, harness, model); they were never built. This task
-     adds one stored record per harness run. Every later M8 task builds on it.</p>
+     adds one stored record per harness run, written when the process starts and again when it exits, and
+     serves it from a read-only API. It also stops a phase that hit its time limit from passing as a clean
+     exit. Every later M8 task builds on it.</p>
 
   <h2>Details</h2>
   <p>The record is an audit trail. Disk badges stay the only lifecycle state, and nothing reads the
      record to decide what to dispatch.</p>
   <ul>
-    <li><b>Area touched</b> — a new migration in <code>src/db/migrations/</code> (after <code>010_current_builtin_models</code>), a new store in <code>src/db/</code>, <code>src/orchestrator/drainCoordinator.ts</code> (<code>run</code> and <code>executePhase</code>, where <code>executionId</code> is created today), the adapters in <code>src/supervisor/adapters/</code> (they must expose the command they build), <code>src/supervisor/types.ts</code>, and a new read route in <code>src/server/routes/</code>.</li>
-    <li><b>Record</b> — the ID is the existing <code>executionId</code>, which is already the cost ledger row ID. It stores the run ID, project, task ID, task file, phase, harness, model, effort, the binary and the full argument list, the working directory, the environment variables Baymax itself added (for example <code>CLAUDE_HEADLESS_ENV</code>; never the inherited environment), start and end time, duration, exit code, signal, whether it timed out, and the halt reason it led to.</li>
-    <li><b>Written twice</b> — once when the process starts, marked unfinished, and again when it exits. A daemon killed mid-phase therefore leaves a row, and the restart marks it interrupted.</li>
-    <li><b>Timeouts</b> — the adapters drop the supervisor's <code>timedOut</code> flag, and Codex exits 0 on SIGTERM, so a timed-out Codex phase looks like a clean exit (M7 finding). Carry <code>timedOut</code> through <code>HarnessExecutionResult</code> and halt a timed-out phase whatever its exit code.</li>
-    <li><b>API</b> — proposed <code>GET /api/executions?projectId=…&amp;taskId=…</code> (newest first) and <code>GET /api/executions/:id</code>.</li>
-    <li><b>Constraint</b> — no change to dispatch decisions, to the cost ledger rows, or to what the stage <code>parameters</code> allow-list accepts.</li>
+    <li><b>Area touched</b> — new files: <code>src/db/migrations/011_executions.ts</code> (after <code>010_current_builtin_models</code>, registered in <code>src/db/migrations/index.ts</code>), <code>src/db/executions.ts</code> (the store, exported from <code>src/db/index.ts</code>) and <code>src/server/routes/executions.ts</code> (registered in <code>src/server/app.ts</code>). Changed files: <code>src/supervisor/types.ts</code> (<code>HarnessExecuteOptions</code>, <code>HarnessExecutionResult</code>); every adapter that spawns a harness — <code>src/supervisor/adapters/claude.ts</code>, <code>codex.ts</code> and <code>opencode.ts</code> (<code>homelab.ts</code> inherits <code>execute</code> from <code>opencode.ts</code> and overrides only <code>buildArgs</code> and <code>buildEnv</code>); every harness phase runner — <code>src/orchestrator/phases/refine.ts</code>, <code>implement.ts</code>, <code>review.ts</code> and <code>rework.ts</code>; and <code>src/orchestrator/drainCoordinator.ts</code> (<code>run</code>, where <code>executionId</code> is created today, <code>executePhase</code> and <code>restore</code>). <code>README.md</code> gains the two endpoints.</li>
+    <li><b>Record</b> — the ID is the existing <code>executionId</code>, which is already the cost ledger row ID. It stores the run ID, project, queue item ID, task ID, task file (repository-relative, as the cost ledger stores it), phase, harness, model, effort, the binary and the full argument list, the working directory, the environment variables Baymax itself added (for example <code>CLAUDE_HEADLESS_ENV</code>; never the inherited environment), start and end time, duration, exit code, signal, whether it timed out, and the halt reason it led to. The queue item ID is on the record because M8.3·2 counts failed reviews per queue item. Later M8 tasks (session ID, sandbox mode, skill version, outcome report) add their own columns in their own migrations; this task reserves none.</li>
+    <li><b>State</b> — each record is <code>running</code>, <code>finished</code> or <code>interrupted</code>. The exit code is the one the process reported, or null when a signal killed it; the adapters' <code>124</code>/<code>1</code> fallback is not stored as if the process had reported it.</li>
+    <li><b>Written twice</b> — once when the process starts, marked unfinished, and again when it exits. A daemon killed mid-phase therefore leaves a row, and the restart marks it interrupted. An abort or a graceful stop still writes the end (<code>abort</code> and <code>shutdown</code> both await the run loop after killing the harness), so <code>interrupted</code> means only that the daemon died before the end was written.</li>
+    <li><b>Timeouts</b> — the adapters drop the supervisor's <code>timedOut</code> flag, and Codex exits 0 on SIGTERM, so a timed-out Codex phase looks like a clean exit (M7 finding, <code>docs/tasks/m7/notes.md</code>). Carry <code>timedOut</code> through <code>HarnessExecutionResult</code> and halt a timed-out phase whatever its exit code. The halt uses the existing <code>HARNESS_EXECUTION_FAILED</code> reason with a message that names the time limit; no new halt reason is added, so the halt UI and M8.4's list of reply-able halts stay as they are.</li>
+    <li><b>Scope of the timeout fix</b> — the defect is a property of two sets, and both are fixed whole. All three spawning adapters drop the flag (<code>grep -n "timedOut" src/supervisor/adapters/*.ts</code> → <code>claude.ts:110</code>, <code>codex.ts:92</code>, <code>opencode.ts:107</code>), and all four harness runners judge a run by exit code alone (<code>grep -n "exitCode !== 0" src/orchestrator/phases/{refine,implement,review,rework}.ts</code> → one hit each: <code>refine.ts:178</code>, <code>implement.ts:107</code>, <code>review.ts:95</code>, <code>rework.ts:109</code>). <code>src/supervisor/modelVerification.ts</code> already guards against this by checking elapsed time first; it is left as it is.</li>
+    <li><b>Approach</b>
+      <ol>
+        <li>Add migration <code>011_executions</code>: an <code>executions</code> table with indexes for the project, the task and the start time; <code>down</code> drops it.</li>
+        <li>Add <code>ExecutionStore</code> with a start write, an end write, a halt-reason write, a mark-all-unfinished-as-interrupted write, a get by ID and a filtered list.</li>
+        <li>Give <code>HarnessExecuteOptions</code> an optional callback that each adapter calls once, immediately before <code>spawnProcess</code>, with the binary, the argument list, the working directory and only the variables the adapter added. <code>opencode.ts</code> <code>buildEnv</code> returns the inherited environment merged with its own, so the adapter must report its own part separately.</li>
+        <li>Give <code>HarnessExecutionResult</code> <code>timedOut</code>, the signal, and the process's own exit code, filled by the three adapters from the supervisor's <code>ProcessExecutionResult</code>.</li>
+        <li>In <code>drainCoordinator.ts</code>, pass the <code>executionId</code> and the queue item into <code>executePhase</code>, write the start from the callback and the end when the adapter returns. Wrapping the adapter inside <code>executePhase</code> does this without threading new options through the four runners.</li>
+        <li>In each of the four runners, treat a <code>timedOut</code> result as a failed run, checked before the exit code and before the report's disk status is read.</li>
+        <li>Write the halt reason onto the record at the three places <code>run</code> halts after a harness ran: a failed runner result, a failed post-phase safety check, and a missing disk transition (<code>STATUS_UNCHANGED</code>).</li>
+        <li>In <code>restore</code>, mark every unfinished record interrupted before the run state is restored.</li>
+        <li>Add <code>src/server/routes/executions.ts</code>, using the <code>{ data }</code> envelope and standard error payload of the other routes.</li>
+      </ol>
+    </li>
+    <li><b>API</b> — <code>GET /api/executions?projectId=…&amp;taskId=…&amp;limit=…</code> (newest first; both filters optional; <code>limit</code> defaults to 100 and is capped at 500) and <code>GET /api/executions/:id</code> (404 with the standard error payload for an unknown ID). Both are read-only.</li>
+    <li><b>What gets a record</b> — every harness process the drain starts, including one that fails to spawn (a missing CLI). A phase the runner stops in its own pre-check starts no process and gets no record, as it gets no cost row today. Finalize runs no harness and gets none. The model verifier and the harness smoke are not drain runs and get none.</li>
+    <li><b>Constraint</b> — no change to dispatch decisions other than the timeout halt above, to the cost ledger rows, or to what the stage <code>parameters</code> allow-list accepts. Nothing reads the record to decide what to dispatch. A failed record write is logged and never fails or halts the run, as <code>recordPhaseCost</code> already behaves. The value of an API-key variable an adapter sets (<code>OPENAI_API_KEY</code>, <code>OPENCODE_API_KEY</code> in <code>opencode.ts</code>) is stored redacted, never in clear. Existing adapter fakes in the tests, which return no <code>timedOut</code>, keep working unchanged.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">After a queue run, every harness run has one record, and its stored binary and arguments reproduce the same invocation when pasted into a shell.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A daemon killed mid-phase leaves an unfinished record, and after the restart the API reports it as interrupted.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A phase that reaches its time limit is recorded as timed out and halts the run, including when the CLI exits 0.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After a queue run, every harness run has one record, and its stored binary and arguments reproduce the same invocation when pasted into a shell: a test compares the stored binary, argument list, working directory and added variables with what the spawned process received.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The record never holds the inherited environment: a test sets a variable only in the daemon's own environment and shows it is absent from the stored record and from the API response, while each <code>CLAUDE_HEADLESS_ENV</code> variable is present.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A daemon killed mid-phase leaves an unfinished record, and after the restart the API reports it as interrupted. The test simulates the kill with a start-only record, then calls <code>restore</code> on a fresh coordinator over the same database.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A phase that reaches its time limit is recorded as timed out and halts the run, including when the CLI exits 0. The test uses a fake CLI that exits 0 on SIGTERM, for each of the four harness phases, and is shown to fail when the runner's timeout check is removed.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A halted phase's record carries the halt reason the run reported, and a phase that completed carries none.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>GET /api/executions</code> returns a task's records newest first and honours <code>projectId</code>, <code>taskId</code> and <code>limit</code>; <code>GET /api/executions/:id</code> returns one record, or 404 for an unknown ID.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A record write that throws is logged and the run continues to the same outcome it would have reached without it.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Tests cover the store, the migration's up/down, and a coordinator run that writes the start and end of a record.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The cost ledger row for an execution is unchanged and shares its ID with the execution record. The existing suites pass without edits to their adapter fakes, or, if <code>tsc</code> requires a type-only edit to a fake, that edit is the only change to it.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>None. This is the first M8 task.</li>
+    <li>Builds on shipped code only: the <code>executionId</code> the coordinator already creates per harness phase, and the supervisor's <code>ProcessExecutionResult</code>, which already carries <code>timedOut</code> and the signal.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -59,7 +83,9 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code> documents the two endpoints and that a timed-out phase halts.</li>
+      <li>The M7 timeout finding in <code>docs/tasks/m7/notes.md</code> is marked as fixed by this task.</li>
+      <li><code>npm run ci</code> passes.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

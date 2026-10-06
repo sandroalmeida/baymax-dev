@@ -98,12 +98,16 @@ export function stageCommand(stage: PipelineStageConfig): StageCommand | null {
   if (harness === 'claude' || harness === 'claude-code') {
     const flags = ['--model'];
     if (stage.effort) flags.push('--effort');
-    return { binary: 'claude', helpArgs: ['--help'], flags: [...flags, '-p'] };
+    return {
+      binary: 'claude',
+      helpArgs: ['--help'],
+      flags: [...flags, '--output-format', '--verbose', '-p'],
+    };
   }
   if (harness === 'codex') {
     const flags = ['--model'];
     if (stage.effort) flags.push('-c');
-    return { binary: 'codex', helpArgs: ['exec', '--help'], flags };
+    return { binary: 'codex', helpArgs: ['exec', '--help'], flags: [...flags, '--json'] };
   }
   if (harness === 'opencode' || harness === 'homelab') {
     return { binary: 'opencode', helpArgs: ['run', '--help'], flags: ['--model'] };

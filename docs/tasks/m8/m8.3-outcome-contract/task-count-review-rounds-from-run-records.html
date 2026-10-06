@@ -25,24 +25,28 @@
 
   <h2>Summary</h2>
   <p>In the first real run, one task went through 22 review and 22 rework executions against a limit
-     of 3. The limit is counted from review verdict headings in the report, and the report on disk ended with
-     only three failed headings, two of them labelled "twentieth" and "twenty-first". This task makes Baymax
-     count the rounds itself.</p>
+     of 3. The limit is counted from the report: a bold heading that begins <code>Review YYYY-MM-DD</code> and
+     carries a confidence score is one failed round. The reviewer headed 19 of its 22 failed rounds
+     <code>Re-review …</code>, which that pattern does not match, so the count stayed at 1 until round 20. This
+     task makes Baymax count the rounds itself.</p>
 
   <h2>Details</h2>
-  <p>The likely cause is that the reviewer consolidated earlier verdict headings; refinement should
-     confirm it against the report's history before fixing.</p>
+  <p>The report from that run still holds all 22 failed callouts. Neither copy of the review skill asks for a
+     <code>Re-review</code> heading; the reviewer chose that wording itself. From the second round on it found no
+     code defect and failed each round only because its session could not reach the Docker socket to run CI.</p>
   <ul>
     <li><b>Area touched</b> — <code>src/orchestrator/stateMachine.ts</code> (<code>countFailedReviewRounds</code>, <code>evaluateTaskContent</code>), <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/orchestrator/phases/review.ts</code>, <code>src/orchestrator/phases/rework.ts</code>, and the execution store.</li>
-    <li><b>Verdict on the record</b> — each review execution stores its confidence and whether it promoted the task, read from the report as the review gate does today.</li>
+    <li><b>Verdict on the record</b> — each review execution stores how it left the Status badge: <code>QA</code> is a promotion and <code>In progress</code> is a failed round, whatever the heading says. It also stores the confidence when the heading can be read.</li>
     <li><b>Count</b> — a task's failed rounds are the larger of two numbers: failed review executions recorded for its queue item, and failed headings on disk. The disk count stays so that a lost database, or a review made outside Baymax, still counts.</li>
+    <li><b>Heading parser</b> — <code>extractReviewVerdictHeadings</code> (<code>src/orchestrator/reviewHeadings.ts</code>) also accepts a heading that begins <code>Re-review</code>, so the disk count is right for a report like this one. The finalize review gate reads headings through the same parser and must be covered by the tests.</li>
     <li><b>Halt payload</b> — <code>failedRounds</code> and <code>maxReworkRounds</code> report the new count.</li>
     <li><b>Constraint</b> — the limit still comes from the task's pipeline copy (<code>maxReviewRounds</code>). The <code>approve</code> resolution and the finalize gate are unchanged.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">With a limit of 3, a task whose reviewer removes earlier verdict headings each round still halts with <code>REWORK_CAP_EXCEEDED</code> after its third failed review.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With a limit of 3, a task whose reviewer heads its failed rounds <code>Re-review …</code> halts with <code>REWORK_CAP_EXCEEDED</code> after its third failed review.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A failed review whose heading the parser cannot read at all still counts as a round, from its execution record.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The count survives a daemon restart.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A report with failed headings on disk and no execution records counts as it does today.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Tests cover both sources of the count and the case where they disagree.</span></label></li>

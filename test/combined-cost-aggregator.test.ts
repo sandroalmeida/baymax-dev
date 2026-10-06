@@ -6,6 +6,7 @@ import { CostLedgerStore } from '../src/db/costLedger.js';
 import { migration001 } from '../src/db/migrations/001_initial_schema.js';
 import { migration002 } from '../src/db/migrations/002_pipelines.js';
 import { migration003 } from '../src/db/migrations/003_cost_ledger.js';
+import { migration013 } from '../src/db/migrations/013_cost_ledger_estimate_flag.js';
 import { buildApp } from '../src/server/app.js';
 import type { DatabaseManager } from '../src/db/connection.js';
 
@@ -20,6 +21,7 @@ describe('Combined Cost Aggregator (#M5.3·3)', () => {
     migration001.up(db);
     migration002.up(db);
     migration003.up(db);
+    migration013.up(db);
 
     costLedgerStore = new CostLedgerStore(db);
     aggregator = new CombinedCostAggregator(db);

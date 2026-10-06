@@ -55,14 +55,14 @@ if (prompt === 'failing review') {
   it('formats codex exec invocation by default', () => {
     const adapter = new CodexAdapter();
     const args = adapter.buildArgs('Review the diff against spec');
-    expect(args).toEqual(['exec', 'Review the diff against spec']);
+    expect(args).toEqual(['exec', '--json', 'Review the diff against spec']);
     adapter.dispose();
   });
 
   it('formats --model parameter when configured in constructor', () => {
     const adapter = new CodexAdapter({ model: 'o3-mini' });
     const args = adapter.buildArgs('Review changes');
-    expect(args).toEqual(['exec', '--model', 'o3-mini', 'Review changes']);
+    expect(args).toEqual(['exec', '--model', 'o3-mini', '--json', 'Review changes']);
     adapter.dispose();
   });
 
@@ -73,6 +73,7 @@ if (prompt === 'failing review') {
       'exec',
       '-c',
       'model_reasoning_effort="high"',
+      '--json',
       'Adversarial security review',
     ]);
     expect(args).not.toContain('--reasoning-effort');
@@ -88,6 +89,7 @@ if (prompt === 'failing review') {
       'o3',
       '-c',
       'model_reasoning_effort="high"',
+      '--json',
       'Deep audit',
     ]);
     adapter.dispose();
@@ -96,7 +98,7 @@ if (prompt === 'failing review') {
   it('includes extra arguments when configured', () => {
     const adapter = new CodexAdapter({ extraArgs: ['--full-context', '--sandbox'] });
     const args = adapter.buildArgs('Inspect system');
-    expect(args).toEqual(['exec', '--full-context', '--sandbox', 'Inspect system']);
+    expect(args).toEqual(['exec', '--full-context', '--sandbox', '--json', 'Inspect system']);
     adapter.dispose();
   });
 

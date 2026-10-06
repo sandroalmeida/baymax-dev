@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Run harnesses with structured event output</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Run harnesses with structured event output</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: Claude and Codex phases emit their event stream, so Baymax sees every step, the session ID and real token counts.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M8.1·2</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — L</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p><code>claude -p</code> in text mode prints only the final message, so the terminal shows nothing
+     while a Claude phase runs. No adapter sees a usage line either: all 46 cost ledger rows from the first real
+     queue run are character-count estimates. This task switches both adapters to the CLI's own event stream.</p>
+
+  <h2>Details</h2>
+  <p>Checked on 2026-10-06 with <code>claude</code> 2.1.288 and <code>codex-cli</code> 0.159.3. Both CLIs print one JSON object per line in these modes.</p>
+  <ul>
+    <li><b>Area touched</b> — <code>src/supervisor/adapters/claude.ts</code>, <code>src/supervisor/adapters/codex.ts</code>, <code>src/supervisor/types.ts</code>, <code>src/supervisor/compatibility.ts</code> (<code>stageCommand</code>), <code>src/cost/tokenParser.ts</code>, <code>src/orchestrator/drainCoordinator.ts</code> (<code>recordPhaseCost</code>), <code>src/server/types.ts</code> (frame types), <code>src/supervisor/smoke.ts</code>, and <code>test/helpers/fakeHarnessCli.mjs</code>.</li>
+    <li><b>Flags</b> — Claude: <code>-p --output-format stream-json --verbose</code>. Codex: <code>exec --json</code>.</li>
+    <li><b>Events</b> — each adapter parses its lines into one shared shape: session started (with its ID), assistant text, tool call, tool result, error, and turn completed (with usage). An unknown event is kept raw, and a line that is not JSON is passed on as text.</li>
+    <li><b>Session ID</b> — Claude reports <code>session_id</code> on its events; Codex reports <code>thread_id</code> on <code>thread.started</code>. Store it on the execution record from M8.1·1.</li>
+    <li><b>Terminal</b> — <code>task:stdout</code> frames carry readable text rendered from the events, so the existing console keeps working. A new frame type carries the structured event.</li>
+    <li><b>Token usage</b> — read from Claude's <code>result</code> event and Codex's <code>turn.completed</code> event (input, cached input, output). Add a flag to <code>cost_ledger</code> that marks a row as an estimate, set only when no usage event arrived.</li>
+    <li><b>Preflight</b> — add the new flags to <code>stageCommand</code>, so a start is refused when the installed CLI does not list them.</li>
+    <li><b>Constraint</b> — OpenCode and home-lab stages keep their current text output: OpenCode is not installed on the development machine, so its event mode is unverified. The exit code and the disk badge still decide a phase's result.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">While a Claude phase runs, the terminal shows assistant text and tool calls as they happen, not only the final message.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each Claude and Codex execution record holds the session ID the CLI reported.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Cost ledger rows for Claude and Codex phases hold the token counts the CLI reported, and a row written without a usage event is flagged as an estimate.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when the installed CLI does not list <code>--output-format</code> or <code>--json</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Adapter tests run against recorded samples of both event streams, including a malformed line and an unknown event type.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>M8.1·1 — the session ID is stored on the execution record.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

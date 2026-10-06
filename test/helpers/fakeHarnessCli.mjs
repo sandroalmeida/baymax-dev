@@ -4,8 +4,9 @@
 //
 // It answers --help and --version like the real CLIs (so the start preflight passes), then plays
 // the disk effects of the phase skill named by the prompt (`/<skill> <report path>`): the next
-// status badge, the PR writeup, a code change and review verdicts. It prints a usage line the cost
-// parser recognises. BAYMAX_E2E_CONTROL names a JSON file that scripts its behaviour:
+// status badge, the PR writeup, a code change and review verdicts. Like the real CLIs under
+// `--output-format stream-json` and `--json`, it prints one JSON event per line: the session, its
+// messages, and the usage. BAYMAX_E2E_CONTROL names a JSON file that scripts its behaviour:
 //   { "reviews": [70, 95], "block": "implement" }
 // `reviews` gives each successive review's confidence (>= 90 promotes to QA). `block` makes that
 // phase touch `<control dir>/blocked-<phase>` and wait until `<control dir>/release` exists.
@@ -15,8 +16,14 @@ import path from 'node:path';
 const [cli, ...args] = process.argv.slice(2);
 
 const HELP = {
-  claude: ['  --model <model>', '  --effort <level>', '  -p, --print'],
-  codex: ['  -m, --model <MODEL>', '  -c, --config <key=value>'],
+  claude: [
+    '  --model <model>',
+    '  --effort <level>',
+    '  --output-format <format>',
+    '  --verbose',
+    '  -p, --print',
+  ],
+  codex: ['  -m, --model <MODEL>', '  -c, --config <key=value>', '      --json'],
 };
 
 if (args.includes('--version')) {
@@ -53,7 +60,25 @@ if (!phase || !reportPath) {
   process.exit(2);
 }
 fs.appendFileSync(path.join(controlDir, 'calls.log'), `${JSON.stringify([cli, ...args])}\n`);
-console.log(`[fake ${cli}] ${phase} ${path.basename(reportPath)}`);
+
+// Each CLI's own event shapes, as recorded in test/fixtures/harness-events/.
+const SESSION = `fake-${cli}-session`;
+const emit = (event) => console.log(JSON.stringify(event));
+const say = (text) =>
+  cli === 'codex'
+    ? emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text } })
+    : emit({
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text }] },
+        session_id: SESSION,
+      });
+if (cli === 'codex') {
+  emit({ type: 'thread.started', thread_id: SESSION });
+  emit({ type: 'turn.started' });
+} else {
+  emit({ type: 'system', subtype: 'init', session_id: SESSION, model: 'fake' });
+}
+say(`[fake ${cli}] ${phase} ${path.basename(reportPath)}`);
 
 if (control.block === phase) {
   fs.writeFileSync(path.join(controlDir, `blocked-${phase}`), '');
@@ -117,9 +142,24 @@ switch (phase) {
 fs.writeFileSync(reportPath, report);
 fs.writeFileSync(statePath, JSON.stringify(state));
 
-// Usage lines in each CLI's own format, as the cost parser expects them.
-console.log(
-  cli === 'codex'
-    ? 'tokens used: 1200 input, 300 output'
-    : 'Total tokens: 1,500 (input: 1,000, output: 500)',
-);
+// The usage event, in each CLI's own format: Codex 1200 input and 300 output, Claude 1000 and 500.
+if (cli === 'codex') {
+  emit({
+    type: 'turn.completed',
+    usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 300 },
+  });
+} else {
+  emit({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    result: 'done',
+    session_id: SESSION,
+    usage: {
+      input_tokens: 1000,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      output_tokens: 500,
+    },
+  });
+}

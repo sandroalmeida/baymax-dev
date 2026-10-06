@@ -1,0 +1,216 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  DatabaseManager,
+  DEFAULT_MIGRATIONS,
+  ExecutionStore,
+  MAX_EXECUTION_LIMIT,
+  migration011,
+  MigrationRunner,
+  type StartExecutionInput,
+} from '../src/db/index.js';
+
+const tableNames = (db: ReturnType<DatabaseManager['getDatabase']>) =>
+  (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+    .map((row) => row.name)
+    .sort();
+
+describe('Execution records store and migration 011 (M8.1·1)', () => {
+  let dbManager: DatabaseManager;
+  let store: ExecutionStore;
+
+  const input = (id: string, extra: Partial<StartExecutionInput> = {}): StartExecutionInput => ({
+    id,
+    runId: 'run-1',
+    projectId: 'proj',
+    queueId: 'q1',
+    taskId: 'T1',
+    taskFile: 'docs/tasks/t1.html',
+    phase: 'implement',
+    harness: 'codex',
+    model: 'gpt-6.1-sol',
+    effort: 'high',
+    command: 'codex',
+    args: ['exec', '--model', 'gpt-6.1-sol', '/implement-report docs/tasks/t1.html'],
+    cwd: '/repo',
+    env: { BASH_MAX_TIMEOUT_MS: '3600000' },
+    ...extra,
+  });
+
+  beforeEach(() => {
+    dbManager = new DatabaseManager({ dbPath: ':memory:' });
+    new MigrationRunner(dbManager.getDatabase(), DEFAULT_MIGRATIONS).runPendingMigrations();
+    store = new ExecutionStore(dbManager.getDatabase());
+  });
+
+  afterEach(() => {
+    dbManager.close();
+  });
+
+  it('creates the executions table on up and drops only it on down', () => {
+    const db = dbManager.getDatabase();
+    const before = tableNames(db);
+    expect(before).toContain('executions');
+    const columns = (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+      (column) => column.name,
+    );
+    expect(columns).toEqual([
+      'id',
+      'run_id',
+      'project_id',
+      'queue_id',
+      'task_id',
+      'task_file',
+      'phase',
+      'harness',
+      'model',
+      'effort',
+      'command',
+      'args_json',
+      'cwd',
+      'env_json',
+      'state',
+      'started_at',
+      'ended_at',
+      'duration_ms',
+      'exit_code',
+      'signal',
+      'timed_out',
+      'halt_reason',
+    ]);
+
+    migration011.down(db);
+    expect(tableNames(db)).toEqual(before.filter((name) => name !== 'executions'));
+
+    migration011.up(db);
+    expect(tableNames(db)).toEqual(before);
+  });
+
+  it('runs after 010 and is the last default migration', () => {
+    const last = DEFAULT_MIGRATIONS[DEFAULT_MIGRATIONS.length - 1];
+    expect(last).toBe(migration011);
+    expect(DEFAULT_MIGRATIONS[DEFAULT_MIGRATIONS.length - 2]?.name).toBe(
+      '010_current_builtin_models',
+    );
+  });
+
+  it('writes a running record at start with the exact invocation', () => {
+    store.start(input('e1'));
+
+    const record = store.get('e1');
+    expect(record).toMatchObject({
+      id: 'e1',
+      runId: 'run-1',
+      projectId: 'proj',
+      queueId: 'q1',
+      taskId: 'T1',
+      taskFile: 'docs/tasks/t1.html',
+      phase: 'implement',
+      harness: 'codex',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      command: 'codex',
+      args: ['exec', '--model', 'gpt-6.1-sol', '/implement-report docs/tasks/t1.html'],
+      cwd: '/repo',
+      env: { BASH_MAX_TIMEOUT_MS: '3600000' },
+      state: 'running',
+      endedAt: null,
+      durationMs: null,
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      haltReason: null,
+    });
+    expect(Number.isNaN(Date.parse(record!.startedAt))).toBe(false);
+  });
+
+  it('keeps the first row when an execution ID is started twice', () => {
+    store.start(input('e1'));
+    store.start(input('e1', { command: 'other' }));
+
+    expect(store.get('e1')?.command).toBe('codex');
+    expect(store.list()).toHaveLength(1);
+  });
+
+  it('writes how the process ended, once', () => {
+    store.start(input('e1'));
+    store.finish('e1', { exitCode: 0, signal: null, timedOut: true, durationMs: 1234 });
+    store.finish('e1', { exitCode: 9, signal: 'SIGKILL', timedOut: false, durationMs: 1 });
+
+    const record = store.get('e1')!;
+    expect(record).toMatchObject({
+      state: 'finished',
+      exitCode: 0,
+      signal: null,
+      timedOut: true,
+      durationMs: 1234,
+    });
+    expect(Number.isNaN(Date.parse(record.endedAt!))).toBe(false);
+  });
+
+  it('stores a null exit code and the signal for a process a signal ended', () => {
+    store.start(input('e1'));
+    store.finish('e1', { exitCode: null, signal: 'SIGKILL', timedOut: true, durationMs: 50 });
+
+    expect(store.get('e1')).toMatchObject({ exitCode: null, signal: 'SIGKILL', timedOut: true });
+  });
+
+  it('finishing an unknown execution writes nothing', () => {
+    store.finish('missing', { exitCode: 0, signal: null, timedOut: false, durationMs: 1 });
+    expect(store.get('missing')).toBeNull();
+    expect(store.list()).toEqual([]);
+  });
+
+  it('records the halt an execution led to', () => {
+    store.start(input('e1'));
+    store.finish('e1', { exitCode: 1, signal: null, timedOut: false, durationMs: 5 });
+    store.setHaltReason('e1', 'HARNESS_EXECUTION_FAILED');
+
+    expect(store.get('e1')?.haltReason).toBe('HARNESS_EXECUTION_FAILED');
+  });
+
+  it('marks only unfinished records interrupted', () => {
+    store.start(input('done'));
+    store.finish('done', { exitCode: 0, signal: null, timedOut: false, durationMs: 5 });
+    store.start(input('cut-off'));
+
+    expect(store.markInterrupted()).toBe(1);
+    expect(store.get('done')?.state).toBe('finished');
+    expect(store.get('cut-off')).toMatchObject({ state: 'interrupted', endedAt: null });
+    // An interrupted record is never finished afterwards.
+    store.finish('cut-off', { exitCode: 0, signal: null, timedOut: false, durationMs: 5 });
+    expect(store.get('cut-off')?.state).toBe('interrupted');
+    expect(store.markInterrupted()).toBe(0);
+  });
+
+  it('lists newest first and filters by project and task', () => {
+    const db = dbManager.getDatabase();
+    store.start(input('a', { taskId: 'T1' }));
+    store.start(input('b', { taskId: 'T2' }));
+    store.start(input('c', { taskId: 'T1', projectId: 'other' }));
+    store.start(input('d', { taskId: 'T1' }));
+    const at = db.prepare('UPDATE executions SET started_at = ? WHERE id = ?');
+    at.run('2026-10-06T10:00:00.000Z', 'a');
+    at.run('2026-10-06T10:01:00.000Z', 'b');
+    at.run('2026-10-06T10:02:00.000Z', 'c');
+    at.run('2026-10-06T10:03:00.000Z', 'd');
+
+    expect(store.list().map((record) => record.id)).toEqual(['d', 'c', 'b', 'a']);
+    expect(store.list({ projectId: 'proj' }).map((record) => record.id)).toEqual(['d', 'b', 'a']);
+    expect(store.list({ taskId: 'T1' }).map((record) => record.id)).toEqual(['d', 'c', 'a']);
+    expect(store.list({ projectId: 'proj', taskId: 'T1' }).map((record) => record.id)).toEqual([
+      'd',
+      'a',
+    ]);
+    expect(store.list({ limit: 2 }).map((record) => record.id)).toEqual(['d', 'c']);
+  });
+
+  it('caps the list at the maximum limit', () => {
+    const insert = dbManager.getDatabase().transaction(() => {
+      for (let index = 0; index < MAX_EXECUTION_LIMIT + 5; index++) store.start(input(`e${index}`));
+    });
+    insert();
+
+    expect(store.list()).toHaveLength(100);
+    expect(store.list({ limit: 10_000 })).toHaveLength(MAX_EXECUTION_LIMIT);
+  });
+});

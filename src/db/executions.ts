@@ -34,6 +34,8 @@ export interface ExecutionRecord {
   timedOut: boolean;
   /** The halt this execution led to, if the run halted on it. */
   haltReason: string | null;
+  /** The session (Claude) or thread (Codex) ID the CLI reported; null when it reported none. */
+  sessionId: string | null;
 }
 
 export interface StartExecutionInput {
@@ -92,6 +94,7 @@ interface ExecutionRow {
   signal: string | null;
   timed_out: number;
   halt_reason: string | null;
+  session_id: string | null;
 }
 
 function mapRow(row: ExecutionRow): ExecutionRecord {
@@ -118,6 +121,7 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     signal: row.signal,
     timedOut: row.timed_out === 1,
     haltReason: row.halt_reason,
+    sessionId: row.session_id,
   };
 }
 
@@ -170,6 +174,11 @@ export class ExecutionStore {
         signal: input.signal,
         timedOut: input.timedOut ? 1 : 0,
       });
+  }
+
+  /** Written as soon as the CLI reports it, so a run cut off mid-phase still leaves its session. */
+  setSessionId(id: string, sessionId: string): void {
+    this.db.prepare('UPDATE executions SET session_id = ? WHERE id = ?').run(sessionId, id);
   }
 
   setHaltReason(id: string, reason: string): void {

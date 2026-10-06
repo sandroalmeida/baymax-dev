@@ -1,4 +1,5 @@
 import type { HarnessAdapter, HarnessExecuteOptions } from '../../supervisor/types.js';
+import { harnessFailureText } from '../../supervisor/invocation.js';
 import type { ProcessSupervisor } from '../../supervisor/supervisor.js';
 import { ClaudeCodeAdapter } from '../../supervisor/adapters/claude.js';
 import { CodexAdapter } from '../../supervisor/adapters/codex.js';
@@ -149,6 +150,7 @@ export async function runRefinementPhase(
     stderr: string;
     durationMs: number;
     timedOut: boolean;
+    failure: string;
   };
 
   try {
@@ -159,6 +161,7 @@ export async function runRefinementPhase(
       stderr: res.stderr,
       durationMs: res.durationMs ?? Date.now() - startTime,
       timedOut: res.timedOut === true,
+      failure: harnessFailureText(res),
     };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -206,9 +209,7 @@ export async function runRefinementPhase(
       stdout: executionResult.stdout,
       stderr: executionResult.stderr,
       durationMs,
-      error: `Harness process failed with exit code ${executionResult.exitCode}: ${
-        executionResult.stderr || executionResult.stdout
-      }`,
+      error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
     };
   }
 

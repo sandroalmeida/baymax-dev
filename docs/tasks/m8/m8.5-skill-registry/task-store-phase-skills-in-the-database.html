@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Store phase skills in the database</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Store phase skills in the database</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: Baymax holds one readable, agent-neutral record of each phase skill.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M8.5·1</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — L</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Each phase runs a skill, but Baymax holds none of them. They live as hand-kept copies in
+     <code>~/.claude/skills</code> and <code>~/.codex/skills</code>, and the copies have drifted: the four phase
+     skills differ by 31 to 104 diff lines each. A pipeline that implements with Codex and reworks with Claude
+     runs one task under two rulebooks. This task makes Baymax the place where the skill text lives.</p>
+
+  <h2>Details</h2>
+  <p>Baymax stores the human-readable version. Each agent's own format is produced from it in
+     M8.6·1; this task writes nothing outside the database.</p>
+  <ul>
+    <li><b>Area touched</b> — a new migration in <code>src/db/migrations/</code>, a new store and seed in <code>src/db/</code> and <code>src/db/seeds/</code>, <code>src/db/types.ts</code>, the seeding call in <code>src/server/index.ts</code>, and a new <code>src/server/routes/skills.ts</code>.</li>
+    <li><b>Record</b> — a stable key (for example <code>refine-report</code>), name, one-line description, the body as agent-neutral Markdown, a version number, a content hash, a built-in flag and timestamps. Every save creates a new version, and earlier versions stay readable.</li>
+    <li><b>Neutral text</b> — no agent-specific front matter. A reference to another skill is written in one neutral form, which M8.6·1 turns into <code>/name</code> or <code>$name</code>.</li>
+    <li><b>Built-in skills</b> — <code>refine-report</code>, <code>implement-report</code>, <code>review-report</code> and <code>address-report-review</code> (the list in <code>PHASE_SKILLS</code>, <code>src/supervisor/smoke.ts</code>).</li>
+    <li><b>First text is a merge</b> — take the rules of both installed copies. Only the Claude copies have the scope check (refine), the formatter check and the prove-every-assertion rule (implement), the out-of-scope findings rule (review) and split-catalog handling. Only the Codex copies have the repository boundary guard. Leave out the Claude review copy's instruction to launch through the <code>report-reviewer</code> subagent: Baymax already starts each review in a new process.</li>
+    <li><b>Owner approval</b> — the PR writeup shows, for each skill, the merged text diffed against both installed copies. The owner approves that diff before the task is done.</li>
+    <li><b>API</b> — list, read (with versions), create and update. No delete in this task.</li>
+    <li><b>Constraint</b> — built-ins are seeded once by key, as pipeline seeds are, so an edited built-in is never overwritten at restart. Nothing under <code>~/.claude</code> or <code>~/.codex</code> is written.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">A fresh database lists the four built-in skills, each at version 1 with a content hash.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Updating a skill creates version 2, and version 1 can still be read.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Restarting the daemon after editing a built-in keeps the edit.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The PR writeup contains the diff of each merged skill against both installed copies, approved by the owner.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the store, the migration's up/down, the seed and the routes' validation.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>None. This group does not depend on M8.1–M8.4.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

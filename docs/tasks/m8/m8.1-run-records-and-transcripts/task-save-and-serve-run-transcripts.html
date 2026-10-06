@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Save and serve run transcripts</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Save and serve run transcripts</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: everything an agent outputs is saved per run and can be read back later.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M8.1·3</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Agent output goes only to browser sockets that are open at that moment, and the cockpit keeps
+     at most 1,000 frames. Nothing can be read back after the fact. This task saves each run's full output and
+     serves it through the API.</p>
+
+  <h2>Details</h2>
+  <p>A transcript holds the events from M8.1·2, plus raw stdout and stderr for harnesses that have no
+     event mode.</p>
+  <ul>
+    <li><b>Area touched</b> — a new transcript writer under <code>src/orchestrator/</code> or <code>src/supervisor/</code>, <code>src/db/paths.ts</code> (the data directory), <code>src/orchestrator/drainCoordinator.ts</code> (the <code>onStdoutChunk</code> / <code>onStderrChunk</code> callbacks in <code>executePhase</code>), <code>src/server/ws/terminal.ts</code>, <code>src/server/types.ts</code>, and a read route in <code>src/server/routes/</code>.</li>
+    <li><b>Storage</b> — one append-only JSONL file per execution at <code>$BAYMAX_HOME/transcripts/&lt;executionId&gt;.jsonl</code>. Each line has a sequence number, a timestamp, the stream, and the event or raw chunk. Lines are written as they arrive.</li>
+    <li><b>API</b> — proposed <code>GET /api/executions/:id/transcript?after=&lt;sequence&gt;&amp;limit=…</code>, which also returns the file size and whether the run is still going.</li>
+    <li><b>Live join</b> — output frames on <code>/ws/terminal</code> carry <code>executionId</code> and the same sequence number, so a client can load the saved part and continue from the socket.</li>
+    <li><b>Retention</b> — no automatic deletion in this task.</li>
+    <li><b>Constraint</b> — transcripts never go inside a managed repository, where they would trip the bundle check. The file path is built from the execution ID only, never from request input.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">After a phase ends and the daemon restarts, the phase's full output can be read back through the API.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A client that connects mid-phase receives the earlier output from the API and the rest from the socket, with no missing or repeated sequence number.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Killing the daemon mid-phase leaves a readable transcript up to the last line received.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A transcript request whose ID is not a known execution returns <code>404</code>, and no file outside the transcripts directory can be read.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>M8.1·1 — transcripts are keyed by execution record.</li>
+    <li>M8.1·2 — the events to save.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -1,5 +1,9 @@
 import type { HarnessExecuteOptions } from '../../supervisor/types.js';
-import { DEFAULT_PHASE_TIMEOUT_MS, parseStageParameters } from '../stageParameters.js';
+import {
+  DEFAULT_PHASE_TIMEOUT_MS,
+  parseStageParameters,
+  phaseTimeoutMessage,
+} from '../stageParameters.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -74,6 +78,7 @@ export async function runImplementationPhase(
     stdout: string;
     stderr: string;
     durationMs: number;
+    timedOut: boolean;
   };
 
   try {
@@ -83,6 +88,7 @@ export async function runImplementationPhase(
       stdout: res.stdout,
       stderr: res.stderr,
       durationMs: res.durationMs ?? Date.now() - startTime,
+      timedOut: res.timedOut === true,
     };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -98,6 +104,22 @@ export async function runImplementationPhase(
       durationMs,
       initialCommitSha,
       error: errorMsg,
+    };
+  }
+
+  // The time limit decides before the exit code or the report does: a stopped CLI may exit 0.
+  if (executionResult.timedOut) {
+    return {
+      success: false,
+      taskStatus: initialDecision.taskStatus,
+      shouldHalt: true,
+      haltReason: 'HARNESS_EXECUTION_FAILED',
+      exitCode: executionResult.exitCode,
+      stdout: executionResult.stdout,
+      stderr: executionResult.stderr,
+      durationMs: executionResult.durationMs,
+      initialCommitSha,
+      error: phaseTimeoutMessage('implement', executeOptions.timeoutMs),
     };
   }
 

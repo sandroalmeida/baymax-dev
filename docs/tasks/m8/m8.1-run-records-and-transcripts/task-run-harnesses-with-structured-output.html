@@ -15,13 +15,46 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: Claude and Codex phases emit their event stream, so Baymax sees every step, the session ID and real token counts.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.1·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-06 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b> Committed to main.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/run-harnesses-with-structured-output-pr-writeup.html"><code>pr-writeups/run-harnesses-with-structured-output-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 91 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Round 2. The round-1 blocker is fixed, and it holds with the installed <code>codex-cli</code> 0.159.3: the halt message and the model verification error name the cause. All ten acceptance criteria hold and <code>npm run ci</code> is green (108 files, 1,439 tests). The PR writeup has four optional notes and two new FINDING notes; none blocks. For your QA: no real CLI has yet run a successful phase through the adapters.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 80</b>
+    <ul>
+      <li>A failed Codex run no longer says why it failed (<code>src/supervisor/adapters/codex.ts:105</code>). With <code>--json</code>, Codex reports its errors as events on stdout and leaves <code>Reading additional input from stdin...</code> on stderr on every run. The four phase runners (<code>refine.ts:210</code>, <code>implement.ts:141</code>, <code>review.ts:127</code>, <code>rework.ts:143</code>) and <code>modelVerification.ts:65</code> read stderr first, so the halt message and the model verification error now show that line and drop the error. Measured with the installed <code>codex-cli</code> 0.159.3 against a local provider that rejects the model: <code>HEAD</code> names the cause in both texts, this tree in neither. Required:
+        <ul>
+          <li>When a Codex phase or test call exits non-zero, both texts include the error Codex reported in its events, without relying on stderr being empty.</li>
+          <li>Add a regression test with a stand-in that prints the stderr line, prints <code>error</code> and <code>turn.failed</code> events, and exits 1. It must be red on the current tree.</li>
+          <li>Correct focus area ② of the writeup and add the case to its Test plan.</li>
+        </ul>
+      </li>
+    </ul>
+    Everything else holds: all ten acceptance criteria pass their own tests, <code>npm run ci</code> is green (107 files, 1,427 tests), and nine mutations repeated in a scratch copy each turn tests red. Not blocking, and detailed in the PR writeup: a note on the token fallback that is worth taking in the same round, three small nits, and two FINDING notes. One of those is a live, low-severity defect that predates this change: the supervisor corrupts a character that is split across two pipe reads. See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p><code>claude -p</code> in text mode prints only the final message, so the terminal shows nothing
@@ -49,16 +82,16 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">While a Claude phase runs, the terminal shows assistant text and tool calls as they happen, not only the final message: a test feeds the adapter a stream in pieces and sees a <code>task:stdout</code> frame for an early assistant message before the stream ends.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Each Claude and Codex execution record holds the session ID the CLI reported, and it is already on the record while the process is still running.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Cost ledger rows for Claude and Codex phases hold the token counts the CLI reported, and a row written without a usage event is flagged as an estimate. The test asserts the exact counts from the fixture, including that Codex cached input is not counted twice, and is shown to fail when the usage event is ignored.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when the installed CLI does not list <code>--output-format</code> or <code>--json</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Adapter tests run against recorded samples of both event streams, including a malformed line and an unknown event type: the malformed line reaches the terminal as text, the unknown event is delivered raw, and neither stops the parsing of the lines after it. If a CLI cannot be run where the task is implemented, its sample is written from the event shapes recorded here and the writeup says so.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A line split across two output chunks is parsed as one event.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Every structured event reaches <code>/ws/terminal</code> as a <code>task:event</code> frame carrying the task ID, in the order the CLI printed them.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">An OpenCode or home-lab stage issues the same arguments and produces the same terminal output and cost row as before this task.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The release-gate suites that run through <code>test/helpers/fakeHarnessCli.mjs</code> pass with the fake printing event streams, and <code>npm run ci</code> passes.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The committed sample files contain no home-directory path, no MCP server, plugin or tool list, and no account detail.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">While a Claude phase runs, the terminal shows assistant text and tool calls as they happen, not only the final message: a test feeds the adapter a stream in pieces and sees a <code>task:stdout</code> frame for an early assistant message before the stream ends.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Each Claude and Codex execution record holds the session ID the CLI reported, and it is already on the record while the process is still running.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Cost ledger rows for Claude and Codex phases hold the token counts the CLI reported, and a row written without a usage event is flagged as an estimate. The test asserts the exact counts from the fixture, including that Codex cached input is not counted twice, and is shown to fail when the usage event is ignored.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when the installed CLI does not list <code>--output-format</code> or <code>--json</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Adapter tests run against recorded samples of both event streams, including a malformed line and an unknown event type: the malformed line reaches the terminal as text, the unknown event is delivered raw, and neither stops the parsing of the lines after it. If a CLI cannot be run where the task is implemented, its sample is written from the event shapes recorded here and the writeup says so.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A line split across two output chunks is parsed as one event.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Every structured event reaches <code>/ws/terminal</code> as a <code>task:event</code> frame carrying the task ID, in the order the CLI printed them.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">An OpenCode or home-lab stage issues the same arguments and produces the same terminal output and cost row as before this task.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The release-gate suites that run through <code>test/helpers/fakeHarnessCli.mjs</code> pass with the fake printing event streams, and <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The committed sample files contain no home-directory path, no MCP server, plugin or tool list, and no account detail.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

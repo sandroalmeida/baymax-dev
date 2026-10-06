@@ -196,10 +196,10 @@ export class HomeLabAdapter extends OpenCodeAdapter {
     return this.resolveTarget();
   }
 
-  override buildEnv(options?: HomeLabExecuteOptions): NodeJS.ProcessEnv {
+  override buildAddedEnv(options?: HomeLabExecuteOptions): NodeJS.ProcessEnv {
     const target = this.resolveTarget(options);
 
-    const env = super.buildEnv({
+    const env = super.buildAddedEnv({
       ...options,
       baseUrl: target.url,
     });

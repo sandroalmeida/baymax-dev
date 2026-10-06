@@ -6,7 +6,11 @@ import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
 import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { requireRepositoryDirectory } from '../repository.js';
-import { DEFAULT_PHASE_TIMEOUT_MS, parseStageParameters } from '../stageParameters.js';
+import {
+  DEFAULT_PHASE_TIMEOUT_MS,
+  parseStageParameters,
+  phaseTimeoutMessage,
+} from '../stageParameters.js';
 import type {
   PipelineStageConfig,
   RefinementPhaseOptions,
@@ -144,6 +148,7 @@ export async function runRefinementPhase(
     stdout: string;
     stderr: string;
     durationMs: number;
+    timedOut: boolean;
   };
 
   try {
@@ -153,6 +158,7 @@ export async function runRefinementPhase(
       stdout: res.stdout,
       stderr: res.stderr,
       durationMs: res.durationMs ?? Date.now() - startTime,
+      timedOut: res.timedOut === true,
     };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -167,6 +173,21 @@ export async function runRefinementPhase(
       stderr: errorMsg,
       durationMs,
       error: errorMsg,
+    };
+  }
+
+  // The time limit decides before the exit code or the report does: a stopped CLI may exit 0.
+  if (executionResult.timedOut) {
+    return {
+      success: false,
+      taskStatus: initialDecision.taskStatus,
+      shouldHalt: true,
+      haltReason: 'HARNESS_EXECUTION_FAILED',
+      exitCode: executionResult.exitCode,
+      stdout: executionResult.stdout,
+      stderr: executionResult.stderr,
+      durationMs: executionResult.durationMs,
+      error: phaseTimeoutMessage('refine', executeOptions.timeoutMs),
     };
   }
 

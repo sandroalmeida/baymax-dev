@@ -17,6 +17,7 @@ import { OpenCodeAdapter } from '../src/supervisor/adapters/opencode.js';
 const CODEX_HELP = `Usage: codex exec [OPTIONS] [PROMPT]
   -c, --config <key=value>
   -m, --model <MODEL>
+      --json
       --full-auto`;
 
 function runner(outputs: Record<string, string | Error>): HelpRunner & { calls: string[] } {
@@ -48,15 +49,21 @@ describe('stageCommand', () => {
     expect(stageCommand(stage('claude'))).toEqual({
       binary: 'claude',
       helpArgs: ['--help'],
-      flags: ['--model', '-p'],
+      flags: ['--model', '--output-format', '--verbose', '-p'],
     });
     expect(stageCommand(stage('codex', 'high'))).toEqual({
       binary: 'codex',
       helpArgs: ['exec', '--help'],
-      flags: ['--model', '-c'],
+      flags: ['--model', '-c', '--json'],
     });
-    expect(stageCommand(stage('codex'))!.flags).toEqual(['--model']);
-    expect(stageCommand(stage('claude', 'max'))!.flags).toEqual(['--model', '--effort', '-p']);
+    expect(stageCommand(stage('codex'))!.flags).toEqual(['--model', '--json']);
+    expect(stageCommand(stage('claude', 'max'))!.flags).toEqual([
+      '--model',
+      '--effort',
+      '--output-format',
+      '--verbose',
+      '-p',
+    ]);
     expect(stageCommand(stage('homelab'))!.binary).toBe('opencode');
     expect(stageCommand(stage('agy'))).toBeNull();
   });
@@ -93,7 +100,8 @@ describe('HarnessCompatibilityChecker', () => {
 
   it('names the flag and CLI version a stage would be refused for', async () => {
     const run = runner({
-      'codex exec --help': 'Usage: codex exec\n  -m, --model <MODEL>\n  --reasoning-effort-x',
+      'codex exec --help':
+        'Usage: codex exec\n  -m, --model <MODEL>\n  --json\n  --reasoning-effort-x',
       'codex --version': 'codex-cli 0.144.1',
     });
     const issues = await checker(run).checkStage('review', stage('codex', 'high'));
@@ -109,7 +117,8 @@ describe('HarnessCompatibilityChecker', () => {
 
   it('does not take a longer flag as the one being checked', async () => {
     const run = runner({
-      'claude --help': '  --model-override <m>\n  -p, --print',
+      'claude --help':
+        '  --model-override <m>\n  -p, --print\n  --output-format <format>\n  --verbose',
       'claude --version': '1',
     });
     const issues = await checker(run).checkStage('refine', stage('claude'));
@@ -134,7 +143,7 @@ describe('HarnessCompatibilityChecker', () => {
 
   it('reads each CLI once per start and reports each distinct issue once across pipelines', async () => {
     const run = runner({
-      'claude --help': '  --model <m>',
+      'claude --help': '  --model <m>\n  --output-format <format>\n  --verbose',
       'claude --version': '2.1.284 (Claude Code)',
     });
     const claude = stage('claude');
@@ -164,7 +173,7 @@ describe('HarnessCompatibilityChecker', () => {
 
   it('re-reads a CLI upgraded in place and names the version now installed', async () => {
     const outputs: Record<string, string> = {
-      'codex exec --help': '  -m, --model <m>',
+      'codex exec --help': '  -m, --model <m>\n  --json',
       'codex --version': 'codex-cli 0.1.0',
     };
     let file = 'codex@0.1.0';
@@ -172,7 +181,7 @@ describe('HarnessCompatibilityChecker', () => {
     expect((await check.checkStage('implement', stage('codex', 'high')))[0].message).toBe(
       'implement: codex codex-cli 0.1.0 does not accept -c (harness codex)',
     );
-    outputs['codex exec --help'] = '  -m, --model <m>\n  -c, --config <k=v>';
+    outputs['codex exec --help'] = '  -m, --model <m>\n  -c, --config <k=v>\n  --json';
     outputs['codex --version'] = 'codex-cli 0.2.0';
     file = 'codex@0.2.0';
     expect(await check.checkStage('implement', stage('codex', 'high'))).toEqual([]);
@@ -181,13 +190,15 @@ describe('HarnessCompatibilityChecker', () => {
   it('re-reads a CLI upgraded behind a wrapper whose file never changes', async () => {
     // A wrapper or shim on PATH (cmux, Volta, asdf) stays the same file across upgrades.
     const outputs: Record<string, string> = {
-      'claude --help': '  --model <m>\n  --effort <level>\n  -p, --print',
+      'claude --help':
+        '  --model <m>\n  --effort <level>\n  -p, --print\n  --output-format <format>\n  --verbose',
       'claude --version': '3.0.0 (Claude Code)',
     };
     const check = checker(runner(outputs), async () => '/wrapper/claude');
     expect(await check.checkStage('refine', stage('claude', 'high'))).toEqual([]);
     // The upgrade drops --effort: the next start must refuse and name the new version.
-    outputs['claude --help'] = '  --model <m>\n  -p, --print';
+    outputs['claude --help'] =
+      '  --model <m>\n  -p, --print\n  --output-format <format>\n  --verbose';
     outputs['claude --version'] = '4.0.0 (Claude Code)';
     expect(await check.checkStage('refine', stage('claude', 'high'))).toEqual([
       expect.objectContaining({
@@ -211,14 +222,15 @@ describe('HarnessCompatibilityChecker', () => {
         message: 'refine: "claude" is not installed or not on PATH (harness claude)',
       }),
     ]);
-    outputs['claude --help'] = '  --model <m>\n  -p, --print';
+    outputs['claude --help'] =
+      '  --model <m>\n  -p, --print\n  --output-format <format>\n  --verbose';
     outputs['claude --version'] = '2.1.284 (Claude Code)';
     expect(await check.checkStage('refine', stage('claude'))).toEqual([]);
   });
 
   it('re-reads help when PATH resolves to a different file reporting the same version', async () => {
     const outputs: Record<string, string> = {
-      'codex exec --help': '  -m, --model <m>',
+      'codex exec --help': '  -m, --model <m>\n  --json',
       'codex --version': 'codex-cli 0.144.1',
     };
     let file = '/broken/codex';
@@ -290,10 +302,10 @@ describe('help runner and binary fingerprint', () => {
   it('sees an upgrade behind a real wrapper script that PATH resolves to', async () => {
     const dir = await bin({
       'claude-1.0.0': {
-        body: 'case "$1" in --version) echo "1.0.0 (Claude Code)";; *) echo "  --model <m>\\n  -p, --print";; esac',
+        body: 'case "$1" in --version) echo "1.0.0 (Claude Code)";; *) echo "  --model <m>\\n  -p, --print\\n  --output-format <f>\\n  --verbose";; esac',
       },
       'claude-2.0.0': {
-        body: 'case "$1" in --version) echo "2.0.0 (Claude Code)";; *) printf "  --model <m>\\n  --effort <l>\\n  -p, --print\\n";; esac',
+        body: 'case "$1" in --version) echo "2.0.0 (Claude Code)";; *) printf "  --model <m>\\n  --effort <l>\\n  -p, --print\\n  --output-format <f>\\n  --verbose\\n";; esac',
       },
     });
     const wrapperDir = path.join(dir, 'wrapper');

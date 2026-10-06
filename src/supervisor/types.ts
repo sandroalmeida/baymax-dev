@@ -60,6 +60,20 @@ export interface HarnessExecutionResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  /** The supervisor stopped the process at its time limit. A CLI may still exit 0 then. */
+  timedOut?: boolean;
+  /** The signal that ended the process, when one did. */
+  signal?: NodeJS.Signals | null;
+  /** The exit code the process itself reported; null when a signal ended it (`exitCode` is then 124 or 1). */
+  processExitCode?: number | null;
+}
+
+/** The process an adapter is about to spawn. `env` holds only the variables Baymax added. */
+export interface HarnessInvocation {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
 }
 
 export interface HarnessExecuteOptions {
@@ -67,6 +81,8 @@ export interface HarnessExecuteOptions {
   env?: NodeJS.ProcessEnv;
   onStdoutChunk?: (chunk: string) => void;
   onStderrChunk?: (chunk: string) => void;
+  /** Called once, immediately before the process is spawned. */
+  onInvocation?: (invocation: HarnessInvocation) => void;
   [key: string]: unknown;
 }
 

@@ -18,6 +18,7 @@ export function mapCostLedgerRow(row: CostLedgerRow): CostLedgerRecord {
     subSplitUsd: row.sub_split_usd,
     totalCostUsd: row.total_cost_usd,
     recordedAt: row.recorded_at,
+    isEstimated: row.is_estimated === null ? null : row.is_estimated === 1,
   };
 }
 
@@ -70,8 +71,8 @@ export class CostLedgerStore {
       INSERT INTO cost_ledger (
         id, task_file, milestone, project_id, phase, harness, model,
         input_tokens, output_tokens, cache_tokens,
-        api_cost_usd, sub_split_usd, total_cost_usd
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        api_cost_usd, sub_split_usd, total_cost_usd, is_estimated
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     stmt.run(
@@ -88,6 +89,11 @@ export class CostLedgerStore {
       apiCostUsd,
       subSplitUsd,
       totalCostUsd,
+      input.isEstimated === undefined || input.isEstimated === null
+        ? null
+        : input.isEstimated
+          ? 1
+          : 0,
     );
 
     const row = this.db.prepare('SELECT * FROM cost_ledger WHERE id = ?').get(id) as CostLedgerRow;

@@ -71,12 +71,12 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(hub.companions).toEqual(['../implementation-plan.html', '../index.html']);
     });
 
-    it('extracts all 7 milestones with IDs, titles, weeks, goals, and statuses', () => {
+    it('extracts all 8 milestones with IDs, titles, weeks, goals, and statuses', () => {
       const hub = parseCatalogHub(catalogHtml, catalogPath);
 
-      expect(hub.milestones).toHaveLength(7);
+      expect(hub.milestones).toHaveLength(8);
 
-      const [m1, m2, m3, m4, m5, m6, m7] = hub.milestones;
+      const [m1, m2, m3, m4, m5, m6, m7, m8] = hub.milestones;
 
       expect(m1.id).toBe('m1');
       expect(m1.title).toContain('M1 — Foundation & Process Supervisor');
@@ -121,6 +121,14 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       const declaredM7 = Number(/M7: (\d+)/.exec(hub.reportCountSummary ?? '')?.[1]);
       expect(declaredM7).toBeGreaterThan(0);
       expect(m7.groups.flatMap((group) => group.tasks)).toHaveLength(declaredM7);
+
+      expect(m8.id).toBe('m8');
+      expect(m8.title).toContain('M8 — Agent Sessions');
+      expect(m8.weeks).toBe('after M7');
+      expect(m8.groups).toHaveLength(7);
+      const declaredM8 = Number(/M8: (\d+)/.exec(hub.reportCountSummary ?? '')?.[1]);
+      expect(declaredM8).toBeGreaterThan(0);
+      expect(m8.groups.flatMap((group) => group.tasks)).toHaveLength(declaredM8);
     });
 
     it('extracts all task groups and task rows with accurate properties', () => {
@@ -276,7 +284,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       const hub = await discoverMilestones(
         path.join(await findGitRoot(process.cwd()), 'docs', 'tasks', 'index.html'),
       );
-      expect(hub.milestones.length).toBe(7);
+      expect(hub.milestones.length).toBe(8);
       expect(hub.title).toBe('Implementation tasks — Baymax');
       expect(hub.filePath).toContain(path.join('docs', 'tasks', 'index.html'));
     });

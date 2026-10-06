@@ -76,6 +76,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'signal',
       'timed_out',
       'halt_reason',
+      'session_id',
     ]);
 
     migration011.down(db);
@@ -85,12 +86,9 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     expect(tableNames(db)).toEqual(before);
   });
 
-  it('runs after 010 and is the last default migration', () => {
-    const last = DEFAULT_MIGRATIONS[DEFAULT_MIGRATIONS.length - 1];
-    expect(last).toBe(migration011);
-    expect(DEFAULT_MIGRATIONS[DEFAULT_MIGRATIONS.length - 2]?.name).toBe(
-      '010_current_builtin_models',
-    );
+  it('runs directly after 010', () => {
+    const index = DEFAULT_MIGRATIONS.indexOf(migration011);
+    expect(DEFAULT_MIGRATIONS[index - 1]?.name).toBe('010_current_builtin_models');
   });
 
   it('writes a running record at start with the exact invocation', () => {

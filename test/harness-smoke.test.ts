@@ -14,7 +14,8 @@ import {
   type StageExecutor,
 } from '../src/supervisor/smoke.js';
 
-const HELP = '  -m, --model <MODEL>\n  -c, --config <key=value>\n  --effort <level>\n  -p, --print';
+const HELP =
+  '  -m, --model <MODEL>\n  -c, --config <key=value>\n  --effort <level>\n  -p, --print\n  --output-format <format>\n  --verbose\n  --json';
 
 /** claude and codex are installed, opencode is not. */
 const fakeCli: HelpRunner = async (binary, args) => {
@@ -141,7 +142,7 @@ describe('harness smoke run', () => {
       outcome: 'failing',
       exitCode: 1,
       evidence: expect.stringMatching(/^….*banner error: unknown model <x>$/),
-      command: 'codex exec --model gpt-6.1-sol -c model_reasoning_effort="high" <prompt>',
+      command: 'codex exec --model gpt-6.1-sol -c model_reasoning_effort="high" --json <prompt>',
       pipelines: ['Triple-Check'],
     });
     expect(outcome('review', 'opencode')[0]).toMatchObject({ outcome: 'not-installed' });
@@ -167,7 +168,9 @@ describe('harness smoke run', () => {
       'agy is installed; Baymax has no adapter for it, so no pipeline stage can use it',
     );
     expect(execute.mock.calls.some(([stage]) => stage.harness === 'agy')).toBe(false);
-    expect(matrix.probes[0].command).toBe('claude --effort low -p /baymax-probe');
+    expect(matrix.probes[0].command).toBe(
+      'claude --effort low --output-format stream-json --verbose -p /baymax-probe',
+    );
     expect(matrix.probes[0].skills.map((skill) => skill.present)).toEqual([
       true,
       false,
@@ -196,7 +199,7 @@ describe('harness smoke run', () => {
     const codex = matrix.probes.find((probe) => probe.harness === 'codex')!;
     expect(codex).toMatchObject({
       outcome: 'ruled-out',
-      command: 'codex exec --model gpt-5.5 -c model_reasoning_effort="low" /baymax-probe',
+      command: 'codex exec --model gpt-5.5 -c model_reasoning_effort="low" --json /baymax-probe',
       evidence: 'Unknown command /baymax-probe',
     });
     expect(matrix.cells.find((cell) => cell.harness === 'codex')!.outcome).toBe('working');

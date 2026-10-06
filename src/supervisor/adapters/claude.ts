@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import { ProcessSupervisor } from '../supervisor.js';
 import { describeInvocation, toHarnessResult } from '../invocation.js';
+import { HarnessEventStream, createClaudeEventParser } from '../events.js';
 
 /**
  * Environment for headless `claude -p` phase runs. In print mode the process exits
@@ -68,6 +69,8 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
       args.push(...extraArgs);
     }
 
+    // The event stream: one JSON object per line, for every step of the run.
+    args.push('--output-format', 'stream-json', '--verbose');
     args.push('-p', prompt);
     return args;
   }
@@ -90,17 +93,23 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     const env = { ...CLAUDE_HEADLESS_ENV, ...options?.env };
     options?.onInvocation?.(describeInvocation(binary, args, cwd, env));
 
+    // Listeners get readable text rendered from the events, never the raw JSON lines.
+    const events = new HarnessEventStream(createClaudeEventParser(), {
+      onEvent: options?.onEvent,
+      onText: (text) => {
+        this.emit('stdout', text);
+        this.emit('data:stdout', text);
+        options?.onStdoutChunk?.(text);
+      },
+    });
+
     const result = await this.supervisor.spawnProcess({
       command: binary,
       args,
       cwd,
       env,
       timeoutMs,
-      onStdout: (chunk: string) => {
-        this.emit('stdout', chunk);
-        this.emit('data:stdout', chunk);
-        options?.onStdoutChunk?.(chunk);
-      },
+      onStdout: (chunk: string) => events.push(chunk),
       onStderr: (chunk: string) => {
         this.emit('stderr', chunk);
         this.emit('data:stderr', chunk);
@@ -108,7 +117,16 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
       },
     });
 
-    return toHarnessResult(result);
+    events.flush();
+    return {
+      ...toHarnessResult(result),
+      stdout: events.text,
+      sessionId: events.sessionId,
+      usage: events.usage,
+      errorText: events.errorText,
+      lastMessage: events.lastMessage,
+      renderedFromEvents: true,
+    };
   }
 }
 

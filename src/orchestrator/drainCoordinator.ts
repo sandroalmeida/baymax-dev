@@ -10,9 +10,10 @@ import { ExecutionStore } from '../db/executions.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
 import type { HarnessAdapter, HarnessExecutionResult } from '../supervisor/types.js';
+import type { HarnessUsage } from '../supervisor/events.js';
 import type { HarnessKind } from '../types/index.js';
 import { recordExecutionCost } from '../cost/ledger.js';
-import { parseTokenUsage } from '../cost/tokenParser.js';
+import { estimateTokenUsage, parseTokenUsage, tokenUsageFromEvents } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
 import { HarnessCompatibilityChecker } from '../supervisor/compatibility.js';
 import { runRefinementPhase, resolveHarnessAdapter } from './phases/refine.js';
@@ -44,6 +45,12 @@ import type { HaltSupervisor } from './haltSupervisor.js';
 import type { TerminalMultiplexer } from '../server/ws/terminal.js';
 
 type HarnessPhase = Exclude<DrainPhase, 'finalize'>;
+
+/** What an adapter said about a run's token usage; the phase runners do not carry it. */
+interface ReportedUsage {
+  usage?: HarnessUsage;
+  renderedFromEvents?: boolean;
+}
 
 export interface DrainRunStatus {
   runId: string | null;
@@ -1019,6 +1026,8 @@ export class DrainCoordinator {
   ) {
     if (!stageConfig) throw new Error(`No pipeline stage configured for ${phase}`);
     await this.assertProjectStillRegistered(repositoryPath);
+    // The usage the CLI reported, if its adapter reads events; the runners do not carry it.
+    const reported: ReportedUsage = {};
     const adapter = this.recordingAdapter(
       this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??
         resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor),
@@ -1027,6 +1036,7 @@ export class DrainCoordinator {
       path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/'),
       phase,
       stageConfig,
+      reported,
     );
     const taskId = this.status.taskId ?? undefined;
     const options = {
@@ -1052,16 +1062,19 @@ export class DrainCoordinator {
           data: { chunk },
         }),
     };
-    switch (phase) {
-      case 'refine':
-        return runRefinementPhase(options);
-      case 'implement':
-        return runImplementationPhase(options);
-      case 'review':
-        return runReviewPhase(options);
-      case 'rework':
-        return runReworkPhase(options);
-    }
+    const runPhase = () => {
+      switch (phase) {
+        case 'refine':
+          return runRefinementPhase(options);
+        case 'implement':
+          return runImplementationPhase(options);
+        case 'review':
+          return runReviewPhase(options);
+        case 'rework':
+          return runReworkPhase(options);
+      }
+    };
+    return { ...(await runPhase()), ...reported };
   }
 
   /**
@@ -1075,6 +1088,7 @@ export class DrainCoordinator {
     taskFile: string,
     phase: HarnessPhase,
     stageConfig: PipelineStageConfig,
+    reported: ReportedUsage,
   ): HarnessAdapter {
     const { runId, projectId } = this.status;
     return {
@@ -1117,7 +1131,24 @@ export class DrainCoordinator {
                   env: invocation.env,
                 }),
               ),
+            onEvent: (event) => {
+              // Written as it arrives, so a run cut off mid-phase still leaves its session ID.
+              if (event.kind === 'session') {
+                this.writeExecution(executionId, (store) =>
+                  store.setSessionId(executionId, event.sessionId),
+                );
+              }
+              this.options.multiplexer?.broadcast({
+                type: 'task:event',
+                timestamp: new Date().toISOString(),
+                taskId: item.id,
+                data: { event },
+              });
+              options?.onEvent?.(event);
+            },
           });
+          reported.usage = result?.usage;
+          reported.renderedFromEvents = result?.renderedFromEvents;
           finish(result);
           return result;
         } catch (error) {
@@ -1148,6 +1179,19 @@ export class DrainCoordinator {
   }
 
   /**
+   * The token counts for a cost row. What the CLI reported in its usage event comes first. A run
+   * read as events that reported no usage is always an estimate: its output holds tool results,
+   * so a usage-looking line there is not the CLI's report. A CLI run in text mode prints its own
+   * usage line, which the text parser reads (and estimates when there is none).
+   */
+  private phaseTokens(result: { stdout?: string } & ReportedUsage, harness: HarnessKind) {
+    if (result.usage) return tokenUsageFromEvents(result.usage, harness);
+    return result.renderedFromEvents
+      ? estimateTokenUsage(result.stdout ?? '', harness)
+      : parseTokenUsage(result.stdout ?? '', harness);
+  }
+
+  /**
    * Writes one cost_ledger row for a harness execution, attributed to the queued task. The
    * execution ID makes the write idempotent. A failed write is broadcast and never fails the run.
    */
@@ -1158,7 +1202,7 @@ export class DrainCoordinator {
     repositoryPath: string,
     phase: HarnessPhase,
     stageConfig: PipelineStageConfig | undefined,
-    result: { stdout?: string; exitCode?: number } | undefined,
+    result: ({ stdout?: string; exitCode?: number } & ReportedUsage) | undefined,
   ): void {
     if (!stageConfig || !result) return;
     // exitCode -1 with no output: the runner's own pre-check stopped it before any harness ran.
@@ -1173,7 +1217,7 @@ export class DrainCoordinator {
         phase,
         harness,
         model: stageConfig.model,
-        tokens: parseTokenUsage(result.stdout ?? '', harness),
+        tokens: this.phaseTokens(result, harness),
         db: this.options.db.getDatabase(),
         multiplexer: this.options.multiplexer,
       });

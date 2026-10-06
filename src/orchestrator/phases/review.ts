@@ -1,4 +1,5 @@
 import type { HarnessExecuteOptions } from '../../supervisor/types.js';
+import { harnessFailureText } from '../../supervisor/invocation.js';
 import fs from 'node:fs/promises';
 import { evaluateReportReviewGate } from '../evaluator.js';
 import {
@@ -68,6 +69,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     stderr: string;
     durationMs: number;
     timedOut: boolean;
+    failure: string;
   };
 
   try {
@@ -78,6 +80,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
       stderr: res.stderr,
       durationMs: res.durationMs ?? Date.now() - startTime,
       timedOut: res.timedOut === true,
+      failure: harnessFailureText(res),
     };
   } catch (err) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -123,9 +126,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
       stdout: executionResult.stdout,
       stderr: executionResult.stderr,
       durationMs,
-      error: `Review harness process failed with exit code ${executionResult.exitCode}: ${
-        executionResult.stderr || executionResult.stdout
-      }`,
+      error: `Review harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
     };
   }
 

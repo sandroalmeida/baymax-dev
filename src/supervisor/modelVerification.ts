@@ -7,6 +7,7 @@ import type { Database as SqliteDatabase } from 'better-sqlite3';
 import { HarnessModelStore, type HarnessModelRecord } from '../db/harnessModels.js';
 import type { PipelineStageConfig } from '../db/types.js';
 import { resolveHarnessAdapter } from '../orchestrator/phases/refine.js';
+import { harnessFailureText } from './invocation.js';
 import type { HarnessAdapter } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -62,7 +63,7 @@ export async function runVerificationCall(
       return { passed: false, error: `Timed out after ${bound}` };
     }
     if (result.exitCode === 0) return { passed: true };
-    const output = tail(result.stderr) || tail(result.stdout);
+    const output = tail(harnessFailureText(result));
     return {
       passed: false,
       error: output || `${stage.harness} exited with code ${result.exitCode} and no output`,

@@ -63,7 +63,13 @@ if (prompt === 'failing task') {
   it('formats claude -p invocation by default', () => {
     const adapter = new ClaudeCodeAdapter();
     const args = adapter.buildArgs('Implement user login');
-    expect(args).toEqual(['-p', 'Implement user login']);
+    expect(args).toEqual([
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '-p',
+      'Implement user login',
+    ]);
   });
 
   it('formats --model parameter when configured in constructor', () => {
@@ -72,6 +78,9 @@ if (prompt === 'failing task') {
     expect(args).toEqual([
       '--model',
       'claude-3-5-sonnet-20241022',
+      '--output-format',
+      'stream-json',
+      '--verbose',
       '-p',
       'Refactor database query',
     ]);
@@ -80,7 +89,15 @@ if (prompt === 'failing task') {
   it('allows model parameter override during execute', () => {
     const adapter = new ClaudeCodeAdapter({ model: 'claude-3-haiku' });
     const args = adapter.buildArgs('Run quick analysis', { model: 'claude-3-opus' });
-    expect(args).toEqual(['--model', 'claude-3-opus', '-p', 'Run quick analysis']);
+    expect(args).toEqual([
+      '--model',
+      'claude-3-opus',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '-p',
+      'Run quick analysis',
+    ]);
   });
 
   it('passes the stage effort as --effort, and an execute-time effort overrides it', () => {
@@ -90,6 +107,9 @@ if (prompt === 'failing task') {
       'opus',
       '--effort',
       'high',
+      '--output-format',
+      'stream-json',
+      '--verbose',
       '-p',
       'Plan it',
     ]);
@@ -103,6 +123,9 @@ if (prompt === 'failing task') {
       'opus',
       '--effort',
       'medium',
+      '--output-format',
+      'stream-json',
+      '--verbose',
       '-p',
       'p',
     ]);
@@ -111,13 +134,29 @@ if (prompt === 'failing task') {
   it('formats --dangerously-skip-permissions flag when enabled', () => {
     const adapter = new ClaudeCodeAdapter({ dangerouslySkipPermissions: true });
     const args = adapter.buildArgs('Run unattended refactor');
-    expect(args).toEqual(['--dangerously-skip-permissions', '-p', 'Run unattended refactor']);
+    expect(args).toEqual([
+      '--dangerously-skip-permissions',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '-p',
+      'Run unattended refactor',
+    ]);
   });
 
   it('includes extra arguments when configured', () => {
     const adapter = new ClaudeCodeAdapter({ extraArgs: ['--verbose', '--max-turns', '5'] });
     const args = adapter.buildArgs('Inspect system');
-    expect(args).toEqual(['--verbose', '--max-turns', '5', '-p', 'Inspect system']);
+    expect(args).toEqual([
+      '--verbose',
+      '--max-turns',
+      '5',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '-p',
+      'Inspect system',
+    ]);
   });
 
   it('throws an error when prompt or cwd is missing', async () => {

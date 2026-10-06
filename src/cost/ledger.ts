@@ -114,6 +114,7 @@ export function recordExecutionCost(options: RecordExecutionCostOptions): {
     apiCostUsd: calculation.apiCostUsd,
     subSplitUsd: calculation.subSplitUsd,
     totalCostUsd: calculation.totalCostUsd,
+    isEstimated: options.tokens.isEstimated,
   });
 
   const payload: TaskCostUpdatedPayload = {
@@ -130,6 +131,7 @@ export function recordExecutionCost(options: RecordExecutionCostOptions): {
     subSplitUsd: record.subSplitUsd,
     totalCostUsd: record.totalCostUsd,
     recordedAt: record.recordedAt,
+    isEstimated: record.isEstimated,
   };
 
   // Broadcast WebSocket frame if multiplexer provided

@@ -122,7 +122,13 @@ task's own finalize commits, so a commit that appears during any phase halts the
 naming the phase, harness, flag and CLI version, when a queued pipeline stage would invoke a CLI
 that is not on `PATH` or pass a flag that CLI's `--help` does not list (`codex exec --help` for
 Codex). This preflight runs only `--help` and `--version`, so it cannot tell whether a model is
-available to your account. Finalize commits (`commitTimeoutMs`,
+available to your account. Claude phases run as `claude … --output-format stream-json --verbose -p
+<prompt>` and Codex phases as `codex exec … --json <prompt>`, so each CLI prints one JSON event per
+line; the preflight checks those flags too. Baymax reads the events for the session ID (stored on
+the execution record as `sessionId`) and the reported token counts, and turns them into readable
+text for the terminal: assistant text, one line per tool call, and a shortened tool result. OpenCode
+and home-lab stages keep their plain text output. The exit code and the report's status badge still
+decide a phase's result; no event does. Finalize commits (`commitTimeoutMs`,
 which also covers commit hooks) and pushes (`pushTimeoutMs`) each default to five minutes. It never
 force-pushes or rewrites history. A failed push leaves the commit local and halts
 (`GIT_PUSH_FAILED`). The commit is recorded in SQLite (`finalize_progress`), so the record survives
@@ -208,6 +214,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
   ```bash
   curl -s http://127.0.0.1:4000/api/costs/summary | jq .
   ```
+  A Claude or Codex phase's cost row holds the token counts the CLI reported in its usage event. When no usage was reported, the counts are estimated from the length of the output (a usage-looking line in a tool's output is never read as the CLI's report), and the row is flagged (`is_estimated` in `cost_ledger`; `isEstimated` on the `task:cost_updated` frame). Rows written before the flag existed have no value for it.
 - **Execution Records** (read-only; one per harness process a queue run started, newest first):
   ```bash
   curl -s 'http://127.0.0.1:4000/api/executions?projectId=PROJECT_ID&taskId=TASK_ID&limit=20' | jq .
@@ -247,6 +254,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
   A halted run is resolved with `POST /api/queue/resolve` and `{ "action": "retry" | "skip" | "abort" | "clarify" | "approve", "taskId"?, "note"?, "answers"? }`. The run records the action first and then applies it. An action it cannot apply returns `409` (`400` for malformed answers), and the halt stays in place. While the daemon is stopping, start and resolve return `503`. `retry` resumes the halted task from its disk status with its uncommitted bundle, which must still pass the bundle check. `skip` moves past the halted task for the rest of the run, and needs a clean working tree. `abort` kills the running harness's whole process group, then ends the run as `aborted` with the bundle left on disk. `clarify` is valid only for a `NEEDS_CLARIFICATION` halt. It writes the answers into a dated **Clarification** section of the report, marks the `<!-- CLARIFY -->` block as answered, and resets a `Needs clarification` status to `Open` so refine runs again. The run position, its halt, skipped tasks, operator actions, and any unpushed finalize commit are stored in SQLite (`drain_runs`, `finalize_progress`). After a restart, `GET /api/queue/halt-status` and `GET /api/queue/execution` report the same halt. A run cut off by a stop comes back halted as `DAEMON_STOPPED`. Stopping the daemon, or sending it SIGINT, SIGTERM or SIGHUP, stops the run before its next step: no new phase starts, an in-flight fetch or push is killed, and finalize takes no further Git step. It also kills harness process groups before the database closes. A retry resumes from the recorded finalize state. A second signal, or a stop that runs past 10 s, exits at once, and the exit handler SIGKILLs any remaining harness. `abort` interrupts a finalize the same way, so it never publishes a Done step. `approve` is the operator approving the work as it is. It is valid only for a review halt (`REWORK_CAP_EXCEEDED`, `REVIEW_GATE_FAILED`, or a missing or invalid confidence score) and needs a `note` giving the reason (`400` without one). It sets the report to `QA`, adds a `Review <date> — human approval — Approved → QA` verdict with the note to the report and the writeup, and resumes, so the task goes straight to commit and push. The finalize gate accepts that verdict only when the run recorded the `approve` action for the task; the same heading written by a harness halts with `REVIEW_GATE_FAILED`.
 - **WebSocket Terminal Stream**:
   Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.
+  `task:stdout` frames carry a phase's readable output. For Claude and Codex phases, each step also arrives as a `task:event` frame whose `data.event` has a `kind` (`session`, `text`, `tool_call`, `tool_result`, `error`, `turn_completed`, or `unknown` for an event Baymax does not interpret) and the CLI's own object in `raw`. A stdout line that is not an event at all arrives with `kind: "raw_text"`, the line in `text`, and no `raw`.
 
 ---
 
@@ -277,7 +285,7 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 - the default coordinator and the default adapters of the default preset;
 - the review gate, the cost ledger, and finalize with its push.
 
-It runs against a throwaway Git repository whose `origin` is a local bare repository. The only double is the harness executable. `test/helpers/fakeHarnessCli.mjs` is installed as `claude` and `codex` on a test-only `PATH`; it answers `--help` and `--version`, and plays each phase skill's disk effects. The suite covers three scenarios:
+It runs against a throwaway Git repository whose `origin` is a local bare repository. The only double is the harness executable. `test/helpers/fakeHarnessCli.mjs` is installed as `claude` and `codex` on a test-only `PATH`; it answers `--help` and `--version`, prints each CLI's JSON event stream, and plays each phase skill's disk effects. The suite covers three scenarios:
 
 - a report goes from Open to Done on `origin` through a failed review (confidence 70), a rework round and a passing review;
 - a daemon stopped mid-phase restarts halted as `DAEMON_STOPPED`, and `retry` finishes the report;

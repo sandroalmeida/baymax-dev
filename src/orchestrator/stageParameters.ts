@@ -27,6 +27,13 @@ export type StageParameters = z.infer<typeof stageParametersSchema>;
 /** Phase time limit when neither the caller nor `parameters.timeoutMs` sets one. */
 export const DEFAULT_PHASE_TIMEOUT_MS = 60 * 60 * 1000;
 
+/** Halt message for a phase the supervisor stopped at its time limit, whatever the CLI exited with. */
+export function phaseTimeoutMessage(phase: string, timeoutMs: number | undefined): string {
+  if (!timeoutMs) return `Phase ${phase} timed out and was stopped`;
+  const limit = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`;
+  return `Phase ${phase} timed out after its ${limit} time limit and was stopped`;
+}
+
 export const STAGE_OVERRIDE_PHASES = ['refine', 'implement', 'review', 'rework'] as const;
 
 export const stageOverridesSchema = z

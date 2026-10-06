@@ -209,6 +209,9 @@ describe('release gate: a disposable end-to-end drain', () => {
       'claude-opus-5-5',
       '--effort',
       'high',
+      '--output-format',
+      'stream-json',
+      '--verbose',
       '-p',
       `/refine-report ${path.join(root, 'docs', 'tasks', REPORT)}`,
     ]);

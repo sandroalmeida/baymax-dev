@@ -252,6 +252,9 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       'claude-opus-5-5',
       '--effort',
       'high',
+      '--output-format',
+      'stream-json',
+      '--verbose',
       '-p',
       `/refine-report ${path.join(root, 'docs', 'tasks', 'A1.html')}`,
     ]);

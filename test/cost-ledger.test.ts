@@ -6,6 +6,7 @@ import { CostLedgerStore } from '../src/db/costLedger.js';
 import { migration001 } from '../src/db/migrations/001_initial_schema.js';
 import { migration002 } from '../src/db/migrations/002_pipelines.js';
 import { migration003 } from '../src/db/migrations/003_cost_ledger.js';
+import { migration013 } from '../src/db/migrations/013_cost_ledger_estimate_flag.js';
 import { RateCardStore } from '../src/db/rateCards.js';
 import { seedDefaultRateCards } from '../src/db/seeds/rateCards.js';
 import type { RateCardRecord } from '../src/db/types.js';
@@ -20,6 +21,7 @@ describe('Cost Computation and Ledger Appender (#M5.2·3)', () => {
     migration001.up(db);
     migration002.up(db);
     migration003.up(db);
+    migration013.up(db);
 
     rateCardStore = new RateCardStore(db);
     costLedgerStore = new CostLedgerStore(db);

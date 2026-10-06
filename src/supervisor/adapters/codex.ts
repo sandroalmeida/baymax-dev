@@ -7,6 +7,7 @@ import type {
   HarnessExecutionResult,
 } from '../types.js';
 import { ProcessSupervisor } from '../supervisor.js';
+import { describeInvocation, toHarnessResult } from '../invocation.js';
 
 export class CodexAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'codex';
@@ -69,6 +70,7 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
     const args = this.buildArgs(prompt, options);
     const timeoutMs = options?.timeoutMs ?? this.options.timeoutMs;
     const env = options?.env;
+    options?.onInvocation?.(describeInvocation(binary, args, cwd, env));
 
     const result = await this.supervisor.spawnProcess({
       command: binary,
@@ -88,12 +90,7 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
       },
     });
 
-    return {
-      exitCode: result.exitCode ?? (result.timedOut ? 124 : 1),
-      stdout: result.stdout,
-      stderr: result.stderr,
-      durationMs: result.durationMs,
-    };
+    return toHarnessResult(result);
   }
 }
 

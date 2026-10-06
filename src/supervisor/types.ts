@@ -1,4 +1,5 @@
 import type { HarnessKind } from '../types/index.js';
+import type { HarnessEvent, HarnessUsage } from './events.js';
 
 export interface SupervisorOptions {
   workingDirectory?: string;
@@ -66,6 +67,19 @@ export interface HarnessExecutionResult {
   signal?: NodeJS.Signals | null;
   /** The exit code the process itself reported; null when a signal ended it (`exitCode` is then 124 or 1). */
   processExitCode?: number | null;
+  /** The session (Claude) or thread (Codex) ID the CLI reported, for adapters that read events. */
+  sessionId?: string;
+  /** The token counts the CLI reported; undefined when no usage event arrived. */
+  usage?: HarnessUsage;
+  /** The errors the CLI reported in its events, one per line; undefined when it reported none. */
+  errorText?: string;
+  /** The assistant's last message, for adapters that read events. */
+  lastMessage?: string;
+  /**
+   * True when `stdout` is text rendered from the CLI's event stream. It then holds tool output,
+   * so nothing in it is the CLI's own usage report.
+   */
+  renderedFromEvents?: boolean;
 }
 
 /** The process an adapter is about to spawn. `env` holds only the variables Baymax added. */
@@ -83,6 +97,8 @@ export interface HarnessExecuteOptions {
   onStderrChunk?: (chunk: string) => void;
   /** Called once, immediately before the process is spawned. */
   onInvocation?: (invocation: HarnessInvocation) => void;
+  /** Called for every structured event, in the order the CLI printed them. */
+  onEvent?: (event: HarnessEvent) => void;
   [key: string]: unknown;
 }
 

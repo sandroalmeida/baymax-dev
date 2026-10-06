@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Continue a halted session with an operator reply</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Continue a halted session with an operator reply</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a halted agent can be answered in its own session, with its full context.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M8.4·1</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — L</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>When an agent stops and needs the owner, the only options today are a fresh retry, skip or abort.
+     The owner has to leave Baymax and continue with another agent in a separate session. This task adds a
+     <code>reply</code> resolution that continues the same agent session. The same session is a hard requirement:
+     an answer must never go to a new session that lacks the context.</p>
+
+  <h2>Details</h2>
+  <p>Checked on 2026-10-06 with <code>claude</code> 2.1.288 and <code>codex-cli</code> 0.159.3. A two-turn test on each CLI gave the agent a word, let the process exit, resumed by
+     session ID and got the word back.</p>
+  <ul>
+    <li><b>Area touched</b> — the adapters in <code>src/supervisor/adapters/</code> (a resume call), <code>src/supervisor/types.ts</code> (<code>HarnessAdapter</code>), <code>src/orchestrator/drainCoordinator.ts</code> (<code>resolve</code>), <code>src/orchestrator/types.ts</code> (<code>HaltResolutionAction</code>, <code>HaltReason</code>), <code>src/server/routes/haltResolution.ts</code>, the execution store, and <code>src/supervisor/compatibility.ts</code>.</li>
+    <li><b>Commands</b> — Claude: <code>claude -p --resume &lt;session-id&gt; &lt;message&gt;</code>. Codex: <code>codex exec resume &lt;session-id&gt; &lt;message&gt;</code>. Both keep the event-stream and outcome-report flags.</li>
+    <li><b>Model and effort are sent again</b> — in the test, a resumed Codex turn ran on the CLI's default model (<code>gpt-6-astra</code>), not the session's <code>gpt-6.1-sol</code>. Every reply passes the model and effort stored on the execution record.</li>
+    <li><b>No session, no reply</b> — a reply is refused with <code>409</code> when the halted execution has no stored session ID.</li>
+    <li><b>Check the session that answers</b> — the resumed turn reports its session ID first. If it differs from the stored one, Baymax kills the process and halts as <code>SESSION_LOST</code>. In the test, <code>codex exec resume</code> with an empty ID started a new session and exited 0.</li>
+    <li><b>Where reply is valid</b> — <code>NEEDS_OWNER_DECISION</code>, <code>AGENT_HALTED</code>, <code>STATUS_UNCHANGED</code>, <code>HARNESS_EXECUTION_FAILED</code>, <code>BLOCKED_SELF_CHECK</code>, <code>INTERRUPTED_IMPLEMENTATION</code> and <code>UNEXPECTED_STATUS</code>. It is refused for the git and finalize halts and for the review halts, which keep their own actions.</li>
+    <li><b>After the turn</b> — the checks that follow a phase run again: HEAD unchanged, the bundle check, the expected badge change and the outcome report. The run then continues or halts again, and a further reply is possible.</li>
+    <li><b>Records</b> — each reply turn is its own execution linked to the one it continues, with its own transcript, cost row and time limit. The reply text is stored with the run's other resolutions.</li>
+    <li><b>Constraint</b> — reply is unavailable for OpenCode and home-lab stages until their resume is verified. A reply never bypasses the review gate, and Baymax never falls back to a new session.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">After a <code>NEEDS_OWNER_DECISION</code> halt, a reply resumes the stored session ID, and the task moves to its next phase once the badge changes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply to an execution with no stored session ID returns <code>409</code>, and the halt stays in place.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A resumed turn that reports a different session ID is stopped and halts as <code>SESSION_LOST</code>; no later phase runs.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A Codex reply is issued with the model and effort from the execution record.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply to a git, finalize or review halt returns <code>409</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply sent after a daemon restart resumes the same session.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>M8.3·1 — the halts that a reply answers.</li>
+    <li>M8.1·3 — each reply turn has a transcript.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

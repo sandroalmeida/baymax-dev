@@ -88,6 +88,9 @@ describe('Harness adapters report their invocation and how the process ended (M8
       'claude-opus-5-5',
       '--effort',
       'high',
+      '--output-format',
+      'stream-json',
+      '--verbose',
       '-p',
       '/refine-report docs/tasks/a.html',
     ]);
@@ -125,6 +128,7 @@ describe('Harness adapters report their invocation and how the process ended (M8
       'gpt-6.1-sol',
       '-c',
       'model_reasoning_effort="high"',
+      '--json',
       '/review-report docs/tasks/a.html',
     ]);
   });

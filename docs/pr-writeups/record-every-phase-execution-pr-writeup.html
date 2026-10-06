@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Record every phase execution</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Record every phase execution</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-record-every-phase-execution.html"><code>task-record-every-phase-execution.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 26 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1757</span> / <span style="color:var(--bad)">−57</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Every harness process a queue run starts now gets a row in a new <code>executions</code> table,
+       written when the process starts and again when it exits: the exact binary and arguments, the
+       working directory, the variables Baymax added, the timing, the exit code, the signal, whether it
+       timed out, and the halt it led to. Two read-only routes serve it. A phase the supervisor stopped
+       at its time limit now halts whatever the CLI exited with, in all four runners. Look hardest at
+       the adapter wrapper in <code>drainCoordinator.ts</code> and at the placement of the timeout
+       check in the runners. Of the +1757 lines, 1136 are five new test files.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax kept no record of the agent runs it started: the command line was never shown, and once
+     a phase ended only its cost row remained. The architecture document already promises per-stage
+     audit records in SQLite. Every later M8 task (transcripts, session IDs, the run-details page, the
+     review-round count) is keyed on this record.</p>
+  <ul>
+    <li>The M7 review found that the adapters drop the supervisor's <code>timedOut</code> flag, and Codex exits 0 on SIGTERM, so a timed-out Codex phase looked like a clean exit (<code>docs/tasks/m7/notes.md</code>). The record needs that flag to be truthful, so the fix lands here.</li>
+    <li>The defect was a property of two sets — three spawning adapters and four phase runners — and both are fixed whole, as the report scoped it.</li>
+    <li>This unblocks M8.1·2 (session ID on the record), M8.1·3 (transcripts keyed by execution) and M8.2·1 (the run-history page).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-record-every-phase-execution.html"><code>task-record-every-phase-execution.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No stored record of a harness run; the command was built inside each adapter and never kept.</li>
+        <li>The adapters returned <code>exitCode ?? (timedOut ? 124 : 1)</code> and dropped <code>timedOut</code> and the signal. A Codex phase stopped at its limit reached the runner as exit 0 and was judged by the report's disk status alone.</li>
+        <li>A daemon killed mid-phase left no trace of the phase it was running.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>One <code>executions</code> row per harness process, with the same ID as its cost ledger row, served by <code>GET /api/executions</code> and <code>GET /api/executions/:id</code>.</li>
+        <li>A timed-out phase halts with <code>HARNESS_EXECUTION_FAILED</code> and a message naming the limit, whatever the CLI exited with. The record keeps the real exit code and the <code>timedOut</code> flag.</li>
+        <li>A start-only row survives a killed daemon, and the restart reports it as <code>interrupted</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>The core of the change. <code>run</code> still creates the <code>executionId</code> (now assigned to a variable the halt paths can see) and passes it, with the queue item, into <code>executePhase</code>. <code>executePhase</code> wraps whatever adapter the stage resolves to in <code>recordingAdapter</code>, so the four phase runners are untouched by the recording: the wrapper adds an <code>onInvocation</code> callback (the start write) and writes the end when the adapter returns or throws.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1016</span>  <span class="del">    const adapter =</span>
+<span class="ln">1017</span>  <span class="del">      this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??</span>
+<span class="ln">1018</span>  <span class="del">      resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1022</span>  <span class="add">    const adapter = this.recordingAdapter(</span>
+<span class="ln">1023</span>  <span class="add">      this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??</span>
+<span class="ln">1024</span>  <span class="add">        resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor),</span>
+<span class="ln">1025</span>  <span class="add">      executionId,</span>
+<span class="ln">1026</span>  <span class="add">      item,</span>
+<span class="ln">1027</span>  <span class="add">      path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, &#x27;/&#x27;),</span>
+<span class="ln">1028</span>  <span class="add">      phase,</span>
+<span class="ln">1029</span>  <span class="add">      stageConfig,</span>
+<span class="ln">1030</span>  <span class="add">    );</span></code></pre>
+        </div>
+      </div>
+      <p>The wrapper. The start row is written from the adapter's own report of what it is about to spawn; the end row from the adapter's result. <code>processExitCode</code> is the code the process itself reported (null when a signal ended it); a test fake that returns no such field reported the real code in <code>exitCode</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new method —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1071</span>  <span class="add">  private recordingAdapter(</span>
+<span class="ln">1072</span>  <span class="add">    adapter: HarnessAdapter,</span>
+<span class="ln">1073</span>  <span class="add">    executionId: string,</span>
+<span class="ln">1074</span>  <span class="add">    item: QueueItemRecord,</span>
+<span class="ln">1075</span>  <span class="add">    taskFile: string,</span>
+<span class="ln">1076</span>  <span class="add">    phase: HarnessPhase,</span>
+<span class="ln">1077</span>  <span class="add">    stageConfig: PipelineStageConfig,</span>
+<span class="ln">1078</span>  <span class="add">  ): HarnessAdapter {</span>
+<span class="ln">1079</span>  <span class="add">    const { runId, projectId } = this.status;</span>
+<span class="ln">1080</span>  <span class="add">    return {</span>
+<span class="ln">1081</span>  <span class="add">      kind: adapter.kind,</span>
+<span class="ln">1082</span>  <span class="add">      name: adapter.name,</span>
+<span class="ln">1083</span>  <span class="add">      execute: async (prompt, cwd, options) =&gt; {</span>
+<span class="ln">1084</span>  <span class="add">        const started = Date.now();</span>
+<span class="ln">1085</span>  <span class="add">        const finish = (result?: HarnessExecutionResult) =&gt;</span>
+<span class="ln">1086</span>  <span class="add">          this.writeExecution(executionId, (store) =&gt;</span>
+<span class="ln">1087</span>  <span class="add">            store.finish(executionId, {</span>
+<span class="ln">1088</span>  <span class="add">              // An adapter that reports no process exit code (a test fake) reported the real one.</span>
+<span class="ln">1089</span>  <span class="add">              exitCode:</span>
+<span class="ln">1090</span>  <span class="add">                result?.processExitCode !== undefined</span>
+<span class="ln">1091</span>  <span class="add">                  ? result.processExitCode</span>
+<span class="ln">1092</span>  <span class="add">                  : (result?.exitCode ?? null),</span>
+<span class="ln">1093</span>  <span class="add">              signal: result?.signal ?? null,</span>
+<span class="ln">1094</span>  <span class="add">              timedOut: result?.timedOut === true,</span>
+<span class="ln">1095</span>  <span class="add">              durationMs: result?.durationMs ?? Date.now() - started,</span>
+<span class="ln">1096</span>  <span class="add">            }),</span>
+<span class="ln">1097</span>  <span class="add">          );</span>
+<span class="ln">1098</span>  <span class="add">        try {</span>
+<span class="ln">1099</span>  <span class="add">          const result = await adapter.execute(prompt, cwd, {</span>
+<span class="ln">1100</span>  <span class="add">            ...options,</span>
+<span class="ln">1101</span>  <span class="add">            onInvocation: (invocation) =&gt;</span>
+<span class="ln">1102</span>  <span class="add">              this.writeExecution(executionId, (store) =&gt;</span>
+<span class="ln">1103</span>  <span class="add">                store.start({</span>
+<span class="ln">1104</span>  <span class="add">                  id: executionId,</span>
+<span class="ln">1105</span>  <span class="add">                  runId,</span>
+<span class="ln">1106</span>  <span class="add">                  projectId,</span>
+<span class="ln">1107</span>  <span class="add">                  queueId: item.queueId,</span>
+<span class="ln">1108</span>  <span class="add">                  taskId: item.id,</span>
+<span class="ln">1109</span>  <span class="add">                  taskFile,</span>
+<span class="ln">1110</span>  <span class="add">                  phase,</span>
+<span class="ln">1111</span>  <span class="add">                  harness: stageConfig.harness,</span>
+<span class="ln">1112</span>  <span class="add">                  model: stageConfig.model,</span>
+<span class="ln">1113</span>  <span class="add">                  effort: stageConfig.effort,</span>
+<span class="ln">1114</span>  <span class="add">                  command: invocation.command,</span>
+<span class="ln">1115</span>  <span class="add">                  args: invocation.args,</span>
+<span class="ln">1116</span>  <span class="add">                  cwd: invocation.cwd,</span>
+<span class="ln">1117</span>  <span class="add">                  env: invocation.env,</span>
+<span class="ln">1118</span>  <span class="add">                }),</span>
+<span class="ln">1119</span>  <span class="add">              ),</span>
+<span class="ln">1120</span>  <span class="add">          });</span>
+<span class="ln">1121</span>  <span class="add">          finish(result);</span>
+<span class="ln">1122</span>  <span class="add">          return result;</span>
+<span class="ln">1123</span>  <span class="add">        } catch (error) {</span>
+<span class="ln">1124</span>  <span class="add">          finish();</span>
+<span class="ln">1125</span>  <span class="add">          throw error;</span>
+<span class="ln">1126</span>  <span class="add">        }</span>
+<span class="ln">1127</span>  <span class="add">      },</span>
+<span class="ln">1128</span>  <span class="add">    };</span>
+<span class="ln">1129</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <p>Every record write goes through <code>writeExecution</code>, which logs a failure and carries on, as <code>recordPhaseCost</code> does for the ledger. <code>recordExecutionHalt</code> is called at the three places <code>run</code> halts after a harness ran (failed runner result, failed post-phase check, missing disk transition) and is a no-op for finalize. <code>restore</code> marks unfinished records interrupted before it restores the run (line 315).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new methods —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1131</span>  <span class="add">  /**</span>
+<span class="ln">1132</span>  <span class="add">   * Applies one write to the execution records. They are an audit trail, so a failed write is</span>
+<span class="ln">1133</span>  <span class="add">   * logged and never fails or halts the run.</span>
+<span class="ln">1134</span>  <span class="add">   */</span>
+<span class="ln">1135</span>  <span class="add">  private writeExecution(context: string, write: (store: ExecutionStore) =&gt; void): void {</span>
+<span class="ln">1136</span>  <span class="add">    try {</span>
+<span class="ln">1137</span>  <span class="add">      write(new ExecutionStore(this.options.db.getDatabase()));</span>
+<span class="ln">1138</span>  <span class="add">    } catch (error) {</span>
+<span class="ln">1139</span>  <span class="add">      const message = error instanceof Error ? error.message : String(error);</span>
+<span class="ln">1140</span>  <span class="add">      console.error(`[baymax] execution record write failed (${context}): ${message}`);</span>
+<span class="ln">1141</span>  <span class="add">    }</span>
+<span class="ln">1142</span>  <span class="add">  }</span>
+<span class="ln">1143</span>  <span class="add"></span>
+<span class="ln">1144</span>  <span class="add">  /** Writes the halt a harness execution led to onto its record; a no-op when no harness ran. */</span>
+<span class="ln">1145</span>  <span class="add">  private recordExecutionHalt(executionId: string | undefined, reason: string): void {</span>
+<span class="ln">1146</span>  <span class="add">    if (!executionId) return;</span>
+<span class="ln">1147</span>  <span class="add">    this.writeExecution(executionId, (store) =&gt; store.setHaltReason(executionId, reason));</span>
+<span class="ln">1148</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1071</span></div>
+        <p>Wrapping the adapter keeps the four runners free of recording code, and the paths the suite does not reach behave as the report says. In a scratch copy I drove nine more scenarios through the real coordinator, adapters and supervisor, and read the records back through the API:</p>
+        <ul>
+          <li>A CLI that dies of SIGTERM at its limit is stored with <code>exitCode: null</code>, <code>signal: "SIGTERM"</code> and <code>timedOut: true</code>. One that ignores SIGTERM is stored with <code>signal: "SIGKILL"</code> and a null exit code, not <code>124</code>. Both halt with the message that names the limit.</li>
+          <li>A missing CLI gets a finished record and the halt reason (see the second FINDING under General comments for its exit code).</li>
+          <li>During an operator abort the record reads <code>running</code> while the phase runs, then <code>finished</code> with no halt reason.</li>
+          <li>A graceful stop mid-phase writes the end (<code>signal: "SIGTERM"</code>). After the restart the record is still <code>finished</code>, not <code>interrupted</code>, and the run is halted as <code>DAEMON_STOPPED</code>.</li>
+          <li>A refine phase whose harness commits halts with <code>UNAUTHORIZED_COMMITS_DETECTED</code>, and the record carries that reason (the catch branch, line 959).</li>
+          <li>The raw <code>executions</code> rows hold neither the name nor the value of a variable set only in the daemon's environment.</li>
+          <li>Review, rework and a second review give five records with distinct IDs, equal to the five cost ledger IDs, on one queue item and one run.</li>
+          <li>A retry after a failed implement adds a new record, and the failed one keeps <code>HARNESS_EXECUTION_FAILED</code>.</li>
+        </ul>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p>The timeout halt, shown here for refine; <code>implement.ts</code>, <code>review.ts</code> and <code>rework.ts</code> get the same block. It sits before the exit-code check and, in refine, before the report's disk status is read (refine was the one runner that read the disk first).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">173</span>    // Pure on-disk post-evaluation via state machine
+<span class="ln">174</span>    const postDecision = await stateMachine.evaluateFile(options.taskFilePath);
+<span class="ln">175</span>    const durationMs = executionResult.durationMs;
+<span class="ln">176</span>  
+<span class="ln">177</span>    // If the harness process exited with non-zero code
+<span class="ln">178</span>    if (executionResult.exitCode !== 0) {</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">179</span>  <span class="add">  // The time limit decides before the exit code or the report does: a stopped CLI may exit 0.</span>
+<span class="ln">180</span>  <span class="add">  if (executionResult.timedOut) {</span>
+<span class="ln">181</span>  <span class="add">    return {</span>
+<span class="ln">182</span>  <span class="add">      success: false,</span>
+<span class="ln">183</span>  <span class="add">      taskStatus: initialDecision.taskStatus,</span>
+<span class="ln">184</span>  <span class="add">      shouldHalt: true,</span>
+<span class="ln">185</span>  <span class="add">      haltReason: &#x27;HARNESS_EXECUTION_FAILED&#x27;,</span>
+<span class="ln">186</span>  <span class="add">      exitCode: executionResult.exitCode,</span>
+<span class="ln">187</span>  <span class="add">      stdout: executionResult.stdout,</span>
+<span class="ln">188</span>  <span class="add">      stderr: executionResult.stderr,</span>
+<span class="ln">189</span>  <span class="add">      durationMs: executionResult.durationMs,</span>
+<span class="ln">190</span>  <span class="add">      error: phaseTimeoutMessage(&#x27;refine&#x27;, executeOptions.timeoutMs),</span>
+<span class="ln">191</span>  <span class="add">    };</span>
+<span class="ln">192</span>  <span class="add">  }</span>
+<span class="ln">193</span>  
+<span class="ln">194</span>    // Pure on-disk post-evaluation via state machine
+<span class="ln">195</span>    const postDecision = await stateMachine.evaluateFile(options.taskFilePath);
+<span class="ln">196</span>    const durationMs = executionResult.durationMs;
+<span class="ln">197</span>  
+<span class="ln">198</span>    // If the harness process exited with non-zero code
+<span class="ln">199</span>    if (executionResult.exitCode !== 0) {</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/refine.ts:180</span></div>
+        <p>The check comes before the exit-code check and before the disk read in all four runners (<code>refine.ts:180</code>, <code>implement.ts:111</code>, <code>review.ts:99</code>, <code>rework.ts:113</code>). I disabled it in one runner at a time. Each time that phase's case in <code>phase-timeout.test.ts</code> turned red, and for implement the coordinator case did too. So the criterion's "shown to fail when the runner's timeout check is removed" holds for each runner on its own, not only for the four together.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/implement.ts</span></h3>
+      <p>Same timeout block as refine, placed before the exit-code check (line 107 at HEAD). It also carries <code>initialCommitSha</code>, as this runner's other halts do.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/review.ts</span></h3>
+      <p>Same timeout block, before the exit-code check and before the review history is parsed.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/rework.ts</span></h3>
+      <p>Same timeout block, before the exit-code check; carries <code>initialCommitSha</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/stageParameters.ts</span></h3>
+      <p>Adds <code>phaseTimeoutMessage(phase, timeoutMs)</code>, the one halt message the four runners share. It sits beside <code>DEFAULT_PHASE_TIMEOUT_MS</code>. The stage <code>parameters</code> allow-list is unchanged.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span></h3>
+      <p><code>HarnessExecutionResult</code> gains optional <code>timedOut</code>, <code>signal</code> and <code>processExitCode</code>; <code>HarnessExecuteOptions</code> gains optional <code>onInvocation</code>; new <code>HarnessInvocation</code> type. All optional, so the existing adapter fakes in the tests compile and run unchanged.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/invocation.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Two small helpers the three spawning adapters share. <code>describeInvocation</code> builds the report of what is about to be spawned from the variables the adapter added, and redacts credentials by name. <code>toHarnessResult</code> replaces the three identical result literals that dropped <code>timedOut</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">8</span>  <span class="add">/**</span>
+<span class="ln">9</span>  <span class="add"> * Describes the process an adapter is about to spawn. `addedEnv` is what the adapter itself sets,</span>
+<span class="ln">10</span>  <span class="add"> * never the inherited environment, and credentials in it are redacted.</span>
+<span class="ln">11</span>  <span class="add"> */</span>
+<span class="ln">12</span>  <span class="add">export function describeInvocation(</span>
+<span class="ln">13</span>  <span class="add">  command: string,</span>
+<span class="ln">14</span>  <span class="add">  args: string[],</span>
+<span class="ln">15</span>  <span class="add">  cwd: string,</span>
+<span class="ln">16</span>  <span class="add">  addedEnv: NodeJS.ProcessEnv | undefined,</span>
+<span class="ln">17</span>  <span class="add">): HarnessInvocation {</span>
+<span class="ln">18</span>  <span class="add">  const env: Record&lt;string, string&gt; = {};</span>
+<span class="ln">19</span>  <span class="add">  for (const [name, value] of Object.entries(addedEnv ?? {})) {</span>
+<span class="ln">20</span>  <span class="add">    if (value === undefined) continue;</span>
+<span class="ln">21</span>  <span class="add">    env[name] = SECRET_ENV_NAME.test(name) ? REDACTED_ENV_VALUE : value;</span>
+<span class="ln">22</span>  <span class="add">  }</span>
+<span class="ln">23</span>  <span class="add">  return { command, args: [...args], cwd, env };</span>
+<span class="ln">24</span>  <span class="add">}</span>
+<span class="ln">25</span>  <span class="add"></span>
+<span class="ln">26</span>  <span class="add">/** Maps the supervisor&#x27;s result to an adapter&#x27;s, keeping how the process really ended. */</span>
+<span class="ln">27</span>  <span class="add">export function toHarnessResult(result: ProcessExecutionResult): HarnessExecutionResult {</span>
+<span class="ln">28</span>  <span class="add">  return {</span>
+<span class="ln">29</span>  <span class="add">    exitCode: result.exitCode ?? (result.timedOut ? 124 : 1),</span>
+<span class="ln">30</span>  <span class="add">    stdout: result.stdout,</span>
+<span class="ln">31</span>  <span class="add">    stderr: result.stderr,</span>
+<span class="ln">32</span>  <span class="add">    durationMs: result.durationMs,</span>
+<span class="ln">33</span>  <span class="add">    timedOut: result.timedOut,</span>
+<span class="ln">34</span>  <span class="add">    signal: result.signal,</span>
+<span class="ln">35</span>  <span class="add">    processExitCode: result.exitCode,</span>
+<span class="ln">36</span>  <span class="add">  };</span>
+<span class="ln">37</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span></h3>
+      <p>Reports the invocation immediately before <code>spawnProcess</code> and returns the full result. The added environment is exactly the object the adapter already built: <code>CLAUDE_HEADLESS_ENV</code> plus any caller-supplied variables.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">89</span>      const env = { ...CLAUDE_HEADLESS_ENV, ...options?.env };
+<span class="com">…</span>
+<span class="ln">109</span>  <span class="del">    return {</span>
+<span class="ln">110</span>  <span class="del">      exitCode: result.exitCode ?? (result.timedOut ? 124 : 1),</span>
+<span class="ln">111</span>  <span class="del">      stdout: result.stdout,</span>
+<span class="ln">112</span>  <span class="del">      stderr: result.stderr,</span>
+<span class="ln">113</span>  <span class="del">      durationMs: result.durationMs,</span>
+<span class="ln">114</span>  <span class="del">    };</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">90</span>      const env = { ...CLAUDE_HEADLESS_ENV, ...options?.env };
+<span class="ln">91</span>  <span class="add">    options?.onInvocation?.(describeInvocation(binary, args, cwd, env));</span>
+<span class="com">…</span>
+<span class="ln">111</span>  <span class="add">    return toHarnessResult(result);</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/codex.ts</span></h3>
+      <p>Same two changes as Claude. Codex adds no variables of its own, so its record's environment is empty unless a caller passes some.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/opencode.ts</span></h3>
+      <p><code>buildEnv</code> used to return the inherited environment merged with the adapter's own, so the two could not be told apart. The adapter's own part is now built by <code>buildAddedEnv</code>, and <code>buildEnv</code> is the inherited environment plus that. What the process receives is unchanged.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">50</span>  <span class="del">  buildEnv(options?: OpenCodeExecuteOptions): NodeJS.ProcessEnv {</span>
+<span class="ln">51</span>  <span class="del">    const env: NodeJS.ProcessEnv = {</span>
+<span class="ln">52</span>  <span class="del">      ...process.env,</span>
+<span class="ln">53</span>  <span class="del">      ...options?.env,</span>
+<span class="ln">54</span>  <span class="del">    };</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">51</span>  <span class="add">  /** The variables this adapter sets on top of the inherited environment. */</span>
+<span class="ln">52</span>  <span class="add">  buildAddedEnv(options?: OpenCodeExecuteOptions): NodeJS.ProcessEnv {</span>
+<span class="ln">53</span>  <span class="add">    const env: NodeJS.ProcessEnv = { ...options?.env };</span>
+<span class="com">…</span>
+<span class="ln">67</span>      return env;
+<span class="ln">68</span>    }
+<span class="ln">69</span>  
+<span class="ln">70</span>  <span class="add">  buildEnv(options?: OpenCodeExecuteOptions): NodeJS.ProcessEnv {</span>
+<span class="ln">71</span>  <span class="add">    return { ...process.env, ...this.buildAddedEnv(options) };</span>
+<span class="ln">72</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/homelab.ts</span></h3>
+      <p>The override moves from <code>buildEnv</code> to <code>buildAddedEnv</code> (two lines), so the routed endpoint, <code>HOMELAB_SERVER</code> and <code>HOMELAB_MODEL</code> appear in the record. <code>buildEnv</code> is inherited and returns what it returned before. The report listed this file as inheriting from <code>opencode.ts</code>; it needed this edit because it overrode the method that was split.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/index.ts</span></h3>
+      <p>Exports <code>invocation.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/011_executions.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Creates the <code>executions</code> table and three indexes (project, project + task, start time); <code>down</code> drops the table. No foreign key to <code>projects</code>: the trail must outlive a removed project and must never block removing one.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers <code>migration011</code> after <code>migration010</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>ExecutionStore</code>: <code>start</code>, <code>finish</code>, <code>setHaltReason</code>, <code>markInterrupted</code>, <code>get</code>, <code>list</code>. A second <code>start</code> for an ID keeps the first row, and <code>finish</code> only ever finishes a running record, so an interrupted record stays interrupted.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">157</span>  <span class="add">  /** Written when the process exits. Only a running record is finished, and only once. */</span>
+<span class="ln">158</span>  <span class="add">  finish(id: string, input: FinishExecutionInput): void {</span>
+<span class="ln">159</span>  <span class="add">    this.db</span>
+<span class="ln">160</span>  <span class="add">      .prepare(</span>
+<span class="ln">161</span>  <span class="add">        `UPDATE executions SET state = &#x27;finished&#x27;, ended_at = @endedAt, duration_ms = @durationMs,</span>
+<span class="ln">162</span>  <span class="add">           exit_code = @exitCode, signal = @signal, timed_out = @timedOut</span>
+<span class="ln">163</span>  <span class="add">         WHERE id = @id AND state = &#x27;running&#x27;`,</span>
+<span class="ln">164</span>  <span class="add">      )</span>
+<span class="ln">165</span>  <span class="add">      .run({</span>
+<span class="ln">166</span>  <span class="add">        id,</span>
+<span class="ln">167</span>  <span class="add">        endedAt: new Date().toISOString(),</span>
+<span class="ln">168</span>  <span class="add">        durationMs: input.durationMs,</span>
+<span class="ln">169</span>  <span class="add">        exitCode: input.exitCode,</span>
+<span class="ln">170</span>  <span class="add">        signal: input.signal,</span>
+<span class="ln">171</span>  <span class="add">        timedOut: input.timedOut ? 1 : 0,</span>
+<span class="ln">172</span>  <span class="add">      });</span>
+<span class="ln">173</span>  <span class="add">  }</span>
+<span class="ln">174</span>  <span class="add"></span>
+<span class="ln">175</span>  <span class="add">  setHaltReason(id: string, reason: string): void {</span>
+<span class="ln">176</span>  <span class="add">    this.db.prepare(&#x27;UPDATE executions SET halt_reason = ? WHERE id = ?&#x27;).run(reason, id);</span>
+<span class="ln">177</span>  <span class="add">  }</span>
+<span class="ln">178</span>  <span class="add"></span>
+<span class="ln">179</span>  <span class="add">  /**</span>
+<span class="ln">180</span>  <span class="add">   * Run at daemon startup: a record still `running` belongs to a daemon that died mid-phase.</span>
+<span class="ln">181</span>  <span class="add">   * Returns how many records it marked.</span>
+<span class="ln">182</span>  <span class="add">   */</span>
+<span class="ln">183</span>  <span class="add">  markInterrupted(): number {</span>
+<span class="ln">184</span>  <span class="add">    return this.db</span>
+<span class="ln">185</span>  <span class="add">      .prepare(`UPDATE executions SET state = &#x27;interrupted&#x27; WHERE state = &#x27;running&#x27;`)</span>
+<span class="ln">186</span>  <span class="add">      .run().changes;</span>
+<span class="ln">187</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/index.ts</span></h3>
+      <p>Exports the store.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/executions.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>GET /api/executions</code> (optional <code>projectId</code>, <code>taskId</code>, <code>limit</code> 1–500, default 100; 400 for a bad limit) and <code>GET /api/executions/:id</code> (404 with the standard error payload). Read-only, with the <code>{ data }</code> envelope the other routes use.</p>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/executions.ts:8</span></div>
+        <p>The report says <code>limit</code> "is capped at 500". The route reads that as "500 is the largest value it accepts" and answers 400 for 501. <code>ExecutionStore.list</code> clamps instead (<code>src/db/executions.ts:199</code>). Either way no response exceeds 500 rows, the README states the route's rule and a test pins it, so I accept this reading. I record it because the other reading (501 returns 500 rows and no error) is also fair, and M8.2·1 is the first client that will care. No change asked.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>Registers the route.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Documents the two endpoints and the record's fields under the API examples, and says that a timed-out phase halts whatever the CLI exited with.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-records-drain.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>A queue run through the real coordinator, the real Claude and Codex adapters and the real supervisor, with both CLIs replaced by one fake script that logs what it was spawned with. Covers: one finished record per process, matching the spawned argv, directory and environment; the inherited variable absent from the record; the shared cost-ledger ID; a timed-out phase (time limit set on the pipeline stage, fake exits 0 on SIGTERM after doing the phase's work); halt reasons for a failing phase and a stalled phase; the restart marking a start-only record interrupted; and a run that completes with the table dropped.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:278</span></div>
+        <p>Three properties of the record have no test where the coordinator joins the adapter's result to the store. I applied 22 mutations in a scratch copy and ran the five new suites against each. Seventeen turn tests red. These three leave all 51 tests green:</p>
+        <ul>
+          <li><code>drainCoordinator.ts:1089–1092</code> changed to store <code>result.exitCode</code>, the adapters' <code>124</code>/<code>1</code> fallback, instead of <code>processExitCode</code>.</li>
+          <li><code>drainCoordinator.ts:1093</code> changed to store <code>signal: null</code> always.</li>
+          <li><code>drainCoordinator.ts:959</code> removed, so a failed post-phase safety check writes no halt reason.</li>
+        </ul>
+        <p>The behaviour is right today: I checked each path by hand (praise note on <code>drainCoordinator.ts:1071</code>). The gap is that the report's State rule, "the adapters' 124/1 fallback is not stored as if the process had reported it", is tested in the adapter suite and in the store suite but not at the line that connects them. A later M8 task that edits <code>recordingAdapter</code> could store <code>124</code> for every killed process with CI green.</p>
+        <p>Optional, and small. One more case here whose fake ignores SIGTERM (<code>process.on('SIGTERM', () =&gt; {})</code>), asserting <code>exitCode: null</code>, <code>signal: 'SIGKILL'</code> and <code>timedOut: true</code> on the record, catches the first two. A case whose fake commits during refine, asserting <code>haltReason: 'UNAUTHORIZED_COMMITS_DETECTED'</code>, catches the third.</p>
+        <p>Two more mutations also survive, and I ask for nothing there: removing <code>finish()</code> in the wrapper's catch (line 1124), and removing the <code>STATUS_UNCHANGED</code> write (line 940). No real adapter throws after it reports its invocation, and line 940 is reached for a harness phase only if the report changes between the runner's read and the coordinator's.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/phase-timeout.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The M7 regression test, for each of the four runners: a fake codex does the phase's whole job on disk, then hangs and exits 0 on SIGTERM. The runner must halt; the same fake exiting inside its limit must pass.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/phase-timeout.test.ts:78</span></div>
+        <p>Eleven new cases need a freshly spawned <code>node</code> fake to reach a line of code inside a 400 ms limit: the four here (the fake must rewrite the report and register its SIGTERM handler first), the coordinator case (<code>execution-records-drain.test.ts:165</code>) and six in <code>harness-invocation-record.test.ts</code> (lines 245 and 258, for three adapters each). A fake slower than the limit fails the case for the wrong reason: exit code <code>124</code>, a report that did not advance, or <code>SIGTERM</code> where <code>SIGKILL</code> is expected.</p>
+        <p>On this machine the margin is wide. The fake is ready in 40–50 ms, and in 217 ms at worst with 60 CPU-bound processes competing for 10 cores. The three files passed 10 of 10 runs idle, 6 of 6 with 20 such processes and 5 of 5 with 60, and the full suite passed three times. One cold start did take 347 ms, though, and I could not measure GitHub's runners, which are slower. Optional: raise these limits (1,500 ms, say). It costs about a second per case.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-invocation-record.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Each adapter (Claude, Codex, OpenCode, HomeLab) reports exactly what the process received and only the variables it added; an API key is redacted while the process still receives it; and each adapter's result carries a clean exit, a failing exit, a timeout that exits 0, and a timeout that needed SIGKILL.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The store and migration 011: up/down leaves every other table alone; start, finish-once, signal exits, halt reason, interrupted, ordering, filters and the limit cap.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/executions-routes.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The two routes: ordering, filters, limit validation, 404, 503 without a database, and no write methods.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/catalog-parser.test.ts</span></h3>
+      <p><b>Not part of this report's scope, and included only because <code>npm run ci</code> was already red on <code>main</code> without it.</b> This suite pins the live <code>docs/tasks/index.html</code> at 7 milestones; the docs-only commits that added the M8 catalog made it 8. The edit mirrors commit <code>f79a4aa</code> (“test: real catalog hub now has 7 milestones (M7)”): the count becomes 8 and M8 gets the same assertions M7 has. See focus area ③.</p>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/catalog-parser.test.ts:74</span></div>
+        <p>Outside the report's scope, and I accept it. I ran the <code>HEAD</code> version of this file against the live catalog: 2 of its 12 cases fail (<code>expected … to have a length of 7 but got 8</code>). So <code>npm run ci</code> could not pass on <code>main</code> without this edit, and the report's definition of done requires it to pass. The edit follows <code>f79a4aa</code> line for line and changes nothing else. Whether it lands in its own commit is your call at commit time. The wider problem is the third FINDING under General comments.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The record is written by wrapping the adapter</h3>
+      <p><code>executePhase</code> wraps the stage's adapter instead of threading new options through
+         the four runners. The start row therefore exists only when an adapter calls
+         <code>onInvocation</code>: the three real adapters do, immediately before
+         <code>spawnProcess</code>, so a process that fails to spawn still gets a record. A phase the
+         runner stops in its pre-check, and an adapter that throws before spawning, get none. The
+         wrapper exposes only <code>kind</code>, <code>name</code> and <code>execute</code>; the
+         runners call nothing else on an adapter
+         (<code>grep -n "adapter\." src/orchestrator/phases/*.ts</code> → four
+         <code>adapter.execute</code> calls).</p>
+    </div>
+    <div class="card">
+      <h3>② A timed-out phase halts even if the report advanced</h3>
+      <p>The check runs before the exit code and before the disk status, so a CLI that flipped the
+         badge and was then stopped at its limit halts rather than proceeds. That is deliberate (the
+         report says “whatever its exit code”) and is the one change to dispatch behaviour. The halt
+         reuses <code>HARNESS_EXECUTION_FAILED</code>; no new halt reason, so the halt UI and M8.4's
+         reply list are untouched. A retry resumes from the disk status as for any other halt.</p>
+    </div>
+    <div class="card">
+      <h3>③ One edit outside the report's scope</h3>
+      <p><code>test/catalog-parser.test.ts</code> was failing on <code>main</code> before this change
+         (2 tests: the live catalog has 8 milestones since the M8 catalog was added; the test said 7).
+         The report's definition of done requires <code>npm run ci</code> to pass, so the count is
+         updated here, following the precedent of commit <code>f79a4aa</code>. Nothing in
+         <code>src/</code> relates to it. If you would rather it land as its own commit, it can be
+         split out at commit time without touching the rest.</p>
+    </div>
+    <div class="card">
+      <h3>④ Two small additions to the report's field list</h3>
+      <p>The record stores the stage's harness name as configured (<code>homelab</code>, not the
+         <code>opencode</code> kind the cost ledger stores), since the trail should say what the
+         pipeline asked for. Credential redaction is by name
+         (<code>_KEY</code>, <code>_TOKEN</code>, <code>_SECRET</code>, <code>PASSWORD</code> suffixes),
+         which covers the two API-key variables the report names and anything similar a caller
+         passes.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1 — one record per harness run, reproducing the invocation</td><td><code>execution-records-drain.test.ts</code>: three processes, three records; stored binary, argument list, directory and added variables equal what the fake CLI received. Mutation: recording <code>args.slice(1)</code> → 5 tests red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2 — never the inherited environment</td><td>A variable set only in the daemon's environment reaches the process and is absent from the record and the API response; each <code>CLAUDE_HEADLESS_ENV</code> variable is present. Mutations: Claude reporting <code>process.env</code> → 2 red; OpenCode reporting its merged env → 2 red; redaction removed → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3 — killed daemon → interrupted after restart</td><td>Start-only row, daemon stopped, fresh daemon and coordinator over the same database file: the API reports <code>interrupted</code>. Mutation: <code>markInterrupted</code> removed from <code>restore</code> → red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4 — time limit halts, including when the CLI exits 0</td><td><code>phase-timeout.test.ts</code>: all four runners halt on a fake that finishes the work, hangs and exits 0 on SIGTERM. Coordinator test: the run halts and the record shows <code>timedOut: true</code>, <code>exitCode: 0</code>. Mutations: check disabled in the four runners → 5 red (one per phase, plus the coordinator test); adapters dropping <code>timedOut</code> → 17 red; refine check made conditional on a non-zero exit → red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5 — halt reason on the record</td><td>Failed phase → <code>HARNESS_EXECUTION_FAILED</code>; stalled phase → <code>STATUS_UNCHANGED</code>; completed phases → null. Mutation: halt write skipped → 3 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 6 — the API</td><td><code>executions-routes.test.ts</code>: newest first, <code>projectId</code>, <code>taskId</code>, <code>limit</code>, 400 for a bad limit, 404 for an unknown ID. Mutation: ascending order → 3 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 7 — a failed record write does not change the run</td><td>With the table dropped, the run completes the task, six failures are logged, and the cost ledger still has its three rows. Mutation: rethrowing in <code>writeExecution</code> → red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 8 — store, migration up/down, coordinator start and end</td><td><code>execution-store.test.ts</code> (11 tests) and the coordinator test above. Mutation: <code>finish</code> without its <code>state = 'running'</code> guard → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 9 — ledger row unchanged, shared ID, fakes unedited</td><td>Ledger IDs equal record IDs for the run. Mutation: record written under a different ID → 4 red. No existing adapter fake was edited; the only existing test file touched is <code>catalog-parser.test.ts</code> (focus area ③).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code> (typecheck, lint, format, build, test): 104 files, 1385 tests passed. Before this change, <code>main</code> had 2 failing tests in <code>catalog-parser.test.ts</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation restore</td><td>Each mutated file was restored from a saved copy; the full CI was re-run green afterwards.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real CLIs</td><td>Not run against the real <code>claude</code> or <code>codex</code> binaries; every process in the tests is a fake script run through the real adapters and supervisor.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>All nine acceptance criteria hold. I checked each against the code, re-ran the checks myself, and tested the paths the new suites leave out:</p>
+    <ul>
+      <li>CI is green: 104 files, 1,385 tests. Two more full test runs passed.</li>
+      <li>I applied 22 mutations in a scratch copy. Seventeen turn tests red, including the timeout check removed from each runner on its own.</li>
+      <li>Nine extra scenarios through the real coordinator, adapters and supervisor behave as the report says: signal kills, a missing CLI, an abort, a graceful stop and restart, a post-phase safety halt, repeated review rounds and a retry.</li>
+      <li>The one edit outside the report's scope, to <code>test/catalog-parser.test.ts</code>, is justified: <code>main</code> fails 2 tests without it.</li>
+    </ul>
+    <p>The score is not higher for three reasons, none of them blocking. Three of the five surviving mutations show that the record's process exit code, its signal and one of its halt-reason writes are untested at the point where the coordinator joins adapter and store (inline nit on <code>execution-records-drain.test.ts</code>). Eleven new cases depend on a 400 ms limit that I could measure only on this machine (inline nit on <code>phase-timeout.test.ts</code>). And nothing ran against the real <code>claude</code> or <code>codex</code>, which the Test plan leaves to your QA.</p>
+    <p>There are three <code>FINDING</code> notes under General comments, all outside this report's scope: two <code>[SAME-CLASS]</code> and one <code>[ADJACENT]</code>.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-06 via a drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I read the whole diff and every new file, checked each acceptance criterion against the code, and ran my own tests on top of the Test plan.</p>
+    <ul>
+      <li><b>AC 1:</b> the wrapper writes one row each time an adapter reports an invocation. The coordinator test compares the stored binary, argument list, directory and added variables with what the fake CLI logged about itself. My run with a rework round gave five records for five processes.</li>
+      <li><b>AC 2:</b> the three adapters report only what they add (<code>claude.ts:91</code>, <code>codex.ts:73</code>, and <code>opencode.ts:90</code> through <code>buildAddedEnv</code>). The shipped test reads the record through the API. I also read the raw SQLite rows after a run: the inherited variable's name and value are absent, and the three <code>CLAUDE_HEADLESS_ENV</code> variables are present.</li>
+      <li><b>AC 3:</b> <code>restore</code> calls <code>markInterrupted</code> first (line 315), and the daemon's <code>start</code> calls <code>restore</code> after the migrations. The test restarts a real daemon over the same database file.</li>
+      <li><b>AC 4:</b> see the praise note on <code>refine.ts:180</code>. The record keeps <code>timedOut: true</code> next to the exit code the CLI really gave.</li>
+      <li><b>AC 5:</b> the halt reason is written at the three places the report names (lines 915, 940 and 959). Completed phases carry none, and so does an aborted one.</li>
+      <li><b>AC 6:</b> both routes answer as specified. I also probed them: SQL-like text in the ID or in a filter matches nothing (404, or no rows), an ID that contains a quote is looked up literally, and an empty <code>projectId</code> or <code>limit</code> returns 400.</li>
+      <li><b>AC 7:</b> every record write goes through <code>writeExecution</code>, which catches and logs. With the table dropped the run completes and the ledger keeps its three rows.</li>
+      <li><b>AC 8:</b> 11 store and migration cases, and 6 coordinator cases.</li>
+      <li><b>AC 9:</b> <code>recordPhaseCost</code> is untouched by the diff, record IDs equal ledger IDs, and the only existing test file changed is <code>catalog-parser.test.ts</code>.</li>
+      <li><b>Constraints:</b> only the two routes read <code>ExecutionStore</code>; the coordinator only writes to it. The stage <code>parameters</code> allow-list is unchanged. An OpenCode or HomeLab process receives the same environment as before: the existing adapter suites pass, and dropping the inherited environment from <code>buildEnv</code> turns a test red.</li>
+      <li><b>Local CI:</b> <code>npm run ci</code> passes on the working tree. Typecheck (backend and UI), lint, format and build are clean, and all 104 files and 1,385 tests pass, the counts the Test plan gives.</li>
+      <li><b>Security:</b> the routes are read-only and sit behind the app-wide <code>onRequest</code> guard. A non-loopback Host gets 403 on both. The SQL is parameterized. An API-key variable is stored as <code>[redacted]</code> while the process still receives the real key. Nothing from a pipeline stage can reach the argument list beyond the model and effort, because the allow-list admits only <code>endpoint</code>, <code>endpointUrl</code>, <code>baseUrl</code>, <code>server</code> and <code>timeoutMs</code>.</li>
+      <li><b>Docs:</b> the README documents both endpoints and the timeout halt, and the M7 note is marked fixed. The data model and API table in <code>docs/architecture.html</code> are #M8.7·2's job; its criteria list the tables M8 adds.</li>
+      <li><b>Writeup:</b> the header counts (26 files, +1757 / −57, 1,136 test lines) and the tour's line numbers match the tree.</li>
+    </ul>
+    <p>My mutations and probes ran only in a scratch copy. <code>git status</code>, the diff and the checksums of the untracked files are the same before and after the review. The tree also carries no leftover from the implementer's own mutation run: the nine saved originals in the session scratchpad are byte-identical to the working tree.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no native dependency and no version-sensitive API, so I accept the run.</li>
+      <li><b>A timed-out phase halts even when the report advanced.</b> Focus area ② calls this deliberate, and I agree: the report says "halt a timed-out phase whatever its exit code" and asks for the check before the disk status is read. A retry then resumes from the disk status. I did not treat it as a regression.</li>
+      <li><b>The harness name on the record.</b> The record stores the stage's harness as configured (<code>homelab</code>, <code>claude-code</code>), where the cost ledger stores the adapter kind. The report lists "harness" without saying which. The two rows share an ID, so nothing needs the names to match, and I accept the choice in focus area ④.</li>
+      <li><b>Exit code of a CLI that never started.</b> The record stores 1. I judged that outside this report's scope and recorded it as the second FINDING below, where the reasons are given.</li>
+      <li><b>The limit above 500.</b> See the inline note on <code>routes/executions.ts:8</code>.</li>
+      <li><b>The catalog test edit.</b> Accepted as part of this bundle; see the inline note on <code>catalog-parser.test.ts:74</code>.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] The harness smoke still judges a timed-out run by its exit code, so a Codex that hangs is reported as <code>ruled-out</code> for slash commands (<code>runHarnessSmoke</code> in <code>src/supervisor/smoke.ts</code>, lines 213 and 281).</b><br>This report fixed the four phase runners, which judged a run by exit code alone. I counted every caller of an adapter's <code>execute</code> (<code>grep -rn "\.execute(" src</code>, 8 hits). Four are the runners, fixed here. Two pass the result through: the coordinator's wrapper and <code>homelab.ts</code>'s <code>super.execute</code>. <code>modelVerification.ts:53</code> guards by elapsed time, as the report notes. That leaves <code>smoke.ts:93</code>, one consumer with two decisions and no guard. I measured it with the real <code>CodexAdapter</code> and a fake codex that prints nothing and exits 0 on SIGTERM. The adapter's result now carries <code>timedOut: true</code>, and the smoke ignores it. The slash probe (line 281) reports <code>ruled-out</code> with empty evidence where it should report <code>inconclusive</code>. The phase cells (line 213) report <code>failing</code> with exit code 0 and no word of a timeout. The smoke is opt-in and its limit is 180 s, so this is rare. But its output is the committed <code>docs/harness-compatibility.html</code>, and <code>ruled-out</code> there says the CLI cannot run slash prompts, which is what every phase prompt is. It is worth fixing, and now that the flag exists it takes two lines: treat <code>executed.timedOut</code> as <code>inconclusive</code> in the probe, and name the timeout in the evidence. It could be added to this report before the commit. If not, #M8.1·2 already lists <code>smoke.ts</code> in its Area touched. Not covered elsewhere: I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>smoke.ts</code>, <code>runHarnessSmoke</code> and <code>smoke:harnesses</code>. Nine reports mention the smoke, this one included, and none is about how it reads a timeout.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] A CLI that never started is recorded with exit code 1, a code no process reported (<code>ProcessSupervisor.spawnProcess</code> in <code>src/supervisor/supervisor.ts</code>, lines 188 and 285; stored through <code>toHarnessResult</code>, <code>src/supervisor/invocation.ts:35</code>).</b><br>The report's State rule is that the stored exit code is the one the process reported, and it names the adapters' <code>124</code>/<code>1</code> fallback as what must not be stored. This change keeps that fallback out of the record. One more made-up code still gets in, from the layer below. When <code>spawn</code> fails, the supervisor itself resolves with <code>exitCode: 1</code>, at two sites (<code>grep -n "exitCode: 1" src/supervisor/supervisor.ts</code>: the synchronous catch and the <code>error</code> handler), and <code>toHarnessResult</code> passes it on as <code>processExitCode</code>. I measured it through the coordinator with a binary that does not exist. The record reads <code>state: "finished"</code>, <code>exitCode: 1</code>, <code>signal: null</code>, <code>durationMs: 0</code>. Nothing in it tells a CLI that could not start from one that ran and exited 1. Only the halt message (<code>spawn … ENOENT</code>) says so, and the record does not keep the message. I did not treat this as a blocker, for three reasons: the report's step 4 fills the field from the supervisor's result; the supervisor is outside its Area touched; and <code>exitCode: 1</code> for a failed spawn is a contract that <code>test/missing-cli-error-handling.test.ts</code> pins (#M1.4·2). It is also rare, because the start preflight refuses a queue whose CLI is missing. It is worth fixing before #M8.2·1 shows the exit code to the operator: let the supervisor say that the spawn failed (a flag on <code>ProcessExecutionResult</code>), and store a null exit code for it. That is small enough to add to this report; your call. Not covered elsewhere: I searched <code>docs/tasks/**</code> and the notes for <code>supervisor.ts</code>, <code>spawnProcess</code> and <code>ENOENT</code>. The hits are #M1.4·2, which set the contract, and an M6 note about process groups a killed daemon leaves running.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] <code>test/catalog-parser.test.ts</code> pins the live catalog's milestone count, so each new milestone turns <code>main</code> red until someone edits the test (lines 74–131 and 287).</b><br>The suite parses the repository's own <code>docs/tasks/index.html</code> and asserts how many milestones it has and, for each one, its title, weeks and group count. A docs-only commit that adds a milestone therefore fails CI. It has now happened twice. <code>f79a4aa</code> repaired the test for M7, and this change repairs it for M8. <code>40164d0</code> added the M8 catalog, and the test has not matched the catalog in the 8 commits since, all of them docs-only. At <code>HEAD</code> 2 of its 12 cases fail; I ran them. The cost lands on whichever task is implemented next. Its definition of done requires <code>npm run ci</code> to pass, so it has to carry a test edit outside its scope, as this one does. There are two ways out. Assert the exact shape against a fixture catalog and keep only loose checks on the live one (at least one milestone; declared counts equal parsed counts, which the <code>declaredM<i>n</i></code> assertions already check). Or make updating this test part of the step that adds a milestone to the catalog. Not covered elsewhere: <code>docs/tasks/**</code> mentions this file only in #M2.2·1, which created it, and in #M6.2·6 and #M6.3·4 for other reasons. No <code>notes.md</code> mentions it.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. Migration <code>011_executions</code> runs when the daemon next
+     starts and only adds a table; existing data is untouched. To back out, revert the commit and run
+     the migration's <code>down</code> (drops <code>executions</code>).</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -6,9 +6,10 @@ import { ProjectStore } from '../db/projects.js';
 import { PipelineStore } from '../db/pipelines.js';
 import { QueueStore, type QueueItemRecord } from '../db/queue.js';
 import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
+import { ExecutionStore } from '../db/executions.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
-import type { HarnessAdapter } from '../supervisor/types.js';
+import type { HarnessAdapter, HarnessExecutionResult } from '../supervisor/types.js';
 import type { HarnessKind } from '../types/index.js';
 import { recordExecutionCost } from '../cost/ledger.js';
 import { parseTokenUsage } from '../cost/tokenParser.js';
@@ -310,6 +311,8 @@ export class DrainCoordinator {
    * it comes back halted (`DAEMON_STOPPED`) so nothing resumes without an operator action.
    */
   restore(): void {
+    // A record still running belongs to a daemon that died mid-phase.
+    this.writeExecution('restart', (store) => store.markInterrupted());
     for (const { repositoryPath, progress } of this.runs.listFinalizeProgress()) {
       this.finalizeProgress.set(repositoryPath, progress as FinalizeProgress);
     }
@@ -871,6 +874,8 @@ export class DrainCoordinator {
             model: decision.stageConfig?.model,
           },
         });
+        // Set once a harness phase starts, so a halt it leads to is written onto its record.
+        let executionId: string | undefined;
         try {
           if (phase === 'finalize') {
             // The default finalize returns the HEAD it published; the injected hook is trusted.
@@ -879,13 +884,15 @@ export class DrainCoordinator {
               (await readHead(repositoryPath));
             if (this.shouldStop()) return;
           } else {
-            const executionId = crypto.randomUUID();
+            executionId = crypto.randomUUID();
             const result = await this.executePhase(
               phase,
               taskFilePath,
               repositoryPath,
               decision.stageConfig,
               machine,
+              executionId,
+              item,
             );
             // Every harness execution costs something, so it is recorded whatever its outcome.
             this.recordPhaseCost(
@@ -904,20 +911,17 @@ export class DrainCoordinator {
                 result.haltReason === 'REWORK_CAP_EXCEEDED'
                   ? await machine.evaluateFile(taskFilePath)
                   : null;
-              this.halt(
-                result.error ?? `Phase ${phase} failed`,
-                result.haltReason ?? 'HARNESS_EXECUTION_FAILED',
-                item.id,
-                {
-                  ...(capped?.action === 'halt'
-                    ? {
-                        failedRounds: capped.failedRounds,
-                        maxReworkRounds: capped.maxReworkRounds,
-                      }
-                    : {}),
-                  latestReview: await this.latestReview(taskFilePath, result.haltReason),
-                },
-              );
+              const reason = result.haltReason ?? 'HARNESS_EXECUTION_FAILED';
+              this.recordExecutionHalt(executionId, reason);
+              this.halt(result.error ?? `Phase ${phase} failed`, reason, item.id, {
+                ...(capped?.action === 'halt'
+                  ? {
+                      failedRounds: capped.failedRounds,
+                      maxReworkRounds: capped.maxReworkRounds,
+                    }
+                  : {}),
+                latestReview: await this.latestReview(taskFilePath, result.haltReason),
+              });
               return;
             }
           }
@@ -933,6 +937,7 @@ export class DrainCoordinator {
             (phase === 'rework' && after.taskStatus === 'In Review') ||
             (phase === 'finalize' && after.taskStatus === 'Done');
           if (!valid) {
+            this.recordExecutionHalt(executionId, 'STATUS_UNCHANGED');
             this.halt(
               `Phase ${phase} did not produce its expected disk transition`,
               'STATUS_UNCHANGED',
@@ -947,13 +952,12 @@ export class DrainCoordinator {
             data: { exitCode: 0, newDiskBadge: after.taskStatus },
           });
         } catch (error) {
-          this.halt(
-            error instanceof Error ? error.message : String(error),
+          const reason =
             error instanceof UnsafeBundleError
               ? 'FOREIGN_GIT_CONFLICT'
-              : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED'),
-            item.id,
-          );
+              : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED');
+          this.recordExecutionHalt(executionId, reason);
+          this.halt(error instanceof Error ? error.message : String(error), reason, item.id);
           return;
         }
       }
@@ -1010,12 +1014,20 @@ export class DrainCoordinator {
     stageConfig: PipelineStageConfig | undefined,
     // The task's own machine, so a runner's pre- and post-checks use the task's review limit.
     stateMachine: DrainStateMachine,
+    executionId: string,
+    item: QueueItemRecord,
   ) {
     if (!stageConfig) throw new Error(`No pipeline stage configured for ${phase}`);
     await this.assertProjectStillRegistered(repositoryPath);
-    const adapter =
+    const adapter = this.recordingAdapter(
       this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??
-      resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor);
+        resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor),
+      executionId,
+      item,
+      path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/'),
+      phase,
+      stageConfig,
+    );
     const taskId = this.status.taskId ?? undefined;
     const options = {
       taskFilePath,
@@ -1050,6 +1062,89 @@ export class DrainCoordinator {
       case 'rework':
         return runReworkPhase(options);
     }
+  }
+
+  /**
+   * Wraps a phase's adapter so its execution record is written when the process starts and again
+   * when it exits. The record shares its ID with the execution's cost ledger row.
+   */
+  private recordingAdapter(
+    adapter: HarnessAdapter,
+    executionId: string,
+    item: QueueItemRecord,
+    taskFile: string,
+    phase: HarnessPhase,
+    stageConfig: PipelineStageConfig,
+  ): HarnessAdapter {
+    const { runId, projectId } = this.status;
+    return {
+      kind: adapter.kind,
+      name: adapter.name,
+      execute: async (prompt, cwd, options) => {
+        const started = Date.now();
+        const finish = (result?: HarnessExecutionResult) =>
+          this.writeExecution(executionId, (store) =>
+            store.finish(executionId, {
+              // An adapter that reports no process exit code (a test fake) reported the real one.
+              exitCode:
+                result?.processExitCode !== undefined
+                  ? result.processExitCode
+                  : (result?.exitCode ?? null),
+              signal: result?.signal ?? null,
+              timedOut: result?.timedOut === true,
+              durationMs: result?.durationMs ?? Date.now() - started,
+            }),
+          );
+        try {
+          const result = await adapter.execute(prompt, cwd, {
+            ...options,
+            onInvocation: (invocation) =>
+              this.writeExecution(executionId, (store) =>
+                store.start({
+                  id: executionId,
+                  runId,
+                  projectId,
+                  queueId: item.queueId,
+                  taskId: item.id,
+                  taskFile,
+                  phase,
+                  harness: stageConfig.harness,
+                  model: stageConfig.model,
+                  effort: stageConfig.effort,
+                  command: invocation.command,
+                  args: invocation.args,
+                  cwd: invocation.cwd,
+                  env: invocation.env,
+                }),
+              ),
+          });
+          finish(result);
+          return result;
+        } catch (error) {
+          finish();
+          throw error;
+        }
+      },
+    };
+  }
+
+  /**
+   * Applies one write to the execution records. They are an audit trail, so a failed write is
+   * logged and never fails or halts the run.
+   */
+  private writeExecution(context: string, write: (store: ExecutionStore) => void): void {
+    try {
+      write(new ExecutionStore(this.options.db.getDatabase()));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[baymax] execution record write failed (${context}): ${message}`);
+    }
+  }
+
+  /** Writes the halt a harness execution led to onto its record; a no-op when no harness ran. */
+  private recordExecutionHalt(executionId: string | undefined, reason: string): void {
+    if (!executionId) return;
+    this.writeExecution(executionId, (store) => store.setHaltReason(executionId, reason));
   }
 
   /**

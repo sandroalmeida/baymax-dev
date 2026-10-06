@@ -69,6 +69,8 @@ export interface TaskCostUpdatedPayload {
   subSplitUsd: number;
   totalCostUsd: number;
   recordedAt: string;
+  /** True when the token counts are a character-count estimate, not what the CLI reported. */
+  isEstimated: boolean | null;
 }
 
 export type AmortizationWindow = 'monthly' | 'sprint' | 'custom';

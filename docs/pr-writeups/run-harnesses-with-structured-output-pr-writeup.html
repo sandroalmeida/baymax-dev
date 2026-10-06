@@ -1,0 +1,858 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Run harnesses with structured event output</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Run harnesses with structured event output</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-run-harnesses-with-structured-output.html"><code>task-run-harnesses-with-structured-output.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 43 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2166</span> / <span style="color:var(--bad)">−91</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Claude and Codex phases now run in each CLI's event-stream mode. The adapters parse the JSON
+       lines into one shared event shape, give the terminal readable text as each step happens, and
+       return the session ID and the token counts the CLI reported. The session ID goes onto the
+       execution record, the reported counts go into the cost ledger, and a row written without them is
+       flagged as an estimate. The parsers are tested against one real recording of each CLI. Look
+       hardest at the usage mapping (Codex cached input) and at what the adapter's
+       <code>stdout</code> now means. OpenCode and home-lab are untouched.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p><code>claude -p</code> in text mode prints only the final message, so the terminal showed nothing
+     while a Claude phase ran, and no adapter saw a usage line: every cost row from the first real
+     queue run was a character-count estimate.</p>
+  <ul>
+    <li>Both CLIs already print everything Baymax needs, one JSON object per line, when asked.</li>
+    <li>The session ID is what M8.4 needs to answer a halted agent in the same session; it has to be stored when it arrives, not at exit.</li>
+    <li>This unblocks M8.1·3 (saving the events), M8.2 (showing them) and M8.3·1 (reading the agent's outcome from the final event).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-run-harnesses-with-structured-output.html"><code>task-run-harnesses-with-structured-output.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>claude … -p &lt;prompt&gt;</code> and <code>codex exec … &lt;prompt&gt;</code>: plain text, passed to the terminal as it came.</li>
+        <li>Token counts came from <code>parseTokenUsage</code> on that text, which found no usage line and estimated from the character count.</li>
+        <li>No session ID anywhere.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>claude … --output-format stream-json --verbose -p &lt;prompt&gt;</code> and <code>codex exec … --json &lt;prompt&gt;</code>; the preflight refuses a start when a CLI does not list the flags.</li>
+        <li><code>task:stdout</code> carries readable text per step; <code>task:event</code> carries the structured event.</li>
+        <li>The execution record holds the session ID while the phase is still running; the cost row holds the reported counts, with <code>is_estimated</code> saying when it does not.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/supervisor/events.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The shared event model and both parsers. <code>HarnessEventStream</code> buffers output to whole lines, parses each as one event, and passes anything that is not an event object on as text. Each event is rendered to terminal text, and the stream keeps the first session ID and the summed usage. The excerpt is the line handling: a line that is not JSON, or JSON without a string <code>type</code>, is text; a parser that throws on a shape it did not expect yields a raw unknown event instead of losing the line.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">173</span>  <span class="add">  private line(line: string, terminated: boolean): void {</span>
+<span class="ln">174</span>  <span class="add">    const original = terminated ? `${line}\n` : line;</span>
+<span class="ln">175</span>  <span class="add">    const candidate = line.trim();</span>
+<span class="ln">176</span>  <span class="add">    let parsed: unknown;</span>
+<span class="ln">177</span>  <span class="add">    if (candidate.startsWith(&#x27;{&#x27;)) {</span>
+<span class="ln">178</span>  <span class="add">      try {</span>
+<span class="ln">179</span>  <span class="add">        parsed = JSON.parse(candidate);</span>
+<span class="ln">180</span>  <span class="add">      } catch {</span>
+<span class="ln">181</span>  <span class="add">        parsed = undefined;</span>
+<span class="ln">182</span>  <span class="add">      }</span>
+<span class="ln">183</span>  <span class="add">    }</span>
+<span class="ln">184</span>  <span class="add">    const isEvent =</span>
+<span class="ln">185</span>  <span class="add">      parsed !== null &amp;&amp;</span>
+<span class="ln">186</span>  <span class="add">      typeof parsed === &#x27;object&#x27; &amp;&amp;</span>
+<span class="ln">187</span>  <span class="add">      typeof (parsed as { type?: unknown }).type === &#x27;string&#x27;;</span>
+<span class="ln">188</span>  <span class="add">    if (!isEvent) {</span>
+<span class="ln">189</span>  <span class="add">      this.emit({ kind: &#x27;raw_text&#x27;, text: original });</span>
+<span class="ln">190</span>  <span class="add">      return;</span>
+<span class="ln">191</span>  <span class="add">    }</span>
+<span class="ln">192</span>  <span class="add">    let events: HarnessEvent[];</span>
+<span class="ln">193</span>  <span class="add">    try {</span>
+<span class="ln">194</span>  <span class="add">      events = this.parse(parsed as Record&lt;string, unknown&gt;);</span>
+<span class="ln">195</span>  <span class="add">    } catch {</span>
+<span class="ln">196</span>  <span class="add">      // A shape the parser did not expect is still an event: keep it raw rather than lose it.</span>
+<span class="ln">197</span>  <span class="add">      events = [{ kind: &#x27;unknown&#x27;, raw: parsed }];</span>
+<span class="ln">198</span>  <span class="add">    }</span>
+<span class="ln">199</span>  <span class="add">    for (const event of events) this.emit(event);</span>
+<span class="ln">200</span>  <span class="add">  }</span>
+<span class="ln">201</span>  <span class="add"></span>
+<span class="ln">202</span>  <span class="add">  private emit(event: HarnessEvent): void {</span>
+<span class="ln">203</span>  <span class="add">    if (event.kind === &#x27;session&#x27; &amp;&amp; !this.session) this.session = event.sessionId;</span>
+<span class="ln">204</span>  <span class="add">    if (event.kind === &#x27;turn_completed&#x27; &amp;&amp; event.usage) {</span>
+<span class="ln">205</span>  <span class="add">      this.total = addUsage(this.total, event.usage);</span>
+<span class="ln">206</span>  <span class="add">    }</span>
+<span class="ln">207</span>  <span class="add">    let text = renderEventText(event);</span>
+<span class="ln">208</span>  <span class="add">    if (event.kind === &#x27;error&#x27;) {</span>
+<span class="ln">209</span>  <span class="add">      const message = event.message.trim();</span>
+<span class="ln">210</span>  <span class="add">      // A CLI may say the same error twice: as its last message and again as the run&#x27;s result,</span>
+<span class="ln">211</span>  <span class="add">      // or as an error event and again as the failed turn. It is shown, and kept, once.</span>
+<span class="ln">212</span>  <span class="add">      if (this.lastText?.trim() === message || this.errors.includes(message)) text = &#x27;&#x27;;</span>
+<span class="ln">213</span>  <span class="add">      if (message &amp;&amp; !this.errors.includes(message)) this.errors.push(message);</span>
+<span class="ln">214</span>  <span class="add">    }</span>
+<span class="ln">215</span>  <span class="add">    if (event.kind === &#x27;text&#x27;) this.lastText = event.text;</span>
+<span class="ln">216</span>  <span class="add">    if (text) {</span>
+<span class="ln">217</span>  <span class="add">      this.rendered += text;</span>
+<span class="ln">218</span>  <span class="add">      this.handlers.onText?.(text);</span>
+<span class="ln">219</span>  <span class="add">    }</span>
+<span class="ln">220</span>  <span class="add">    this.handlers.onEvent?.(event);</span>
+<span class="ln">221</span>  <span class="add">  }</span>
+<span class="ln">222</span>  <span class="add">}</span>
+<span class="ln">223</span>  <span class="add"></span></code></pre>
+        </div>
+      </div>
+      <p>Codex usage. <code>input_tokens</code> includes <code>cached_input_tokens</code> (the recording has 37679 and 31744), so the uncached input is the difference. Claude's <code>result.usage</code> reports uncached input, cache reads and cache writes as three separate numbers and is read as given.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">349</span>  <span class="add">    if (event.type === &#x27;turn.completed&#x27;) {</span>
+<span class="ln">350</span>  <span class="add">      const usage = asRecord(event.usage);</span>
+<span class="ln">351</span>  <span class="add">      const cached = count(usage?.cached_input_tokens);</span>
+<span class="ln">352</span>  <span class="add">      return [</span>
+<span class="ln">353</span>  <span class="add">        {</span>
+<span class="ln">354</span>  <span class="add">          kind: &#x27;turn_completed&#x27;,</span>
+<span class="ln">355</span>  <span class="add">          usage: usage</span>
+<span class="ln">356</span>  <span class="add">            ? {</span>
+<span class="ln">357</span>  <span class="add">                inputTokens: Math.max(0, count(usage.input_tokens) - cached),</span>
+<span class="ln">358</span>  <span class="add">                cachedInputTokens: cached,</span>
+<span class="ln">359</span>  <span class="add">                cacheWriteTokens: count(usage.cache_write_input_tokens),</span>
+<span class="ln">360</span>  <span class="add">                outputTokens: count(usage.output_tokens),</span>
+<span class="ln">361</span>  <span class="add">                reasoningTokens: count(usage.reasoning_output_tokens),</span>
+<span class="ln">362</span>  <span class="add">              }</span>
+<span class="ln">363</span>  <span class="add">            : undefined,</span>
+<span class="ln">364</span>  <span class="add">          raw: event,</span>
+<span class="ln">365</span>  <span class="add">        },</span>
+<span class="ln">366</span>  <span class="add">      ];</span>
+<span class="ln">367</span>  <span class="add">    }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/events.ts:41</span></div>
+        <p>Optional. Two small things in the rendered text.</p>
+        <ul>
+          <li>The report asks for a tool call on one line. <code>describeToolInput</code> keeps the input's line breaks, so a Bash call with a heredoc (<code>cat &gt; notes.txt &lt;&lt;'EOF'</code> and three more lines) renders as four lines. Collapsing whitespace before the cut would keep it to one.</li>
+          <li>A failed Claude run shows its error twice. <code>claude</code> 2.1.292 sends the message as assistant text and again as the <code>result</code> event's <code>result</code>, so the terminal shows the sentence, then <code>error:</code> and the same sentence. I saw it with a rejected model, run against a local stand-in for the API.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both fixed in <code>src/supervisor/events.ts</code>. A tool call's input is folded onto one line before it is cut (<code>oneLine</code>, used by <code>describeToolInput</code>), so a heredoc renders as <code>→ Bash: cat &gt; notes.txt &lt;&lt;'EOF' first second EOF</code>. An error whose message equals the assistant's last message, or an error already reported, is no longer printed a second time; the error event is still delivered and kept. Tests: “keeps a multi-line tool input on one line” and “shows an error once when Claude says it as its last message and again as the result” in <code>test/harness-events.test.ts</code>. Mutations: line breaks kept → 1 red; repeat shown → 2 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/events.ts:292</span></div>
+        <p>Round 2, optional. A Claude run that ends with an error result can get a halt message that names no cause.</p>
+        <ul>
+          <li>The parser takes the message from the <code>result</code> event's <code>result</code> text. That is right for an API or model error, which is the shape round 1 saw with the real CLI.</li>
+          <li>The CLI's other error results (<code>error_during_execution</code>, <code>error_max_turns</code> and similar) have no <code>result</code> text. Their messages are in an <code>errors</code> list, which the parser does not read. It writes <code>run ended with error_during_execution</code> instead.</li>
+          <li><code>harnessFailureText</code> puts reported errors first, so that sentence also wins over stderr and the last message. With a stand-in that prints such a result and the cause on stderr, the halt message is <code>Harness process failed with exit code 1: run ended with error_during_execution</code>.</li>
+        </ul>
+        <p>I read the event's shape in the installed CLI (2.1.292) and did not produce it with the real CLI. As far as I can tell from that code, it ends a turn that stopped abnormally. In a queue run the usual causes of that, a timeout or an abort, have their own messages, so I expect it to be rare and did not block on it. Suggested: use the <code>errors</code> list when the event has one, and leave a sentence the parser made up out of <code>errorText</code>, so that stderr still comes first when the event names no cause. The test “turns a failed run into an error event and still reports its usage” pins today's sentence.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span></h3>
+      <p>Adds <code>--output-format stream-json --verbose</code> before <code>-p</code>, feeds stdout into the event stream, and gives listeners the rendered text. The result's <code>stdout</code> is the rendered text, with the session ID and usage beside it. Since the rework it also returns the errors the CLI reported, the assistant's last message, and a flag saying that <code>stdout</code> was rendered from events. Stderr is untouched.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">71</span>      args.push(&#x27;-p&#x27;, prompt);
+<span class="com">…</span>
+<span class="ln">93</span>      const result = await this.supervisor.spawnProcess({
+<span class="ln">94</span>        command: binary,
+<span class="ln">95</span>        args,
+<span class="ln">96</span>        cwd,
+<span class="ln">97</span>        env,
+<span class="ln">98</span>        timeoutMs,
+<span class="ln">99</span>  <span class="del">      onStdout: (chunk: string) =&gt; {</span>
+<span class="ln">100</span>  <span class="del">        this.emit(&#x27;stdout&#x27;, chunk);</span>
+<span class="ln">101</span>  <span class="del">        this.emit(&#x27;data:stdout&#x27;, chunk);</span>
+<span class="ln">102</span>  <span class="del">        options?.onStdoutChunk?.(chunk);</span>
+<span class="ln">103</span>  <span class="del">      },</span>
+<span class="ln">104</span>        onStderr: (chunk: string) =&gt; {
+<span class="ln">105</span>          this.emit(&#x27;stderr&#x27;, chunk);
+<span class="ln">106</span>          this.emit(&#x27;data:stderr&#x27;, chunk);
+<span class="ln">107</span>          options?.onStderrChunk?.(chunk);
+<span class="ln">108</span>        },
+<span class="ln">109</span>      });
+<span class="ln">110</span>  
+<span class="ln">111</span>  <span class="del">    return toHarnessResult(result);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">72</span>  <span class="add">    // The event stream: one JSON object per line, for every step of the run.</span>
+<span class="ln">73</span>  <span class="add">    args.push(&#x27;--output-format&#x27;, &#x27;stream-json&#x27;, &#x27;--verbose&#x27;);</span>
+<span class="ln">74</span>      args.push(&#x27;-p&#x27;, prompt);
+<span class="com">…</span>
+<span class="ln">96</span>  <span class="add">    // Listeners get readable text rendered from the events, never the raw JSON lines.</span>
+<span class="ln">97</span>  <span class="add">    const events = new HarnessEventStream(createClaudeEventParser(), {</span>
+<span class="ln">98</span>  <span class="add">      onEvent: options?.onEvent,</span>
+<span class="ln">99</span>  <span class="add">      onText: (text) =&gt; {</span>
+<span class="ln">100</span>  <span class="add">        this.emit(&#x27;stdout&#x27;, text);</span>
+<span class="ln">101</span>  <span class="add">        this.emit(&#x27;data:stdout&#x27;, text);</span>
+<span class="ln">102</span>  <span class="add">        options?.onStdoutChunk?.(text);</span>
+<span class="ln">103</span>  <span class="add">      },</span>
+<span class="ln">104</span>  <span class="add">    });</span>
+<span class="ln">105</span>  
+<span class="ln">106</span>      const result = await this.supervisor.spawnProcess({
+<span class="ln">107</span>        command: binary,
+<span class="ln">108</span>        args,
+<span class="ln">109</span>        cwd,
+<span class="ln">110</span>        env,
+<span class="ln">111</span>        timeoutMs,
+<span class="ln">112</span>  <span class="add">      onStdout: (chunk: string) =&gt; events.push(chunk),</span>
+<span class="ln">113</span>        onStderr: (chunk: string) =&gt; {
+<span class="ln">114</span>          this.emit(&#x27;stderr&#x27;, chunk);
+<span class="ln">115</span>          this.emit(&#x27;data:stderr&#x27;, chunk);
+<span class="ln">116</span>          options?.onStderrChunk?.(chunk);
+<span class="ln">117</span>        },
+<span class="ln">118</span>      });
+<span class="ln">119</span>  
+<span class="ln">120</span>  <span class="add">    events.flush();</span>
+<span class="ln">121</span>  <span class="add">    return {</span>
+<span class="ln">122</span>  <span class="add">      ...toHarnessResult(result),</span>
+<span class="ln">123</span>  <span class="add">      stdout: events.text,</span>
+<span class="ln">124</span>  <span class="add">      sessionId: events.sessionId,</span>
+<span class="ln">125</span>  <span class="add">      usage: events.usage,</span>
+<span class="ln">126</span>  <span class="add">      errorText: events.errorText,</span>
+<span class="ln">127</span>  <span class="add">      lastMessage: events.lastMessage,</span>
+<span class="ln">128</span>  <span class="add">      renderedFromEvents: true,</span>
+<span class="ln">129</span>  <span class="add">    };</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/adapters/claude.ts:120</span></div>
+        <p>Round 2, optional. Two lines here, and one in <code>codex.ts</code>, have no test. Each behaves correctly today; no test would notice if it stopped.</p>
+        <ul>
+          <li><b><code>events.flush()</code></b> (<code>claude.ts:120</code>, <code>codex.ts:102</code>). The report asks the adapter to flush a last line that has no newline. With the call removed from both adapters, the full suite's result does not change. The stream's own <code>flush</code> is tested, but every stand-in CLI ends its last line with a newline. I ran the built adapter with a stand-in that leaves the newline off its final <code>result</code> event: the usage on that line is read.</li>
+          <li><b><code>renderedFromEvents: true</code></b> (<code>claude.ts:128</code>). With the line removed, the full suite's result does not change either. The test the rework added for a usage-looking line runs a Codex phase only. I checked the Claude case by hand: a run cut off before its <code>result</code> event, whose tool result is <code>Total tokens: 1,500 (input: 1,000, output: 500)</code>, comes out as an estimate and is flagged.</li>
+        </ul>
+        <p>One assertion each would close them: a last line without a newline in the adapter test, and the lookalike case on the refine phase.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/codex.ts</span></h3>
+      <p>The same change with <code>createCodexEventParser</code>. <code>--json</code> is pushed just before the prompt (after any extra arguments), so the order of flags matches <code>stageCommand</code>'s and the existing “checks exactly the flags the adapters emit” test keeps comparing them as lists.</p>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/adapters/codex.ts:105</span></div>
+        <p><b>A failed Codex run no longer says why it failed.</b> With <code>--json</code>, Codex reports its errors as events on stdout and leaves one constant line on stderr on every run: <code>Reading additional input from stdin...</code>. The four phase runners build their halt message from <code>stderr || stdout</code> (<code>refine.ts:210</code>, <code>implement.ts:141</code>, <code>review.ts:127</code>, <code>rework.ts:143</code>), and <code>modelVerification.ts:65</code> builds its error the same way. Stderr is never empty now, so both show the constant line and drop the error.</p>
+        <p>I measured it with the installed <code>codex-cli</code> 0.159.3, run through the built adapter against a local provider that rejects the model. No account and no tokens were used.</p>
+        <ul>
+          <li><b>Before</b> (<code>HEAD</code>, text mode): the halt message and the verification error both contain <code>ERROR: {"error":{"message":"The model `bogus-model` does not exist or you do not have access to it." …</code></li>
+          <li><b>After</b> (this tree): the halt message is <code>Harness process failed with exit code 1: Reading additional input from stdin...</code> and the verification error is <code>Reading additional input from stdin...</code>. The cause appears only in the terminal stream, as <code>error: …</code> lines.</li>
+        </ul>
+        <p>The halt message is what the operator reads after an unattended run stops, and the verification error is what the pipeline editor shows for a rejected model. The report says these readers "keep working unchanged", and its definition of done asks for no regression. The suite cannot see the change, because none of its stand-in CLIs prints the stderr line or an error event. A stand-in that prints both reproduces it with no CLI installed: <code>runVerificationCall</code> returns <code>{"passed":false,"error":"Reading additional input from stdin..."}</code>, and <code>runImplementationPhase</code> returns the halt message quoted above.</p>
+        <p>Required:</p>
+        <ul>
+          <li>When a Codex phase or test call exits non-zero, the halt message and the verification error include the error Codex reported in its events, as they did on <code>HEAD</code>. Do not rely on stderr being empty, or on removing one known line: a run without credentials also left seven <code>ERROR codex_api…</code> log lines there. Where the fix lives is your call. The adapter can return the error text for the readers to prefer, or the five readers can share one helper.</li>
+          <li>Add a regression test with a stand-in that prints the constant line on stderr, prints <code>error</code> and <code>turn.failed</code> events on stdout, and exits 1. It checks the text from a phase runner and from <code>runVerificationCall</code>, and it is red on the current tree.</li>
+          <li>Correct focus area ②, which says these readers keep working unchanged, and add the case to the Test plan.</li>
+        </ul>
+        <p>Decide one related thing in the same change. For Claude, the same expression now yields the whole rendered run when stderr is empty: every assistant message, tool line and shortened tool result, where <code>HEAD</code> gave the final message only. This follows from the code. I did not see it with the real CLI, whose rejected-model run wrote to stderr in both modes.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, and you were right that “keep working unchanged” was false. The adapters now return what the CLI reported: <code>errorText</code> (every distinct error event's message) and <code>lastMessage</code> (the assistant's last message). The five readers share one helper, <code>harnessFailureText</code> in <code>src/supervisor/invocation.ts</code>, which prefers the reported errors, then stderr, then the last message, then the whole output. It never looks at whether stderr is empty and removes no known line. <code>refine.ts</code>, <code>implement.ts</code>, <code>review.ts</code>, <code>rework.ts</code> and <code>modelVerification.ts</code> call it where they had <code>stderr || stdout</code>. The related Claude question is decided the same way: a Claude run that fails with nothing on stderr and no error event gives its last message, as text mode did, not the whole rendered run. Regression test: <code>test/harness-failure-text.test.ts</code>, with a stand-in that prints the constant line and a log line on stderr, an <code>error</code> and a <code>turn.failed</code> event on stdout, and exits 1. It checks all four phase runners and <code>runVerificationCall</code>. It is red on the previous tree: with the helper reduced to <code>stderr || stdout</code>, 7 of its 9 tests fail; with the verifier reading stderr first, 1 fails. Focus area ② is corrected and the case is in the Test plan.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span></h3>
+      <p><code>HarnessExecutionResult</code> gains optional <code>sessionId</code> and <code>usage</code>; <code>HarnessExecuteOptions</code> gains optional <code>onEvent</code>, beside <code>onInvocation</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/index.ts</span></h3>
+      <p>Exports <code>events.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/compatibility.ts</span></h3>
+      <p>The preflight now checks the event-stream flags, so a start is refused with a 409 naming the flag when the installed CLI does not list it.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">101</span>  <span class="del">    return { binary: &#x27;claude&#x27;, helpArgs: [&#x27;--help&#x27;], flags: [...flags, &#x27;-p&#x27;] };</span>
+<span class="com">…</span>
+<span class="ln">106</span>  <span class="del">    return { binary: &#x27;codex&#x27;, helpArgs: [&#x27;exec&#x27;, &#x27;--help&#x27;], flags };</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">101</span>  <span class="add">    return {</span>
+<span class="ln">102</span>  <span class="add">      binary: &#x27;claude&#x27;,</span>
+<span class="ln">103</span>  <span class="add">      helpArgs: [&#x27;--help&#x27;],</span>
+<span class="ln">104</span>  <span class="add">      flags: [...flags, &#x27;--output-format&#x27;, &#x27;--verbose&#x27;, &#x27;-p&#x27;],</span>
+<span class="ln">105</span>  <span class="add">    };</span>
+<span class="com">…</span>
+<span class="ln">110</span>  <span class="add">    return { binary: &#x27;codex&#x27;, helpArgs: [&#x27;exec&#x27;, &#x27;--help&#x27;], flags: [...flags, &#x27;--json&#x27;] };</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Two changes. <code>recordingAdapter</code> (from M8.1·1) gets an <code>onEvent</code> handler: it writes the session ID onto the execution record as soon as it arrives and broadcasts each event as a <code>task:event</code> frame with the task ID.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no event handling —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1134</span>  <span class="add">            onEvent: (event) =&gt; {</span>
+<span class="ln">1135</span>  <span class="add">              // Written as it arrives, so a run cut off mid-phase still leaves its session ID.</span>
+<span class="ln">1136</span>  <span class="add">              if (event.kind === &#x27;session&#x27;) {</span>
+<span class="ln">1137</span>  <span class="add">                this.writeExecution(executionId, (store) =&gt;</span>
+<span class="ln">1138</span>  <span class="add">                  store.setSessionId(executionId, event.sessionId),</span>
+<span class="ln">1139</span>  <span class="add">                );</span>
+<span class="ln">1140</span>  <span class="add">              }</span>
+<span class="ln">1141</span>  <span class="add">              this.options.multiplexer?.broadcast({</span>
+<span class="ln">1142</span>  <span class="add">                type: &#x27;task:event&#x27;,</span>
+<span class="ln">1143</span>  <span class="add">                timestamp: new Date().toISOString(),</span>
+<span class="ln">1144</span>  <span class="add">                taskId: item.id,</span>
+<span class="ln">1145</span>  <span class="add">                data: { event },</span>
+<span class="ln">1146</span>  <span class="add">              });</span>
+<span class="ln">1147</span>  <span class="add">              options?.onEvent?.(event);</span>
+<span class="ln">1148</span>  <span class="add">            },</span></code></pre>
+        </div>
+      </div>
+      <p><code>recordPhaseCost</code> uses the reported usage when there is one (<code>phaseTokens</code>). Since the rework, a run whose output was rendered from events and that reported no usage is always an estimate; only a text-mode run is searched for a usage line. The phase runners do not carry the usage, so <code>executePhase</code> collects it from the wrapper and returns it beside the runner's result.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1176</span>  <span class="del">        tokens: parseTokenUsage(result.stdout ?? &#x27;&#x27;, harness),</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1181</span>  <span class="add">  /**</span>
+<span class="ln">1182</span>  <span class="add">   * The token counts for a cost row. What the CLI reported in its usage event comes first. A run</span>
+<span class="ln">1183</span>  <span class="add">   * read as events that reported no usage is always an estimate: its output holds tool results,</span>
+<span class="ln">1184</span>  <span class="add">   * so a usage-looking line there is not the CLI&#x27;s report. A CLI run in text mode prints its own</span>
+<span class="ln">1185</span>  <span class="add">   * usage line, which the text parser reads (and estimates when there is none).</span>
+<span class="ln">1186</span>  <span class="add">   */</span>
+<span class="ln">1187</span>  <span class="add">  private phaseTokens(result: { stdout?: string } &amp; ReportedUsage, harness: HarnessKind) {</span>
+<span class="ln">1188</span>  <span class="add">    if (result.usage) return tokenUsageFromEvents(result.usage, harness);</span>
+<span class="ln">1189</span>  <span class="add">    return result.renderedFromEvents</span>
+<span class="ln">1190</span>  <span class="add">      ? estimateTokenUsage(result.stdout ?? &#x27;&#x27;, harness)</span>
+<span class="ln">1191</span>  <span class="add">      : parseTokenUsage(result.stdout ?? &#x27;&#x27;, harness);</span>
+<span class="ln">1192</span>  <span class="add">  }</span>
+<span class="com">…</span>
+<span class="ln">1220</span>  <span class="add">        tokens: this.phaseTokens(result, harness),</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1202</span></div>
+        <p>Not blocking, but worth taking in this round. When no usage event arrived, the fallback looks for a usage line in the rendered text, and that text now holds tool output. A line that looks like usage is then stored as a reported count. Two cases I ran through the built stream and parser:</p>
+        <ul>
+          <li>A Claude run cut off before its <code>result</code> event, whose one tool result is a grep hit on this repository's own test (<code>Total tokens: 1,500 (input: 1,000, output: 500)</code>): the fallback returns 1000 / 500 with <code>isEstimated: false</code>.</li>
+          <li>A Codex turn that failed after a command printed <code>"prompt_tokens": 5120, "completion_tokens": 840</code>: 5120 / 840, also not flagged.</li>
+        </ul>
+        <p>In event mode neither CLI prints a usage line on stdout, so for these two harnesses a match in the text is never the CLI's own report. It takes a run that ended without a usage event (a timeout, a kill, a failed Codex turn) and such a line in what the terminal shows, so it is rare. Suggested: when a Claude or Codex adapter returned no usage, estimate from the character count and flag the row, without looking for a usage line. OpenCode and home-lab keep the text parser, where a usage line is the CLI's own. Why I did not block on this is under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken in this round. When an adapter's output was rendered from events and it reported no usage, the row is now an estimate from the character count, with no search for a usage line (<code>phaseTokens</code> in <code>drainCoordinator.ts</code>, <code>estimateTokenUsage</code> in <code>src/cost/tokenParser.ts</code>). The signal is the adapter itself: the Claude and Codex adapters set <code>renderedFromEvents</code> on their result. I keyed it on that rather than on the harness name because two existing drain tests (#M6.4·1) drive a text-printing stand-in registered as <code>codex</code>, and for a CLI that prints its own usage line the text parser is still right; OpenCode and home-lab are therefore unchanged. Test: “does not take a usage-looking line in a tool result for the CLI's own report” in <code>test/harness-events-drain.test.ts</code>, where a command prints <code>Input tokens: 1,000 / Output tokens: 200</code> and no usage event arrives. Mutations: fallback back to the text parser → 1 red; the Codex adapter not setting the flag → 1 red. The README sentence on estimates says so too.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/cost/tokenParser.ts</span></h3>
+      <p>Adds <code>tokenUsageFromEvents</code>: the reported usage as <code>ParsedTokenUsage</code>, never an estimate. <code>totalTokens</code> is uncached input plus output, as the text parser already counts it. <code>parseTokenUsage</code> is unchanged and remains the fallback for text-mode output. Since the rework, <code>estimateTokenUsage</code> gives the flagged character-count estimate without looking for a usage line.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/cost/ledger.ts</span></h3>
+      <p>Passes <code>tokens.isEstimated</code> to the ledger row and onto the <code>task:cost_updated</code> payload.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/cost/types.ts</span></h3>
+      <p><code>TaskCostUpdatedPayload.isEstimated</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/costLedger.ts</span></h3>
+      <p>Reads and writes <code>is_estimated</code> (1, 0 or NULL).</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/types.ts</span></h3>
+      <p><code>isEstimated: boolean | null</code> on the ledger record, optional on its create input, and the row column.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>sessionId</code> on the record and <code>setSessionId</code> on the store. <code>GET /api/executions</code> returns it because it returns the record.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/012_execution_session_id.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>ALTER TABLE executions ADD COLUMN session_id TEXT</code>; <code>down</code> drops it.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/013_cost_ledger_estimate_flag.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>ALTER TABLE cost_ledger ADD COLUMN is_estimated INTEGER</code>, nullable: rows written before the flag existed stay NULL (unknown). The report asked for one migration; these are two so that each table's change stands alone (focus area ③).</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers 012 and 013.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/types.ts</span></h3>
+      <p>Adds the <code>task:event</code> frame type and <code>TerminalEventPayload</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Names the flags each harness is run with, the preflight check on them, the <code>task:event</code> frame and the estimate flag.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:257</span></div>
+        <p>Optional. The list of <code>kind</code> values leaves out <code>raw_text</code>. A stdout line that is not an event is also sent as a <code>task:event</code> frame, with <code>kind: "raw_text"</code>, a <code>text</code> field and no <code>raw</code>. A client written from this paragraph would not expect it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the README paragraph now says that a stdout line that is not an event arrives with <code>kind: "raw_text"</code>, the line in <code>text</code>, and no <code>raw</code>.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/fixtures/harness-events/claude-stream.jsonl</span> <span class="badge badge--dark">new</span></h3>
+      <p>One real run of <code>claude</code> 2.1.291, 12 events, recorded in an empty temporary repository and stripped of machine and account details (see the README beside it). Since the rework the <code>init</code> event no longer carries the two emptied lists.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/fixtures/harness-events/codex-exec.jsonl</span> <span class="badge badge--dark">new</span></h3>
+      <p>One real run of <code>codex-cli</code> 0.159.3, 7 events; only the thread ID is replaced.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/fixtures/harness-events/README.md</span> <span class="badge badge--dark">new</span></h3>
+      <p>What was recorded, with which version and command, and exactly what was removed.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/fixtures/harness-events/README.md:15</span></div>
+        <p>Optional. The README says the <code>init</code> event keeps only its scalar fields and that the tool and MCP server lists are removed. The recording keeps both keys as empty lists (<code>"tools": []</code>, <code>"mcp_servers": []</code>), and the test allows exactly that. An empty <code>tools</code> list next to a <code>Bash</code> call reads as if the CLI had reported no tools. Remove the two keys, or say in the README that they were emptied.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed by removing the two keys from the recording's <code>init</code> event, so the README's “removed” is true and nothing reads as “the CLI reported no tools”. The hygiene test now asserts that neither key is present.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-events.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>32 tests on the parsers, the stream and the adapters, against the recordings: exact events and usage, the session reported once, unknown events kept raw, a malformed line passed on as text, a line split across chunks, a long tool result cut, OpenCode left alone, and a check that the recordings hold nothing about the machine.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-events-drain.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>A queue run through the real coordinator and adapters with a fake CLI that replays the recordings: a Claude phase shown step by step while still running, with its session ID already on the record; every event as a <code>task:event</code> frame in order; the reported token counts in the ledger; and an estimate flagged when the usage event never arrives.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-events-drain.test.ts:214</span></div>
+        <p>These tests hold the behavior, not only its shape. The blocked-CLI case shows the terminal text and the session ID on a process that is still running, which is the hard part of AC 1 and AC 2 to prove. I repeated nine of the writeup's mutations in a scratch copy, running this file, <code>harness-events.test.ts</code> and <code>cost-estimate-flag.test.ts</code>, plus the preflight cases for the last two. Every one turned tests red:</p>
+        <ul>
+          <li>the usage event ignored when the cost row is written: 2 red;</li>
+          <li>Codex cached input counted twice: 4 red;</li>
+          <li>no line buffering: 2 red;</li>
+          <li>the session ID not written when its event arrives: 2 red;</li>
+          <li>the <code>task:event</code> frame not sent: 1 red;</li>
+          <li>the estimate flag not stored: 3 red;</li>
+          <li>the Claude adapter also passing raw chunks to the terminal: 3 red;</li>
+          <li><code>--json</code> dropped from the preflight: 3 red; <code>--output-format</code> dropped: 3 red.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed. The same file gained one test in this round (the usage-looking line), and the mutation runs for the rework are in the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-events-drain.test.ts:111</span></div>
+        <p>Round 2, optional. A red run of the blocked-CLI test leaves its fake CLI running for good.</p>
+        <ul>
+          <li>The fake waits for a <code>release</code> file, which the test writes only after its assertions (line 253). When an assertion fails first, <code>afterEach</code> waits for the run to finish (line 112) before it stops the daemon (line 113). The run cannot finish while the fake waits. The hook times out after 10 s, the daemon is never stopped, and the fake stays alive in its own process group, checking for the file every 20 ms. Its temporary directory stays too.</li>
+          <li>I reproduced it. With the session write removed, the test fails, vitest reports <code>Hook timed out in 10000ms</code>, and the fake is still running after vitest has exited.</li>
+          <li>My mutation runs left four such processes, which I stopped. Five more, started between 13:29 and 13:49 today by earlier sessions, are still running on this machine. <code>pkill -f baymax-events-run-</code> stops them.</li>
+        </ul>
+        <p>A green run leaves nothing, so CI is not affected. Suggested: in <code>afterEach</code>, write the <code>release</code> file, or stop the daemon, before waiting for completion. <code>test/release-gate-e2e.test.ts:49</code> and <code>test/execution-records-drain.test.ts:78</code> wait in the same order; I did not measure those.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/cost-estimate-flag.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Migrations 012 and 013 up and down, the three states of the flag, and the session ID on the store.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeHarnessCli.mjs</span></h3>
+      <p>Lists the new flags in its help and prints each CLI's event stream (session, one message, usage) instead of a text banner and a usage line. The token counts are the same as before, so the release-gate assertions on cost did not change.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span></h3>
+      <p>The fake help texts list the new flags, and two new tests cover the 409 when Claude does not list <code>--output-format</code> and when Codex does not list <code>--json</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-compatibility.test.ts</span></h3>
+      <p>Help fixtures list the new flags so each test still fails for the one flag it is about; the expected flag lists include the new flags.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/claude-adapter.test.ts</span></h3>
+      <p>Expected argument lists include <code>--output-format stream-json --verbose</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/codex-adapter.test.ts</span></h3>
+      <p>Expected argument lists include <code>--json</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-smoke.test.ts</span></h3>
+      <p>The fake help lists the new flags and the expected command lines include them. <code>src/supervisor/smoke.ts</code> itself did not need to change (focus area ②).</p>
+    </li>
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p>The expected Claude command line includes the new flags.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-invocation-record.test.ts</span></h3>
+      <p>Expected argument lists (from M8.1·1) include the new flags.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-records-drain.test.ts</span></h3>
+      <p>Expected Claude argument list includes the new flags.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span></h3>
+      <p>The column list includes <code>session_id</code>, and the test that 011 was the last migration now checks only that it follows 010.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/cost-ledger.test.ts</span></h3>
+      <p>Its setup applies migrations by hand (001–003); it now also applies 013, since the store writes the new column.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/combined-cost-aggregator.test.ts</span></h3>
+      <p>Same one-line setup change as <code>cost-ledger.test.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/invocation.ts</span></h3>
+      <p><b>Added in the rework.</b> <code>harnessFailureText</code>: why a run failed, for a halt message or a verification error. The errors the CLI reported in its events come first, then stderr, then the assistant's last message, then everything the run printed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— each reader had its own stderr || stdout —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">26</span>  <span class="add">/**</span>
+<span class="ln">27</span>  <span class="add"> * Why a harness run failed, for a halt message or a verification error. A CLI in event mode</span>
+<span class="ln">28</span>  <span class="add"> * reports its errors as events and may leave unrelated lines on stderr (Codex prints one on every</span>
+<span class="ln">29</span>  <span class="add"> * run), so the errors it reported come first. Stderr comes next, then the assistant&#x27;s last</span>
+<span class="ln">30</span>  <span class="add"> * message, which is all a text-mode run printed, and only then everything the run printed.</span>
+<span class="ln">31</span>  <span class="add"> */</span>
+<span class="ln">32</span>  <span class="add">export function harnessFailureText(</span>
+<span class="ln">33</span>  <span class="add">  result: Pick&lt;HarnessExecutionResult, &#x27;stdout&#x27; | &#x27;stderr&#x27; | &#x27;errorText&#x27; | &#x27;lastMessage&#x27;&gt;,</span>
+<span class="ln">34</span>  <span class="add">): string {</span>
+<span class="ln">35</span>  <span class="add">  return (</span>
+<span class="ln">36</span>  <span class="add">    result.errorText?.trim() ||</span>
+<span class="ln">37</span>  <span class="add">    result.stderr.trim() ||</span>
+<span class="ln">38</span>  <span class="add">    result.lastMessage?.trim() ||</span>
+<span class="ln">39</span>  <span class="add">    result.stdout.trim()</span>
+<span class="ln">40</span>  <span class="add">  );</span>
+<span class="ln">41</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/invocation.ts:32</span></div>
+        <p>Round 2, optional. Two small things about the helper.</p>
+        <ul>
+          <li><b>With the real CLI the text is seven lines, not one.</b> A failing <code>codex-cli</code> 0.159.3 run reports a warning (<code>Model metadata for `bogus-model` not found…</code>), five retry notices (<code>Reconnecting... 1/5 (…)</code> to <code>5/5</code>) and then the error. <code>errorText</code> keeps every distinct one. The cause is the last line, so the verifier's cut to the last 2,048 characters keeps it. The stand-in in the regression test reports only the cause, twice, so the test shows one line. Fine as it is. If you want a shorter halt message, put the failed turn's own message first.</li>
+          <li><b>The helper runs on every result, also after a clean exit</b> (<code>implement.ts:94</code>, and the same line in the three other runners), and it calls <code>result.stderr.trim()</code>. A result with exit code 0 and no <code>stderr</code> was a success on <code>HEAD</code>. Here it halts with <code>Cannot read properties of undefined (reading 'trim')</code>. Only an untyped stand-in can return such a result, because all four adapters go through <code>toHarnessResult</code>, so nothing breaks today. Building the text only after a non-zero exit would remove the case.</li>
+        </ul>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/implement.ts</span></h3>
+      <p><b>Added in the rework.</b> The halt message for a non-zero exit uses <code>harnessFailureText</code>. <code>refine.ts</code>, <code>review.ts</code> and <code>rework.ts</code> get the same two-line change.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">140</span>  <span class="del">      error: `Harness process failed with exit code ${executionResult.exitCode}: ${</span>
+<span class="ln">141</span>  <span class="del">        executionResult.stderr || executionResult.stdout</span>
+<span class="ln">142</span>  <span class="del">      }`,</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">94</span>  <span class="add">      failure: harnessFailureText(res),</span>
+<span class="com">…</span>
+<span class="ln">143</span>  <span class="add">      error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p><b>Added in the rework.</b> Same change as <code>implement.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/review.ts</span></h3>
+      <p><b>Added in the rework.</b> Same change as <code>implement.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/rework.ts</span></h3>
+      <p><b>Added in the rework.</b> Same change as <code>implement.ts</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/modelVerification.ts</span></h3>
+      <p><b>Added in the rework.</b> The verification error is <code>tail(harnessFailureText(result))</code> where it was <code>tail(result.stderr) || tail(result.stdout)</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/harness-failure-text.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><b>Added in the rework.</b> The regression test for the review's blocking finding: a stand-in that fails the way codex-cli does in <code>--json</code> mode, checked through all four phase runners and the model verifier; a Claude run that fails quietly; a run with stderr only; and the helper's order of preference.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-failure-text.test.ts:86</span></div>
+        <p>Round 2. This closes the round-1 blocker, and it holds with the real CLI as well as the stand-in. I ran the installed <code>codex-cli</code> 0.159.3 through the built adapter, <code>runImplementationPhase</code> and <code>runVerificationCall</code>, against a local stand-in for the provider that answers 404 for the model. <code>CODEX_HOME</code> was an empty temporary directory, so no account and no tokens were used.</p>
+        <ul>
+          <li><b><code>HEAD</code>:</b> the halt message is the whole stderr transcript: <code>Reading additional input from stdin...</code>, the banner, the prompt, the retries and, at the end, the error.</li>
+          <li><b>This tree:</b> the halt message and the verification error hold only what Codex reported in its events. The last line of both names the cause: <code>unexpected status 404 Not Found: The model `bogus-model` does not exist or you do not have access to it.</code> Neither holds the stdin line. Stderr itself is still returned whole.</li>
+        </ul>
+        <p>The test turns red where it should. The helper reduced to <code>stderr || stdout</code> gives 7 of 9 red and the verifier reading stderr first gives 1, as the Test plan reports. Each of the four runners put back on the old expression gives 1 or 2.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The usage mapping</h3>
+      <p>Claude: <code>input_tokens</code>, <code>cache_read_input_tokens</code>,
+         <code>cache_creation_input_tokens</code> and <code>output_tokens</code> are read as four
+         separate counts from the final <code>result</code> event. Codex: uncached input is
+         <code>input_tokens − cached_input_tokens</code>, summed over every
+         <code>turn.completed</code>. The recording is consistent with that reading (cached ≤ input)
+         but one sample cannot prove it; it follows the CLI's own definition of non-cached input.
+         <code>cache_write_input_tokens</code> was 0 in the recording, so whether Codex counts it
+         inside <code>input_tokens</code> is not established; it is read as reported and not
+         subtracted. The ledger stores cache reads and writes together in <code>cache_tokens</code>,
+         as before.</p>
+    </div>
+    <div class="card">
+      <h3>② <code>stdout</code> is now rendered text</h3>
+      <p>The adapter result's <code>stdout</code> and the <code>onStdoutChunk</code> callback carry the
+         readable text, not the JSON. <code>smoke.ts</code> needed no edit: its marker check reads
+         the reply text and its command line comes from <code>buildArgs</code>. <b>Corrected after
+         review:</b> the first version of this card said the failure-text readers kept working
+         unchanged. They did not. In event mode Codex reports its errors as events and leaves a
+         constant line on stderr, so <code>stderr || stdout</code> dropped the cause. The four phase
+         runners and <code>modelVerification.ts</code> now share <code>harnessFailureText</code>:
+         reported errors, then stderr, then the assistant's last message, then the output. The raw
+         lines are not kept by this task; saving them is M8.1·3. A JSON object without a string
+         <code>type</code> is treated as text, and a thinking block is delivered as an unknown event
+         and prints nothing.</p>
+    </div>
+    <div class="card">
+      <h3>③ Differences from the report's wording</h3>
+      <p>Two migrations (012 session ID, 013 estimate flag) instead of one, so that tests which build
+         the cost tables by hand need only the cost migration. Existing tests that pin the command
+         line or the help text were updated for the new flags (listed in the tour); no test was
+         weakened. <code>docs/harness-compatibility.html</code> and <code>.json</code> still show the
+         old command lines: they are written only by a real smoke run
+         (<code>npm run smoke:harnesses</code>), which was not run here.</p>
+    </div>
+    <div class="card">
+      <h3>④ The recordings</h3>
+      <p>Each fixture is one real run made for this task: <code>claude</code> 2.1.291 on
+         <code>claude-haiku-4-5</code> and <code>codex-cli</code> 0.159.3 on its default model, in an
+         empty temporary repository, with a prompt that makes one tool call. They were then stripped
+         as the README beside them lists. The malformed line and the unknown event type are added by
+         the tests, so the files stay recordings. The Claude recording already contains five event
+         types the parser does not interpret (hooks, init, thinking tokens, thinking blocks, rate
+         limit).</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1 — the terminal shows a Claude phase as it happens</td><td>With the fake CLI holding back its final event, the <code>task:stdout</code> frames already read <code>→ Bash: echo baymax-sample</code>, the output and <code>DONE</code>, and contain no JSON. Mutation: adapter also passing raw chunks → 3 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2 — session ID on the record, while still running</td><td>Same blocked run: the record is <code>running</code> with the session ID. After a full run, each of the three records holds its CLI's ID. Mutation: no write when the event arrives → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3 — reported token counts; estimate flagged</td><td>Ledger rows: Claude 18 / 178 / 46256 cache, Codex 5935 / 56 / 31744 cache, <code>isEstimated: false</code>; with the usage event withheld, that row is flagged. Mutations: usage event ignored → 3 red; Codex cached input counted twice → 4 red; flag never set → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4 — start refused with 409 naming the flag</td><td>Two tests through the real preflight with fake CLIs on PATH. Mutations: <code>--json</code> dropped from <code>stageCommand</code> → 3 red; <code>--output-format</code> dropped → 3 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5 — recorded samples, malformed line, unknown event</td><td><code>harness-events.test.ts</code>, both CLIs. Mutations: malformed line dropped → 4 red; unknown event printed → 9 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 6 — a line split across chunks</td><td>Both recordings fed in pieces of 1, 7, 64 and 1000 characters give the same events, text and usage. Mutation: no buffering → 3 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 7 — every event as a <code>task:event</code> frame, in order</td><td>The frames of a full run equal the parsed recordings, phase after phase, each with the task ID. Mutation: frame not sent → red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 8 — OpenCode and home-lab unchanged</td><td><code>opencode.ts</code> and <code>homelab.ts</code> are not in the diff; their existing suites pass unedited; a new test shows OpenCode passing event-looking lines through untouched. Mutation: OpenCode filtering JSON lines → red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 9 — release-gate suites and local CI</td><td><code>npm run ci</code>: 107 files, 1427 tests passed, with the fake CLI printing event streams.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 10 — nothing about the machine in the recordings</td><td>A test checks both files for paths, lists and account fields.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Other mutations</td><td>Claude run without <code>--verbose</code> → 9 red; session reported on every event → 2 red; tool result not cut → 3 red. All 15 mutations were restored from saved copies and the full CI re-run green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — why a failed run failed</td><td><code>harness-failure-text.test.ts</code>: a stand-in that fails as codex-cli does in <code>--json</code> mode (constant line and a log line on stderr, the cause as <code>error</code> and <code>turn.failed</code> events, exit 1). All four runners' halt messages and the verifier's error name the cause and not the stderr line. Mutations: helper reduced to <code>stderr || stdout</code> → 7 red; verifier reading stderr first → 1 red; last message not preferred over the whole run → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — no usage event, usage-looking output</td><td>A command prints <code>Input tokens: 1,000 / Output tokens: 200</code> and the usage event never arrives: the row is flagged as an estimate and does not hold 1000 / 200. Mutations: fallback to the text parser → 1 red; adapter not flagging rendered output → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — rendered text</td><td>A heredoc tool call stays on one line (mutation → 1 red); an error the CLI says twice is shown and kept once (mutation → 2 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — local CI</td><td><code>npm run ci</code> after the rework: 108 files, 1439 tests passed. The seven rework mutations were restored from saved copies with their checksums verified.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real CLIs</td><td>Each CLI was run once to record its stream. The adapters themselves were not run end to end against the real CLIs, and the harness smoke was not re-run.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 91 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Round 2. The round-1 blocker is fixed. With the installed <code>codex-cli</code> 0.159.3 against a local provider that rejects the model, the halt message and the model verification error both name the cause, and neither holds <code>Reading additional input from stdin...</code>. The token-fallback note and the three small nits from round 1 are fixed too.</p>
+    <p>All ten acceptance criteria hold. <code>npm run ci</code> is green (108 files, 1,439 tests). Of 36 mutations I ran in a scratch copy, 33 turn tests red. The other three are the untested lines noted on <code>claude.ts</code>.</p>
+    <p>Not blocking: four optional notes inline (<code>events.ts:292</code>, <code>claude.ts:120</code>, <code>invocation.ts:32</code>, <code>harness-events-drain.test.ts:111</code>) and two new <code>FINDING</code> notes under General comments, one <code>[SAME-CLASS]</code> and one <code>[ADJACENT]</code>. For your QA: no real CLI has yet run a successful phase through the adapters, as the Test plan says.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 80 — Changes requested</b>
+    <p>One blocking finding, inline on <code>src/supervisor/adapters/codex.ts</code>. Report returned to In progress.</p>
+    <p>A failed Codex run no longer says why it failed. In <code>--json</code> mode Codex reports errors as events on stdout and always leaves one line on stderr, and the halt message and the model verification error are both built from stderr first. Measured with the installed <code>codex-cli</code> 0.159.3: both now read <code>Reading additional input from stdin...</code>, where <code>HEAD</code> gave the CLI's error.</p>
+    <p>The rest holds. All ten acceptance criteria pass their own tests, <code>npm run ci</code> is green (107 files, 1,427 tests), and nine of the writeup's mutations, repeated in a scratch copy, each turn tests red. The built preflight accepts the installed <code>claude</code> 2.1.292 and <code>codex-cli</code> 0.159.3.</p>
+    <p>Not blocking: a note on the token fallback that is worth taking in the same round (<code>drainCoordinator.ts:1202</code>), three small nits, and two <code>FINDING</code> notes under General comments, both <code>[ADJACENT]</code>. The first is a live, low-severity defect that predates this change: the supervisor corrupts a character that is split across two pipe reads.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. The blocking
+       finding and the token-fallback note are fixed, the three small nits are fixed, and the two
+       <code>FINDING</code> notes are answered without a code change.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-06 via a drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: what I checked.</b> I started from the files on disk, read the whole diff and every new file again, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Round-1 blocker:</b> fixed, with the real CLI too; see the note on <code>test/harness-failure-text.test.ts</code>. The four runners (<code>refine.ts:164</code>, <code>implement.ts:94</code>, <code>review.ts:83</code>, <code>rework.ts:96</code>) and <code>modelVerification.ts:66</code> call <code>harnessFailureText</code>. No other reader of a harness result's <code>stderr || stdout</code> is left in <code>src/</code>.</li>
+      <li><b>Round-1 notes:</b> all five are in the tree. A run read as events that reports no usage is estimated and flagged. A tool call stays on one line. An error the CLI says twice is shown once. The README names <code>raw_text</code>. The recording's <code>init</code> event no longer has the two emptied lists. Undoing each of the first three turns a test red, except for the Claude half of the first (note on <code>claude.ts</code>).</li>
+      <li><b>AC 1, 2, 7:</b> with the fake CLI holding back its last event, the terminal frames already show the tool call, its output and <code>DONE</code>, and the record read through the API is <code>running</code> with its session ID. The <code>task:event</code> frames equal the parsed recordings, in order, each with the task ID. Dropping the session write, the frame, or the frame's task ID each turns tests red.</li>
+      <li><b>AC 3:</b> the ledger rows hold the recordings' counts (Claude 18 / 178 / 46,256 cache; Codex 5,935 / 56 / 31,744 cache) and are not flagged. With the usage event withheld the row is flagged. Ignoring the usage, counting Codex cached input twice, and not storing the flag each turn tests red.</li>
+      <li><b>AC 3, what Claude's counts cover:</b> in <code>claude</code> 2.1.292 the <code>result</code> event's <code>usage</code> is the sum of the per-model totals in <code>modelUsage</code>, which cover the main loop, sub-agents and internal calls such as compaction. I read that in the installed CLI's code. So the four counts are the whole run's. The row prices them at the stage's one model, which is exact when the run used one model, as the recording did.</li>
+      <li><b>AC 4:</b> both 409 tests go through the real preflight. Dropping <code>--json</code>, <code>--output-format</code> or <code>--verbose</code> from <code>stageCommand</code> turns tests red. The built preflight raises no issue for any Claude or Codex stage of the seeded pipelines on the installed <code>claude</code> 2.1.292 and <code>codex-cli</code> 0.159.3.</li>
+      <li><b>AC 5, 6:</b> both recordings, with a malformed line and with an unknown event added, and cut into pieces of 1, 7, 64 and 1,000 characters, give the same events, text and usage. Removing the line buffering turns three tests red.</li>
+      <li><b>AC 8:</b> <code>opencode.ts</code> and <code>homelab.ts</code> are identical to <code>HEAD</code>, and their test files are not in the diff.</li>
+      <li><b>AC 9:</b> <code>npm run ci</code> passes on the working tree: typecheck, lint, format and build are clean, and all 108 files and 1,439 tests pass, the counts the Test plan gives. The four new test files and the three suites that drive a whole queue run passed six more runs in a row.</li>
+      <li><b>AC 10:</b> I listed every key of every event in both recordings and searched them for home paths, the user name, an e-mail address and key or account fields. There are none.</li>
+      <li><b>Mutations:</b> 36 in a scratch copy, 33 red. The seven rework mutations give exactly the counts the writeup reports. The three that stay green are the two <code>flush</code> calls and the Claude flag. I ran those three against the full suite as well, in the scratch copy, where three unrelated files fail because it is not a Git repository: 1,424 tests pass with and without them.</li>
+      <li><b>Scope:</b> <code>opencode.ts</code>, <code>homelab.ts</code>, <code>smoke.ts</code>, <code>supervisor.ts</code>, <code>stageParameters.ts</code> and <code>ui/</code> are identical to <code>HEAD</code>. In the report file the diff holds only the status badge, the callouts and the ten ticks. The spec text is unchanged.</li>
+      <li><b>Size:</b> 87 MB of events fed in 64 KB pieces parse in about 0.2 s, and a single 16 MB line in about 0.4 s.</li>
+      <li><b>Writeup:</b> the header counts match the tree (43 files, +2166 / −91), the tour has one entry per changed file, and the line numbers I checked are right. One entry is behind: <code>src/supervisor/types.ts</code> lists two of the five fields the result gained. <code>errorText</code>, <code>lastMessage</code> and <code>renderedFromEvents</code> are missing from it.</li>
+    </ul>
+    <p>My probes and mutations ran only in scratch copies and temporary directories. Apart from this file and the report, <code>git status</code>, the code diff and the checksums of the changed files are the same before and after the review.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why the note on Claude's error results does not block.</b> It needs an error result without <code>result</code> text. API and model errors are not that shape, and a timeout or an abort has its own message. I have the shape from the CLI's code, not from a run.</li>
+      <li><b>Why the untested lines do not block.</b> They behave correctly; I ran each case by hand. Each is one line of wiring over logic that is tested, and every acceptance criterion has its own test.</li>
+      <li><b>How I ran the real CLIs.</b> <code>--help</code>, <code>--version</code>, and failing Codex runs pointed at a local stand-in for the provider on <code>127.0.0.1</code>, with an empty <code>CODEX_HOME</code>, so no account and no tokens were used. I did not run the real <code>claude</code>: on this machine <code>claude</code> is a wrapper that reports each session to cmux. For the shape of a failing Claude run I rely on round 1's measurement. No real CLI has run a successful phase through the adapters. That remains for your QA.</li>
+      <li><b>Reading the Claude CLI's code.</b> To settle what its <code>usage</code> covers I read the installed 2.1.292 binary: how the <code>result</code> event is built, and the schema text for <code>modelUsage</code>. The second AC 3 bullet above, the note on <code>events.ts:292</code> and the second FINDING rest on that reading, not on a run.</li>
+      <li><b>AC 8 and the halt text.</b> <code>harnessFailureText</code> also serves OpenCode and home-lab stages. Measured with a failing stand-in on <code>HEAD</code> and on this tree: the halt message is the same text without its trailing newline, and a blank stderr no longer hides a cause printed on stdout. AC 8 names the arguments, the terminal output and the cost row, and none of those changed, so I judged it unaffected.</li>
+      <li><b>Several Codex turns.</b> The report says to sum every <code>turn.completed</code>, and the recording has one. Whether a second one in the same run would carry its own counts or a running total is not established. <code>codex exec</code> runs one turn per prompt, so I accept it.</li>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. As in round 1, I accept the run: the change adds no native dependency.</li>
+      <li><b><code>docs/architecture.html</code>.</b> Its WebSocket list still calls <code>task:stdout</code> a chunk of the CLI's stdout and does not list <code>task:event</code>. #M8.7·2 already covers bringing that list up to date, so I did not record it again.</li>
+      <li><b>Round-1 findings.</b> Both stay open as recorded below. I measured the first again on this tree: a character cut across two pipe reads still arrives as three replacement characters.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] The harness smoke's two marker checks still read the adapter's <code>stdout</code>, which now holds tool output (<code>runHarnessSmoke</code> in <code>src/supervisor/smoke.ts</code>, lines 213 and 283).</b><br>The rework fixed six readers that took <code>stdout</code> for the CLI's final message: five failure texts and the usage fallback. Two further instances remain. I counted them with <code>grep -rn "stdout.includes" src/</code>, which has no other hit. Line 283 decides the slash-command probe, whose token “appears only if the CLI loaded the skill”. I ran <code>runHarnessSmoke</code> with a stand-in for both CLIs whose agent reads the probe skill file with a tool and then asks what to do instead of replying with the token. <code>HEAD</code> reports <code>ruled-out</code> for Claude and for Codex. This tree reports <code>confirmed</code> for both, because the file's text is now in <code>stdout</code>. Line 213 is not affected in practice. Nothing is wrong today: in the last recorded smoke run (2026-10-01) Claude replied with the token, and Codex read the skill and replied with it, which gives <code>confirmed</code> on both trees. So I did not block on it. It is worth fixing, and it is small: read <code>lastMessage ?? stdout</code> at both lines and add one case to <code>test/harness-smoke.test.ts</code>. Widen this report if it goes another round. Otherwise do it before the next <code>npm run smoke:harnesses</code>, the run that will also refresh the command lines in <code>docs/harness-compatibility.html</code>. Not covered elsewhere: the M8 notes index has a finding on these two lines, but it is about a timed-out run judged by its exit code. I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>smoke.ts</code>, <code>runHarnessSmoke</code>, <code>PROBE_TOKEN</code> and <code>stdout.includes</code>.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] On a resumed Claude session the <code>result</code> event's totals already include the earlier turns, so each reply turn planned in #M8.4·1 would put the earlier tokens into the cost ledger again (<code>createClaudeEventParser</code> in <code>src/supervisor/events.ts</code>, lines 291–312; <code>phaseTokens</code> in <code>src/orchestrator/drainCoordinator.ts</code>, line 1187).</b><br>This report reads Claude's usage from the final <code>result</code> event as given. That is right for a fresh session, which is every session today. In <code>claude</code> 2.1.292 that <code>usage</code> is the sum of the per-model totals in <code>modelUsage</code>, and the CLI's own schema text for those totals says: “a resumed or forked session continues from the totals its transcript saved, when it has them (so the first result already carries the earlier turns)”. #M8.4·1 plans <code>claude -p --resume &lt;session-id&gt;</code> and gives each reply turn “its own transcript, cost row and time limit”. Read the way this report reads it, a reply's row would hold the whole session so far, and the tokens of the phase it continues would be in the ledger twice. I read this in the installed CLI's code and did not run a resumed session. Settle it when #M8.4·1 is refined: its two-turn test can compare the second turn's <code>usage</code> with the first's, on both CLIs. For Codex I could not establish whether <code>turn.completed</code> after <code>codex exec resume</code> carries that turn's counts or a running total. If the totals carry over, the reply's row needs the difference from the execution it continues. Not covered elsewhere: I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>modelUsage</code>, <code>total_cost_usd</code>, <code>turn.completed</code> and “running total”. #M8.4·1 mentions the cost row but not what its usage holds.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I read the whole diff and every new file, checked each acceptance criterion against the code, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>AC 1:</b> with the fake CLI holding back its last event, the <code>task:stdout</code> frames already carry the tool call, its output and <code>DONE</code>, and no JSON.</li>
+      <li><b>AC 2:</b> the coordinator writes the session ID in its <code>onEvent</code> handler, after <code>onInvocation</code> has inserted the row. The test reads the record through the API while the process is still blocked.</li>
+      <li><b>AC 3:</b> the ledger rows hold the recordings' counts: Claude 18 / 178 / 46256 cache, Codex 5935 / 56 / 31744 cache. The four Claude counts are separate, not overlapping: priced at Haiku 4.5 rates they add up to $0.0234354, the <code>total_cost_usd</code> the recording itself reports. The Codex mapping has no such cross-check, as focus area ① says. The fallback has a gap; see the note on <code>drainCoordinator.ts:1202</code>.</li>
+      <li><b>AC 4:</b> two tests go through the real preflight. I also ran the built preflight against the installed CLIs: both seeded Claude and Codex pipelines pass, so a real start is not refused.</li>
+      <li><b>AC 5:</b> both recordings are replayed with a malformed line and with an unknown event type added. The line reaches the text unchanged, the event is delivered raw, and every other event is the same as without them. These cases run on the stream the adapters use; the adapter tests replay the clean recordings.</li>
+      <li><b>AC 6:</b> pieces of 1, 7, 64 and 1000 characters give the same events, text and usage. A cut inside a multi-byte character is a different matter; see the first FINDING.</li>
+      <li><b>AC 7:</b> the frames captured at <code>TerminalMultiplexer.broadcast</code> equal the parsed recordings, in order, each with the task ID.</li>
+      <li><b>AC 8:</b> <code>opencode.ts</code> and <code>homelab.ts</code> are identical to <code>HEAD</code>, and their suites pass unedited.</li>
+      <li><b>AC 9:</b> <code>npm run ci</code> passes on the working tree: typecheck, lint, format and build are clean, and all 107 files and 1,427 tests pass, the counts the Test plan gives. The three new test files passed six more runs in a row.</li>
+      <li><b>AC 10:</b> I read both recordings and searched them for home paths, the user name, an e-mail address, and key or account fields. There are none.</li>
+      <li><b>Scope:</b> the phase runners, <code>smoke.ts</code>, <code>modelVerification.ts</code> and the UI are identical to <code>HEAD</code>. The stage <code>parameters</code> allow-list is unchanged. No event halts or passes a phase. In the report file the change touches only the status badge, the writeup link and the ten ticks.</li>
+      <li><b>Migrations:</b> 012 and 013 each add one nullable column, are registered in order, and are tested up and down. A row written before 013 reads as unknown.</li>
+      <li><b>Security:</b> <code>task:event</code> frames go to the same local-only socket as <code>task:stdout</code>. The record gains only the session ID. The recordings hold no secret.</li>
+      <li><b>Docs:</b> the README names the flags, the <code>task:event</code> frame and the estimate flag. <code>docs/harness-compatibility.html</code> and <code>.json</code> still show the old command lines until someone runs the smoke, which spends tokens; focus area ③ says so.</li>
+      <li><b>Writeup:</b> the header counts (36 files, +1811 / −78) and the tour's line numbers match the tree.</li>
+    </ul>
+    <p>My mutations and probes ran only in a scratch copy and in temporary directories. <code>git status</code>, the code diff and the checksums of the untracked files are the same before and after the review.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed. One correction to what was true at the time: <code>modelVerification.ts</code> and the four phase runners are no longer identical to <code>HEAD</code>; each now calls <code>harnessFailureText</code> for its failure text (two lines per runner, one in the verifier). <code>smoke.ts</code>, the UI, <code>opencode.ts</code> and <code>homelab.ts</code> are still untouched. The header counts are refreshed: 43 files, +2166 / −91.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>AC 3 and the fallback.</b> AC 3 says a row written without a usage event is flagged as an estimate. The report's Details ask for the fallback to <code>parseTokenUsage</code> and for the flag to come from its <code>isEstimated</code>, which is false when it reads a usage line. The two disagree when the rendered text of a Claude or Codex run holds such a line. I judged the implementation by the Details, which it follows exactly, and by AC 3's own test, which passes and turns red when the usage event is ignored. So the gap is a note on <code>drainCoordinator.ts:1202</code>, not a blocker. I recommend closing it in this round.</li>
+      <li><b>Why the Codex finding blocks although every criterion passes.</b> The report's Details state that the phase runners' failure messages and the verification error keep working unchanged, and the definition of done asks for no regression. Both are measurably false for Codex.</li>
+      <li><b>How I ran the real CLIs.</b> Only in ways that cannot spend tokens: <code>--help</code> and <code>--version</code>, and failing runs with an isolated config directory and no credentials. One Codex run was refused before it sent anything, one was rejected by the real API with 401, and the others went to a local stand-in for the provider. I did not run a successful phase on a real CLI. That remains for your QA, as the Test plan says.</li>
+      <li><b>CLI versions.</b> The report was checked against <code>claude</code> 2.1.288, the recording is from 2.1.291, and 2.1.292 is installed now. The built preflight passes on 2.1.292, and its events from a failing run parsed cleanly.</li>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no native dependency, so I accept the run.</li>
+      <li><b>Two migrations.</b> The report names one migration and the change adds two, one per table. I accept the reason in focus area ③.</li>
+      <li><b>AC 7 at the multiplexer.</b> The test captures frames where the coordinator hands them to the multiplexer, not on a socket. Delivery from there is the same path <code>task:stdout</code> already uses, so I accept it.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Agreed on each. The AC 3 gap is closed in this round (reply on <code>drainCoordinator.ts:1202</code>), and the Codex failure text is restored (reply on <code>codex.ts:105</code>). Nothing was run against the real CLIs in the rework either; the regression test reproduces the Codex case with a stand-in, as you suggested, so it needs no CLI.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Live defect, low severity: a character split across two pipe reads is corrupted, because the supervisor decodes each chunk on its own (<code>ProcessSupervisor.spawnProcess</code> in <code>src/supervisor/supervisor.ts</code>, lines 243 and 251, <code>chunk.toString()</code>).</b><br>A pipe read can end in the middle of a multi-byte UTF-8 character, and the pieces then decode to U+FFFD replacement characters. I measured it through the built <code>ClaudeCodeAdapter</code> with a stand-in CLI that writes one event in two parts, cut inside the arrow of <code>café → done</code>. The <code>text</code> event, the <code>task:stdout</code> text and the result all hold three replacement characters where the arrow was. The line still parses, because the damage is inside a JSON string, so AC 6 holds. Its test cuts JavaScript strings, never bytes, and cannot see this. The defect is older than this change and affects every harness, on stdout and stderr, so it can already garble terminal output on <code>main</code>. I record it now for two reasons. An event line holds a whole message or tool result, and a line longer than one pipe read is always split. And the events are what #M8.1·3 will save, which makes the damage permanent. The fix is small: <code>setEncoding('utf8')</code> on both streams, or one <code>StringDecoder</code> per stream, with a test that cuts a multi-byte character. It is worth doing before #M8.1·3, and it could be added to this report's rework, since the adapters now depend on it; your call. Not covered elsewhere: I searched <code>docs/tasks/**</code> and every <code>notes.md</code> for <code>supervisor.ts</code>, <code>spawnProcess</code>, <code>chunk.toString</code>, <code>setEncoding</code>, <code>StringDecoder</code> and <code>U+FFFD</code>. The only hits, on the first two, are about process groups and about the exit code of a CLI that never started.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Not fixed in this report, by the loop's rule rather than on the merits: this run records review findings as notes and widens a report only for the defect it is already about, and this one predates the change and sits in <code>supervisor.ts</code>, outside the report's area. I agree it should be fixed before #M8.1·3 saves the events. It is raised to the owner as a live defect and will be recorded in this report's Findings section and the M8 notes index when the report closes.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] For Claude messages the events drop the rest of the CLI's line, which #M8.1·3 plans to save and #M8.2·2 plans to show (<code>createClaudeEventParser</code> in <code>src/supervisor/events.ts</code>, lines 243–261; <code>HarnessEventStream.line</code>, line 156).</b><br>For a Claude <code>assistant</code> or <code>user</code> line the parser emits one event per content block and sets <code>raw</code> to that block. The rest of the line is not passed on: <code>parent_tool_use_id</code>, <code>uuid</code>, <code>timestamp</code>, the message's own <code>usage</code>, and <code>tool_use_result</code>, the structured form of a tool result. Two things follow. A step taken by a sub-agent cannot be told from the main agent's, because <code>parent_tool_use_id</code> is what marks it. And the original lines cannot be rebuilt from the events. This report asks for neither, so the implementation is within its scope. But #M8.1·3 says a transcript "holds the events from M8.1·2", and #M8.2·2 asks for a toggle that "shows the raw lines". With the events as they are, that toggle has nothing to show for a Claude message. Codex events, and Claude's <code>result</code> and top-level unknown events, keep the whole line. Decide it when #M8.1·3 is refined: either the stream also hands each parsed line to its listener (it holds the line in <code>line()</code>), or each block event carries the fields around it. Not covered elsewhere: I searched <code>docs/tasks/**</code> and the notes for <code>parent_tool_use_id</code>, <code>tool_use_result</code>, <code>events.ts</code>, <code>createClaudeEventParser</code> and <code>raw line</code>. Only #M8.2·2's own wording matches.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change in this report; it asks for neither. Recorded as a finding for the owner, and it is the right question to settle when #M8.1·3 is refined, since that report must decide what a transcript line holds.</p>
+        </div>
+      </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. Migrations 012 and 013 run when the daemon next starts and each
+     adds one nullable column. A daemon on this version refuses to start a queue whose CLI does not
+     list the event-stream flags, naming the flag. To back out, revert the commits and run the two
+     migrations' <code>down</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -109,7 +109,8 @@ present a loopback `Host` and, for browser writes, the daemon's own origin inclu
 that keeps its external hostname gets `403` on every request. Pipeline stage `parameters` accept only `endpoint`,
 `endpointUrl`, `baseUrl`, `server`, and `timeoutMs`. Each harness phase runs with a 60-minute default
 time limit (`timeoutMs` overrides it). On timeout, Baymax terminates the harness's whole process
-group. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
+group and halts the run with `HARNESS_EXECUTION_FAILED`, whatever the CLI exited with (Codex exits 0
+when it is stopped). Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
 `homelab`); `agy` is detected but has no adapter yet. A report reaches finalize only when its newest review
 callout (review-report places it first in the report) reads `confidence NN — promoted to QA`
 with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_CONFIDENCE_SCORE` or `INVALID_CONFIDENCE_SCORE`). Pipelines can be edited while a queue runs. Each task runs on a copy of its pipeline, taken when the drain first starts work on it and kept across halts, retries and daemon restarts, so an edit reaches only tasks that have not started. A task halts (`REWORK_CAP_EXCEEDED`) when its failed review rounds reach that copy's `maxReviewRounds` (3 by default); the halt reports `failedRounds` and `maxReworkRounds`.
@@ -207,6 +208,12 @@ You can also interact with and script the daemon directly using `curl` or any HT
   ```bash
   curl -s http://127.0.0.1:4000/api/costs/summary | jq .
   ```
+- **Execution Records** (read-only; one per harness process a queue run started, newest first):
+  ```bash
+  curl -s 'http://127.0.0.1:4000/api/executions?projectId=PROJECT_ID&taskId=TASK_ID&limit=20' | jq .
+  curl -s http://127.0.0.1:4000/api/executions/EXECUTION_ID | jq .
+  ```
+  Each record holds the run, project, queue item, task and phase; the harness, model and effort; the binary and its full argument list, the working directory, and the environment variables Baymax itself added (never the inherited environment; an API key is stored as `[redacted]`); the start and end time, duration, exit code, signal, whether the phase timed out, and the halt reason it led to. The record's ID is the execution's cost ledger row ID. `projectId`, `taskId` and `limit` are optional; `limit` defaults to 100 and accepts 1–500. A record is written when the process starts (`state: "running"`) and again when it exits (`finished`). A record still `running` when the daemon starts belongs to a daemon that died mid-phase and is reported as `interrupted`. The records are an audit trail in SQLite (`executions`): nothing reads them to decide what to run, and a failed record write is logged without stopping the run.
 - **Model Prices** (USD per million tokens; a model with no price is costed at $0.00):
   ```bash
   curl -s http://127.0.0.1:4000/api/rate-cards | jq .

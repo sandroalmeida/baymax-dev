@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Record every phase execution</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Record every phase execution</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: each agent run gets a stored record with the exact command, its timing and how it ended.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M8.1·1</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Baymax keeps no record of the agent runs it starts. The command line is never shown, and
+     once a phase ends only its cost row remains. The architecture document already promises per-stage audit
+     records in SQLite (start time, duration, exit code, harness, model); they were never built. This task
+     adds one stored record per harness run. Every later M8 task builds on it.</p>
+
+  <h2>Details</h2>
+  <p>The record is an audit trail. Disk badges stay the only lifecycle state, and nothing reads the
+     record to decide what to dispatch.</p>
+  <ul>
+    <li><b>Area touched</b> — a new migration in <code>src/db/migrations/</code> (after <code>010_current_builtin_models</code>), a new store in <code>src/db/</code>, <code>src/orchestrator/drainCoordinator.ts</code> (<code>run</code> and <code>executePhase</code>, where <code>executionId</code> is created today), the adapters in <code>src/supervisor/adapters/</code> (they must expose the command they build), <code>src/supervisor/types.ts</code>, and a new read route in <code>src/server/routes/</code>.</li>
+    <li><b>Record</b> — the ID is the existing <code>executionId</code>, which is already the cost ledger row ID. It stores the run ID, project, task ID, task file, phase, harness, model, effort, the binary and the full argument list, the working directory, the environment variables Baymax itself added (for example <code>CLAUDE_HEADLESS_ENV</code>; never the inherited environment), start and end time, duration, exit code, signal, whether it timed out, and the halt reason it led to.</li>
+    <li><b>Written twice</b> — once when the process starts, marked unfinished, and again when it exits. A daemon killed mid-phase therefore leaves a row, and the restart marks it interrupted.</li>
+    <li><b>Timeouts</b> — the adapters drop the supervisor's <code>timedOut</code> flag, and Codex exits 0 on SIGTERM, so a timed-out Codex phase looks like a clean exit (M7 finding). Carry <code>timedOut</code> through <code>HarnessExecutionResult</code> and halt a timed-out phase whatever its exit code.</li>
+    <li><b>API</b> — proposed <code>GET /api/executions?projectId=…&amp;taskId=…</code> (newest first) and <code>GET /api/executions/:id</code>.</li>
+    <li><b>Constraint</b> — no change to dispatch decisions, to the cost ledger rows, or to what the stage <code>parameters</code> allow-list accepts.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">After a queue run, every harness run has one record, and its stored binary and arguments reproduce the same invocation when pasted into a shell.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A daemon killed mid-phase leaves an unfinished record, and after the restart the API reports it as interrupted.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A phase that reaches its time limit is recorded as timed out and halts the run, including when the CLI exits 0.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the store, the migration's up/down, and a coordinator run that writes the start and end of a record.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>None. This is the first M8 task.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

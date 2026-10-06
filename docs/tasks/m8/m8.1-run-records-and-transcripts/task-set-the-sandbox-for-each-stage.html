@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Set the sandbox for each pipeline stage</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Set the sandbox for each pipeline stage</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: each stage states what its agent may touch, and Baymax passes that to the CLI and records it.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M8.1·4</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Baymax starts each agent with only a model and an effort, so what the agent may touch comes from each CLI's
+     own configuration, which Baymax neither shows nor checks. In the first real run a Codex reviewer could edit
+     the report but was refused the Docker socket, so it could never run local CI and failed 22 review rounds.
+     This task lets each pipeline stage set its sandbox, passes it to the CLI, and records it on the run.</p>
+
+  <h2>Details</h2>
+  <p>The flags and their values were read from the help of <code>claude</code> 2.1.288 and <code>codex-cli</code>
+     0.159.3 on 2026-10-06. Which Codex mode reaches the Docker socket was not tested; only
+     <code>danger-full-access</code> is certain to.</p>
+  <ul>
+    <li><b>Area touched</b> — <code>src/db/types.ts</code> (<code>PipelineStageConfig</code>), <code>src/db/pipelines.ts</code> and a new migration, <code>src/server/routes/pipelines.ts</code> (<code>stageConfigSchema</code>, <code>updateStageConfigSchema</code>), <code>src/orchestrator/stageParameters.ts</code> (its comment on permissions), <code>src/supervisor/adapters/claude.ts</code> and <code>src/supervisor/adapters/codex.ts</code> (<code>buildArgs</code>), <code>src/supervisor/compatibility.ts</code> (<code>stageCommand</code>), <code>src/orchestrator/phases/refine.ts</code> (<code>resolveHarnessAdapter</code>), the execution store from M8.1·1, and <code>ui/src/components/PipelineEditor.tsx</code>.</li>
+    <li><b>Stage setting</b> — a new optional stage field next to <code>effort</code>, with a fixed set of values for each harness. Codex: <code>read-only</code>, <code>workspace-write</code>, <code>danger-full-access</code>, passed as <code>--sandbox</code>. Claude: the choices of <code>--permission-mode</code> (<code>acceptEdits</code>, <code>auto</code>, <code>bypassPermissions</code>, <code>manual</code>, <code>dontAsk</code>, <code>plan</code>).</li>
+    <li><b>Unset is the default</b> — a stage with no value passes no flag, so the CLI's own configuration applies and existing pipelines issue the same commands as today.</li>
+    <li><b>Validation</b> — a value that is not in the stage's harness list is refused with <code>400</code>. So is any value on an OpenCode or home-lab stage, which have no verified flag.</li>
+    <li><b>This reverses a deliberate rule</b> — <code>stageParameters.ts</code> rejects anything that changes permissions, because pipelines are editable over HTTP. Keep that rule for the free-form <code>parameters</code>: the sandbox is a separate field that accepts only the listed values, never arguments.</li>
+    <li><b>Record</b> — the execution record stores the mode each run was issued with, or that none was set. The pipeline copy a task takes when it starts carries the setting.</li>
+    <li><b>Same-session reply</b> — a reply turn (M8.4·1) is issued with the mode of the execution it continues.</li>
+    <li><b>Preflight</b> — add <code>--sandbox</code> and <code>--permission-mode</code> to <code>stageCommand</code> for stages that set a mode.</li>
+    <li><b>Editor</b> — the stage row shows the setting. Choosing <code>danger-full-access</code> or <code>bypassPermissions</code> shows a warning that the agent runs without a sandbox on the daemon host.</li>
+    <li><b>Constraint</b> — no built-in pipeline gets a mode from this task. Review and rework stages write the report and the writeup, so the editor warns when a Codex stage for those phases is set to <code>read-only</code>.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">A pipeline whose Codex review stage is set to <code>danger-full-access</code> issues <code>codex exec --sandbox danger-full-access …</code> for that phase, and the execution record shows the mode.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A stage with no mode set issues the same command as before this task, and migrating an existing database leaves every stage unset.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Saving a stage with a value outside its harness list, or with any value on an OpenCode or home-lab stage, returns <code>400</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when a stage sets a mode and the installed CLI does not list <code>--sandbox</code> or <code>--permission-mode</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The pipeline editor shows and changes each stage's mode, and warns on the two modes that run without a sandbox.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the adapters' arguments for every listed value, the route validation, and that free-form <code>parameters</code> still reject permission keys.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>M8.1·1 — the execution record that stores the mode.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

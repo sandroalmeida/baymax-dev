@@ -5,6 +5,7 @@
 export * from './types.js';
 export * from './supervisor.js';
 export * from './invocation.js';
+export * from './events.js';
 export * from './adapters/claude.js';
 export * from './adapters/codex.js';
 export * from './adapters/opencode.js';

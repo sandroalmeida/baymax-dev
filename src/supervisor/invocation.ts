@@ -23,6 +23,23 @@ export function describeInvocation(
   return { command, args: [...args], cwd, env };
 }
 
+/**
+ * Why a harness run failed, for a halt message or a verification error. A CLI in event mode
+ * reports its errors as events and may leave unrelated lines on stderr (Codex prints one on every
+ * run), so the errors it reported come first. Stderr comes next, then the assistant's last
+ * message, which is all a text-mode run printed, and only then everything the run printed.
+ */
+export function harnessFailureText(
+  result: Pick<HarnessExecutionResult, 'stdout' | 'stderr' | 'errorText' | 'lastMessage'>,
+): string {
+  return (
+    result.errorText?.trim() ||
+    result.stderr.trim() ||
+    result.lastMessage?.trim() ||
+    result.stdout.trim()
+  );
+}
+
 /** Maps the supervisor's result to an adapter's, keeping how the process really ended. */
 export function toHarnessResult(result: ProcessExecutionResult): HarnessExecutionResult {
   return {

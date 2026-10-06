@@ -7,6 +7,7 @@ import type {
   OpenCodeExecuteOptions,
 } from '../types.js';
 import { ProcessSupervisor } from '../supervisor.js';
+import { describeInvocation, toHarnessResult } from '../invocation.js';
 
 export class OpenCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'opencode';
@@ -47,11 +48,9 @@ export class OpenCodeAdapter extends EventEmitter implements HarnessAdapter {
     return args;
   }
 
-  buildEnv(options?: OpenCodeExecuteOptions): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      ...options?.env,
-    };
+  /** The variables this adapter sets on top of the inherited environment. */
+  buildAddedEnv(options?: OpenCodeExecuteOptions): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...options?.env };
 
     const baseUrl = options?.baseUrl ?? this.options.baseUrl;
     if (baseUrl) {
@@ -66,6 +65,10 @@ export class OpenCodeAdapter extends EventEmitter implements HarnessAdapter {
     }
 
     return env;
+  }
+
+  buildEnv(options?: OpenCodeExecuteOptions): NodeJS.ProcessEnv {
+    return { ...process.env, ...this.buildAddedEnv(options) };
   }
 
   async execute(
@@ -84,6 +87,7 @@ export class OpenCodeAdapter extends EventEmitter implements HarnessAdapter {
     const args = this.buildArgs(prompt, options);
     const env = this.buildEnv(options);
     const timeoutMs = options?.timeoutMs ?? this.options.timeoutMs;
+    options?.onInvocation?.(describeInvocation(binary, args, cwd, this.buildAddedEnv(options)));
 
     const result = await this.supervisor.spawnProcess({
       command: binary,
@@ -103,12 +107,7 @@ export class OpenCodeAdapter extends EventEmitter implements HarnessAdapter {
       },
     });
 
-    return {
-      exitCode: result.exitCode ?? (result.timedOut ? 124 : 1),
-      stdout: result.stdout,
-      stderr: result.stderr,
-      durationMs: result.durationMs,
-    };
+    return toHarnessResult(result);
   }
 }
 

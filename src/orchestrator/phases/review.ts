@@ -7,6 +7,12 @@ import {
   parseStageParameters,
   phaseTimeoutMessage,
 } from '../stageParameters.js';
+import {
+  applyOutcomeReport,
+  parseOutcomeReport,
+  requestOutcomeReport,
+  type OutcomeReport,
+} from '../outcomeReport.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
@@ -49,7 +55,14 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
   const adapter = options.adapter ?? resolveHarnessAdapter(options.stageConfig, workingDirectory);
 
   // Construct prompt
-  const prompt = buildReviewPrompt(options.taskFilePath);
+  // The outcome report is asked for where the adapter's CLI can be asked.
+  const request = requestOutcomeReport(
+    adapter,
+    buildReviewPrompt(options.taskFilePath),
+    workingDirectory,
+    options.outcomeSchemaDir,
+  );
+  const prompt = request.prompt;
 
   // Construct execute options
   const parameters = parseStageParameters(options.stageConfig?.parameters);
@@ -60,6 +73,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    ...request.options,
   };
 
   const startTime = Date.now();
@@ -72,8 +86,12 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     failure: string;
   };
 
+  let report: OutcomeReport | null;
+
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
+    // A run that was not asked gave no report, whatever its last message looks like.
+    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -100,34 +118,40 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
 
   // The time limit decides before the exit code or the report does: a stopped CLI may exit 0.
   if (executionResult.timedOut) {
-    return {
-      success: false,
-      taskStatus: initialDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs: executionResult.durationMs,
-      error: phaseTimeoutMessage('review', executeOptions.timeoutMs),
-    };
+    return applyOutcomeReport<ReviewPhaseResult>(
+      {
+        success: false,
+        taskStatus: initialDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs: executionResult.durationMs,
+        error: phaseTimeoutMessage('review', executeOptions.timeoutMs),
+      },
+      report,
+    );
   }
 
   const durationMs = executionResult.durationMs;
 
   // Non-zero exit code failure
   if (executionResult.exitCode !== 0) {
-    return {
-      success: false,
-      taskStatus: initialDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      error: `Review harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
-    };
+    return applyOutcomeReport<ReviewPhaseResult>(
+      {
+        success: false,
+        taskStatus: initialDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        error: `Review harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+      },
+      report,
+    );
   }
 
   // Parse review history, confidence, and comments from disk
@@ -145,20 +169,23 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
 
   // If state machine signaled a halt (e.g. NEEDS_CLARIFICATION, REWORK_CAP_EXCEEDED)
   if (postDecision.action === 'halt') {
-    return {
-      success: false,
-      taskStatus: postDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: postDecision.reason,
-      confidence,
-      verdict,
-      commentsCount,
-      exitCode: 0,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      error: postDecision.message,
-    };
+    return applyOutcomeReport<ReviewPhaseResult>(
+      {
+        success: false,
+        taskStatus: postDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: postDecision.reason,
+        confidence,
+        verdict,
+        commentsCount,
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        error: postDecision.message,
+      },
+      report,
+    );
   }
 
   // A QA badge counts only when the report's newest review is a passing score >= 90
@@ -167,58 +194,88 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
       threshold: options.confidenceThreshold,
     });
     if (!gate.authorized) {
-      return {
-        success: false,
+      return applyOutcomeReport<ReviewPhaseResult>(
+        {
+          success: false,
+          taskStatus: 'QA',
+          shouldHalt: true,
+          haltReason: gate.haltReason,
+          confidence: gate.score ?? undefined,
+          verdict: gate.latestReview ?? verdict,
+          commentsCount,
+          exitCode: 0,
+          stdout: executionResult.stdout,
+          stderr: executionResult.stderr,
+          durationMs,
+          error: gate.message,
+        },
+        report,
+      );
+    }
+    return applyOutcomeReport<ReviewPhaseResult>(
+      {
+        success: true,
         taskStatus: 'QA',
-        shouldHalt: true,
-        haltReason: gate.haltReason,
+        shouldHalt: false,
         confidence: gate.score ?? undefined,
-        verdict: gate.latestReview ?? verdict,
+        verdict: 'Promoted to QA',
         commentsCount,
         exitCode: 0,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,
         durationMs,
-        error: gate.message,
-      };
-    }
-    return {
-      success: true,
-      taskStatus: 'QA',
-      shouldHalt: false,
-      confidence: gate.score ?? undefined,
-      verdict: 'Promoted to QA',
-      commentsCount,
-      exitCode: 0,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-    };
+      },
+      report,
+    );
   }
 
   // If returned to In progress (changes requested for rework)
   if (postDecision.taskStatus === 'In progress') {
-    return {
-      success: true,
-      taskStatus: 'In progress',
-      shouldHalt: false,
-      confidence,
-      verdict: verdict ?? 'Changes requested',
-      commentsCount,
-      exitCode: 0,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-    };
+    return applyOutcomeReport<ReviewPhaseResult>(
+      {
+        success: true,
+        taskStatus: 'In progress',
+        shouldHalt: false,
+        confidence,
+        verdict: verdict ?? 'Changes requested',
+        commentsCount,
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+      },
+      report,
+    );
   }
 
   // If status is still In Review without transitioning
   if (postDecision.taskStatus === 'In Review') {
-    return {
+    return applyOutcomeReport<ReviewPhaseResult>(
+      {
+        success: false,
+        taskStatus: 'In Review',
+        shouldHalt: true,
+        haltReason: 'STATUS_UNCHANGED',
+        confidence,
+        verdict,
+        commentsCount,
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        error: `Task status remained 'In Review' after review process completed with exit code 0`,
+      },
+      report,
+    );
+  }
+
+  // Any other status (e.g. Open, Done, etc.)
+  return applyOutcomeReport<ReviewPhaseResult>(
+    {
       success: false,
-      taskStatus: 'In Review',
+      taskStatus: postDecision.taskStatus,
       shouldHalt: true,
-      haltReason: 'STATUS_UNCHANGED',
+      haltReason: 'UNEXPECTED_STATUS',
       confidence,
       verdict,
       commentsCount,
@@ -226,23 +283,8 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
       stdout: executionResult.stdout,
       stderr: executionResult.stderr,
       durationMs,
-      error: `Task status remained 'In Review' after review process completed with exit code 0`,
-    };
-  }
-
-  // Any other status (e.g. Open, Done, etc.)
-  return {
-    success: false,
-    taskStatus: postDecision.taskStatus,
-    shouldHalt: true,
-    haltReason: 'UNEXPECTED_STATUS',
-    confidence,
-    verdict,
-    commentsCount,
-    exitCode: 0,
-    stdout: executionResult.stdout,
-    stderr: executionResult.stderr,
-    durationMs,
-    error: `Unexpected task status '${postDecision.taskStatus}' after review phase`,
-  };
+      error: `Unexpected task status '${postDecision.taskStatus}' after review phase`,
+    },
+    report,
+  );
 }

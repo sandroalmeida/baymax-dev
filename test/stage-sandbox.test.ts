@@ -205,6 +205,8 @@ describe('Stage sandbox setting (M8.1·4)', () => {
           new CodexAdapter({ sandbox: 'read-only' }).buildArgs('p', {
             model: 'm',
             reasoningEffort: 'high',
+            // A phase run asks for the outcome report; the preflight checks that flag too.
+            outputSchemaPath: '/data/schemas/report.json',
           }),
         ),
       ).toEqual(stageCommand(codexStage)!.flags);
@@ -213,6 +215,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
           new ClaudeCodeAdapter({ sandbox: 'plan' }).buildArgs('p', {
             model: 'm',
             reasoningEffort: 'high',
+            outputSchema: { type: 'object' },
           }),
         ),
       ).toEqual(stageCommand(claudeStage)!.flags);
@@ -221,10 +224,15 @@ describe('Stage sandbox setting (M8.1·4)', () => {
 
   describe('preflight', () => {
     it('checks the sandbox flag only for a stage that sets a mode', () => {
-      expect(stageCommand({ harness: 'codex', model: 'm' })!.flags).toEqual(['--model', '--json']);
+      expect(stageCommand({ harness: 'codex', model: 'm' })!.flags).toEqual([
+        '--model',
+        '--output-schema',
+        '--json',
+      ]);
       expect(stageCommand({ harness: 'codex', model: 'm', sandbox: 'read-only' })!.flags).toEqual([
         '--model',
         '--sandbox',
+        '--output-schema',
         '--json',
       ]);
       expect(stageCommand({ harness: 'claude', model: 'm' })!.flags).not.toContain(
@@ -233,6 +241,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       expect(stageCommand({ harness: 'claude-code', model: 'm', sandbox: 'plan' })!.flags).toEqual([
         '--model',
         '--permission-mode',
+        '--json-schema',
         '--output-format',
         '--verbose',
         '-p',

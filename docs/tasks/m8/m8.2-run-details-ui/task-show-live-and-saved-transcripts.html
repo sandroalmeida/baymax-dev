@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the run details page shows everything the agent output, live while it runs and afterwards.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.2·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,31 +25,71 @@
 
   <h2>Summary</h2>
   <p>The owner wants to watch everything an agent outputs for a task from one page, both while it
-     runs and later. This task adds the transcript view to the run details page.</p>
+     runs and later. This task adds a transcript view to the run details page: picking a run shows
+     the output saved for that execution, and while the run is live the view goes on with the
+     socket's frames, in order, with no gap and no repeat.</p>
 
   <h2>Details</h2>
   <p>The cockpit console keeps its current role; this view is per execution and is not capped at
      1,000 frames.</p>
   <ul>
-    <li><b>Area touched</b> — the run details component from M8.2·1, <code>ui/src/components/TerminalConsole.tsx</code>, <code>ui/src/hooks/useTerminalSocket.ts</code>, and <code>ui/src/types/websocket.ts</code>.</li>
-    <li><b>Loading</b> — selecting an execution loads its saved transcript in pages, then continues from the socket by sequence number while the run is live.</li>
-    <li><b>Rendering</b> — assistant text, tool calls with their input, tool results (collapsed by default) and errors are shown as distinct entries. A toggle shows the raw lines.</li>
-    <li><b>Following</b> — the view follows new output until the user scrolls up, and offers a way back to the end.</li>
-    <li><b>Constraint</b> — the view is read-only. Replying to the agent is M8.4·2.</li>
+    <li><b>Area touched</b> —
+      <ul>
+        <li><code>ui/src/components/TranscriptView.tsx</code> (new): the view for one execution.</li>
+        <li><code>ui/src/components/RunDetailsView.tsx</code>: an <b>Output</b> button on each run row opens the view in a row under that run, one run at a time. The component takes the app's socket manager as a new optional prop.</li>
+        <li><code>ui/src/App.tsx</code>: passes <code>socket.manager</code> to <code>RunDetailsView</code>. The page uses the app's one socket and opens no second one.</li>
+        <li><code>ui/src/types/websocket.ts</code>: <code>TerminalFrame</code> gains <code>executionId</code> and <code>seq</code>, which the daemon has sent since M8.1·3 (<code>src/server/types.ts</code>), and the file gains the types of a transcript line and its event.</li>
+        <li><code>ui/src/components/index.ts</code>, <code>ui/src/theme.css</code>, <code>README.md</code>.</li>
+        <li>Tests: <code>test/ui-transcript-view.test.tsx</code> (new) and <code>test/helpers/fakeDaemon.tsx</code>, which gains <code>GET /api/executions/:id/transcript</code>.</li>
+        <li>Not changed: <code>ui/src/components/TerminalConsole.tsx</code> (it is the cockpit's text console, and the Details line above says it keeps its role) and <code>ui/src/hooks/useTerminalSocket.ts</code> (<code>TerminalSocketManager.onFrame</code> already hands every frame to a listener; only the manager's own <code>frames</code> array is capped at 1,000, and this view does not read it). If the implementation finds it must change the hook, that edit is named in the writeup.</li>
+        <li>No daemon code changes. The view reads <code>GET /api/executions/:id/transcript?after=&amp;limit=</code> (<code>src/server/routes/executions.ts</code>) and the <code>task:event</code>, <code>task:stdout</code> and <code>task:stderr</code> frames that <code>executionOutput</code> in <code>src/orchestrator/drainCoordinator.ts</code> sends.</li>
+      </ul>
+    </li>
+    <li><b>Loading</b> —
+      <ul>
+        <li>The view listens on the socket first and then asks for the first page, so no line can fall between the two. A frame belongs to the view when its <code>executionId</code> is the execution shown and its <code>seq</code> is a number. Frames without a <code>seq</code> are not transcript lines (the readable <code>task:stdout</code> text of a Claude or Codex run repeats its events) and are ignored.</li>
+        <li>The view keeps the last sequence number it shows. A frame with that number plus one is added. A frame with a lower or equal number is dropped. A frame with a higher number means lines are missing: the view asks the API for the lines after the last one it shows and adds the frames it held back once the answer has filled the gap.</li>
+        <li>For a <b>running</b> execution the view loads page after page until the API says there are no more, and from then on follows the socket. It reads once more from the API when the socket connects again, and once more when the run ends, so the end of a transcript does not depend on the socket.</li>
+        <li>For an <b>ended</b> execution the view loads the first page and offers <b>Load more</b> while the API says <code>hasMore</code>. Each click loads the next page.</li>
+        <li>The API pages forward only, from line 1. Pages are 500 lines for an ended run and 2,000 (the API's limit) while catching up with a running one.</li>
+        <li>Known cost, accepted here: <code>readTranscript</code> reads the whole file for every page (recorded in <code>docs/tasks/m8/notes.md</code> from M8.1·3). Catching up with a running transcript of N lines costs N/2,000 reads of the file. That is one read for nearly every phase so far. Changing the reader is not part of this task.</li>
+      </ul>
+    </li>
+    <li><b>Rendering</b> — one entry per transcript line, by what the line holds:
+      <ul>
+        <li><code>text</code>: the assistant's text.</li>
+        <li><code>tool_call</code>: the tool's name and its whole input.</li>
+        <li><code>tool_result</code>: collapsed by default, opened by a click; marked as failed when <code>isError</code> is true.</li>
+        <li><code>error</code>: the message, marked as an error.</li>
+        <li><code>raw_text</code>, and the <code>stdout</code> and <code>stderr</code> chunks of a harness with no event mode: the text as printed, with <code>stderr</code> marked.</li>
+        <li><code>session</code> and <code>turn_completed</code>: one short line each (the session ID; the token counts when the event has them).</li>
+        <li><code>unknown</code>: nothing in the readable view.</li>
+        <li>A <b>Raw</b> toggle shows every saved line instead, <code>unknown</code> ones included, as the JSON the transcript holds: <code>seq</code>, <code>ts</code>, <code>stream</code> and the event with the CLI's own object in <code>raw</code> (and <code>envelope</code> where the line has one). These are the transcript's lines, not the CLI's lines rebuilt: one Claude line can become several saved lines, and every field the CLI printed is in one of them.</li>
+        <li>Everything is rendered as text. Nothing an agent or a tool printed is inserted as HTML.</li>
+      </ul>
+    </li>
+    <li><b>Following</b> — the view follows new output while its scroll position is at the end. Scrolling up stops the following, and a <b>Jump to end</b> button appears; the button, or scrolling back to the end, starts it again.</li>
+    <li><b>States</b> — the view says so when it is loading, when the daemon cannot be reached or answers with an error (with a way to try again), and when nothing was saved for the run.</li>
+    <li><b>Constraint</b> — the view is read-only: it sends <code>GET</code> requests and nothing over the socket. Replying to the agent is M8.4·2. The run list, the command view and the cockpit console behave as before. No new dependency.</li>
+    <li><b>Scope check</b> — this task adds a view; it fixes no defect, so there is no set of instances to widen it to. Not included: the width of the run table (a reviewer's note on M8.2·1, left for QA), a list that draws only the visible entries (a very long transcript is drawn whole once loaded), and reading a transcript from its end.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">During a live phase, the page shows each event as it arrives.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Reloading the page mid-phase shows the same content with no gap and no repeated entry.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The transcript of a phase that ended before the last daemon restart can be opened and read in full.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A transcript longer than one page loads further pages on demand.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">During a live phase, the view of the running execution shows each transcript frame as it arrives, without a further request. A test pushes frames through the app's socket and reads the entries.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Opening the transcript of a running execution, for the first time or again after a browser reload, shows lines 1 to n once each and in order, then goes on with the socket. Tests cover a frame that arrives while a page is still loading, a frame that repeats a shown line, and a frame that skips ahead; each is verified by a mutation that turns it red.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The transcript of a phase that ended before the last daemon restart can be opened and read in full: with no frame from the socket, the view reads every line from the API. (That the daemon serves the file after a restart is pinned by <code>test/transcript-drain.test.ts</code>.)</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A transcript longer than one page loads further pages on demand: an ended run shows its first page and <b>Load more</b>; each click adds the next page, and the button goes when the last page is in.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Assistant text, tool calls with their input, tool results and errors are distinct entries; a tool result is collapsed until opened; the <b>Raw</b> toggle shows the saved lines, and switching back restores the readable entries.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The view follows new output until the user scrolls up, then stops, and <b>Jump to end</b> starts it again.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A transcript of more than 1,000 lines is shown whole: the socket hook's 1,000-frame cap does not apply to it.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The view sends only <code>GET</code> requests and nothing over the socket, and text that looks like HTML is shown as text.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.1·3 — the transcript API and sequence numbers.</li>
-    <li>M8.2·1 — the run details page.</li>
+    <li>M8.1·3 — the transcript API and sequence numbers. Done.</li>
+    <li>M8.2·1 — the run details page. Done.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -57,7 +97,8 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code> describes the transcript view.</li>
+      <li><code>npm run ci</code> passes.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

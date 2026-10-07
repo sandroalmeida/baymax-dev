@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Count review rounds from run records</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Count review rounds from run records</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.3-outcome-contract/task-count-review-rounds-from-run-records.html"><code>task-count-review-rounds-from-run-records.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 16 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+572</span> / <span style="color:var(--bad)">−23</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Baymax now counts failed review rounds itself. When a review's process ends, its execution
+       record stores how it left the Status badge (<code>failed</code> for <code>In progress</code>,
+       <code>promoted</code> for <code>QA</code>). A task's failed rounds are the larger of those
+       records for its queue item and the failed headings in the report. The heading parser also
+       reads a heading that begins <code>Re-review</code>, and the operator's approval is placed
+       through that same parser. Look hardest at when the verdict is written
+       (<code>recordingAdapter</code> in <code>drainCoordinator.ts</code>) and at what an unreadable
+       heading now leads to (rework, not a halt).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>In the first real run one task went through 22 review and 22 rework executions against a limit
+     of 3. The limit was counted from headings the reviewer writes, and the reviewer headed 19 of its
+     22 failed rounds <code>Re-review …</code>, which the pattern did not match.</p>
+  <ul>
+    <li>A limit that depends on how an agent words a heading is not a limit.</li>
+    <li>M8.1·1 gave every harness run an execution record, so Baymax has a place of its own to count from.</li>
+    <li>The report's headings still count, so a lost database or a review made outside Baymax is not forgotten.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.3-outcome-contract/task-count-review-rounds-from-run-records.html"><code>task-count-review-rounds-from-run-records.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Failed rounds are the bold headings that begin <code>Review YYYY-MM-DD</code> and carry a score. A heading that begins <code>Re-review</code> is not seen at all.</li>
+        <li>A report sent back to <code>In progress</code> under a heading the parser cannot read halts as <code>INTERRUPTED_IMPLEMENTATION</code>.</li>
+        <li><code>applyHumanApproval</code> finds the newest verdict with its own copy of the pattern.</li>
+        <li>Execution records are never read to decide what runs.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Each review's record holds <code>reviewVerdict</code> and <code>reviewConfidence</code>, written from the badge when the process ends.</li>
+        <li>The count is the larger of the recorded failed reviews of the queue item and the failed headings on disk. With a limit of 3 the third failed review halts with <code>REWORK_CAP_EXCEEDED</code>, whatever the headings say, and again after a restart.</li>
+        <li>A heading that begins <code>Re-review</code> is read as the same heading beginning <code>Review</code>: by the count, by the finalize gate, and by the approval.</li>
+        <li>One read of the records decides a dispatch: the failed review count.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/stateMachine.ts</span>, <span class="file">src/orchestrator/types.ts</span></h3>
+      <p><code>StateMachineOptions</code> gains <code>recordedFailedRounds</code>, a function that
+         returns the failed reviews Baymax recorded for the task. For a report at
+         <code>In progress</code> the count is the larger of that and the failed headings. The
+         function is called only there, so a report in any other status reads no record. A machine
+         given no function counts from disk only, as before. <code>readStatusBadge</code> is the
+         badge read that <code>evaluateTaskContent</code> already made, now exported so the
+         coordinator reads the badge the same way.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">152</span>  <span class="del">const failedRounds = countFailedReviewRounds(content);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">156</span>  <span class="add">// A reviewer's heading may not be readable, and a database may be lost: the larger of the</span>
+<span class="ln">157</span>  <span class="add">// rounds Baymax recorded and the rounds the report shows is the count.</span>
+<span class="ln">158</span>  <span class="add">const failedRounds = Math.max(</span>
+<span class="ln">159</span>  <span class="add">  countFailedReviewRounds(content),</span>
+<span class="ln">160</span>  <span class="add">  options?.recordedFailedRounds?.() ?? 0,</span>
+<span class="ln">161</span>  <span class="add">);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/stateMachine.ts:158 · src/orchestrator/types.ts:69</span></div>
+        <p>The option is a function, where the report says the machine “takes the recorded number”. That is the right reading. The coordinator builds one machine per task (<code>drainCoordinator.ts</code>, line 843), and a number fixed at that moment would not see the reviews that follow. The function is called at each decision, and only for a report at <code>In progress</code>. Tests hold both: the three release-gate cases, and <code>test/drain-state-machine.test.ts</code>, line 349.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Three things. The task's machine is given <code>recordedFailedRounds</code> (line 846), which
+         reads <code>ExecutionStore.countFailedReviews</code> for the queue item; a read that fails is
+         logged and counts as none (<code>recordedFailedReviews</code>, line 1388).
+         <code>recordingAdapter</code> counts the report's verdict headings before a review runs
+         (line 1176) and calls <code>recordReviewVerdict</code> when the adapter returns (line 1215)
+         or throws (line 1219). That is before the review runner evaluates the report again, so the
+         review that reaches the limit is the one whose result halts the run, and the halt reason is
+         written onto its record. For every other phase the count before is null and nothing is
+         written.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— not present —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1366</span>  <span class="add">if (headingsBefore === null) return;</span>
+<span class="ln">1367</span>  <span class="add">let content: string;</span>
+<span class="ln">1368</span>  <span class="add">try {</span>
+<span class="ln">1369</span>  <span class="add">  content = await fs.readFile(taskFilePath, 'utf8');</span>
+<span class="ln">1370</span>  <span class="add">} catch {</span>
+<span class="ln">1371</span>  <span class="add">  return;</span>
+<span class="ln">1372</span>  <span class="add">}</span>
+<span class="ln">1373</span>  <span class="add">const badge = readStatusBadge(content);</span>
+<span class="ln">1374</span>  <span class="add">const verdict = badge === 'QA' ? 'promoted' : badge === 'In progress' ? 'failed' : null;</span>
+<span class="ln">1375</span>  <span class="add">if (!verdict) return;</span>
+<span class="ln">1376</span>  <span class="add">const headings = extractReviewVerdictHeadings(content);</span>
+<span class="ln">1377</span>  <span class="add">// Only a heading this review added carries this review's score.</span>
+<span class="ln">1378</span>  <span class="add">const confidence = headings.length &gt; headingsBefore ? (headings[0]?.confidence ?? null) : null;</span>
+<span class="ln">1379</span>  <span class="add">this.writeExecution(executionId, (store) =&gt;</span>
+<span class="ln">1380</span>  <span class="add">  store.setReviewVerdict(executionId, verdict, confidence),</span>
+<span class="ln">1381</span>  <span class="add">);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1215 · test/release-gate-e2e.test.ts:624 · :641</span></div>
+        <p>The verdict is written inside the adapter wrapper, so it is on the record before the review runner reads the report again. The tests hold that order. I moved the write to just after the runner returns, and two release-gate cases fail. Under unreadable headings the halt is no longer the limit halt (line 624). With one readable heading the run still halts at 3 / 3, but the third review's record carries no halt reason (line 641). So the review that reaches the limit is the one whose result halts the run, as the report asks, and a test says so.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1783 · :1215 · :1391 · test/release-gate-e2e.test.ts:624</span></div>
+        <p><b>Three behaviours have no test that fails without them.</b> The code is right in all three. I checked each with a mutation against the whole suite, and the first through the daemon as well. None blocks. The first is the one the report asks for by name, and one line holds it.</p>
+        <ul>
+          <li><b>The halt's <code>latestReview</code> under a newest <code>Re-review</code> heading (line 1783).</b> The report's Details say the gate and the halt's <code>latestReview</code> “must be covered by the tests”. The gate is. For the halt, the only assertion in the suite is on a heading that begins <code>Review</code> (<code>test/halt-recovery-integration.test.ts</code>, line 987). With <code>latestReview()</code> made to skip headings that begin <code>Re-review</code>, no test turns red. The value itself is right: through the daemon the halt carries <code>Re-review 2026-10-07 — confidence 50</code>. To hold it, add <code>latestReview</code> to the expected halt of the table's first case (line 624).</li>
+          <li><b>“Whatever the exit code” (line 1215).</b> The verdict is tested for a review that exits 0 and for an adapter that throws. No test has a review that moves the badge and then exits with another code. With the verdict written only on exit 0, no test turns red.</li>
+          <li><b>A count that cannot be read (line 1391).</b> No test makes <code>countFailedReviews</code> throw. With the <code>catch</code> returning 99 in place of 0, no test turns red. The dropped-table test (<code>test/execution-records-drain.test.ts</code>, line 500) never reads the count, because its review leaves <code>QA</code>.</li>
+        </ul>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1352 · :1366</span></div>
+        <p><code>headingsBefore</code> is null for two different things: a phase that is not a review, and a review whose report could not be read before it ran (line 1352). In the second case no verdict is written, even when the review then sends the report back. It is unlikely, because the review runner read the same file a moment earlier. If this is touched again, write the verdict with a null score when the count before is unknown, so that the round still counts.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/reviewHeadings.ts</span></h3>
+      <p><code>VERDICT_TEXT_REGEX</code> (line 23) accepts an optional <code>Re-</code> before
+         <code>Review</code>, in any letter case. Each heading also carries <code>index</code>, the
+         place of its element in the document as given. To keep that place right, comments are now
+         blanked to spaces of the same length before matching, where they were removed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">20</span>  <span class="del">const VERDICT_TEXT_REGEX = /^Review\s+\d{4}-\d{2}-\d{2}\b/i;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">23</span>  <span class="add">const VERDICT_TEXT_REGEX = /^(?:Re-)?Review\s+\d{4}-\d{2}-\d{2}\b/i;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/reviewHeadings.ts:23</span></div>
+        <p>I ran the built parser on the report of the first real run itself (<code>task-require-category-to-approve-entities.html</code> in <code>taxonomy-factory</code>, read only). It reads 23 verdict headings: the operator's approval and 22 failed rounds, 19 of them headed <code>Re-review</code>. Set back to <code>In progress</code> with a limit of 3, that report halts with <code>REWORK_CAP_EXCEEDED</code>, 22 / 3. The real headings are longer than the fixtures: 20 of the 22 end in text such as “— Changes requested (nineteenth verification review)”. The parser reads those as failed rounds too, and through the daemon a run with headings of that shape halts after its third review.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/humanApproval.ts</span></h3>
+      <p>The second copy of the pattern (<code>VERDICT_HEADING_REGEX</code>, line 61 before) is gone.
+         <code>applyHumanApproval</code> takes the newest verdict from
+         <code>extractReviewVerdictHeadings</code> and uses its <code>index</code> (line 71). So the
+         approval lands above a newest <code>Re-review</code> heading, where the gate reads it first.
+         It also no longer anchors on a verdict inside an HTML comment, which the gate never read.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/humanApproval.ts:71</span></div>
+        <p>One parser now decides both what the gate reads and where the approval goes, so the two cannot drift apart again. I checked it two ways. On the first real run's report, set back to <code>In progress</code>, the approval becomes the first heading and the gate authorizes it. Through the daemon, after a restart, an Approve on a report whose three verdicts begin <code>Re-review</code> lands above them, and the run finishes the task without starting a harness.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/executions.ts</span>, <span class="file">src/db/migrations/017_execution_review_verdict.ts</span> <span class="badge badge--dark">new</span>, <span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Migration 017 adds two nullable columns, <code>review_verdict</code> and
+         <code>review_confidence</code>. <code>ExecutionRecord</code> returns them as
+         <code>reviewVerdict</code> and <code>reviewConfidence</code>, so
+         <code>GET /api/executions</code> does too. <code>setReviewVerdict</code> (line 271) writes
+         them. <code>countFailedReviews</code> (line 278) counts the records of one queue item whose
+         phase is <code>review</code> and whose verdict is <code>failed</code>. The comment on the
+         store (line 204) names this as the one read that decides a dispatch.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/migrations/011_executions.ts:5</span></div>
+        <p>The comment on the store names the one read, as the report asks. The same sentence has a twin that this change made untrue: the comment on migration 011 still says “Nothing reads it to decide what to dispatch.” It is the only other place in <code>src</code> that says so (<code>grep -rniE 'nothing reads|never read' src</code>). It is a comment, and that file is not in this change. If you correct it, the file needs an entry in this tour, because the drain reads the tour to know which files belong to the task.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The sentence on <code>REWORK_CAP_EXCEEDED</code> says how rounds are counted and that an
+         unreadable heading leads to rework. The execution record paragraph names the two fields and
+         the one read made from the records.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/drain-state-machine.test.ts</span>, <span class="file">test/confidence-threshold-evaluator.test.ts</span>, <span class="file">test/human-approval.test.ts</span>, <span class="file">test/execution-store.test.ts</span></h3>
+      <p>Unit tests. The state machine: the first real run's headings counted from the report alone;
+         rounds the report does not show counted from the records; the two sources disagreeing in both
+         directions, and the larger number not the sum; the pipeline's limit; and no record read
+         outside <code>In progress</code>. No existing expectation in that file changed. The parser
+         and the gate: <code>Re-review</code> in three letter cases, three look-alikes that are not
+         verdicts, the index, and a passing and a failing newest <code>Re-review</code> at the gate.
+         The approval above a newest <code>Re-review</code>. The store: the two fields, the count by
+         queue item, phase and verdict, and migration 017 down and up. The column list of the
+         existing table test gained the two columns.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/drain-state-machine.test.ts · Test plan, AC8</span></div>
+        <p>Of the row's 16 mutations I repeated 15, in a scratch copy: the five the criterion names (the pattern counts twice, once for each place) and ten of the other eleven. All fifteen turn tests red, so the criterion holds. Two counts in the row are low, because they are counts of this one file:</p>
+        <ul>
+          <li><b>The larger count replaced by the disk count:</b> 5 tests fail, not 3. Three are here and two are release-gate cases.</li>
+          <li><b>The larger count replaced by the sum:</b> 4 tests fail, not 1. One is here and three are release-gate cases.</li>
+        </ul>
+        <p>The other thirteen counts are as the row gives them: 2, 7, 1 and 4 for the named ones, 8 for the records only, and 1 each for the eight others I ran: an older heading's score, the adapter that throws, a verdict for every phase, the count across queue items, across phases and with promotions, the <code>down</code> of migration 017, and comments removed. I did not repeat “the records read for every status”.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span>, <span class="file">test/helpers/fakeHarnessCli.mjs</span>, <span class="file">test/execution-records-drain.test.ts</span></h3>
+      <p>Through the daemon. The stand-in CLI takes <code>failedHeading</code>, one heading for every
+         failed round or a list with one per review. The release gate runs three failed reviews
+         three ways: headed <code>Re-review</code>, under headings the parser cannot read, and with
+         only the first heading readable. Each halts with <code>REWORK_CAP_EXCEEDED</code> and
+         <code>3 / 3</code> after the third review; then a second daemon on the same database is
+         asked to retry and halts again without starting a harness. Its first test also checks the
+         verdicts of a failed and a promoted review. The execution record tests cover a promoted
+         review, a review that exits before it touches the badge, another phase that leaves
+         <code>In progress</code>, and a review whose adapter throws after the badge moved. One
+         existing expectation changed: with the table dropped, 7 record writes fail and are logged,
+         not 6, because the review's verdict is one more write.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:605</span></div>
+        <p>The second and third cases of the table are what give the restart check its meaning. Under unreadable headings the report shows no round, or one. So the 3 on the second daemon's halt can only have come from the database, and the call log shows that no harness started. The same two cases are the ones that fail when the coordinator does not give the machine its records.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① An unreadable heading now means rework</h3>
+      <p>A report at <code>In progress</code> with no readable failed heading used to halt as
+         <code>INTERRUPTED_IMPLEMENTATION</code>. With one recorded failed review it is now sent to
+         rework. The report asks for this. One consequence is not asked for and is accepted: the
+         recorded count is never reset while the task stays queued. If an operator hand-edits a
+         report back to <code>Ready</code> after failed reviews, an implement that is then cut off
+         at <code>In progress</code> is read as a rework, and old rounds still count toward the
+         limit. Removing the task from the queue and adding it again starts the recorded count at
+         zero.</p>
+    </div>
+    <div class="card">
+      <h3>② What changed for existing reports</h3>
+      <p>A newest heading <code>Re-review … — promoted to QA</code> with a score of 90 or more now
+         authorizes finalize; before, the gate did not see it and judged the heading under it. A
+         failed <code>Re-review</code> heading now counts and blocks. Comments are blanked, not
+         removed, so a heading whose own text is split by a comment (<code>Rev&lt;!-- --&gt;iew</code>)
+         would no longer be read; no skill writes one. <code>review.ts</code> and
+         <code>rework.ts</code> are unchanged: both evaluate through the task's machine. The UI's
+         execution type is not extended, because no view shows the two fields yet.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — <code>Re-review</code> headings, limit 3</td><td>Through the daemon: the run halts with <code>REWORK_CAP_EXCEEDED</code>, <code>failedRounds: 3</code> and <code>maxReworkRounds: 3</code>; the records are review, rework, review, rework, review, implement, refine. From the headings alone, with no record: the state machine halts on the first real run's three headings.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — a heading the parser cannot read</td><td>Through the daemon with three unreadable headings: two reviews are followed by rework and the third halts with <code>REWORK_CAP_EXCEEDED</code>, <code>3 / 3</code>. The same when only the first heading is readable (records 3, disk 1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — the verdict on the record</td><td><code>failed</code> with 70 and <code>promoted</code> with 95 in the first release-gate test; <code>failed</code> with a null score under unreadable headings; a null score for a later round when only the first heading is readable; null for a review that exits before it touches the badge; null for an implement that leaves <code>In progress</code>; null for refine, implement and rework. All read from <code>GET /api/executions</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — after a restart</td><td>A second daemon on the same database answers a Retry with <code>200</code>, halts again with the same reason and <code>failedRounds: 3</code>, and the stand-in CLI's call log has no new line. Under unreadable headings the disk count is 0, so the count can only have come from the database.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — headings and no record</td><td>The existing state machine tests pass with their expectations unchanged; none of them gives the machine a recorded count.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — both sources, and disagreement</td><td>Three records with one heading count 3; one record with three headings count 3; two records with one heading count 2, not 3.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — the gate and the approval</td><td>A newest <code>Re-review … confidence 90 — promoted to QA</code> authorizes; a newest <code>Re-review … confidence 89</code> above an older pass blocks with <code>REVIEW_GATE_FAILED</code>. An approval on a report whose two newest verdicts begin <code>Re-review</code> is the first heading the parser returns, and the gate authorizes it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — mutations, 16 in all</td><td>Each turned at least one test red and was restored from a saved copy, the file's checksum checked. The four the criterion names: the machine not given the records (2 tests fail); the pattern back to <code>Review</code> only in the parser (7) and in the approval (1); the larger count replaced by the disk count (3); the verdict written as <code>failed</code> for every badge (4). Twelve more: the count replaced by the records only (8) and by the sum (1); an older heading's score stored (1); no verdict when the adapter throws (1); a verdict for every phase (1); the count across queue items (1), across phases (1) and with promotions (1); migration 017 down dropping nothing (1); comments removed, not blanked (1); the records read for every status (1). The verdict for every phase survived its first run; the test for an implement left at <code>In progress</code> was added for it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC9 — <code>npm run ci</code></td><td>Typecheck, lint, <code>prettier --check</code>, build and tests after the last mutation was restored: 117 files, 1,700 tests passed (2026-10-07, Node 25.2.1; 1,682 before this change). <code>README.md</code> says how rounds are counted.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run</td><td>No real agent ran a review. Every review in these tests is the stand-in CLI, which writes the badge and the heading it is told to.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-07 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>All nine acceptance criteria hold in the code and in the tests. <code>npm run ci</code> passed before my edits and again after them (117 files, 1,700 tests). Of 25 mutations in a scratch copy, 22 turn tests red, the five that the eighth criterion names among them. The built parser reads the report of the first real run itself: 22 failed rounds, 19 of them headed <code>Re-review</code>. Through the daemon, a run under headings the parser cannot read halts at 3 / 3 and halts again after a restart, and an Approve on such a halt takes the report to Done.</p>
+    <p>The notes are optional. Three behaviours have no test that fails without them, and the code is right in each (inline on <code>drainCoordinator.ts</code>). One of the three is named in the report's Details: the halt's <code>latestReview</code> under a <code>Re-review</code> heading. One line of test holds it; see the assumptions under General comments for why I did not block on it. One comment in migration 011 is no longer true, and two counts in the Test plan are low.</p>
+    <p>One note marked <code>FINDING</code> is under General comments, <code>[ADJACENT]</code>: a passing heading with any text after “promoted to QA” is read as a failed round and halts finalize. It was so before this change.</p>
+    <p>For your QA, or for the first real run when QA is waived: no real agent has run a review under this change. On the first one, <code>GET /api/executions</code> should show <code>reviewVerdict</code> on the review's record. A task already in the queue whose report holds <code>Re-review</code> headings may halt at its limit on its next evaluation, as the Rollout says.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the diff of the 15 modified files and the new migration. I took no claim as given. Nothing blocks.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before my edits. Typecheck (backend and UI), lint, format and build are clean, and 117 files and 1,700 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to this file and the report.</li>
+      <li><b>The criteria.</b> All nine hold in the code and in the tests.
+        <ul>
+          <li><b>AC 1:</b> the first case of the release-gate table (line 605) halts with <code>REWORK_CAP_EXCEEDED</code>, 3 / 3, after three reviews and two reworks. The state machine halts on the same three headings with no record (<code>test/drain-state-machine.test.ts</code>, line 266).</li>
+          <li><b>AC 2:</b> the second case: two reworks, then the halt, each review recorded <code>failed</code> with no score.</li>
+          <li><b>AC 3:</b> <code>recordReviewVerdict</code> (lines 1361 to 1382). The four record tests (<code>test/execution-records-drain.test.ts</code>, lines 319 to 390) cover <code>promoted</code>, no verdict before the badge moved, no verdict for another phase, and an adapter that throws. The route returns the store's records as they are.</li>
+          <li><b>AC 4:</b> the same table: a second daemon answers the Retry with <code>200</code>, halts again with 3 / 3, and the call log has no new line.</li>
+          <li><b>AC 5:</b> <code>test/drain-state-machine.test.ts</code> has 111 lines added and none removed or changed.</li>
+          <li><b>AC 6:</b> line 313 of that file: 3 and 1, 1 and 3, and 2 and 1 giving 2.</li>
+          <li><b>AC 7:</b> the gate at line 427 of <code>test/confidence-threshold-evaluator.test.ts</code>; the approval at line 74 of <code>test/human-approval.test.ts</code>. A heading <code>Re-review … — human approval — Approved → QA</code> authorizes only when the run recorded an approve, as the same heading beginning <code>Review</code> does.</li>
+          <li><b>AC 8:</b> the note on the unit tests.</li>
+          <li><b>AC 9:</b> <code>README.md</code>, lines 140 and 249, and the CI run above.</li>
+        </ul>
+      </li>
+      <li><b>Mutations, 25 in all,</b> in a scratch copy outside the repository. Each was undone from the working tree's file and the checksum compared.
+        <ul>
+          <li><b>22 turn tests red.</b> Fifteen are from the Test plan's list (the note on the unit tests). Seven are mine: the two verdicts swapped (6 tests fail); the score taken from the oldest heading (2); the approval placed above the oldest verdict (1); the limit tested with <code>&gt;</code> in place of <code>&gt;=</code> (11); the records read only when the report shows no round (2); and the verdict written late, by a timer (5) and just after the runner returns (2).</li>
+          <li><b>3 leave the whole suite green.</b> They are the three behaviours of the note on <code>drainCoordinator.ts</code>.</li>
+        </ul>
+      </li>
+      <li><b>The first real run's report.</b> The notes on <code>reviewHeadings.ts</code> and <code>humanApproval.ts</code>.</li>
+      <li><b>Probes through the daemon,</b> with the stand-in CLI, in the scratch copy.
+        <ul>
+          <li><b>Approve after a limit halt that only the records explain</b> (three unreadable headings): <code>200</code>, and the report is Done on origin. That halt carries no <code>latestReview</code>, because the report holds no heading the parser reads.</li>
+          <li><b>One failed review under an unreadable heading, then a pass:</b> rework runs, and the report is Done on origin. With no record the state machine reads that first review as an interrupted implementation and halts.</li>
+          <li><b>Headings shaped as the first real run's</b> (<code>Review … confidence 75</code>, then <code>Re-review … — Changes requested</code>, then the same with “(verification)” after it): the run halts at 3 / 3 after the third review, with scores 75, 88 and 88 on the records.</li>
+          <li><b>Restart, then Approve, with three <code>Re-review</code> headings:</b> the second daemon holds the halt with 3 / 3, the approval lands above the newest heading, and the task finishes with no harness started.</li>
+        </ul>
+      </li>
+      <li><b>Stability.</b> The whole suite ran three more times in the scratch copy. The new tests passed each time.</li>
+      <li><b>This writeup's figures.</b> The header matches the tree: 15 modified files and one new one, +572 / −23 (549 lines added in the modified files and 23 in the new one). The line numbers are right where I checked them: 152 before and 156 to 161 after in <code>stateMachine.ts</code>; 20 before and 23 after in <code>reviewHeadings.ts</code>; 61 before and 71 after in <code>humanApproval.ts</code>; 846, 1176, 1215, 1219, 1366 to 1381 and 1388 in <code>drainCoordinator.ts</code>; 204, 271 and 278 in <code>executions.ts</code>. Every changed file has an entry in the tour.</li>
+      <li><b>The report's scope check.</b> <code>grep -rnE 'Review\s|Re-review' src ui/src</code> on <code>HEAD</code> gives the three lines the report names. On the working tree the only pattern left that reads <code>Review</code> alone is the title of this writeup's Review section (<code>humanApproval.ts</code>, line 90).</li>
+      <li><b>Security.</b> The two new statements bind their values. There is no new endpoint and no new dependency. The verdict comes from the Status badge, which the harness already controls. The gate's rules are as they were.</li>
+      <li><b>Scope.</b> <code>git status</code> lists the 15 modified files, the new migration, the report and this writeup, and nothing else. <code>review.ts</code> and <code>rework.ts</code> are unchanged, as the report expects. The report differs from <code>HEAD</code> in the badge, the writeup link, the nine ticks and my callout; the text of the criteria is as it was.</li>
+    </ul>
+    <p>My mutations and probes ran only in a scratch copy outside the repository. In the repository I ran <code>npm run ci</code>, and edited this file and the report. The checksums of the 16 code files were the same before and after.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>How I read the Details on <code>latestReview</code>.</b> They say the gate and the halt's <code>latestReview</code> “must be covered by the tests”. No acceptance criterion asks for the second: AC 7 names the gate and the approval. The line that reads it is not changed by this work, a test holds it for a heading that begins <code>Review</code>, the release gate runs it under a <code>Re-review</code> heading without asserting it, and I measured the value through the daemon. So I counted the missing assertion as a note and not as a blocker. If you read the Details as binding, it is one line, named in the note on <code>drainCoordinator.ts</code>.</li>
+      <li><b>What a pass leaves undone.</b> If QA is waived in this loop, the three tests of that note are not written before the commit. None of them changes what the code does.</li>
+      <li><b>The larger of two numbers, not their sum.</b> A task with two rounds made outside Baymax and one recorded round under an unreadable heading counts 2, though three reviews failed. The report asks for the larger number and a test fixes it, so I judged the code against that.</li>
+      <li><b>No real agent ran in this review,</b> as in the implementation. The verdict depends only on the badge the reviewer leaves.</li>
+      <li><b>Node version.</b> Everything ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. I saw nothing in the change that needs a newer Node than 22.</li>
+      <li><b>The scratch copy.</b> It was not a Git checkout when I ran the three surviving mutations against the whole suite. There, 15 tests in three files that read the repository's own Git state fail with or without a mutation. I counted a mutation as surviving when no other test failed. For the three later runs of the whole suite I made the copy a Git repository; one test still fails there, the one that expects <code>origin/main</code>.</li>
+      <li><b>Files outside the repository,</b> all read only. The first real run's report, in <code>taxonomy-factory</code>. And, for the finding below, the verdict headings in the report files of the sibling projects under <code>~/professional-hub-projects</code>. I could not open <code>~/.baymax/baymax.db</code> from this session and did not need it.</li>
+      <li><b>Already covered, so not recorded again.</b>
+        <ul>
+          <li>The review history drawer counts rounds from the report's callouts (<code>src/catalog/reviewParser.ts</code>), so it can show fewer rounds than the halt does. The report names it under “Not in this task”.</li>
+          <li><code>docs/architecture.html</code> still describes the limit as a count of callouts: #M8.7·2.</li>
+          <li>The README's test counts and its list of release-gate scenarios: #M8.7·1.</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] A passing heading with any text after “promoted to QA” halts finalize and counts as a failed round (<code>extractReviewVerdictHeadings</code>, <code>src/orchestrator/reviewHeadings.ts</code> line 64; <code>evaluateReportReviewGate</code>, <code>src/orchestrator/evaluator.ts</code> line 178).</b><br>The parser reads a promotion only when <code>promoted to QA</code> or <code>Approved → QA</code> ends the heading. A heading such as <code>Review 2026-06-03 — confidence 92 — promoted to QA.</code> or <code>… — promoted to QA (round 2)</code> is read as not promoting and, because it has a score, as a failed round (line 71). With the badge at <code>QA</code> the gate then halts the run with <code>REVIEW_GATE_FAILED</code>, “does not promote the report to QA”. The same heading would count toward the review limit if the report went back to <code>In progress</code>. I measured both on the built code. It was so before this change, which only extends it to headings that begin <code>Re-review</code>. The report leaves the gate's rules as they are, so I did not count it against the implementation. Reviewers do write such headings. Of 1,011 passing verdict headings in the report files of the sibling projects on this machine, 13 have text after the phrase: a full stop in 8, “(round N)” in 4 and “· round 9” in 1. The first real run's reviewer ended 20 of its 22 headings with a parenthesis. Nothing wrong is committed: the run halts, and an Approve gets past it. The cost is a halt that needs the operator, about once in 80 passing reviews on that sample. To decide: let a full stop or a parenthesis follow the phrase, or keep the gate strict and have the review skill say that nothing may follow it. No task and no note covers it: I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>reviewHeadings</code>, <code>promotesToQa</code>, <code>extractReviewVerdictHeadings</code> and <code>evaluateReportReviewGate</code>.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-07 via drain-task-catalog run (post-review; manual QA waived by loop policy). The <code>FINDING</code> is recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>; the code committed is the code the review passed, so the three tests its notes name are not written, and the comment in <code>src/db/migrations/011_executions.ts</code> is as it was.</p>
+
+  <h2>Rollout</h2>
+  <ul class="timeline">
+    <li><span class="ts">Commit</span> Migration 017 adds two nullable columns; older execution records hold no verdict and count as no round.</li>
+    <li class="fix"><span class="ts">After</span> A task already in the queue with failed rounds from before this change keeps the count its report shows, now with any <code>Re-review</code> headings included. Such a task may halt at its limit on the next evaluation.</li>
+  </ul>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-07</span>
+  </footer>
+</main>
+</body>
+</html>

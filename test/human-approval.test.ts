@@ -71,6 +71,32 @@ describe('human approval of a review halt', () => {
     expect(countFailedReviewRounds(approved)).toBe(1);
   });
 
+  it('puts the approval above a newest verdict headed Re-review, where the gate reads it (M8.3·2)', () => {
+    const rounds = [
+      '  <div class="callout callout--bad">\n    <b>Re-review 2026-10-05 — confidence 60</b>\n  </div>',
+      '  <div class="callout callout--bad">\n    <b>Re-review 2026-10-04 &mdash; confidence <em>64</em></b>\n  </div>',
+      FAILED_REVIEW,
+    ].join('\n\n');
+    const approved = applyHumanApproval(report('In progress', rounds), approval);
+    expect(extractReviewVerdictHeadings(approved).map((heading) => heading.text)).toEqual([
+      'Review 2026-10-05 — human approval — Approved → QA',
+      'Re-review 2026-10-05 — confidence 60',
+      'Re-review 2026-10-04 — confidence 64',
+      'Review 2026-10-04 — confidence 88 — Changes requested',
+    ]);
+    // Placed before the callout that holds the newest verdict, not inside it.
+    expect(approved.indexOf('human approval')).toBeLessThan(
+      approved.indexOf('<div class="callout callout--bad">'),
+    );
+    expect(evaluateReportReviewGate(approved, { humanApproved: true }).authorized).toBe(true);
+    // A verdict inside a comment is not one the gate reads, so it is not the anchor either.
+    const commented = applyHumanApproval(
+      report('In progress', `<!-- <b>Review 2026-10-01 — confidence 10</b> -->\n${rounds}`),
+      approval,
+    );
+    expect(extractReviewVerdictHeadings(commented)[0].humanApproval).toBe(true);
+  });
+
   it('records the approval after the header when the report has no verdict yet', () => {
     const approved = applyHumanApproval(report('QA'), approval);
     expect(approved.indexOf('human approval')).toBeGreaterThan(approved.indexOf('</header>'));

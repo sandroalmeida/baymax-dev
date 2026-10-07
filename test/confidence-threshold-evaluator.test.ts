@@ -395,6 +395,62 @@ describe('Confidence Threshold Evaluator (M3.3·1)', () => {
       expect(gate.haltReason).toBe('MISSING_CONFIDENCE_SCORE');
     });
 
+    it('reads a heading that begins Re-review as the same heading beginning Review (M8.3·2)', () => {
+      const html = [
+        '<b>Re-review 2026-10-03 — confidence 62</b>',
+        '<strong>re-review 2026-10-02 &mdash; confidence 95 &mdash; promoted to QA</strong>',
+        '<b>RE-REVIEW 2026-10-01 — confidence 91 — Approved &rarr; QA</b>',
+        // Not verdicts: no date after the word, or another word before it.
+        '<b>Re-review feedback addressed 2026-10-01</b>',
+        '<b>Pre-review 2026-10-01 — confidence 10</b>',
+        '<b>Rereview 2026-10-01 — confidence 10</b>',
+      ].join('');
+      const headings = extractReviewVerdictHeadings(html);
+      expect(headings.map((h) => [h.text, h.confidence, h.promotesToQa, h.failed])).toEqual([
+        ['Re-review 2026-10-03 — confidence 62', 62, false, true],
+        ['re-review 2026-10-02 — confidence 95 — promoted to QA', 95, true, false],
+        ['RE-REVIEW 2026-10-01 — confidence 91 — Approved → QA', 91, true, false],
+      ]);
+    });
+
+    it('says where each heading starts in the document, comments included', () => {
+      const html =
+        '<!-- <b>Review 2026-09-24 — confidence 10</b> --><p>x</p>' +
+        '<b>Re-review 2026-10-03 — confidence 62</b><b>Review 2026-10-01 — confidence 70</b>';
+      const headings = extractReviewVerdictHeadings(html);
+      expect(headings.map((h) => html.slice(h.index, h.index + 13))).toEqual([
+        '<b>Re-review ',
+        '<b>Review 202',
+      ]);
+    });
+
+    it('judges a newest Re-review heading at the finalize gate (M8.3·2)', () => {
+      const older =
+        '<div class="callout callout--bad"><b>Review 2026-10-01 — confidence 70</b></div>';
+      const passing = evaluateReportReviewGate(
+        report(
+          'QA',
+          '<div class="callout callout--good"><b>Re-review 2026-10-03 — confidence 90 — promoted to QA</b></div>',
+          older,
+        ),
+      );
+      expect(passing).toMatchObject({
+        authorized: true,
+        score: 90,
+        latestReview: 'Re-review 2026-10-03 — confidence 90 — promoted to QA',
+      });
+      // A failed Re-review above an older pass is the newest verdict, and blocks.
+      const failing = evaluateReportReviewGate(
+        report(
+          'QA',
+          '<div class="callout callout--bad"><b>Re-review 2026-10-03 — confidence 89</b></div>',
+          '<div class="callout callout--good"><b>Review 2026-10-01 — confidence 95 — promoted to QA</b></div>',
+        ),
+      );
+      expect(failing).toMatchObject({ authorized: false, score: 89 });
+      expect(failing.haltReason).toBe('REVIEW_GATE_FAILED');
+    });
+
     it('counts every failed round toward the rework cap regardless of spelling', () => {
       const html = [
         '<div class="callout callout--bad"><b>Review 2026-09-28 &mdash; confidence 80</b></div>',

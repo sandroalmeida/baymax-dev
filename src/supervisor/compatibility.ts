@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { PipelineStageConfig } from '../db/types.js';
+import { sandboxFlag } from '../types/sandbox.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -98,6 +99,7 @@ export function stageCommand(stage: PipelineStageConfig): StageCommand | null {
   if (harness === 'claude' || harness === 'claude-code') {
     const flags = ['--model'];
     if (stage.effort) flags.push('--effort');
+    if (stage.sandbox) flags.push(sandboxFlag(harness)!);
     return {
       binary: 'claude',
       helpArgs: ['--help'],
@@ -107,6 +109,7 @@ export function stageCommand(stage: PipelineStageConfig): StageCommand | null {
   if (harness === 'codex') {
     const flags = ['--model'];
     if (stage.effort) flags.push('-c');
+    if (stage.sandbox) flags.push(sandboxFlag(harness)!);
     return { binary: 'codex', helpArgs: ['exec', '--help'], flags: [...flags, '--json'] };
   }
   if (harness === 'opencode' || harness === 'homelab') {

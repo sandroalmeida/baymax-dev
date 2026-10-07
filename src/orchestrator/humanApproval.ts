@@ -1,4 +1,5 @@
 import { updateStatusBadge } from '../catalog/mutator.js';
+import { extractReviewVerdictHeadings } from './reviewHeadings.js';
 import type { HaltReason } from './types.js';
 
 /**
@@ -58,8 +59,6 @@ function insertAfter(content: string, anchor: RegExp, block: string): string | n
   return `${content.slice(0, end)}\n\n${block}${content.slice(end)}`;
 }
 
-const VERDICT_HEADING_REGEX = /<(?:b|strong|h[1-6])\b[^>]*>\s*Review\s+\d{4}-\d{2}-\d{2}\b/i;
-
 /**
  * Records an operator approval in a report: the Status badge becomes `QA` and the approval
  * verdict is injected above every earlier verdict, where the review gate reads the newest one.
@@ -68,7 +67,8 @@ export function applyHumanApproval(content: string, input: HumanApprovalInput): 
   const updated = updateStatusBadge(content, 'QA');
   const block = approvalCallout(input);
   // Above the newest existing verdict's callout when there is one, wherever the report keeps it.
-  const verdict = VERDICT_HEADING_REGEX.exec(updated);
+  // Read through the one heading parser, so the approval lands above whatever the gate reads.
+  const verdict = extractReviewVerdictHeadings(updated)[0];
   const callout = verdict ? updated.lastIndexOf('<div', verdict.index) : -1;
   if (callout >= 0) {
     const lineStart = updated.lastIndexOf('\n', callout) + 1;

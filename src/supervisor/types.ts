@@ -76,6 +76,11 @@ export interface HarnessExecutionResult {
   /** The assistant's last message, for adapters that read events. */
   lastMessage?: string;
   /**
+   * What the CLI returned for the schema it was given: an object (Claude), or the last message as
+   * the JSON text it is (Codex). Undefined when no schema was given or nothing came back.
+   */
+  structuredOutput?: unknown;
+  /**
    * True when `stdout` is text rendered from the CLI's event stream. It then holds tool output,
    * so nothing in it is the CLI's own usage report.
    */
@@ -99,6 +104,13 @@ export interface HarnessExecuteOptions {
   onInvocation?: (invocation: HarnessInvocation) => void;
   /** Called for every structured event, in the order the CLI printed them. */
   onEvent?: (event: HarnessEvent) => void;
+  /**
+   * A JSON schema the run must end with an object of. Only an adapter that names how it takes
+   * one (`outputSchemaAs`) passes it on; the result then carries `structuredOutput`.
+   */
+  outputSchema?: Readonly<Record<string, unknown>>;
+  /** The same schema as a file, for an adapter whose CLI reads it from one. */
+  outputSchemaPath?: string;
   [key: string]: unknown;
 }
 
@@ -110,6 +122,11 @@ export interface HarnessAdapter {
    * text rendered from those events, not the CLI's raw output.
    */
   readsEvents?: boolean;
+  /**
+   * How the adapter's CLI takes an output schema: as an argument or as a file. Unset when it
+   * takes none, and a run through it then returns no `structuredOutput`.
+   */
+  outputSchemaAs?: 'argument' | 'file';
   execute(
     prompt: string,
     cwd: string,

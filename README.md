@@ -119,7 +119,22 @@ harness list is refused with `400`, and the start preflight checks the flag for 
 sets a mode. Each execution record stores the mode its run was issued with (`sandbox`, or `null`). Each harness phase runs with a 60-minute default
 time limit (`timeoutMs` overrides it). On timeout, Baymax terminates the harness's whole process
 group and halts the run with `HARNESS_EXECUTION_FAILED`, whatever the CLI exited with (Codex exits 0
-when it is stopped). Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
+when it is stopped). Every Claude and Codex phase must end with an outcome report: an object with
+`outcome` (`completed`, `halted` or `needs_owner_decision`), `summary` (what was done, or why the
+agent stopped) and `questions` (what the owner must answer). Claude is given the schema with
+`--json-schema` and Codex with `--output-schema <file>`; the file is `schemas/outcome-report.schema.json`
+beside the database file, never inside a managed repository. Baymax appends a short instruction to the
+phase prompt, and the start preflight refuses a start (`409`) when the installed CLI does not list the flag.
+The report never promotes a task: the Status badge still decides, so `completed` with the badge unchanged
+halts as `STATUS_UNCHANGED`. An agent that reports `needs_owner_decision` halts the run as
+`NEEDS_OWNER_DECISION`, and one that reports `halted` halts it as `AGENT_HALTED`, even on exit code 0
+and whatever the badge says; both are resolved with `retry`, `skip` or `abort`. The halts that existed
+before keep their reasons (a failed or timed-out run, `NEEDS_CLARIFICATION`, a commit made by the
+agent, the review halts). Every halt that follows a harness run carries what the agent said, as
+`agentSummary` and `agentQuestions` on the halt (`GET /api/queue/halt-status` and the `task:halt`
+frame), and the halt dialog shows them as text under Baymax's own message. A run with no report, or
+one that does not hold, behaves as before and its execution is recorded as unreported; OpenCode and
+home-lab stages are never asked for one. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
 `homelab`); `agy` is detected but has no adapter yet. A report reaches finalize only when its newest review
 callout (review-report places it first in the report) reads `confidence NN — promoted to QA`
 with NN ≥ 90; a QA badge alone halts the run (`REVIEW_GATE_FAILED`, `MISSING_CONFIDENCE_SCORE` or `INVALID_CONFIDENCE_SCORE`). Pipelines can be edited while a queue runs. Each task runs on a copy of its pipeline, taken when the drain first starts work on it and kept across halts, retries and daemon restarts, so an edit reaches only tasks that have not started. A task halts (`REWORK_CAP_EXCEEDED`) when its failed review rounds reach that copy's `maxReviewRounds` (3 by default); the halt reports `failedRounds` and `maxReworkRounds`.
@@ -231,7 +246,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
   curl -s 'http://127.0.0.1:4000/api/executions?projectId=PROJECT_ID&taskId=TASK_ID&limit=20' | jq .
   curl -s http://127.0.0.1:4000/api/executions/EXECUTION_ID | jq .
   ```
-  Each record holds the run, project, queue item, task and phase; the harness, model and effort; the binary and its full argument list, the working directory, and the environment variables Baymax itself added (never the inherited environment; an API key is stored as `[redacted]`); the start and end time, duration, exit code, signal, whether the phase timed out, and the halt reason it led to. The record's ID is the execution's cost ledger row ID. `projectId`, `taskId` and `limit` are optional; `limit` defaults to 100 and accepts 1–500. A record is written when the process starts (`state: "running"`) and again when it exits (`finished`). A record still `running` when the daemon starts belongs to a daemon that died mid-phase and is reported as `interrupted`. The records are an audit trail in SQLite (`executions`): nothing reads them to decide what to run, and a failed record write is logged without stopping the run. Each record also carries `tokens`: the input, output and cache token counts and the estimate flag of the cost ledger row with the same ID, or `null` when no cost row was written (a run still going, or one stopped before any harness output).
+  Each record holds the run, project, queue item, task and phase; the harness, model and effort; the binary and its full argument list, the working directory, and the environment variables Baymax itself added (never the inherited environment; an API key is stored as `[redacted]`); the start and end time, duration, exit code, signal, whether the phase timed out, the halt reason it led to, the outcome report the agent ended with (`report`, or `null`) and whether it gave one (`reported`: `true`, `false` for a run that ended without a valid one, `null` while it runs or when it was cut off). The record's ID is the execution's cost ledger row ID. `projectId`, `taskId` and `limit` are optional; `limit` defaults to 100 and accepts 1–500. A record is written when the process starts (`state: "running"`) and again when it exits (`finished`). A record still `running` when the daemon starts belongs to a daemon that died mid-phase and is reported as `interrupted`. The records are an audit trail in SQLite (`executions`): nothing reads them to decide what to run, and a failed record write is logged without stopping the run. Each record also carries `tokens`: the input, output and cache token counts and the estimate flag of the cost ledger row with the same ID, or `null` when no cost row was written (a run still going, or one stopped before any harness output).
 - **Execution Transcripts** (read-only; everything one harness process printed, in pages):
   ```bash
   curl -s 'http://127.0.0.1:4000/api/executions/EXECUTION_ID/transcript?after=0&limit=500' | jq .
@@ -324,7 +339,7 @@ The suite asserts that `origin` is the local bare repository and that `claude` a
 | `npm run format` | Checks file formatting against Prettier rules. |
 | `npm run format:fix` | Automatically formats TypeScript files in place using Prettier. |
 | `npm test` | Runs the Vitest test suite. |
-| `npm run smoke:harnesses` | **Opt-in, spends tokens.** With `BAYMAX_HARNESS_SMOKE=1`, runs each seeded pipeline stage's exact harness command once with a trivial prompt, plus a `/baymax-probe` slash-command probe per CLI, in a temporary Git repository it creates and deletes. Writes `docs/harness-compatibility.html` and `.json`. Without the flag it refuses and exits 2. `BAYMAX_SMOKE_PROBE_MODEL_<CLI>` (for example `BAYMAX_SMOKE_PROBE_MODEL_CODEX=gpt-5.5`) sets the probe's model when a CLI's default model is unavailable. `npm run ci` never runs it. |
+| `npm run smoke:harnesses` | **Opt-in, spends tokens.** With `BAYMAX_HARNESS_SMOKE=1`, runs each seeded pipeline stage's harness command once with a trivial prompt (without the outcome-report schema flag and instruction a real phase adds), plus a `/baymax-probe` slash-command probe per CLI, in a temporary Git repository it creates and deletes. Writes `docs/harness-compatibility.html` and `.json`. Without the flag it refuses and exits 2. `BAYMAX_SMOKE_PROBE_MODEL_<CLI>` (for example `BAYMAX_SMOKE_PROBE_MODEL_CODEX=gpt-5.5`) sets the probe's model when a CLI's default model is unavailable. `npm run ci` never runs it. |
 
 ---
 

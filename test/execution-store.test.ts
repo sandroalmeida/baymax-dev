@@ -6,6 +6,7 @@ import {
   MAX_EXECUTION_LIMIT,
   migration011,
   migration016,
+  migration017,
   MigrationRunner,
   type StartExecutionInput,
 } from '../src/db/index.js';
@@ -81,6 +82,8 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'sandbox',
       'outcome_report_json',
       'reported',
+      'review_verdict',
+      'review_confidence',
     ]);
 
     migration011.down(db);
@@ -219,6 +222,59 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     expect(columns().slice(-2)).toEqual(['outcome_report_json', 'reported']);
     // A record from before the columns existed reads as one that never said either way.
     expect(store.get('e1')).toMatchObject({ state: 'finished', report: null, reported: null });
+  });
+
+  it('stores how a review left its report, and counts a queue item’s failed reviews (M8.3·2)', () => {
+    const review = (id: string, queueId = 'q1') =>
+      store.start(input(id, { phase: 'review', queueId }));
+    for (const id of ['r1', 'r2', 'r3', 'r4']) review(id);
+    review('other-task', 'q2');
+    store.start(input('rework'));
+    // Nothing is known until a review's process ends.
+    expect(store.get('r1')).toMatchObject({ reviewVerdict: null, reviewConfidence: null });
+    expect(store.countFailedReviews('q1')).toBe(0);
+
+    store.setReviewVerdict('r1', 'failed', 70);
+    store.setReviewVerdict('r2', 'failed', null);
+    store.setReviewVerdict('r3', 'promoted', 95);
+    store.setReviewVerdict('other-task', 'failed', 40);
+    // A verdict on a record of another phase is not a review round.
+    store.setReviewVerdict('rework', 'failed', null);
+
+    expect(store.get('r1')).toMatchObject({ reviewVerdict: 'failed', reviewConfidence: 70 });
+    expect(store.get('r2')).toMatchObject({ reviewVerdict: 'failed', reviewConfidence: null });
+    expect(store.get('r3')).toMatchObject({ reviewVerdict: 'promoted', reviewConfidence: 95 });
+    expect(store.get('r4')).toMatchObject({ reviewVerdict: null, reviewConfidence: null });
+    expect(store.list().find((record) => record.id === 'r1')!.reviewVerdict).toBe('failed');
+    // Failed reviews of this queue item only: not the promotion, the other task or the rework.
+    expect(store.countFailedReviews('q1')).toBe(2);
+    expect(store.countFailedReviews('q2')).toBe(1);
+    expect(store.countFailedReviews('unknown')).toBe(0);
+
+    // The count is in the database, not in the store that wrote it.
+    expect(new ExecutionStore(dbManager.getDatabase()).countFailedReviews('q1')).toBe(2);
+  });
+
+  it('017 drops the verdict columns on down, keeps the rows, and adds them again on up', () => {
+    const db = dbManager.getDatabase();
+    const columns = () =>
+      (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+        (column) => column.name,
+      );
+    store.start(input('r1', { phase: 'review' }));
+    store.setReviewVerdict('r1', 'failed', 70);
+
+    migration017.down(db);
+    expect(columns()).not.toContain('review_verdict');
+    expect(columns()).not.toContain('review_confidence');
+    expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(1);
+
+    migration017.up(db);
+    expect(columns().slice(-2)).toEqual(['review_verdict', 'review_confidence']);
+    // A record from before the columns existed holds no verdict, and is not a counted round.
+    expect(store.get('r1')).toMatchObject({ reviewVerdict: null, reviewConfidence: null });
+    expect(store.countFailedReviews('q1')).toBe(0);
+    expect(DEFAULT_MIGRATIONS.at(-1)).toBe(migration017);
   });
 
   it('marks only unfinished records interrupted', () => {

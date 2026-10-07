@@ -28,6 +28,7 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'claude';
   readonly name = 'Claude Code';
   readonly readsEvents = true;
+  readonly outputSchemaAs = 'argument' as const;
   private supervisor: ProcessSupervisor;
   private options: ClaudeAdapterOptions;
 
@@ -72,6 +73,11 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     const extraArgs = options?.extraArgs ?? this.options.extraArgs;
     if (extraArgs && extraArgs.length > 0) {
       args.push(...extraArgs);
+    }
+
+    // The run must then end with an object of this schema, returned on the `result` event.
+    if (options?.outputSchema) {
+      args.push('--json-schema', JSON.stringify(options.outputSchema));
     }
 
     // The event stream: one JSON object per line, for every step of the run.
@@ -130,6 +136,7 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
       usage: events.usage,
       errorText: events.errorText,
       lastMessage: events.lastMessage,
+      structuredOutput: events.structuredOutput,
       renderedFromEvents: true,
     };
   }

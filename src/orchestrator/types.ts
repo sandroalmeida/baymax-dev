@@ -25,7 +25,9 @@ export type HaltReason =
   | 'GIT_COMMIT_FAILED'
   | 'GIT_PUSH_FAILED'
   | 'ENVIRONMENT_INTEGRITY_COMPROMISED'
-  | 'REVIEW_GATE_FAILED';
+  | 'REVIEW_GATE_FAILED'
+  | 'NEEDS_OWNER_DECISION'
+  | 'AGENT_HALTED';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -71,6 +73,11 @@ export interface RefinementPhaseOptions {
   onStdoutChunk?: (chunk: string) => void;
   onStderrChunk?: (chunk: string) => void;
   stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  /**
+   * The data directory the outcome schema file is kept under, for a CLI that reads it from a
+   * file. Null when there is none; unset for the default Baymax directory.
+   */
+  outcomeSchemaDir?: string | null;
 }
 
 export interface RefinementPhaseResult {
@@ -84,6 +91,8 @@ export interface RefinementPhaseResult {
   stderr: string;
   durationMs: number;
   error?: string;
+  /** The report the agent ended with; null when it gave none that holds, unset when no harness ran. */
+  outcomeReport?: import('./outcomeReport.js').OutcomeReport | null;
 }
 
 export interface ImplementationPhaseOptions {
@@ -95,6 +104,11 @@ export interface ImplementationPhaseOptions {
   onStdoutChunk?: (chunk: string) => void;
   onStderrChunk?: (chunk: string) => void;
   stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  /**
+   * The data directory the outcome schema file is kept under, for a CLI that reads it from a
+   * file. Null when there is none; unset for the default Baymax directory.
+   */
+  outcomeSchemaDir?: string | null;
   initialCommitSha?: string;
   skipGitCheck?: boolean;
 }
@@ -112,6 +126,8 @@ export interface ImplementationPhaseResult {
   finalCommitSha?: string;
   uncommittedFilesCount?: number;
   error?: string;
+  /** The report the agent ended with; null when it gave none that holds, unset when no harness ran. */
+  outcomeReport?: import('./outcomeReport.js').OutcomeReport | null;
 }
 
 export interface ReviewPhaseOptions {
@@ -124,6 +140,11 @@ export interface ReviewPhaseOptions {
   onStdoutChunk?: (chunk: string) => void;
   onStderrChunk?: (chunk: string) => void;
   stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  /**
+   * The data directory the outcome schema file is kept under, for a CLI that reads it from a
+   * file. Null when there is none; unset for the default Baymax directory.
+   */
+  outcomeSchemaDir?: string | null;
   confidenceThreshold?: number;
 }
 
@@ -140,6 +161,8 @@ export interface ReviewPhaseResult {
   stderr: string;
   durationMs: number;
   error?: string;
+  /** The report the agent ended with; null when it gave none that holds, unset when no harness ran. */
+  outcomeReport?: import('./outcomeReport.js').OutcomeReport | null;
 }
 
 export interface ReworkPhaseOptions {
@@ -151,6 +174,11 @@ export interface ReworkPhaseOptions {
   onStdoutChunk?: (chunk: string) => void;
   onStderrChunk?: (chunk: string) => void;
   stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  /**
+   * The data directory the outcome schema file is kept under, for a CLI that reads it from a
+   * file. Null when there is none; unset for the default Baymax directory.
+   */
+  outcomeSchemaDir?: string | null;
   maxReworkRounds?: number;
   initialCommitSha?: string;
   skipGitCheck?: boolean;
@@ -169,6 +197,8 @@ export interface ReworkPhaseResult {
   initialCommitSha?: string;
   finalCommitSha?: string;
   error?: string;
+  /** The report the agent ended with; null when it gave none that holds, unset when no harness ran. */
+  outcomeReport?: import('./outcomeReport.js').OutcomeReport | null;
 }
 
 export type ConfidenceEvaluationAction = 'promote' | 'rework' | 'halt';
@@ -225,6 +255,13 @@ export interface HaltEventPayload {
   /** The review round limit a REWORK_CAP_EXCEEDED halt was raised against. */
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** The summary the agent ended with, on a halt that follows a harness run that gave a report. */
+  agentSummary?: string;
+  /**
+   * What the agent asked the owner. Not `clarificationQuestions`: those are answered in the
+   * report file by a Clarify, which only a NEEDS_CLARIFICATION halt accepts.
+   */
+  agentQuestions?: string[];
   /** Heading of the report's newest review verdict, on halts an operator may approve past. */
   latestReview?: string;
   foreignFiles?: string[];

@@ -124,6 +124,115 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
       expect(html).toContain('FATAL: SIGKILL received during git rebase. Memory limit exceeded.');
     });
 
+    it('shows the agent’s summary and questions as text, with no answer fields (M8.3·1)', () => {
+      const haltData: HaltModalData = {
+        taskId: 'M8.3·1',
+        reason: 'NEEDS_OWNER_DECISION',
+        message: 'The agent needs an owner decision: two tables fit.',
+        agentSummary: 'The report names two tables and I cannot tell which one to change.',
+        agentQuestions: ['Which table holds the run records?', 'May I add a <column>?'],
+      };
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).toContain('data-testid="halt-modal-agent-report"');
+      expect(html).toContain('From the agent');
+      expect(html).toContain('The report names two tables and I cannot tell which one to change.');
+      expect(html).toContain('Which table holds the run records?');
+      // Text an agent wrote is shown as text.
+      expect(html).toContain('May I add a &lt;column&gt;?');
+      // Baymax's own message stays beside it.
+      expect(html).toContain('The agent needs an owner decision: two tables fit.');
+      // The questions are not a clarification list: nothing asks for an answer per question.
+      expect(html).not.toContain('data-testid="halt-modal-clarifications"');
+      expect(html).not.toContain('halt-clarification-answer-');
+      expect(html).not.toContain('<textarea id="halt-clarification');
+    });
+
+    it('shows the agent’s summary on a halt Baymax raised itself, and nothing when there is none', () => {
+      const unchanged: HaltModalData = {
+        taskId: 'M8.3·1',
+        reason: 'STATUS_UNCHANGED',
+        message: "Task status remained 'Open' after refinement process completed with exit code 0",
+        agentSummary: 'I refined the report but could not write the file.',
+      };
+      const withSummary = renderToString(
+        React.createElement(HaltModal, { isOpen: true, haltData: unchanged }),
+      );
+      expect(withSummary).toContain('data-testid="halt-modal-agent-summary"');
+      expect(withSummary).toContain('I refined the report but could not write the file.');
+      expect(withSummary).toContain('Task status remained');
+      expect(withSummary).not.toContain('data-testid="halt-modal-agent-questions"');
+
+      const without = renderToString(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: { ...unchanged, agentSummary: undefined },
+        }),
+      );
+      expect(without).not.toContain('data-testid="halt-modal-agent-report"');
+    });
+
+    it('shows what the agent said once when Baymax’s message already ends with it', () => {
+      const summary = 'The Docker socket is not reachable, so CI cannot run.';
+      const count = (html: string, text: string) => html.split(text).length - 1;
+      const halted = renderToString(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: {
+            reason: 'AGENT_HALTED',
+            message: `The agent halted: ${summary}`,
+            agentSummary: summary,
+          },
+        }),
+      );
+      expect(count(halted, summary)).toBe(1);
+      expect(halted).not.toContain('data-testid="halt-modal-agent-report"');
+
+      // An agent that asked and listed no question: its summary is its one question.
+      const asked = renderToString(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: {
+            reason: 'NEEDS_OWNER_DECISION',
+            message: `The agent needs an owner decision: ${summary}`,
+            agentSummary: summary,
+            agentQuestions: [summary],
+          },
+        }),
+      );
+      expect(count(asked, summary)).toBe(1);
+
+      // Real questions are still listed under the message.
+      const listed = renderToString(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: {
+            reason: 'NEEDS_OWNER_DECISION',
+            message: `The agent needs an owner decision: ${summary}`,
+            agentSummary: summary,
+            agentQuestions: ['May I start Docker?'],
+          },
+        }),
+      );
+      expect(count(listed, summary)).toBe(1);
+      expect(listed).toContain('data-testid="halt-modal-agent-questions"');
+      expect(listed).toContain('May I start Docker?');
+      expect(listed).not.toContain('data-testid="halt-modal-agent-summary"');
+
+      // A summary that is only somewhere inside Baymax's message is still shown.
+      const inside = renderToString(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: {
+            reason: 'STATUS_UNCHANGED',
+            message:
+              "Task status remained 'Open' after refinement process completed with exit code 0",
+            agentSummary: 'completed',
+          },
+        }),
+      );
+      expect(inside).toContain('data-testid="halt-modal-agent-summary"');
+    });
+
     it('renders structured clarification question callout when present (AC 3)', () => {
       const haltData: HaltModalData = {
         taskId: 'M2.1·3',

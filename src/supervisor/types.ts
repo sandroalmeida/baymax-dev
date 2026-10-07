@@ -121,6 +121,8 @@ export interface ClaudeAdapterOptions {
   binaryPath?: string;
   model?: string;
   reasoningEffort?: 'low' | 'medium' | 'high' | string;
+  /** One of Claude's `--permission-mode` choices; unset passes no flag. */
+  sandbox?: string;
   dangerouslySkipPermissions?: boolean;
   timeoutMs?: number;
   extraArgs?: string[];
@@ -131,6 +133,7 @@ export interface ClaudeExecuteOptions extends HarnessExecuteOptions {
   binaryPath?: string;
   model?: string;
   reasoningEffort?: 'low' | 'medium' | 'high' | string;
+  sandbox?: string;
   dangerouslySkipPermissions?: boolean;
   extraArgs?: string[];
 }
@@ -139,6 +142,8 @@ export interface CodexAdapterOptions {
   binaryPath?: string;
   model?: string;
   reasoningEffort?: 'low' | 'medium' | 'high' | string;
+  /** One of Codex's `--sandbox` modes; unset passes no flag. */
+  sandbox?: string;
   timeoutMs?: number;
   extraArgs?: string[];
   supervisor?: unknown;
@@ -148,6 +153,7 @@ export interface CodexExecuteOptions extends HarnessExecuteOptions {
   binaryPath?: string;
   model?: string;
   reasoningEffort?: 'low' | 'medium' | 'high' | string;
+  sandbox?: string;
   extraArgs?: string[];
 }
 

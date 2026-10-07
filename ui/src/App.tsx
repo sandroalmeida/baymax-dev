@@ -20,6 +20,7 @@ import { EmergencyControls } from './components/EmergencyControls.js';
 import { HaltModal, HaltModalData, HaltResolutionAction } from './components/HaltModal.js';
 import { TaskIframeViewer, TaskIframeViewerTarget } from './components/TaskIframeViewer.js';
 import { ReviewHistoryDrawer, ReviewHistory } from './components/ReviewHistoryDrawer.js';
+import { RunDetailsView } from './components/RunDetailsView.js';
 import {
   HarnessRegistryView,
   HarnessProbeResult,
@@ -169,6 +170,8 @@ export function App({
   initialCostViewMode,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
+  // The task whose run details page is open; it is shown in place of the current tab's content.
+  const [runDetailsTask, setRunDetailsTask] = useState<{ id: string; title?: string } | null>(null);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
   const activeProjectIdRef = React.useRef(initialProject);
   activeProjectIdRef.current = activeProjectId;
@@ -630,6 +633,8 @@ export function App({
     if (!projectId || projectId === activeProjectId) return;
     if (queueState === 'running' || queueState === 'paused') {
       setProjectError('Stop the current queue before switching repositories.');
+      // The refusal is shown on Settings; a run details page must not stay in front of it.
+      setRunDetailsTask(null);
       setActiveTab('settings');
       return;
     }
@@ -648,8 +653,11 @@ export function App({
       setSelectedTask(null);
       setActiveTaskIndex(0);
       setIsDrawerOpen(false);
+      // The open page belongs to a task of the project being left.
+      setRunDetailsTask(null);
     } catch (error) {
       setProjectError(error instanceof Error ? error.message : String(error));
+      setRunDetailsTask(null);
       setActiveTab('settings');
     } finally {
       setProjectBusy(false);
@@ -888,10 +896,22 @@ export function App({
       onProjectChange={(projectId) => void activateProject(projectId)}
       queueCount={queueCount}
       activeTab={activeTab}
-      onTabChange={setActiveTab}
+      onTabChange={(tab) => {
+        // Choosing a tab leaves the run details page.
+        setRunDetailsTask(null);
+        setActiveTab(tab);
+      }}
       isExecuting={isExecuting}
     >
-      {activeTab === 'cockpit' && (
+      {runDetailsTask && (
+        <RunDetailsView
+          projectId={activeProjectId}
+          task={runDetailsTask}
+          taskIsRunning={isExecuting && serverTaskId === runDetailsTask.id}
+          onBack={() => setRunDetailsTask(null)}
+        />
+      )}
+      {!runDetailsTask && activeTab === 'cockpit' && (
         <section
           className="baymax-view baymax-view--cockpit"
           id="view-cockpit"
@@ -911,6 +931,15 @@ export function App({
             isExecuting={isExecuting || queueState === 'paused'}
             isPaused={queueState === 'paused'}
             onSwitchToQueue={() => setActiveTab('queue')}
+            onOpenRunDetails={
+              activeExecutingTask
+                ? () =>
+                    setRunDetailsTask({
+                      id: activeExecutingTask.id,
+                      title: activeExecutingTask.title,
+                    })
+                : undefined
+            }
           />
 
           {runStateError && (
@@ -1030,7 +1059,7 @@ export function App({
         </section>
       )}
 
-      {activeTab === 'queue' && (
+      {!runDetailsTask && activeTab === 'queue' && (
         <section
           className="baymax-view baymax-view--queue"
           id="view-queue"
@@ -1068,6 +1097,7 @@ export function App({
             onPipelineChange={handlePipelineChange}
             onRemoveTask={handleRemoveQueueTask}
             onOpenCatalogDrawer={openCatalogDrawer}
+            onOpenRunDetails={(task) => setRunDetailsTask({ id: task.id, title: task.title })}
           />
           {catalogError && <p role="alert">Catalog: {catalogError}</p>}
           {queueError && <p role="alert">Queue: {queueError}</p>}
@@ -1075,7 +1105,7 @@ export function App({
         </section>
       )}
 
-      {activeTab === 'pipelines' && (
+      {!runDetailsTask && activeTab === 'pipelines' && (
         <section
           className="baymax-view baymax-view--pipelines"
           id="view-pipelines"
@@ -1099,7 +1129,7 @@ export function App({
         </section>
       )}
 
-      {activeTab === 'costs' && (
+      {!runDetailsTask && activeTab === 'costs' && (
         <>
           <CostBreakdownView
             projectId={activeProjectId}
@@ -1110,7 +1140,7 @@ export function App({
         </>
       )}
 
-      {activeTab === 'settings' && (
+      {!runDetailsTask && activeTab === 'settings' && (
         <section
           className="baymax-view baymax-view--settings"
           id="view-settings"

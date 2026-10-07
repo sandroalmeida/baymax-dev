@@ -50,7 +50,16 @@ export interface ExecutionRecord {
    * while it runs, when it was cut off, and for executions from before reports were stored.
    */
   reported: boolean | null;
+  /**
+   * How a review left its report's Status badge: `promoted` at QA, `failed` at In progress. Null
+   * for every other phase and for a review that left any other badge.
+   */
+  reviewVerdict: ReviewVerdict | null;
+  /** The confidence of the verdict heading the review added; null when it added none readable. */
+  reviewConfidence: number | null;
 }
+
+export type ReviewVerdict = 'promoted' | 'failed';
 
 /** An agent's own account of its run (`OutcomeReport` in `src/orchestrator/outcomeReport.ts`). */
 export interface ExecutionOutcomeReport {
@@ -131,6 +140,8 @@ interface ExecutionRow {
   sandbox: string | null;
   outcome_report_json: string | null;
   reported: number | null;
+  review_verdict: ReviewVerdict | null;
+  review_confidence: number | null;
   /** From the cost ledger row with the same ID, when there is one. */
   cost_id: string | null;
   cost_input_tokens: number | null;
@@ -176,6 +187,8 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
       ? (JSON.parse(row.outcome_report_json) as ExecutionOutcomeReport)
       : null,
     reported: row.reported === null || row.reported === undefined ? null : row.reported === 1,
+    reviewVerdict: row.review_verdict ?? null,
+    reviewConfidence: row.review_confidence ?? null,
     tokens: row.cost_id
       ? {
           inputTokens: row.cost_input_tokens ?? 0,
@@ -187,7 +200,10 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
   };
 }
 
-/** Audit trail of the harness processes a queue run starts. Never read to decide a dispatch. */
+/**
+ * Audit trail of the harness processes a queue run starts. Read to decide a dispatch in one place
+ * only: `countFailedReviews`, the review rounds Baymax itself saw fail.
+ */
 export class ExecutionStore {
   constructor(private readonly db: SqliteDatabase) {}
 
@@ -249,6 +265,24 @@ export class ExecutionStore {
 
   setHaltReason(id: string, reason: string): void {
     this.db.prepare('UPDATE executions SET halt_reason = ? WHERE id = ?').run(reason, id);
+  }
+
+  /** Written when a review's process ends, from the report as the review left it. */
+  setReviewVerdict(id: string, verdict: ReviewVerdict, confidence: number | null): void {
+    this.db
+      .prepare('UPDATE executions SET review_verdict = ?, review_confidence = ? WHERE id = ?')
+      .run(verdict, confidence, id);
+  }
+
+  /** The review executions of a queue item that left its report at In progress. */
+  countFailedReviews(queueId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS failed FROM executions
+         WHERE queue_id = ? AND phase = 'review' AND review_verdict = 'failed'`,
+      )
+      .get(queueId) as { failed: number };
+    return row.failed;
   }
 
   /**

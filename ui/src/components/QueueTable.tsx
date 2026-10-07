@@ -162,6 +162,8 @@ export interface QueueTableProps {
   onPipelineChange?: (taskId: string, pipelineId: string) => void;
   onRemoveTask?: (taskId: string) => void;
   onOpenCatalogDrawer?: () => void;
+  /** Opens the task's run details; the row offers no such button without it. */
+  onOpenRunDetails?: (task: QueuedTaskItem) => void;
   loading?: boolean;
   className?: string;
   manager?: QueueTableManager;
@@ -174,6 +176,7 @@ export function QueueTable({
   onPipelineChange,
   onRemoveTask,
   onOpenCatalogDrawer,
+  onOpenRunDetails,
   loading = false,
   className = '',
   manager: externalManager,
@@ -416,6 +419,18 @@ export function QueueTable({
 
                   <td className="queue-cell-actions">
                     <div className="queue-actions-group">
+                      {onOpenRunDetails && (
+                        <button
+                          type="button"
+                          className="baymax-btn baymax-btn--sm queue-btn-runs"
+                          data-testid={`open-runs-btn-${task.id}`}
+                          onClick={() => onOpenRunDetails(task)}
+                          title="Show this task's runs"
+                          aria-label={`Show runs of ${task.id}`}
+                        >
+                          Runs
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="baymax-btn baymax-btn--sm baymax-btn--icon queue-btn-move"

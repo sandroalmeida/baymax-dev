@@ -153,6 +153,10 @@ export interface TerminalHaltPayload {
   failedRounds?: number;
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** The summary the agent ended its run with. */
+  agentSummary?: string;
+  /** What the agent asked the owner; shown, not answered through Clarify. */
+  agentQuestions?: string[];
   foreignFiles?: string[];
   details?: unknown;
   metadata?: Record<string, unknown>;

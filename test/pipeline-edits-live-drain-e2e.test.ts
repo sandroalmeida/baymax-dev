@@ -217,7 +217,11 @@ describe('pipeline edits during a live drain', () => {
       .map((line) => JSON.parse(line) as string[]);
     const reviewCalls = invoked
       .filter((args) => args.at(-1)!.startsWith('/review-report '))
-      .map((args) => [path.basename(args.at(-1)!), args[args.indexOf('--model') + 1]]);
+      // The slash command is the prompt's first line; the outcome instruction follows it.
+      .map((args) => [
+        path.basename(args.at(-1)!.split('\n')[0]!),
+        args[args.indexOf('--model') + 1],
+      ]);
     expect(reviewCalls).toEqual([
       [fileOf('E2E·1'), 'gpt-6.1-sol'],
       [fileOf('E2E·1'), 'gpt-6.1-sol'],

@@ -77,6 +77,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'timed_out',
       'halt_reason',
       'session_id',
+      'sandbox',
     ]);
 
     migration011.down(db);

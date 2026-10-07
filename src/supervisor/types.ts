@@ -105,6 +105,11 @@ export interface HarnessExecuteOptions {
 export interface HarnessAdapter {
   kind: HarnessKind;
   name: string;
+  /**
+   * True when the adapter reads its CLI's output as events. Its stdout chunks are then readable
+   * text rendered from those events, not the CLI's raw output.
+   */
+  readsEvents?: boolean;
   execute(
     prompt: string,
     cwd: string,

@@ -1564,7 +1564,7 @@ describe('durable halt resolution and recovery', () => {
       // Answers the harness preflight's --help/--version like the real CLIs, then runs "the agent".
       await fs.writeFile(
         path.join(bin, name),
-        '#!/bin/sh\ncase " $* " in *" --help "*) echo "  -m, --model <MODEL>"; echo "  -c, --config"; echo "  --effort <level>"; echo "  -p, --print"; echo "  --output-format <format>"; echo "  --verbose"; echo "  --json"; exit 0;; *" --version "*) echo "fake 1.0"; exit 0;; esac\nexec sleep 30\n',
+        '#!/bin/sh\ncase " $* " in *" --help "*) echo "  -m, --model <MODEL>"; echo "  -c, --config"; echo "  --effort <level>"; echo "  -p, --print"; echo "  --json-schema <schema>"; echo "  --output-format <format>"; echo "  --verbose"; echo "  --output-schema <FILE>"; echo "  --json"; exit 0;; *" --version "*) echo "fake 1.0"; exit 0;; esac\nexec sleep 30\n',
       );
       await fs.chmod(path.join(bin, name), 0o755);
     }
@@ -1652,7 +1652,7 @@ describe('durable halt resolution and recovery', () => {
   }
 
   const FULL_HELP =
-    '  -m, --model <MODEL>\\n  -c, --config\\n  --effort <level>\\n  -p, --print\\n  --output-format <format>\\n  --verbose\\n  --json';
+    '  -m, --model <MODEL>\\n  -c, --config\\n  --effort <level>\\n  -p, --print\\n  --json-schema <schema>\\n  --output-format <format>\\n  --verbose\\n  --output-schema <FILE>\\n  --json';
 
   it('refuses a start whose pipeline needs a CLI that is not installed', async () => {
     const { started, coordinator } = await preflightRefusal({
@@ -1696,7 +1696,7 @@ describe('durable halt resolution and recovery', () => {
   it('refuses a start whose adapter would pass a flag the installed CLI does not list', async () => {
     const { started } = await preflightRefusal({
       claude: FULL_HELP,
-      codex: '  -m, --model <MODEL>\\n  --json\\n  --full-auto',
+      codex: '  -m, --model <MODEL>\\n  --output-schema <FILE>\\n  --json\\n  --full-auto',
       opencode: FULL_HELP,
     });
     expect(started.statusCode).toBe(409);
@@ -1708,7 +1708,8 @@ describe('durable halt resolution and recovery', () => {
 
   it('refuses a start, naming the flag, when Claude does not list its event-stream flags', async () => {
     const { started } = await preflightRefusal({
-      claude: '  -m, --model <MODEL>\\n  --effort <level>\\n  -p, --print\\n  --verbose',
+      claude:
+        '  -m, --model <MODEL>\\n  --effort <level>\\n  -p, --print\\n  --json-schema <schema>\\n  --verbose',
       codex: FULL_HELP,
       opencode: FULL_HELP,
     });
@@ -1723,12 +1724,38 @@ describe('durable halt resolution and recovery', () => {
   it('refuses a start, naming the flag, when Codex does not list --json', async () => {
     const { started } = await preflightRefusal({
       claude: FULL_HELP,
-      codex: '  -m, --model <MODEL>\\n  -c, --config',
+      codex: '  -m, --model <MODEL>\\n  -c, --config\\n  --output-schema <FILE>',
       opencode: FULL_HELP,
     });
     expect(started.statusCode).toBe(409);
     expect(started.json().error.message).toMatch(
       /implement: codex codex 9\.9\.9 does not accept --json \(harness codex\)/,
+    );
+    expect(started.json().error.message).not.toContain('claude');
+  }, 20_000);
+
+  it('refuses a start, naming the flag, when Claude does not list --json-schema', async () => {
+    const { started } = await preflightRefusal({
+      claude: FULL_HELP.replace('--json-schema <schema>', '--other <schema>'),
+      codex: FULL_HELP,
+      opencode: FULL_HELP,
+    });
+    expect(started.statusCode).toBe(409);
+    expect(started.json().error.message).toMatch(
+      /refine: claude claude 9\.9\.9 does not accept --json-schema \(harness claude\)/,
+    );
+    expect(started.json().error.message).not.toContain('codex');
+  }, 20_000);
+
+  it('refuses a start, naming the flag, when Codex does not list --output-schema', async () => {
+    const { started } = await preflightRefusal({
+      claude: FULL_HELP,
+      codex: FULL_HELP.replace('--output-schema <FILE>', '--other <FILE>'),
+      opencode: FULL_HELP,
+    });
+    expect(started.statusCode).toBe(409);
+    expect(started.json().error.message).toMatch(
+      /implement: codex codex 9\.9\.9 does not accept --output-schema \(harness codex\)/,
     );
     expect(started.json().error.message).not.toContain('claude');
   }, 20_000);

@@ -8,6 +8,7 @@ import {
   type HarnessModelRecord,
 } from '../db/harnessModels.js';
 import { defaultHelpRunner, type HelpRunner } from './compatibility.js';
+import { UNSANDBOXED_MODES, sandboxModes } from '../types/sandbox.js';
 import { probeAllHomeLabServers } from './homelabProbe.js';
 import type { HomeLabProbeOptions } from './types.js';
 
@@ -36,6 +37,10 @@ export interface CatalogHarness {
   harness: string;
   /** Effort levels the harness accepts for any model; per-model efforts are on each model. */
   efforts: string[];
+  /** The sandbox modes a stage on this harness may set; empty when it accepts none. */
+  sandboxModes: string[];
+  /** Those of `sandboxModes` that run the agent without a sandbox on the daemon host. */
+  unsandboxedModes: string[];
   models: HarnessModelRecord[];
 }
 
@@ -146,6 +151,8 @@ export function getModelCatalog(db: SqliteDatabase): ModelCatalog {
     harnesses: harnesses.map((harness) => ({
       harness,
       efforts: efforts[harness] ?? [],
+      sandboxModes: [...sandboxModes(harness)],
+      unsandboxedModes: sandboxModes(harness).filter((mode) => UNSANDBOXED_MODES.includes(mode)),
       models: rows.filter((row) => row.harness === harness),
     })),
   };

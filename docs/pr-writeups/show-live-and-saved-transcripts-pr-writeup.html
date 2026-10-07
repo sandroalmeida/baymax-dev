@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Show live and saved transcripts on the run page</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Show live and saved transcripts on the run page</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.2-run-details-ui/task-show-live-and-saved-transcripts.html"><code>task-show-live-and-saved-transcripts.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 10 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1855</span> / <span style="color:var(--bad)">−23</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Each run row on the run details page gets an <b>Output</b> button that opens a transcript view
+       under the row. The view reads the saved lines from <code>GET /api/executions/:id/transcript</code>
+       in pages and, for a running execution, goes on with the app's socket frames by sequence number,
+       so each line is shown once and none is skipped. It is read-only and adds no dependency and no
+       daemon code. Look hardest at the ordering logic in <code>TranscriptView.tsx</code> (the frame
+       listener and the end of <code>read</code>).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The owner wants to watch everything an agent outputs for a task from one page, while it runs and
+     afterwards. Until now the only output on screen was the cockpit console, which is not per
+     execution, keeps 1,000 frames, and is empty after a reload.</p>
+  <ul>
+    <li>M8.1·3 saved transcripts and put sequence numbers on the socket frames; nothing in the UI read them.</li>
+    <li>Reading the socket hook's <code>frames</code> array would not hold: it is capped at 1,000 and holds nothing from before the page opened.</li>
+    <li>This unblocks M8.4·2 (the reply box on halts), which needs the transcript on the same page.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.2-run-details-ui/task-show-live-and-saved-transcripts.html"><code>task-show-live-and-saved-transcripts.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The run details page lists executions and their commands; it shows no output.</li>
+        <li><code>TerminalFrame</code> in the UI has no <code>executionId</code> or <code>seq</code>, although the daemon sends both.</li>
+        <li><code>daemonAnswer</code> and the two failure sentences live inside <code>RunDetailsView.tsx</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><b>Output</b> on a run row opens that execution's transcript, one run at a time: saved pages for an ended run with <b>Load more</b>, every page and then the socket for a running one.</li>
+        <li>Text, tool calls, tool results (closed until clicked), errors and plain output are separate entries; <b>Raw</b> shows the saved lines as JSON.</li>
+        <li>The view follows new output until the reader scrolls up; <b>Jump to end</b> returns.</li>
+        <li><code>daemonAnswer</code> and <code>describeReadFailure</code> are in <code>ui/src/daemonAnswer.ts</code>, used by both views.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/components/TranscriptView.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>The view for one execution. State is kept in a ref (blocks of 200 lines, the last sequence
+         number shown, frames held back, the read in flight) and a reducer tick redraws. The effect
+         subscribes to the socket first and then calls <code>read</code>. A frame with the next number
+         is shown; a lower or equal one is dropped; a higher one is held and starts a read from the
+         last line shown. When a read ends, held frames that now follow are shown; frames still held
+         after a read that began later than they arrived, with no more pages, are lines the
+         transcript does not have before them, and are shown too. A running execution loads page
+         after page (2,000 lines each); an ended one loads 500 and offers <b>Load more</b>. It reads
+         once more when the socket connects again and when <code>running</code> changes. Before lines
+         are added, <code>checkFollowing</code> (line 325) looks at where the reader is: a reader the
+         content has moved away from the end is not scrolled, and <b>Jump to end</b> shows (added in
+         review round 1).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">388</span>  <span class="add">const offFrame = socket?.onFrame((frame) =&gt; {</span>
+<span class="ln">389</span>  <span class="add">  const line = transcriptLineOf(frame, executionId);</span>
+<span class="ln">390</span>  <span class="add">  if (!line || line.seq &lt;= state.lastSeq) return;</span>
+<span class="ln">391</span>  <span class="add">  if (line.seq === state.lastSeq + 1) {</span>
+<span class="ln">392</span>  <span class="add">    checkFollowing();</span>
+<span class="ln">393</span>  <span class="add">    show(state, line);</span>
+<span class="ln">394</span>  <span class="add">    settleHeld(state, false);</span>
+<span class="ln">395</span>  <span class="add">    redraw();</span>
+<span class="ln">396</span>  <span class="add">    return;</span>
+<span class="ln">397</span>  <span class="add">  }</span>
+<span class="ln">398</span>  <span class="add">  // Lines are missing before this one. After a failed read nothing is held: the next try</span>
+<span class="ln">399</span>  <span class="add">  // reads from the last line shown.</span>
+<span class="ln">400</span>  <span class="add">  if (state.failed) return;</span>
+<span class="ln">401</span>  <span class="add">  state.held.set(line.seq, line);</span>
+<span class="ln">402</span>  <span class="add">  void read();</span>
+<span class="ln">403</span>  <span class="add">});</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TranscriptView.tsx:424</span></div>
+        <p><b>Blocking. On a live run, a reader who opens a tool result is pulled to the end by the next line, and no Jump to end shows in between.</b> Once the view is open, <code>followingRef</code> (line 317) changes in three places: a scroll event (line 436), <b>Jump to end</b> (line 444), and after a draw of this component (line 428). Opening a tool result is a state change inside <code>ToolResult</code> (line 94). The content gets longer and the scroll position stays where it is, so the browser sends no scroll event, and this component is not drawn again. <code>followingRef</code> and <code>atEnd</code> both stay true although the reader is no longer at the end. The next frame adds a line, <code>changed</code> is true, and line 425 moves the reader to the end.</p>
+        <p><b>Measured</b> in headless Chrome at 1280 × 900: the built UI, served by the built daemon, with a stand-in CLI streaming through the real Claude adapter. At the end of a live run I clicked a tool result that was in view. Its 12 lines made the content 261 px longer, so the reader was 261 px from the end, and no <b>Jump to end</b> showed. Then one more step arrived, 3 lines. <code>scrollTop</code> went from 20,583 to 21,031, which was the end. The result I had opened had moved up 448 px in a view 538 px tall and was no longer in it.</p>
+        <p>The report says the view follows “while its scroll position is at the end”. The comment at line 414 says a tool result opened by the reader “leaves the reader where they are”. Both hold only until the next line arrives. No test covers the case: with <code>changed &amp;&amp;</code> removed from line 424, all 34 tests pass.</p>
+        <p><b>Required:</b> when lines are added while the reader is not at the end, whatever moved them off it, do not scroll, and show <b>Jump to end</b>. Add a test that opens a tool result at the end of a live run and then pushes a frame.</p>
+        <p>One way to do it, tried in a scratch copy: before lines are added (in the frame listener before <code>show</code>, and in <code>read</code> before the page's lines), check whether the reader is at the end, and set <code>followingRef.current = false</code> when they are not. That is one helper and two calls. In Chrome with that build the reader stayed where they were (the opened result moved 0 px), and <b>Jump to end</b> showed once the next line had arrived. Everything else still held: following at the end, stopping on a wheel scroll up, <b>Jump to end</b>, scrolling back to the end, a reload mid-run, 1,800 lines from the socket, and <b>Load more</b> on an ended run.</p>
+        <p>Two committed tests fail with that change: “stays at the end until the reader scrolls up, and Jump to end starts it again” and “starts following again when the reader scrolls back to the end”. The cause is the stand-in <code>layout</code> (test line 619). The tests give the scroll area its new height before they push the frame, and they install the sizes while <code>scrollTop</code> is 0, so a check made before the lines are added finds a reader who is not at the end. A stand-in that reads its height from the entries drawn (100 px each, plus what an opened result adds) behaves as a browser does. With it, my version of the test passes with the change, and on this tree it fails with <code>{ pulled: true, jump: false }</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed</b>, the way the note describes. <code>ui/src/components/TranscriptView.tsx</code>: <code>isAtEnd</code> moved to the top of the file (line 27), and a new <code>checkFollowing</code> (line 325) sets <code>followingRef.current = false</code> when the reader is not at the end. It is called before a frame's line is shown (line 392) and before a page's lines are shown (line 352). The draw that follows then does not scroll, and its position check shows <b>Jump to end</b>. The comment on <code>followingRef</code> and the one above the layout effect now say what the code does.</p>
+          <p><b>Tests</b>, in <code>test/ui-transcript-view.test.tsx</code>. The <code>layout</code> stand-in now reads its height from what is drawn (100 px for each entry, 300 px more for an opened result) and keeps <code>scrollTop</code> within the content, as a browser does; <code>laidOut()</code> puts the reader at the end first. The four following tests are rewritten on it and assert the same behaviour. Three are new: “leaves a reader who opened a tool result where they are when the next line arrives” (the required test: opens a result at the end of a live run, pushes two frames, then <b>Jump to end</b> and one more frame), “…when the next lines come as a page” (the result is opened while a read is on its way), and “…when the view is drawn again with no new line”.</p>
+          <p><b>Each is proved by a mutation.</b> Without the call at line 392 the first goes red; without the call at line 352 the second; with <code>changed &amp;&amp;</code> removed from line 434 (the mutation this note found unpinned) the third. Restored: 41 pass. Until the next line or the next draw of the view, <b>Jump to end</b> does not show after a result is opened: nothing draws the view. On the run details page the next draw is at most one list refresh away while a run is live. Not checked in a browser by me; the note's Chrome run of the same change is the evidence there.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TranscriptView.tsx:376</span></div>
+        <p><b>The join of saved pages and live frames holds against the daemon's own code: what the page shows is the transcript file, line for line.</b> In a scratch copy I rendered the real run details page against a real queue run: the real coordinator, transcript writer, reader and route, and a stand-in CLI streaming through the real Claude adapter. Answers were delayed by up to 60 ms and frames by up to 25 ms. In four of the nine runs the socket was dropped 5 to 8 times, which lost 557 to 6,675 frames. In all nine, <b>Raw</b> at the end equalled the saved file line for line (904 to 7,804 lines), and the readable view held every line but the unknown ones, once each and in order. One of the nine used a harness with no event mode (3,167 chunks).</p>
+        <p>In headless Chrome against the built daemon the same held over a real socket: an output opened mid-run, opened again after a reload, 1,800 lines arriving from the socket with no transcript request, and an output opened with 2,136 lines saved while more arrived (requests <code>after=0</code>, <code>2000</code> and <code>2166</code>).</p>
+        <p>One limit of this evidence: eight of the nine runs (I did not repeat the one with no event mode) also pass with any one of eight of my mutations applied, among them a frame ahead that is not held, no read on reconnect and no read when the run ends. On a steady stream the next frame starts a read that repairs what the changed rule missed. So the runs show that the page converges on a real stream. They do not pin the single rules. The unit tests do that, and the notes on the test file name what they leave open.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted. The rules the test-file notes name as open each have a test now; see the replies there and the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TranscriptView.tsx:325</span></div>
+        <p><b>Round 2. The round-1 fix holds in a real browser, which the author's reply left open.</b> I ran the UI built from this tree in headless Chrome 154 at 1280 × 900. The daemon built from this tree served it, with a real queue run. The only double is the CLI executable: a stand-in that prints Claude's event format when I tell it to, read by the real Claude adapter. At the end of a live run of 1,205 lines I clicked the last tool result. Its 12 lines made the content 261 px longer. Then one more step arrived, 3 lines. <code>scrollTop</code> was 54,197 before and after, the opened result moved 0 px, and <b>Jump to end</b> showed. Five more lines did not move the reader. <b>Jump to end</b> went to the end, the button went, and the next lines were followed. With no new line at all, <b>Jump to end</b> showed at the page's next draw, 0.03 to 1.0 s after the click in my runs; 2 s is the most it can be while a run is live.</p>
+        <p>The risk of this fix was that the check before each line would stop a reader who is following. It does not. The view was at the end after 90 lines 15 ms apart, after 400 lines at once, after 450 more at once, after ten mixed bursts, after a socket cut from the daemon's side, after a catch-up of 5,926 lines, after a reload mid-run, and after 1,000 lines at once on top of 20,603. At zoom levels from 67% to 150% and pixel ratios 1, 1.5 and 2 the reader was never more than 1.1 px from the end in 60 checks; the tolerance is 4 px.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TranscriptView.tsx:327</span></div>
+        <p><b>Round 2. Not blocking. The check turns the following off and never on, so a reader who closes the result again can be left behind by the next line.</b> <code>checkFollowing</code> sets <code>followingRef.current = false</code> when the reader is not at the end (line 327). When they are at the end it changes nothing. Closing a tool result makes the content shorter and leaves the scroll position where it is. The browser sends no scroll event, and this component is not drawn. So the reader is at the end again while <code>followingRef</code> is still false and <b>Jump to end</b> still shows. The next draw of the view puts both right (line 438). A line that arrives before that draw is added with the following off, and the reader stays where they are.</p>
+        <p><b>Measured</b> in Chrome, with the setup of the note above. I opened the last tool result at the end of a live run, waited for <b>Jump to end</b>, closed the result, and had the next output printed at once. When that output was a line with no readable text of its own, the reader was left 28 to 33 px from the end with <b>Jump to end</b> showing, in 17 of 17 tries: 11 with the end of a turn (<code>turn_completed</code>) and 6 with a tool result that has no output. When it began with assistant text, the reader was followed in 68 of 69 tries. The reason for the difference is outside this component. The daemon sends an event's readable <code>task:stdout</code> frame just before its <code>task:event</code> frame. <code>useTerminalSocket</code> draws the whole app on every frame, and that draw usually lands between the two. An event with no readable text has no frame before it. In the one miss the two frames arrived 0.2 ms apart, with 6,000 lines on the page.</p>
+        <p>With the view alone it is not a matter of timing. A test that opens the result, draws the view, closes the result and pushes a frame ends with <code>{ top: 800, end: 900, jump: true }</code> on this tree.</p>
+        <p>What a reader sees is small. The page does not move, <b>Jump to end</b> is on screen, and one click starts the following again. When no line arrives, the next list refresh does it, 2 s at most. A real run does have tool results with no output, so this can be met: a reader closes a result while a command is still running, the command ends with no output within those 2 s, and the view stays where it is until they click. No line is hidden or lost. So I ask for no change before QA.</p>
+        <p><b>If you take it:</b> <code>if (element) followingRef.current = isAtEnd(element);</code> in <code>checkFollowing</code>. In a scratch copy with that line all 41 tests pass, the test above passes, and the Chrome run of the note above passes again (52 checks). The reader is then followed in 11 of 11 tries at the end of a turn, in 6 of 6 with a tool result that has no output, and in 8 of 8 with text. The view also no longer depends on the app being drawn on every frame, which a later change to <code>useTerminalSocket</code> could take away.</p>
+        <p><b>Two more things from the same runs, for your QA.</b> After a result is closed at the end, <b>Jump to end</b> stays on screen until the next draw, 2 s at most. And a window made shorter (900 to 700 px) or narrower (1280 to 1000 px, with long lines) during a live run leaves the reader off the end: the next line is not followed and <b>Jump to end</b> shows. Made taller or wider again, the reader is at the end and is followed. The report says the view follows while its scroll position is at the end, and the code does that. The report does not say what a resize should do.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/RunDetailsView.tsx</span></h3>
+      <p>An <b>Output</b> button on each run row, the <code>outputOf</code> state (one execution at a
+         time, cleared when the task or project changes), a row under the run that holds
+         <code>TranscriptView</code>, and the new optional <code>socket</code> prop. The daemon-answer
+         helpers moved out to <code>ui/src/daemonAnswer.ts</code>; the sentences shown are the same.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">143</span>      } catch (err) {
+<span class="ln">144</span>        if (request &lt;= shownRef.current) return;
+<span class="ln">145</span>  <span class="del">      const message = err instanceof Error ? err.message : String(err);</span>
+<span class="ln">146</span>  <span class="del">      // No answer at all is a different thing from an answer that says no.</span>
+<span class="ln">147</span>  <span class="del">      setError(</span>
+<span class="ln">148</span>  <span class="del">        err instanceof DaemonAnswerError</span>
+<span class="ln">149</span>  <span class="del">          ? `The daemon answered with an error: ${message}`</span>
+<span class="ln">150</span>  <span class="del">          : `The daemon is unreachable: ${message}`,</span>
+<span class="ln">151</span>  <span class="del">      );</span>
+<span class="ln">152</span>      }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">137</span>      } catch (err) {
+<span class="ln">138</span>        if (request &lt;= shownRef.current) return;
+<span class="ln">139</span>  <span class="add">      setError(describeReadFailure(err));</span>
+<span class="ln">140</span>      }
+     …
+<span class="ln">341</span>  <span class="add">{outputOpen &amp;&amp; (</span>
+<span class="ln">342</span>  <span class="add">  &lt;tr className="run-output-row" data-testid={`run-output-${execution.id}`}&gt;</span>
+<span class="ln">343</span>  <span class="add">    &lt;td colSpan={11}&gt;</span>
+<span class="ln">344</span>  <span class="add">      &lt;TranscriptView</span>
+<span class="ln">345</span>  <span class="add">        key={execution.id}</span>
+<span class="ln">346</span>  <span class="add">        executionId={execution.id}</span>
+<span class="ln">347</span>  <span class="add">        running={execution.state === 'running'}</span>
+<span class="ln">348</span>  <span class="add">        socket={socket}</span>
+<span class="ln">349</span>  <span class="add">        label={runLabel}</span>
+<span class="ln">350</span>  <span class="add">      /&gt;</span>
+<span class="ln">351</span>  <span class="add">    &lt;/td&gt;</span>
+<span class="ln">352</span>  <span class="add">  &lt;/tr&gt;</span>
+<span class="ln">353</span>  <span class="add">)}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/daemonAnswer.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>DaemonAnswerError</code>, <code>daemonAnswer</code> and <code>describeReadFailure</code>,
+         moved from <code>RunDetailsView.tsx</code> so the transcript view says the same two
+         sentences for the same two failures. <b>Not named in the report's area list</b>: it is a
+         move of existing code, made so the helper is not written twice. See focus area ②.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/types/websocket.ts</span></h3>
+      <p><code>TerminalFrame</code> gains optional <code>executionId</code> and <code>seq</code>. New
+         types: <code>TranscriptUsage</code>, <code>TranscriptEvent</code> (the UI's copy of
+         <code>HarnessEvent</code> in <code>src/supervisor/events.ts</code>),
+         <code>TranscriptLine</code> and <code>TranscriptPage</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>One line (911): <code>socket={socket.manager}</code> on <code>RunDetailsView</code>. The page
+         uses the app's one socket; a test asserts no second <code>WebSocket</code> is made.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span></h3>
+      <p>Exports <code>TranscriptView</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Styles for the output row, the bar, the scroll area (60vh, monospace, wraps) and the entry
+         kinds. Only existing colour and radius variables are used.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>A <b>Run output</b> entry under the cockpit section describes the view, its paging, the
+         socket hand-over, the entry kinds, <b>Raw</b> and following.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>Gains <code>transcripts</code> and <code>transcriptError</code>, and answers
+         <code>GET /api/executions/:id/transcript?after=&amp;limit=</code> as the daemon does
+         (<code>lines</code>, <code>lastSeq</code>, <code>hasMore</code>, <code>running</code>). One
+         change to existing behaviour: a request now waits only for the holds in place when it
+         arrived (line 195, <code>[...held]</code>; before, line 184, it iterated the live map), so a
+         test can release one request and hold the next. The full suite passes with it.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-transcript-view.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>41 tests (34 before review round 1): which frames are transcript lines; a live phase through the whole app; opening a
+         running execution (every page, a frame during a page, a repeated line, a skip ahead, a skip
+         ahead during a page, a line the transcript does not have, reconnect, run end); an ended run
+         (pages on demand, empty, loading); the entry kinds, collapsed results, <b>Raw</b>, text that
+         looks like HTML; following and <b>Jump to end</b>; failed reads and retry; the run details
+         page (one output at a time, answers for a closed output dropped, command view unaffected,
+         GET only and nothing sent on the socket).</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-transcript-view.test.tsx:236</span></div>
+        <p><b>Not blocking; worth taking in this round. No test has a frame arrive while a catch-up of several pages is under way.</b> “reads every saved page, then goes on with the socket” (line 236) pushes its frame after the last page, and “reads the next page by itself while catching up” (line 335) pushes none. So nothing pins <code>!state.hasMore</code> in line 358 of the view: with it removed, all 34 tests pass, and a reader loses lines with no sign of it.</p>
+        <p>In a scratch copy, with 4,501 lines saved and the frame of line 4,501 arriving while page 1 was on its way, the changed view asked for <code>after=0</code>, <code>2000</code> and <code>4501</code>, showed 4,001 lines and said “4,001 lines · live”. Lines 4,001 to 4,500 were never shown. The code on this tree is right: in the same case it asks for <code>after=0</code>, <code>2000</code> and <code>4000</code> and shows lines 1 to 4,501 once each. A test of that case passes on this tree and fails with the condition removed. On a real run this is opening a long transcript just as the agent prints a line and then goes quiet, for example at the start of a tool call.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Added:</b> “keeps a frame held while a catch-up of several pages is under way”. 4,501 lines are saved and the frame of line 4,501 arrives while page 1 is held. The test expects lines 1 to 4,501 once each and the requests <code>after=0</code>, <code>2000</code>, <code>4000</code>. With <code>!state.hasMore</code> removed from line 370 of the view it goes red; restored, green.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-transcript-view.test.tsx:352</span></div>
+        <p><b>Not blocking; worth taking in this round. Three more rules that no test pins.</b> Each is a change to the view after which all 34 tests pass. For each I wrote a test in a scratch copy that passes on this tree and fails with the change.</p>
+        <ul>
+          <li><b>Held frames shown without their gap</b> (focus area ①, line 358 of the view). With <code>settleHeld(state, false)</code> in its place nothing fails. The test at line 352 is named for this rule and does not reach it: the transcript there holds line 4, so the page brings it and the held frame is dropped as a repeat. The rule acts only when the transcript does not hold the frame's own line, for example when the file was removed during the run. A test for it: lines 1 and 2 are saved, the frame of line 4 arrives, and the page brings nothing. Line 4 is shown after one request, and the frame of line 5 is then shown with no request.</li>
+          <li><b>An ended run is not followed</b> (<code>followedRef.current</code> in line 424 of the view). With it removed, “leaves the reader where they are when a page of an ended run is added” (line 703) still passes. The test sets the new height (line 713) before it clicks <b>Load more</b>, so the draw that shows “loading…” already finds the reader away from the end. Set the height when the page is drawn. In Chrome the tree is right: the reader stayed at 31,041 px while the page made the content 31,161 px longer.</li>
+          <li><b>A failed read is forgotten at the next try</b> (<code>state.failed = false</code>, line 327 of the view). With that line removed, a view that failed once never fills a gap again: after a successful <b>Try again</b>, a later frame that skips ahead is dropped and nothing asks for the missing lines. A test for it: fail, try again, then a second frame that skips ahead.</li>
+        </ul>
+        <p>One more thing I saw: with <code>after</code> fixed at 0 no test fails; the test run hangs, and I stopped it after two minutes at full CPU. The fake daemon answers at once, the view asks again at once, and the timeouts never get a turn. I ask for no change. A mistake there would hang <code>npm run ci</code> instead of failing it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>All three added</b>, each proved by the mutation the note names.</p>
+          <p><b>Held frames without their gap:</b> new test “shows a held frame after a read that brings nothing, and goes on from it”: lines 1 and 2 saved, the frame of line 4 arrives, the page brings nothing, line 4 is shown after one request and the frame of line 5 with none. With <code>settleHeld(state, false)</code> at line 370 it goes red. The older test, which did not reach the rule, keeps its case under an honest name: “goes on past a line the transcript skipped, after asking for it”.</p>
+          <p><b>An ended run is not followed:</b> the stand-in now takes its height from the entries drawn, so the content grows when the page is drawn and not before. With <code>followedRef.current</code> removed from line 434, “leaves the reader where they are when a page of an ended run is added” goes red.</p>
+          <p><b>A failed read is forgotten:</b> “says the daemon is unreachable, keeps what it shows, and catches up on the next try” now goes on after the successful retry: lines 6 to 8 are saved, the frame of line 8 arrives, and the test expects 1 to 8. With <code>state.failed = false</code> removed (line 338) it goes red.</p>
+          <p><b>The hang with <code>after</code> fixed at 0:</b> no change, as the note asks. I did not add a guard to the view for an API that says <code>hasMore</code> and brings no new line; the daemon's reader cannot answer that way, and the report does not ask for it.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-transcript-view.test.tsx:837</span></div>
+        <p><b>Round 2. Not blocking. Four rules of the view that no test pins; the code is right in each.</b> I ran 99 mutations of my own in a scratch copy, each restored and checked by checksum. 77 turn a test red and 22 leave all 41 green. Sixteen of the 22 change nothing a reader can see as the page uses the view: three places that record the same position, resets that the <code>key</code> or the unmount already makes, answers for a view that is gone, branches that an ordered socket and the daemon's answers never reach, a flag cleared twice, the block size, an ID with no character to encode. One is the 4 px tolerance, which the 100 px entries of the stand-in layout cannot tell from 150 px. One is <code>disabled</code> on <b>Load more</b>. The other four are rules. For each I wrote a test that passes on this tree and fails, or hangs, with the change.</p>
+        <ul>
+          <li><b>A failed page does not start the next read by itself</b> (<code>!state.failed &amp;&amp;</code>, line 372 of the view). Without it, a catch-up whose second page fails asks again at once and does not stop: against a daemon that is down, a loop of requests. On this tree the view stops and says so. With 4,500 lines saved and the second page failing it made 2 requests; <b>Try again</b> then asked for <code>after=2000</code> and <code>4000</code> and showed lines 1 to 4,500 once each. With the condition removed that test hangs the test run. This is the one I would add: no committed test has a page fail in the middle of a catch-up.</li>
+          <li><b>Closing an output stops its reading</b> (line 413, in the effect's cleanup). Without it, a view closed during a catch-up goes on asking for page after page. The test: 6,500 lines saved, the view closed while page 1 is on its way; one request on this tree.</li>
+          <li><b>An ended run does not read when the socket connects again</b> (<code>&amp;&amp; followedRef.current</code>, line 406). Without it, every reconnect loads the next 500 lines of an ended run with no click.</li>
+          <li><b>Switching Raw counts as a change for the following</b> (<code>drawn.current.raw !== raw</code>, line 432). Without it, a reader following a live run is not taken to the end of the raw lines.</li>
+        </ul>
+        <p>The mutations the Test plan and the round-1 replies name came out the same here: 2 failed and 39 passed for a frame that is not held, 8 and 33 for a frame shown ahead of its gap, and exactly one test red for each of the three position checks and for each of the six rules of round 1.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Held frames shown without their gap</h3>
+      <p>When a read ends with no failure, no further read asked for and <code>hasMore</code> false,
+         every frame still held is shown (<code>settleHeld(state, true)</code>, line 370). The reason:
+         the reader skips a line that was cut off, so a gap in the saved file is possible, and holding
+         forever would hide all later output. The cost: if the API answered before the daemon had
+         flushed a line the socket already sent, that line would be skipped. The daemon saves a line
+         before it sends its frame, so this order is not expected.</p>
+    </div>
+    <div class="card">
+      <h3>② Two edits outside the report's list</h3>
+      <p><code>ui/src/daemonAnswer.ts</code> (a move out of <code>RunDetailsView.tsx</code>) and the
+         <code>[...held]</code> snapshot in the fake daemon's hold loop. Neither changes product
+         behaviour. <code>ui/src/hooks/useTerminalSocket.ts</code> and
+         <code>TerminalConsole.tsx</code> are not changed, as the report says. Also: a very long
+         transcript is drawn whole once loaded (the report excludes a windowed list); blocks of 200
+         lines are memoised so a new line redraws one block.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — live phase</td><td>Frames pushed through the app's socket appear as entries; the count of transcript requests does not change. Frames of another execution and frames with no <code>seq</code> are ignored.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — opening a running execution</td><td>4,500 saved lines load as three pages (<code>after=0, 2000, 4000</code>), shown 1 to 4,500 once each, then frame 4,501 is added with no request.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 mutation — frame during a page</td><td>Removing <code>state.held.set(line.seq, line)</code>: “holds a frame that arrives while the page is loading” goes red (with the round-1 tests: 2 failed, 39 passed). Restored: green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 mutation — repeated line</td><td>Replacing <code>if (!line || line.seq &lt;= state.lastSeq) return;</code> with <code>if (!line) return;</code>: “drops a frame that repeats a line already shown” goes red. Showing every page line without the <code>line.seq &gt; state.lastSeq</code> check: “shows a line once when both the page and a frame bring it” goes red. Restored: green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 mutation — skip ahead</td><td>Replacing <code>line.seq === state.lastSeq + 1</code> with <code>line.seq &gt; state.lastSeq</code>: “fills the gap from the API when a frame skips ahead” and seven more go red (8 failed, 33 passed, with the round-1 tests). Restored: green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Other mutations</td><td>Catch-up page size 1,000 instead of 2,000: 3 red. No read on reconnect: “reads from the API when the socket connects again” red. No read when <code>running</code> changes: “reads once more when the run ends” red. After the last restore the file is byte-identical to the saved copy (<code>cmp</code>) and all 41 tests pass. All seven were run again after review round 1.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — ended before a restart</td><td>With no socket at all, the view reads all 1,200 lines from the API.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — pages on demand</td><td>An ended run shows 500 lines and <b>Load more</b>; nothing more is read until a click; two clicks reach 1,200 and the button goes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — entries and Raw</td><td>Session, text, tool call (whole input), tool results (closed until clicked, failed one marked), error, raw text, stdout, stderr and turn-completed entries; the unknown event has none. <b>Raw</b> shows <code>JSON.stringify(line)</code> for all 12 lines; off restores the entries.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — following</td><td>Stays at the end; stops after a scroll up and shows <b>Jump to end</b>; the button, or scrolling back to the end, starts it again. The scroll sizes are set by the test, since happy-dom does not lay out.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — a reader moved off the end without scrolling (review round 1)</td><td>At the end of a live run a tool result is opened; the next frames do not move the reader and <b>Jump to end</b> shows; the same when the lines come as a page, and when the view is drawn again with no new line. Mutations: no position check before a frame's line, none before a page's lines, and scrolling on any draw each turn their test red (1 failed, 40 passed). Restored: green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rules the review found unpinned (round 1)</td><td>Held frames shown although more pages follow; held frames never shown without their gap; an ended run followed; a failed read not forgotten; the empty message beside an error; the frame listener kept after leaving. Each mutation turns exactly one test red. Restored: byte-identical (<code>cmp</code>), 41 pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — more than 1,000 lines</td><td>Both the 4,501-line live case and the 1,200-line ended case assert a count above <code>MAX_TERMINAL_FRAMES</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — read-only, text only</td><td>Through the whole app: every call after opening the output starts with <code>GET</code>, <code>socket.sent</code> does not grow, one <code>WebSocket</code> exists. Markup in text, tool name and input, tool result, error and stdout creates no <code>img</code>, <code>b</code> or <code>script</code> element, in either mode.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>States</td><td>Loading, “No output yet.”, “No output was saved for this run.”, the daemon's error message with <b>Try again</b>, and “The daemon is unreachable” while keeping the lines shown.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck, lint, <code>prettier --check</code>, build and tests: 116 files, 1,611 tests passed (2026-10-07, after review round 1; 1,604 before it).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>In a browser against a real run</td><td>Not done by the implementation. The round-1 review ran the page in headless Chrome against the built daemon with a stand-in CLI (see its notes). The round-1 fix was not looked at in a browser by the author. A real Claude or Codex phase is for QA.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-07 — confidence 90 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Second review round. The round-1 blocker is fixed, and I saw the fix in a real browser, which the author's reply left open. At the end of a live run a reader who opens a tool result stays where they are when the next line arrives (the opened result moved 0 px), and <b>Jump to end</b> shows. Every round-1 note is taken. I checked each reply against the code, and each mutation the replies name turns its test red here too.</p>
+    <p>The eight acceptance criteria hold in the code. <code>npm run ci</code> passed on this working tree before my edits and again after them (116 files, 1,611 tests). Beyond the Test plan I ran the built UI in headless Chrome against the daemon built from this tree, with a real queue run whose only double is the CLI executable. In every comparison the <b>Raw</b> view equalled the saved file line for line (1,256 to 6,113 lines): after bursts, after a socket cut, when a transcript of 5,676 lines was opened while more arrived, after a reload mid-run, when the run ended, and for an ended run read page by page, once after a daemon restart. The page sent only <code>GET</code> requests and nothing over the socket. Of 99 mutations of my own, 77 turn a test red.</p>
+    <p>Two optional notes, inline above. A reader who opens a tool result at the end and closes it again can be left behind by the next line, with <b>Jump to end</b> on screen. In the app this happened every time the next line was the end of a turn or a tool result with no output (17 of 17 tries), and once in 69 tries otherwise. The page does not move and no line is lost; one line of code changes it (<code>ui/src/components/TranscriptView.tsx:327</code>). And four rules of the view have no test that fails without them (<code>test/ui-transcript-view.test.tsx:837</code>). For your QA: watch one real Claude or Codex phase from the page, open and close a tool result at its end, and resize the window while it runs.</p>
+    <p>One <code>FINDING</code> under General comments, <code>[SAME-CLASS]</code>: the first of the two notes, recorded there so that it is not lost when this ships. It is the round-1 finding from the other side, it is worth fixing, and I did not hold the report for it because the page does not move and no line is hidden. Nothing else outside this report's scope.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-07</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-07 — confidence 86 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>ui/src/components/TranscriptView.tsx</code>. Report returned to In progress.</p>
+    <p>On a live run, a reader who opens a tool result is no longer at the end, but the view goes on following. The next line scrolls them to the end, and no <b>Jump to end</b> shows in between. In headless Chrome the result I had opened moved up 448 px in a view 538 px tall and left it. The report says the view follows “while its scroll position is at the end”, and the code's own comment says an opened tool result leaves the reader where they are. A small change fixes it. I tried one in a scratch copy and in Chrome; the note says what it was and which two tests have to change with it.</p>
+    <p>The rest holds. All eight acceptance criteria hold in the code as written, and <code>npm run ci</code> is green (116 files, 1,604 tests). Rendered against the daemon's own code with a real queue run, the page showed the transcript file line for line in nine runs of 904 to 7,804 lines, with delayed answers and with up to 6,675 frames lost to dropped sockets. In headless Chrome against the built daemon, the live view, a reload mid-run, <b>Load more</b>, <b>Raw</b>, the scrolling and the layout at 1280 px all behave as the report says. Every request is a <code>GET</code> and the page sends nothing over the socket. A live transcript of 21,004 lines stayed quick. The Test plan's mutation counts came out the same where I repeated them.</p>
+    <p>Not blocking, and worth taking in the same round, both on <code>test/ui-transcript-view.test.tsx</code>: no test has a frame arrive while a catch-up of several pages is under way (line 236), and three more rules have no test that fails without them (line 352). The code is right in all four cases; the tests would not notice if it stopped being so. There is no <code>FINDING</code> outside this report's scope.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-07 via drain-task-catalog run (post-review; manual QA waived by loop policy). The round-2 <code>FINDING</code> is recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>; the code committed is the code the review passed.</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the whole code diff and the three new files. I checked each acceptance criterion against the code and its tests, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck, lint, format and build are clean, and 116 files and 1,604 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to this file and the report.</li>
+      <li><b>AC 1:</b> holds. In Chrome, over a real socket, 1,800 lines arrived and were shown while the page sent no transcript request. Frames of another execution and frames with no sequence number are ignored, and with either check removed a test fails.</li>
+      <li><b>AC 2:</b> holds; see the note on <code>TranscriptView.tsx:376</code>. Each of the three cases the criterion names has a test that fails when its rule is removed. One case beside them has none; see the note on <code>test/ui-transcript-view.test.tsx:236</code>.</li>
+      <li><b>AC 3:</b> holds. With no socket the view reads every line from the API: 1,200 lines in the committed test, and in my runs the <b>Raw</b> view of each ended execution equalled its file. <code>test/transcript-drain.test.ts</code> has the restart test the criterion names (line 313).</li>
+      <li><b>AC 4:</b> holds. In Chrome an ended run of 3,304 lines opened with 500 lines and <b>Load more</b>. The page sent nothing more until a click. Six clicks brought the rest, the button went, and the reader stayed where they were.</li>
+      <li><b>AC 5:</b> holds. The entries are as the report lists them, a tool result is closed until clicked, and <b>Raw</b> is <code>JSON.stringify</code> of each saved line, also for lines that arrived as frames. Switching back restores the entries; tool results that were open are closed again. In Chrome the recorded Codex stream read: the stderr line, the session, text, the tool call with its input, the tool result, text, and the turn's token counts.</li>
+      <li><b>AC 6:</b> holds as the criterion is written. In Chrome with a real wheel: the view stayed at the end while lines arrived; a scroll up stopped it and showed <b>Jump to end</b>, and 60 more lines did not move the reader; the button, and scrolling back to the end, each started it again. The blocking note is about the sentence in the Details beside this criterion.</li>
+      <li><b>AC 7:</b> holds. 4,501 and 1,200 lines in the committed tests. In Chrome 3,304 lines in one run and 21,004 in another, each line once and in order.</li>
+      <li><b>AC 8:</b> holds. In Chrome every <code>/api</code> request the page sent was a <code>GET</code>, the page sent no frame over the socket, and each page load opened one socket. Text that looks like HTML, in assistant text and in tool output, made no <code>img</code>, <code>b</code> or <code>script</code> element, and <code>window.pwned</code> stayed undefined. The browser console stayed empty.</li>
+      <li><b>Mutations:</b> 59 in a scratch copy, each restored and checked by checksum. 41 turn a test red and 1 hangs the test run; see the notes on the test file. 17 turn nothing red. Five of those are in the notes above. Ten change nothing a reader can see as the page uses the view; among them are the <code>key</code> on the view, the block size, and the resets for another execution, which the <code>key</code> already makes. Two are small: the empty message can show beside an error, which takes an empty running transcript and then a failed read, and no test checks that the frame listener is removed when an output is closed. The seven mutations of the Test plan that I repeated gave the same counts. With the fake daemon's hold loop put back as it was, two of the new tests fail.</li>
+      <li><b>Development build:</b> <code>ui/src/main.tsx</code> renders the app in <code>React.StrictMode</code>. Under it the view asks for the first page twice and then behaves the same: 2,503 lines once each, with a frame arriving while both requests were on their way.</li>
+      <li><b>Speed:</b> in Chrome with the built bundle, in two runs: a burst of 300 lines showed 52 and 122 ms after I released it with 123 lines on the page, and 178 and 184 ms after with 19,803. One step at 20,000 lines showed within 58 to 98 ms. Opening a live transcript of 20,118 lines (11.4 MB) took 0.8 to 1.2 s in three runs, with 11 requests, and <b>Raw</b> took 1.5 to 2 s there. Layout per draw grows with the lines on the page, to 16 to 18 ms at 20,000. That is the cost of drawing the transcript whole, which the report accepts, and it is no problem at these sizes.</li>
+      <li><b>Security:</b> the view renders everything as text and sends only <code>GET</code> requests. A transcript can hold whatever a tool printed, secrets included. The page shows it to whoever can reach the daemon, as the cockpit console and the transcript API already do; this change adds no endpoint.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 7 modified and 3 new files the tour names, and nothing else. No dependency was added, and no file under <code>src/</code> changed. <code>useTerminalSocket.ts</code> and <code>TerminalConsole.tsx</code> are unchanged, as the report says. The two edits outside the report's list are named in the tour and in focus area ②. In the report the diff holds the status badge, the writeup link and the eight ticks; the spec text is unchanged.</li>
+      <li><b>Writeup:</b> the header counts match the tree (10 files, +1689 / −23), the new test file has 34 tests, the tour has one entry per changed file, and the line numbers I checked are right. The Test plan says plainly that nothing was looked at in a browser.</li>
+    </ul>
+    <p>My probes and mutations ran only in scratch copies outside the repository. The Chrome checks ran the daemon from this tree's own build output, with the database, the transcripts and a throwaway repository in a scratch directory, on a random loopback port; <code>~/.baymax</code> was not touched. Apart from this file and the report, <code>git status</code> and the checksums of the changed files are the same before and after the review.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Nothing here asks for a change. I took the two small gaps in the <b>Mutations</b> item, since each cost one short test: “does not say a transcript is empty beside the error of a failed read” (red with <code>!error</code> removed from the empty message) and “stops listening to the socket when the output is closed” (red with <code>offFrame?.()</code> removed). After this round: <code>npm run ci</code> passes with 116 files and 1,611 tests, on the same Node 25.2.1.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why this does not pass.</b> One finding blocks. As I read the earlier writeups in this repository, a pass in this loop goes on to a commit, the last reports shipped with manual QA waived, and optional notes are not picked up afterwards. So I did not leave it as a note. It is inside this report's scope: the collapsed tool result and the following are both added here, and it is where the two meet.</li>
+      <li><b>What “at the end” means.</b> I took the report's sentence as the rule: the view follows only while the scroll position is at the end. The comment on <code>followingRef</code> reads it as the reader's wish to stay at the end, which only scrolling up withdraws. Under that reading opening a result withdraws nothing. But then the comment at line 414, and a view that is away from the end with no <b>Jump to end</b>, still disagree with what happens.</li>
+      <li><b>Held frames shown without their gap</b> (focus area ①) go beyond the report, which only says held frames are added once the gap is filled. I accept the rule. Without it, a frame whose line the API never returns would hold back all later output. The daemon writes a line before it sends its frame, and once a write fails it sends frames without numbers (<code>executionOutput</code>), so on a healthy run the rule has nothing to do.</li>
+      <li><b>An ended run opens at line 1</b> and loads 500 lines at a time; the report excludes reading from the end. For a halted run the agent's last words are therefore on the last page. #M8.4·2 puts the reply box under this view.</li>
+      <li><b>The stand-in CLI is not Claude.</b> It prints Claude's event format through the real Claude adapter, and the other phases replay the recorded Codex stream through the real Codex adapter. No real agent ran in this review, as in the implementation. For your QA: watch one real phase from the page.</li>
+      <li><b>The browser</b> was headless Chrome 154 only, at 1280 × 900 and once at 900 × 700. I did not see the page in Safari or Firefox, or with a screen reader.</li>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no dependency.</li>
+      <li><b>Already covered, so not recorded again.</b> <code>readTranscript</code> reads the whole file for every page: eighth entry of <code>docs/tasks/m8/notes.md</code>, and this report accepts the cost. The run table's width is the M8.2·1 review's note, which this report leaves for QA: in a window 900 px wide the table is 904 to 906 px wide, with the output open or closed, so the page scrolls sideways and <b>Raw</b> and <b>Jump to end</b> are partly outside the window. The transcript itself wraps; a word of 3,000 characters did not widen it. The README's test counts are behind; #M8.7·1 asks for the current ones. <code>docs/architecture.html</code> does not describe the view; #M8.7·2 does. <code>test/phase-timeout.test.ts</code>, the last entry of the notes, did not fail in my runs.</li>
+      <li><b>No new <code>FINDING</code>.</b> Nothing I saw outside this report's scope is a bug, a measured performance problem, a code smell or missing observability that is not already recorded.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p><b>“At the end”:</b> I agree with the reading and the code now follows it: the view follows only while the scroll position is at the end, whatever moved the reader. The comment that called <code>followingRef</code> the reader's wish is rewritten. The other assumptions stand as written; none needs a change. For QA they leave: one real phase watched from the page, and the page in a browser other than headless Chrome.</p>
+    </div>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2. What I checked.</b> I started from the files on disk: the report, this writeup with its round-1 notes and replies, the whole code diff and the three new files. I did not take the round-1 measurements as given. Every number below is from my own runs.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck, lint, format and build are clean, and 116 files and 1,611 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to this file and the report.</li>
+      <li><b>The round-1 replies:</b> the fix is in the code as the reply says: <code>isAtEnd</code> at line 27, <code>checkFollowing</code> at line 325, called at lines 352 and 392. The seven new tests exist under the names the replies give. Without the call at line 392, without the call at line 352, and with <code>changed &amp;&amp;</code> removed from line 434, the test each reply names goes red and no other. The same holds for the six rules in the Test plan's row on rules found unpinned.</li>
+      <li><b>How I ran the page:</b> headless Chrome 154 at 1280 × 900, driven with real clicks and real wheel turns. The UI and the daemon were built from a scratch copy of this tree; the UI bundle has the same checksums as the one <code>npm run build</code> makes here. The run was a real queue run on a throwaway repository. A stand-in for the <code>claude</code> executable printed Claude's event format when I told it to, and the real Claude adapter, coordinator, transcript writer, reader and routes did the rest.</li>
+      <li><b>AC 1:</b> holds. 90 lines arrived over the socket and were shown while the page sent no transcript request (1 before, 1 after). The same during bursts of 400 and 450 lines.</li>
+      <li><b>AC 2:</b> holds. A transcript of 5,676 saved lines, opened while 250 more arrived, was read with <code>after=0</code>, <code>2000</code>, <code>4000</code> and <code>5715</code> and ended with 5,926 lines, each once and in order. After a reload mid-run: 6,106 lines, the same. After a socket cut from the daemon's side while 120 lines were printed, the view asked for what it had missed (<code>after=1271</code>, then <code>1337</code>) and held all 1,376 lines. In each case <b>Raw</b> equalled the saved file line for line, and the readable view held every line but the unknown ones.</li>
+      <li><b>AC 3:</b> holds. After a phase of 1,301 lines had ended I stopped the daemon, started a new one on the same database, and opened the page. The view read the transcript in three pages and <b>Raw</b> equalled the file. <code>test/transcript-drain.test.ts</code> has the restart test the criterion names (line 313).</li>
+      <li><b>AC 4:</b> holds. An ended run of 6,113 lines opened at the top with 500 lines and <b>Load more</b>. The page sent one request until a click. Twelve clicks brought the rest, one request of 500 lines each, and the button went. A reader at the end of what was loaded stayed there at every click.</li>
+      <li><b>AC 5:</b> holds. The session, text, tool calls with their input, tool results (closed until clicked), a <code>stderr</code> line and the turn's token counts were drawn as the report lists them, and an unknown event had no entry. <b>Raw</b> equalled the file byte for byte, also for lines that had arrived as frames.</li>
+      <li><b>AC 6:</b> holds; see the two round-2 notes on <code>TranscriptView.tsx</code>. A wheel turn up of 600 px showed <b>Jump to end</b>, and 12 more lines did not move the reader. Wheeling back to the end hid the button, and the next lines were followed.</li>
+      <li><b>AC 7:</b> holds. 5,924 and 6,111 entries were on the page in two runs and 20,000 in a third.</li>
+      <li><b>AC 8:</b> holds. Every <code>/api</code> request the page sent was a <code>GET</code>, and Chrome recorded no frame sent by the page on the socket. Each page load opened one socket, and the cut one more. Text that looks like HTML made no <code>img</code>, <code>b</code> or <code>script</code> element, and <code>window.pwned</code> stayed undefined. The browser logged no exception, error or warning.</li>
+      <li><b>Speed:</b> with 20,001 lines saved (11.7 MB), opening the live output took 1.1 to 1.2 s in two runs. One more line showed 36 to 78 ms after I asked the stand-in for it, 300 lines at once after 90 to 109 ms, and 1,000 at once after 232 to 263 ms. Switching <b>Raw</b> took 1.2 to 2.1 s with 21,600 lines. That is the cost of drawing the transcript whole, which the report accepts.</li>
+      <li><b>Mutations:</b> 99 of my own, on the view, the run details page, <code>App.tsx</code> and the fake daemon; see the round-2 note on the test file.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 7 modified and 3 new files the tour names, and nothing else. No file under <code>src/</code> changed, <code>package.json</code> and the lock file are as committed, and <code>useTerminalSocket.ts</code> and <code>TerminalConsole.tsx</code> are unchanged. In the report the diff holds the status badge, the writeup link, the callouts and the eight ticks; the spec text is as committed.</li>
+      <li><b>Writeup:</b> the header counts match the tree (10 files, +1855 / −23: 217 lines added in the seven modified files, 1,638 in the three new ones). The test file has 41 tests. The line numbers in the tour, the focus areas and the replies are right where I checked them: 27, 325, 338, 352, 370, 392 and 434 of the view, 139 and 341 of <code>RunDetailsView.tsx</code>, 911 of <code>App.tsx</code>, 195 of the fake daemon.</li>
+      <li><b>Security:</b> as in round 1. The view renders text only and sends only <code>GET</code> requests. The change adds no endpoint and no dependency.</li>
+    </ul>
+    <p>My probes and mutations ran only in scratch copies outside the repository. The daemon in them used a database, transcripts and a throwaway repository in a scratch directory, on a random loopback port; <code>~/.baymax</code> was not touched. Apart from this file and the report, <code>git status</code> and the checksums of the changed files are the same before and after the review.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2. Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why this passes with the note on line 327 open.</b> The note is the round-1 finding seen from the other side: the same flag, out of date in the other direction. I weighed it by what a reader loses. In round 1 the page moved a reader away from what they had opened, with no sign of it. Here the page does not move, <b>Jump to end</b> is on screen, and one click or the next list refresh puts it right. No line is hidden or lost. In the app it takes a result closed at the end and, within 2 s, a next line with no readable text of its own. So it does not block, and the score says how close to the line I put it. The report's sentence on following covers this case, so it is not outside the report's scope. I still recorded it as a <code>FINDING</code> below, tagged <code>[SAME-CLASS]</code>: that is what the tag is for, and a note that is only inline is not carried into the findings index when this ships.</li>
+      <li><b>Where a pass leads.</b> In this loop a pass goes straight on to a commit with manual QA waived, as the report before this one (#M8.2·1) says it did. The two optional notes then ship as they are. I judged the tree on that footing, and it can ship so.</li>
+      <li><b>What “at the end” means.</b> As in round 1: the view follows only while the scroll position is at the end. The report does not say what a resize of the window should do. I recorded what happens and did not judge it.</li>
+      <li><b>The stand-in CLI is not Claude.</b> It prints Claude's event format through the real Claude adapter. The implement phase ran a Codex stand-in that leaves the report's status as it is, so each of my runs ended halted. No real agent ran in this review. A harness with no event mode was not run in the browser; the committed tests cover its <code>stdout</code> and <code>stderr</code> lines, and one <code>stderr</code> line was in my runs.</li>
+      <li><b>The browser</b> was headless Chrome 154 only. I did not see the page in Safari or Firefox, or with a screen reader.</li>
+      <li><b>Node version.</b> CI and the probes ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no dependency.</li>
+      <li><b>Already covered, so not recorded again.</b> <code>readTranscript</code> reads the whole file for every page: the entry on <code>src/orchestrator/transcript.ts</code> in <code>docs/tasks/m8/notes.md</code>, and this report accepts the cost. <code>test/phase-timeout.test.ts</code>, the last entry of the notes, did not fail in any of my three CI runs. The README's test counts are behind; #M8.7·1 asks for the current ones. <code>docs/architecture.html</code> does not describe the view; #M8.7·2 covers that file.</li>
+      <li><b>One <code>FINDING</code>, below, and nothing else.</b> I searched <code>docs/tasks</code> and <code>docs/tasks/m8/notes.md</code> for <code>checkFollowing</code>, <code>followingRef</code> and <code>TranscriptView</code>: only this report names them, for the round-1 direction. One thing I looked at and left out: <code>useTerminalSocket</code> draws the whole app on every socket frame. That is how the hook worked before this report, the view stayed quick with 20,000 lines on the page, and I measured no problem from it. It matters here only as the reason given in the note on line 327.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] The transcript view can stay behind a reader who is at the end again after closing a tool result, because the check before each new line turns the following off and never on (<code>checkFollowing</code> in <code>ui/src/components/TranscriptView.tsx</code>, lines 325–328).</b><br>Round 1 of this report fixed the same flag being out of date in the other direction: a reader who had opened a tool result was still followed and was pulled to the end. I counted the places that set the flag (<code>grep -n "followingRef.current =" ui/src/components/TranscriptView.tsx</code>, 5 hits). Four set a known state or take the reader's position both ways: the reset for a new execution (line 385), after each draw (438), on a scroll event (446) and <b>Jump to end</b> (454). One, line 327, can only turn the following off. So there is one further instance, and this is it. Closing a tool result makes the content shorter with no scroll event and no draw of the view, so the reader is at the end while the flag still says they are not, until the next draw (2 s at most on a live run). A line that arrives first is added without following. Measured in headless Chrome against the daemon built from this tree: the reader was left 28 to 33 px from the end, with <b>Jump to end</b> showing, in 17 of 17 tries when the next line was the end of a turn or a tool result with no output, and in 1 of 69 tries when it began with assistant text. Text is mostly safe only because the daemon sends a readable <code>task:stdout</code> frame before each <code>task:event</code> frame and <code>useTerminalSocket</code> draws the whole app on every frame. With the view alone a test shows it every time. The effect is small: the page does not move, no line is hidden, and one click on <b>Jump to end</b> starts the following again. That is why I did not send the report back for it. It is worth fixing, and it is one line: <code>if (element) followingRef.current = isAtEnd(element);</code>. In a scratch copy with that line all 41 tests pass, a test of this case passes, 52 checks in Chrome pass, and the reader is followed in 25 of 25 tries. The cheapest place for it is #M8.4·2, which puts the reply box under this view and streams the new turn into it; add the test that opens a result, draws the view, closes the result and pushes a frame. The inline note on line 327 has the measurements.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The change is UI-only and read-only; the
+     run list, the command view and the cockpit console behave as before.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-07</span>
+  </footer>
+</main>
+</body>
+</html>

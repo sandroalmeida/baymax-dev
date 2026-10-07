@@ -15,13 +15,53 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: everything an agent outputs is saved per run and can be read back later.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.1·3</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-06 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b> Committed to main.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/save-and-serve-run-transcripts-pr-writeup.html"><code>pr-writeups/save-and-serve-run-transcripts-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 94 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Third review round. The round-2 blocker is fixed: the test that failed some of the time now changes the report in one synchronous write, and on this working tree the two new test files passed 70 runs of 70 and the full suite 12 runs of 12 on a busy machine. All nine acceptance criteria hold in the code, each with a test that fails without it, and <code>npm run ci</code> is green (110 files, 1,473 tests). Beyond the Test plan I killed a real daemon mid-phase and read its transcript back from a new one, joined a live phase from a real WebSocket client, and recorded every transcript file the whole suite writes: all are inside the tests' own temporary directories. Two optional notes are inline in the PR writeup, and there is no new <code>FINDING</code>. For your QA: no real CLI has written a transcript yet, so run one real phase and open its transcript through the API.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 85</b>
+    <ul>
+      <li>A test added in the rework fails some of the time: “leaves no file and nothing open for a phase whose runner stops before the harness runs” (<code>test/transcript-drain.test.ts</code>, lines 154 and 589). It changes the report and does not wait for the write to finish, so the runner sometimes reads an empty report and halts as <code>UNEXPECTED_STATUS</code>. It failed in 1 of 18 runs of the full suite and in 7 of 41 runs of the two new test files, so <code>npm run ci</code> does not always pass. With a synchronous write, a one-line change in the test, 20 runs of 20 passed.</li>
+    </ul>
+    Second review round. The round-1 blocker is fixed and the nine acceptance criteria hold in the code; only the test has to change. One further note is worth taking in the same round and does not block. See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 86</b>
+    <ul>
+      <li>The transcript file is opened before the phase runner starts and closed only inside the adapter call (<code>src/orchestrator/drainCoordinator.ts</code>, lines 1210 and 1171). A phase whose runner returns before it calls the adapter leaves the file open until the daemon exits, and leaves an empty transcript that no execution record names. Both were measured on the built tree. The Approach, step 2, says to open the file on the first line, and no test covers the closing.</li>
+    </ul>
+    All nine acceptance criteria pass their own tests and <code>npm run ci</code> is green. Three further notes are worth taking in the same round; they do not block. See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Agent output goes only to browser sockets that are open at that moment, and the cockpit keeps
@@ -56,21 +96,27 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">After a phase ends and the daemon restarts, the phase's full output can be read back through the API: a test runs a phase, restarts the daemon over the same database, and reads every line in pages.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A client that connects mid-phase receives the earlier output from the API and the rest from the socket, with no missing or repeated sequence number: the saved lines plus the later frames give every number from 1 to the last exactly once, and each frame equals the line with its number.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Killing the daemon mid-phase leaves a readable transcript up to the last line received. The test reads the file while the process is still running, and reads a file whose last line is cut off without an error.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A transcript request whose ID is not a known execution returns <code>404</code>, and no file outside the transcripts directory can be read: IDs such as <code>../baymax.db</code> and an encoded traversal get 404 without a file being opened.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">An event-mode run saves its events and its stderr, and a run with no event mode saves its raw stdout and stderr, each in arrival order with sequence numbers starting at 1 and no gap.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">For the recorded Claude sample, every field of every line the CLI printed can be found in the saved transcript. The events' kinds, the rendered text, the usage and the session ID are the same as before this task.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>after</code> and <code>limit</code> page through a transcript without skipping or repeating a line, a <code>limit</code> outside 1–2000 is refused with 400, and the response gives the file size and whether the run is still going.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">No transcript is written inside the run's repository, and a transcript write that fails is logged while the run reaches the same outcome and its frames are still sent.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The tests write no file outside their own temporary directories, and <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After a phase ends and the daemon restarts, the phase's full output can be read back through the API: a test runs a phase, restarts the daemon over the same database, and reads every line in pages.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A client that connects mid-phase receives the earlier output from the API and the rest from the socket, with no missing or repeated sequence number: the saved lines plus the later frames give every number from 1 to the last exactly once, and each frame equals the line with its number.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Killing the daemon mid-phase leaves a readable transcript up to the last line received. The test reads the file while the process is still running, and reads a file whose last line is cut off without an error.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A transcript request whose ID is not a known execution returns <code>404</code>, and no file outside the transcripts directory can be read: IDs such as <code>../baymax.db</code> and an encoded traversal get 404 without a file being opened.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">An event-mode run saves its events and its stderr, and a run with no event mode saves its raw stdout and stderr, each in arrival order with sequence numbers starting at 1 and no gap.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">For the recorded Claude sample, every field of every line the CLI printed can be found in the saved transcript. The events' kinds, the rendered text, the usage and the session ID are the same as before this task.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>after</code> and <code>limit</code> page through a transcript without skipping or repeating a line, a <code>limit</code> outside 1–2000 is refused with 400, and the response gives the file size and whether the run is still going.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">No transcript is written inside the run's repository, and a transcript write that fails is logged while the run reaches the same outcome and its frames are still sent.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The tests write no file outside their own temporary directories, and <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>M8.1·1 — transcripts are keyed by execution record. Done.</li>
     <li>M8.1·2 — the events to save. Done: <code>HarnessEventStream</code>, the <code>task:event</code> frame and the coordinator's <code>onEvent</code> handler are on <code>main</code>.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the reviews of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/save-and-serve-run-transcripts-pr-writeup.html">PR writeup</a>.</p>
+  <ul>
+    <li><b>2026-10-06 · [ADJACENT] Each transcript page reads and parses the whole file, and a transcript above about 537 MB cannot be read at all.</b> <code>readTranscript</code> in <code>src/orchestrator/transcript.ts</code> (called from <code>src/server/routes/executions.ts</code>) loads the file, splits it and parses every line up to the end of the page, on the daemon's one thread. Measured with synthetic transcripts shaped like the recorded Claude events, at the default page of 500 lines: 6–10 ms a page at 3.6 MB; 30–50 ms at 26 MB; 105–160 ms at 126 MB (all 40 pages take 4 s); 0.4–2 s at 492 MB (all 80 pages take 50 s). A request past the end costs the same as a page, and nothing else runs in the daemon during a read, including the output of the phase in progress. Above V8's longest string (about 537 MB) the read throws and the route answers 500; confirmed through the route with a 542 MB file. A tool result is held up to three times in its line (<code>output</code>, <code>raw</code> and <code>envelope.tool_use_result</code>), so a transcript grows faster than the CLI's own output. At the sizes a one-hour phase is likely to reach this is fine, and the report set no size. It matters before #M8.2·2 loads long transcripts page by page: reading from a byte offset, or a small index of line positions, would make a page cost what the page holds.</li>
   </ul>
 
   <h2>Definition of done</h2>

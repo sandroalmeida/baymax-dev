@@ -139,7 +139,7 @@ describe('Session ID and estimate flag columns (M8.1·2)', () => {
   });
 
   it('stores and returns an execution record’s session ID', () => {
-    migrate(13);
+    migrate(Number.MAX_SAFE_INTEGER);
     const store = new ExecutionStore(dbManager.getDatabase());
     store.start({
       id: 'e1',

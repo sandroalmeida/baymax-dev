@@ -7,6 +7,7 @@ import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
 import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { requireRepositoryDirectory } from '../repository.js';
+import { InvalidStageSandboxError, sandboxProblem } from '../../types/sandbox.js';
 import {
   DEFAULT_PHASE_TIMEOUT_MS,
   parseStageParameters,
@@ -44,12 +45,18 @@ export function resolveHarnessAdapter(
   const effort = stageConfig?.effort;
   // Only allowlisted parameters reach a constructor, and never after model or effort.
   const params = parseStageParameters(stageConfig?.parameters);
+  // Checked again at dispatch: a stored value its harness does not list stops here, before any
+  // adapter exists to put it on a command line.
+  const sandbox = stageConfig?.sandbox;
+  const problem = sandboxProblem(harness, sandbox);
+  if (problem) throw new InvalidStageSandboxError(`Invalid pipeline stage sandbox: ${problem}`);
 
   if (harness === 'codex') {
     return new CodexAdapter({
       ...params,
       model,
       reasoningEffort: effort,
+      sandbox,
       supervisor,
     });
   }
@@ -83,6 +90,7 @@ export function resolveHarnessAdapter(
       ...params,
       model,
       reasoningEffort: effort,
+      sandbox,
       supervisor,
     });
   }

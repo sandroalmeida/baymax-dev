@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: every agent run ends with a report saying it completed, halted, or needs an owner decision.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.3·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -27,34 +27,83 @@
   <p>Today Baymax infers what happened from the exit code and from HTML the agent edited. When an
      agent stops to ask something, the phase exits 0 with the badge unchanged. Baymax then halts with
      <code>STATUS_UNCHANGED</code> and its own generic text, and the agent's message is lost. In the first real
-     run this cost an 18-hour wait and a blind retry. This task makes each agent end with a structured report.</p>
+     run this cost an 18-hour wait and a blind retry. This task makes each agent end with a structured report.
+     Baymax reads the report, stores it on the execution record, halts with the agent's own questions when
+     the agent asks for the owner, and puts the agent's summary on every halt that follows a harness run.</p>
 
   <h2>Details</h2>
   <p>Checked on 2026-10-06 with <code>claude</code> 2.1.288 and <code>codex-cli</code> 0.159.3. Claude returns the report as <code>structured_output</code> on its <code>result</code>
      event; Codex returns it as the JSON text of its final <code>agent_message</code>.</p>
   <ul>
-    <li><b>Area touched</b> — the adapters in <code>src/supervisor/adapters/</code>, the phase runners in <code>src/orchestrator/phases/</code>, a new module in <code>src/orchestrator/</code> for the contract, <code>src/orchestrator/types.ts</code> (<code>HaltReason</code>), <code>src/orchestrator/haltSupervisor.ts</code> and <code>src/server/types.ts</code> (halt payload), the execution store, <code>src/supervisor/compatibility.ts</code>, and <code>test/helpers/fakeHarnessCli.mjs</code>.</li>
-    <li><b>Report</b> — <code>outcome</code> is <code>completed</code>, <code>halted</code> or <code>needs_owner_decision</code>; <code>summary</code> says what was done or why it stopped; <code>questions</code> lists what the owner must answer and is not empty for <code>needs_owner_decision</code>.</li>
-    <li><b>Enforcement</b> — Claude: <code>--json-schema</code>. Codex: <code>--output-schema &lt;file&gt;</code>. Baymax appends a short instruction to every phase prompt: end with the report, and choose <code>needs_owner_decision</code> over guessing.</li>
+    <li><b>Area touched</b> —
+      <ul>
+        <li><code>src/orchestrator/outcomeReport.ts</code> (new): the contract. It holds the report type, the JSON schema, the instruction text, and the function that checks what a CLI returned.</li>
+        <li><code>src/supervisor/adapters/claude.ts</code>, <code>src/supervisor/adapters/codex.ts</code>, <code>src/supervisor/types.ts</code> (<code>HarnessExecuteOptions</code>, <code>HarnessExecutionResult</code>, <code>HarnessAdapter</code>) and <code>src/supervisor/events.ts</code> (<code>createClaudeEventParser</code>, <code>HarnessEventStream</code>): pass the schema flag when the caller asks for a report, and return what the CLI gave back. <code>opencode.ts</code> and <code>homelab.ts</code> are not changed.</li>
+        <li>The four phase runners that run a harness: <code>src/orchestrator/phases/refine.ts</code>, <code>implement.ts</code>, <code>review.ts</code> and <code>rework.ts</code>, with their result types in <code>src/orchestrator/types.ts</code>. <code>finalize.ts</code> runs no harness and is not changed.</li>
+        <li><code>src/orchestrator/types.ts</code> (<code>HaltReason</code>, <code>HaltEventPayload</code>), <code>src/orchestrator/haltSupervisor.ts</code> (<code>triggerHalt</code>, <code>evaluatePhaseResult</code>) and <code>src/server/types.ts</code> (<code>TerminalHaltPayload</code>).</li>
+        <li><code>src/orchestrator/drainCoordinator.ts</code>: <code>recordingAdapter</code> stores the report, and the three places that call <code>recordExecutionHalt</code> pass the report to <code>halt</code>.</li>
+        <li><code>src/db/executions.ts</code> and a new migration <code>src/db/migrations/016_…</code> (registered in <code>src/db/migrations/index.ts</code>).</li>
+        <li><code>src/supervisor/compatibility.ts</code> (<code>stageCommand</code>).</li>
+        <li><code>ui/src/components/HaltModal.tsx</code>: shows the agent's summary and questions as text. This file is not in the task as filed; it is added because two acceptance criteria say the halt shows them. The reply box is M8.4·2.</li>
+        <li>Tests: <code>test/helpers/fakeHarnessCli.mjs</code>, the four <code>test/*-phase-runner.test.ts</code> files, <code>test/harness-compatibility.test.ts</code>, <code>test/execution-records-drain.test.ts</code>, <code>test/release-gate-e2e.test.ts</code>, <code>test/halt-recovery-integration.test.ts</code>, <code>test/ui-halt-modal.test.ts</code>, and new test files where these do not fit. <code>README.md</code>.</li>
+      </ul>
+    </li>
+    <li><b>Scope check</b> — the agent's message is lost wherever a runner returns <code>STATUS_UNCHANGED</code>. <code>grep -n "STATUS_UNCHANGED" src/orchestrator/phases/*.ts src/orchestrator/drainCoordinator.ts</code> gives seven lines in six places: <code>refine.ts</code> (1), <code>implement.ts</code> (2), <code>review.ts</code> (1), <code>rework.ts</code> (1) and the coordinator's own check after a phase (<code>drainCoordinator.ts</code>, two lines of one halt). All six are in this task.</li>
+    <li><b>Report</b> — <code>outcome</code> is <code>completed</code>, <code>halted</code> or <code>needs_owner_decision</code>; <code>summary</code> says what was done or why it stopped; <code>questions</code> lists what the owner must answer and is not empty for <code>needs_owner_decision</code>.
+      <ul>
+        <li>The schema is one object with those three properties, all required, <code>questions</code> an array of strings, and no other property allowed. Codex's <code>--output-schema</code> needs every property required and <code>additionalProperties: false</code>, so the schema cannot say that <code>questions</code> depends on <code>outcome</code>; Baymax checks that itself.</li>
+        <li>A report is valid when it is an object whose <code>outcome</code> is one of the three words, whose <code>summary</code> is a string that is not blank, and whose <code>questions</code> is an array of strings. Blank questions are dropped.</li>
+        <li>A valid <code>needs_owner_decision</code> report with no question left is still a report: the halt is <code>NEEDS_OWNER_DECISION</code> and its one question is the summary. Treating it as invalid would lose the agent's message again, which is the failure this task removes.</li>
+      </ul>
+    </li>
+    <li><b>Enforcement</b> — Claude: <code>--json-schema</code>. Codex: <code>--output-schema &lt;file&gt;</code>. Baymax appends a short instruction to every phase prompt: end with the report, and choose <code>needs_owner_decision</code> over guessing.
+      <ul>
+        <li>Both flags are on the CLIs installed here on 2026-10-07: <code>claude --help</code> (2.1.292) lists <code>--json-schema &lt;schema&gt;</code> and <code>codex exec --help</code> (0.159.3) lists <code>--output-schema &lt;FILE&gt;</code>.</li>
+        <li>The adapters add the flag only when the caller asks for a report (a new execute option). The harness smoke and model verification use the same adapters and ask for none, so their commands do not change.</li>
+        <li>Claude takes the schema as JSON text in the argument. Codex takes a file. The file must be outside every repository, or it would be a foreign change and trip the bundle check: write it under the Baymax data directory (<code>getDefaultDataDir()</code> in <code>src/db/paths.ts</code>), at a path that stays the same from run to run so the command on the execution record can be run again by hand. If the file cannot be written, or the path is inside the repository (<code>isInsideRepository</code> in <code>src/orchestrator/transcript.ts</code>), the run goes without the flag, the reason is logged, and the execution is unreported.</li>
+        <li>The prompt for a Claude or Codex stage is the slash command and the report path as today, then an empty line, then the instruction. The instruction says: end with the report; <code>completed</code> means the command was carried out to its end, whatever its verdict (a review that sends the work back is completed); <code>needs_owner_decision</code> means an answer from the owner is needed, each question goes in <code>questions</code>, and it is to be chosen over guessing; <code>halted</code> means something the agent cannot fix stopped it; <code>summary</code> says what was done or why it stopped.</li>
+        <li>Reading it back: Claude's <code>result</code> event carries the object as <code>structured_output</code>. Codex's last <code>agent_message</code> is the JSON text, which Baymax parses. A last message that is not JSON is an invalid report.</li>
+        <li><code>recordingAdapter</code> in the coordinator returns only <code>kind</code>, <code>name</code> and <code>execute</code>. Whatever tells a runner that an adapter takes a schema has to pass through that wrapper, or no run through the coordinator ever asks for a report.</li>
+      </ul>
+    </li>
     <li><b>The badge still decides</b> — <code>completed</code> with the expected badge change is a success. <code>completed</code> with the badge unchanged still halts as <code>STATUS_UNCHANGED</code>. A report can never promote a task, and the review gate is unchanged.</li>
     <li><b>New halts</b> — <code>needs_owner_decision</code> halts as <code>NEEDS_OWNER_DECISION</code> with the questions, even on exit code 0. <code>halted</code> halts as <code>AGENT_HALTED</code> with the agent's reason.</li>
-    <li><b>Every halt after a harness ran</b> — carries the agent's summary in its payload, and the report is stored on the execution record.</li>
-    <li><b>Missing or invalid report</b> — today's behavior applies, and the execution is marked unreported. OpenCode and home-lab stages, which have no verified schema flag, are always unreported in this task.</li>
-    <li><b>Constraint</b> — the existing known halts (<code>NEEDS_CLARIFICATION</code>, the review halts, the git and finalize halts) keep their reasons and their resolution paths.</li>
+    <li><b>Order of the checks in a runner</b> — a report changes the result only where today's runner would return success or <code>STATUS_UNCHANGED</code>. There, <code>needs_owner_decision</code> returns <code>NEEDS_OWNER_DECISION</code> and <code>halted</code> returns <code>AGENT_HALTED</code>, whatever the badge says. Every other return keeps its reason: an adapter that threw, a timeout, a non-zero exit code, <code>UNAUTHORIZED_COMMITS_DETECTED</code>, a halt the state machine reads from disk (<code>NEEDS_CLARIFICATION</code>, <code>BLOCKED_SELF_CHECK</code>, the review halts) and <code>UNEXPECTED_STATUS</code>.</li>
+    <li><b>Resolving the new halts</b> — Retry, Skip and Abort, as for <code>STATUS_UNCHANGED</code>. Clarify stays for <code>NEEDS_CLARIFICATION</code> only, and Approve for the reasons in <code>HUMAN_APPROVABLE_HALT_REASONS</code>. Answering the agent in its own session is M8.4·1.</li>
+    <li><b>Every halt after a harness ran</b> — carries the agent's summary in its payload, and the report is stored on the execution record.
+      <ul>
+        <li>The rule in code: wherever the coordinator writes a halt reason onto an execution record (<code>recordExecutionHalt</code>, three call sites), the halt it raises carries that execution's report. A halt raised before any harness ran, and finalize's git halts, carry none.</li>
+        <li>The payload gets two new fields, <code>agentSummary</code> and <code>agentQuestions</code>, on <code>HaltEventPayload</code> and <code>TerminalHaltPayload</code>. The questions do not go in <code>clarificationQuestions</code>: that field makes the halt modal ask for one answer per question and send a Clarify, which the coordinator refuses for any reason but <code>NEEDS_CLARIFICATION</code>.</li>
+        <li>The halt is saved whole in the run's <code>halt_json</code> (<code>src/db/drainRuns.ts</code>), so the two fields are still there after a daemon restart.</li>
+        <li>The execution record gets the report (<code>outcome</code>, <code>summary</code>, <code>questions</code>) or null, and a <code>reported</code> flag: true with a valid report, false when the execution ended without one, null while it runs and for records from before this migration. Both are on what <code>GET /api/executions</code> returns.</li>
+        <li>The halt modal shows the agent's summary under Baymax's message and lists the agent's questions as text, with no answer fields and no new action.</li>
+      </ul>
+    </li>
+    <li><b>Missing or invalid report</b> — today's behavior applies, and the execution is marked unreported. OpenCode and home-lab stages, which have no verified schema flag, are always unreported in this task. Their prompts get no instruction, since nothing would read the answer.</li>
+    <li><b>Start check</b> — <code>stageCommand</code> adds <code>--json-schema</code> to the flags of a Claude stage and <code>--output-schema</code> to those of a Codex stage. The existing preflight then refuses a start, or a resume, with <code>409</code> and the flag's name when the installed CLI does not list it.</li>
+    <li><b>Constraint</b> — the existing known halts (<code>NEEDS_CLARIFICATION</code>, the review halts, the git and finalize halts) keep their reasons and their resolution paths. A run whose report is missing or invalid behaves as it does today. No new dependency.</li>
+    <li><b>Known side effect</b> — a Codex run's last message is now JSON, so <code>lastMessage</code>, the readable console text and the transcript end with the report as JSON text. <code>harnessFailureText</code> can fall back to it when a failed run printed no error and nothing on stderr.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">An agent that ends by asking a question halts the run as <code>NEEDS_OWNER_DECISION</code>, and the halt lists its questions.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A <code>STATUS_UNCHANGED</code> halt shows the agent's own summary next to Baymax's message.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A report that says <code>completed</code> while the badge did not change still halts, and never advances the task.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A missing or malformed report does not fail the run by itself; the execution is recorded as unreported.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">An agent that ends by asking a question halts the run as <code>NEEDS_OWNER_DECISION</code>, and the halt lists its questions. Tested in each of the four runners with exit code 0, once with the badge unchanged and once with the expected badge change, and once through the daemon with the stand-in CLI: the <code>task:halt</code> frame and the halt-status answer carry <code>agentSummary</code> and <code>agentQuestions</code>, and the task does not advance.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A report of <code>halted</code> halts the run as <code>AGENT_HALTED</code> with the agent's summary, in each of the four runners.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A <code>STATUS_UNCHANGED</code> halt shows the agent's own summary next to Baymax's message: the halt payload carries <code>agentSummary</code> for all six places named in the scope check, and the halt modal renders it. The modal shows the agent's questions as text and offers no answer fields for them.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A report that says <code>completed</code> while the badge did not change still halts, and never advances the task. Verified by a mutation: with the runner made to trust the report, the test fails.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The halts that exist today keep their reasons when a report says otherwise: a non-zero exit code, a timeout, <code>NEEDS_CLARIFICATION</code> read from disk and <code>UNAUTHORIZED_COMMITS_DETECTED</code> each win over a <code>needs_owner_decision</code> report, and Clarify is still refused for the new reasons.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A missing or malformed report does not fail the run by itself; the execution is recorded as unreported. Tested with no report, a report with an unknown <code>outcome</code>, a blank <code>summary</code>, and (Codex) a last message that is not JSON: each run ends as it does today, and its record has <code>reported: false</code> and no report.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A valid report is stored on its execution record and returned by <code>GET /api/executions</code>, for a run that succeeds as well as one that halts. An OpenCode or home-lab stage gets no schema flag and no instruction, and its record is unreported.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The command Baymax records for a Claude phase has <code>--json-schema</code> with the schema, and for a Codex phase <code>--output-schema</code> with a file outside the repository that holds the same schema. The harness smoke and model verification commands are unchanged.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when the installed CLI does not list <code>--json-schema</code> or <code>--output-schema</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A halt with an agent summary and questions still has both after the daemon restarts.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.1·2 — the report is read from the event stream.</li>
+    <li>M8.1·2 — the report is read from the event stream. Done.</li>
+    <li>M8.1·1 — the execution records the report is stored on. Done.</li>
+    <li>Later tasks that build on this one: M8.4·1 (the reply answers these halts) and M8.4·2 (the reply box beside the summary and questions).</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -62,7 +111,9 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code> describes the report, the two new halts and the unreported case.</li>
+      <li><code>npm run ci</code> passes.</li>
+      <li>The writeup says whether one real phase was run on each CLI with the new flags, and what came back; if none was run, it says so.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

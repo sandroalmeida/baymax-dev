@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
+import { sandboxProblem } from '../types/sandbox.js';
 import type {
   CreatePipelineInput,
   PipelineRecord,
   PipelineRow,
   PipelineStageConfig,
+  PipelineStageUpdate,
   UpdatePipelineInput,
 } from './types.js';
 
@@ -27,6 +29,23 @@ export function validateStageConfig(stageName: string, config: PipelineStageConf
   if (typeof config.model !== 'string' || config.model.trim().length === 0) {
     throw new Error(`Pipeline stage "${stageName}" requires a valid model string`);
   }
+  // Checked on the stage as it will be saved, so a harness change cannot keep the old harness's mode.
+  const problem = sandboxProblem(config.harness, config.sandbox);
+  if (problem) throw new Error(`Pipeline stage "${stageName}": ${problem}`);
+}
+
+const STAGE_NAMES = ['refine', 'implement', 'review', 'rework'] as const;
+
+/** A stage after an edit: the given fields replace the saved ones, and a null sandbox clears it. */
+function mergeStage(
+  existing: PipelineStageConfig,
+  update?: PipelineStageUpdate,
+): PipelineStageConfig {
+  const { sandbox, ...rest } = update ?? {};
+  const merged: PipelineStageConfig = { ...existing, ...rest };
+  if (sandbox === null) delete merged.sandbox;
+  else if (sandbox !== undefined) merged.sandbox = sandbox;
+  return merged;
 }
 
 function parseStageOverrides(
@@ -49,6 +68,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     harness: row.refine_harness,
     model: row.refine_model,
     ...(row.refine_effort ? { effort: row.refine_effort } : {}),
+    ...(row.refine_sandbox ? { sandbox: row.refine_sandbox } : {}),
     ...(overrides?.refine ? { parameters: overrides.refine } : {}),
   };
 
@@ -56,6 +76,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     harness: row.implement_harness,
     model: row.implement_model,
     ...(row.implement_effort ? { effort: row.implement_effort } : {}),
+    ...(row.implement_sandbox ? { sandbox: row.implement_sandbox } : {}),
     ...(overrides?.implement ? { parameters: overrides.implement } : {}),
   };
 
@@ -63,6 +84,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     harness: row.review_harness,
     model: row.review_model,
     ...(row.review_effort ? { effort: row.review_effort } : {}),
+    ...(row.review_sandbox ? { sandbox: row.review_sandbox } : {}),
     ...(overrides?.review ? { parameters: overrides.review } : {}),
   };
 
@@ -70,6 +92,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     harness: row.rework_harness,
     model: row.rework_model,
     ...(row.rework_effort ? { effort: row.rework_effort } : {}),
+    ...(row.rework_sandbox ? { sandbox: row.rework_sandbox } : {}),
     ...(overrides?.rework ? { parameters: overrides.rework } : {}),
   };
 
@@ -196,31 +219,36 @@ export class PipelineStore {
           maxReviewRounds,
           seedKey,
         );
+        this.writeStageSandboxes(id, input);
       });
       transaction();
     } else {
-      insertStmt.run(
-        id,
-        trimmedName,
-        input.description ? input.description.trim() : null,
-        input.refine.harness.trim(),
-        input.refine.model.trim(),
-        input.refine.effort || null,
-        input.implement.harness.trim(),
-        input.implement.model.trim(),
-        input.implement.effort || null,
-        input.review.harness.trim(),
-        input.review.model.trim(),
-        input.review.effort || null,
-        input.rework.harness.trim(),
-        input.rework.model.trim(),
-        input.rework.effort || null,
-        stageOverridesJson,
-        0,
-        isBuiltin ? 1 : 0,
-        maxReviewRounds,
-        seedKey,
-      );
+      // The row and its sandbox columns are saved together or not at all.
+      this.db.transaction(() => {
+        insertStmt.run(
+          id,
+          trimmedName,
+          input.description ? input.description.trim() : null,
+          input.refine.harness.trim(),
+          input.refine.model.trim(),
+          input.refine.effort || null,
+          input.implement.harness.trim(),
+          input.implement.model.trim(),
+          input.implement.effort || null,
+          input.review.harness.trim(),
+          input.review.model.trim(),
+          input.review.effort || null,
+          input.rework.harness.trim(),
+          input.rework.model.trim(),
+          input.rework.effort || null,
+          stageOverridesJson,
+          0,
+          isBuiltin ? 1 : 0,
+          maxReviewRounds,
+          seedKey,
+        );
+        this.writeStageSandboxes(id, input);
+      })();
     }
 
     const created = this.getPipeline(id);
@@ -310,27 +338,21 @@ export class PipelineStore {
       }
     }
 
-    const mergedRefine: PipelineStageConfig = {
-      ...existing.refine,
-      ...(input.refine || {}),
-    };
-    const mergedImplement: PipelineStageConfig = {
-      ...existing.implement,
-      ...(input.implement || {}),
-    };
-    const mergedReview: PipelineStageConfig = {
-      ...existing.review,
-      ...(input.review || {}),
-    };
-    const mergedRework: PipelineStageConfig = {
-      ...existing.rework,
-      ...(input.rework || {}),
-    };
+    const mergedRefine = mergeStage(existing.refine, input.refine);
+    const mergedImplement = mergeStage(existing.implement, input.implement);
+    const mergedReview = mergeStage(existing.review, input.review);
+    const mergedRework = mergeStage(existing.rework, input.rework);
 
     validateStageConfig('refine', mergedRefine);
     validateStageConfig('implement', mergedImplement);
     validateStageConfig('review', mergedReview);
     validateStageConfig('rework', mergedRework);
+    const merged = {
+      refine: mergedRefine,
+      implement: mergedImplement,
+      review: mergedReview,
+      rework: mergedRework,
+    };
     const maxReviewRounds = input.maxReviewRounds ?? existing.maxReviewRounds;
     validateMaxReviewRounds(maxReviewRounds);
 
@@ -427,29 +449,34 @@ export class PipelineStore {
           maxReviewRounds,
           id,
         );
+        this.writeStageSandboxes(id, merged, existing);
       });
       transaction();
     } else {
-      updateStmt.run(
-        name,
-        description,
-        mergedRefine.harness.trim(),
-        mergedRefine.model.trim(),
-        mergedRefine.effort || null,
-        mergedImplement.harness.trim(),
-        mergedImplement.model.trim(),
-        mergedImplement.effort || null,
-        mergedReview.harness.trim(),
-        mergedReview.model.trim(),
-        mergedReview.effort || null,
-        mergedRework.harness.trim(),
-        mergedRework.model.trim(),
-        mergedRework.effort || null,
-        stageOverridesJson,
-        newIsDefault ? 1 : 0,
-        maxReviewRounds,
-        id,
-      );
+      // The row and its sandbox columns are saved together or not at all.
+      this.db.transaction(() => {
+        updateStmt.run(
+          name,
+          description,
+          mergedRefine.harness.trim(),
+          mergedRefine.model.trim(),
+          mergedRefine.effort || null,
+          mergedImplement.harness.trim(),
+          mergedImplement.model.trim(),
+          mergedImplement.effort || null,
+          mergedReview.harness.trim(),
+          mergedReview.model.trim(),
+          mergedReview.effort || null,
+          mergedRework.harness.trim(),
+          mergedRework.model.trim(),
+          mergedRework.effort || null,
+          stageOverridesJson,
+          newIsDefault ? 1 : 0,
+          maxReviewRounds,
+          id,
+        );
+        this.writeStageSandboxes(id, merged, existing);
+      })();
     }
 
     const updated = this.getPipeline(id);
@@ -496,6 +523,27 @@ export class PipelineStore {
         .run(id);
     }
     return this.getPipeline(id) as PipelineRecord;
+  }
+
+  /**
+   * Writes each stage's sandbox. Nothing is written when no stage sets one (on create) or none
+   * changed (on update), so a pipeline with no sandbox touches no column added by migration 014.
+   */
+  private writeStageSandboxes(
+    id: string,
+    stages: Record<(typeof STAGE_NAMES)[number], PipelineStageConfig>,
+    previous?: Record<(typeof STAGE_NAMES)[number], PipelineStageConfig>,
+  ): void {
+    const changed = STAGE_NAMES.some(
+      (name) => (stages[name].sandbox ?? null) !== (previous?.[name].sandbox ?? null),
+    );
+    if (!changed) return;
+    this.db
+      .prepare(
+        `UPDATE pipelines SET refine_sandbox = ?, implement_sandbox = ?, review_sandbox = ?,
+           rework_sandbox = ? WHERE id = ?`,
+      )
+      .run(...STAGE_NAMES.map((name) => stages[name].sandbox ?? null), id);
   }
 
   clonePipeline(id: string, newName?: string): PipelineRecord {

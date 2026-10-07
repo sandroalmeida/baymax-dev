@@ -14,6 +14,7 @@ import { migration013 } from './013_cost_ledger_estimate_flag.js';
 import { migration014 } from './014_pipeline_stage_sandbox.js';
 import { migration015 } from './015_execution_sandbox.js';
 import { migration016 } from './016_execution_outcome_report.js';
+import { migration017 } from './017_execution_review_verdict.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -33,6 +34,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration014,
   migration015,
   migration016,
+  migration017,
 ];
 
 export {
@@ -52,4 +54,5 @@ export {
   migration014,
   migration015,
   migration016,
+  migration017,
 };

@@ -8,10 +8,18 @@ import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator
 import type { PipelineRecord } from '../../db/types.js';
 import { stageOverridesSchema, stageParametersSchema } from '../../orchestrator/stageParameters.js';
 
+/**
+ * A stage's sandbox: one of its harness's listed modes, checked against the harness when the stage
+ * is saved (`validateStageConfig`), since the list depends on it. It is a value from a fixed list,
+ * never arguments. Null means none: on an update it clears a saved one.
+ */
+const sandboxSchema = z.string().trim().min(1).nullable().optional();
+
 export const stageConfigSchema = z.object({
   harness: z.string().trim().min(1, 'Harness is required'),
   model: z.string().trim().min(1, 'Model is required'),
   effort: z.string().trim().min(1).optional(),
+  sandbox: sandboxSchema.transform((value) => value ?? undefined),
   parameters: stageParametersSchema.optional(),
 });
 
@@ -19,6 +27,7 @@ export const updateStageConfigSchema = z.object({
   harness: z.string().trim().min(1).optional(),
   model: z.string().trim().min(1).optional(),
   effort: z.string().trim().min(1).optional(),
+  sandbox: sandboxSchema,
   parameters: stageParametersSchema.optional(),
 });
 

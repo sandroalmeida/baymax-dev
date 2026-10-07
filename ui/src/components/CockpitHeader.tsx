@@ -34,6 +34,8 @@ export interface CockpitHeaderProps {
   isPaused?: boolean;
   elapsedSeconds?: number;
   onSwitchToQueue?: () => void;
+  /** Opens the active task's run details; the header offers no such button without it. */
+  onOpenRunDetails?: () => void;
   className?: string;
 }
 
@@ -147,6 +149,7 @@ export function CockpitHeader({
   isPaused = false,
   elapsedSeconds,
   onSwitchToQueue,
+  onOpenRunDetails,
   className = '',
 }: CockpitHeaderProps): React.JSX.Element {
   // Internal timer state for uncontrolled mode
@@ -258,6 +261,18 @@ export function CockpitHeader({
             <span className="cockpit-task-id" data-testid="cockpit-task-id">
               {activeTask.id}
             </span>
+
+            {onOpenRunDetails && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--sm"
+                onClick={onOpenRunDetails}
+                data-testid="cockpit-open-runs-btn"
+                aria-label={`Show runs of ${activeTask.id}`}
+              >
+                Runs
+              </button>
+            )}
 
             {activeTask.milestoneTitle && (
               <span className="cockpit-milestone-context" title={activeTask.milestoneTitle}>

@@ -41,6 +41,11 @@ export function countFailedReviewRounds(content: string): number {
   return extractReviewVerdictHeadings(content).filter((heading) => heading.failed).length;
 }
 
+/** The Status badge of a report's meta row as written, or '' when it has none. */
+export function readStatusBadge(content: string): string {
+  return content.match(STATUS_BADGE_REGEX)?.[1].trim() ?? '';
+}
+
 /**
  * Extracts question lines from an HTML comment block <!-- CLARIFY ... -->.
  */
@@ -92,8 +97,7 @@ export function evaluateTaskContent(
     options?.maxReworkRounds ?? options?.pipeline?.maxReviewRounds ?? DEFAULT_MAX_REWORK_ROUNDS;
 
   // Extract Status badge from disk
-  const statusMatch = content.match(STATUS_BADGE_REGEX);
-  const statusRaw = statusMatch ? statusMatch[1].trim() : '';
+  const statusRaw = readStatusBadge(content);
 
   // Check for explicit Clarification / Human Input blocking conditions
   const clarificationQuestions = extractClarificationQuestions(content);
@@ -149,7 +153,12 @@ export function evaluateTaskContent(
         };
       }
 
-      const failedRounds = countFailedReviewRounds(content);
+      // A reviewer's heading may not be readable, and a database may be lost: the larger of the
+      // rounds Baymax recorded and the rounds the report shows is the count.
+      const failedRounds = Math.max(
+        countFailedReviewRounds(content),
+        options?.recordedFailedRounds?.() ?? 0,
+      );
       if (failedRounds > 0) {
         if (failedRounds >= maxRework) {
           return {

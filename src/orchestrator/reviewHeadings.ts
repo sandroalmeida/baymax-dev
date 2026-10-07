@@ -1,9 +1,12 @@
 /**
  * Review verdict headings as review-report writes them: `Review YYYY-MM-DD — confidence NN[ — verdict]`.
  * The same heading may be spelled with entities (`&mdash;`, `&rarr;`), inline markup, or a
- * different emphasis element, so every consumer must read headings through this one parser.
+ * different emphasis element, and a reviewer may head a later round `Re-review`, so every
+ * consumer must read headings through this one parser.
  */
 export interface ReviewVerdictHeading {
+  /** Where the heading's element starts in the document it was read from. */
+  index: number;
   /** Normalized heading text (tags stripped, entities decoded, dashes unified). */
   text: string;
   /** Parsed confidence, or undefined when the heading carries no parseable score. */
@@ -17,7 +20,7 @@ export interface ReviewVerdictHeading {
 }
 
 const EMPHASIS_ELEMENT_REGEX = /<(b|strong|h[1-6])\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
-const VERDICT_TEXT_REGEX = /^Review\s+\d{4}-\d{2}-\d{2}\b/i;
+const VERDICT_TEXT_REGEX = /^(?:Re-)?Review\s+\d{4}-\d{2}-\d{2}\b/i;
 
 const ENTITIES: Record<string, string> = {
   mdash: '—',
@@ -50,7 +53,8 @@ function normalizeHeading(innerHtml: string): string {
 
 /** Verdict headings in document order; comments are ignored. */
 export function extractReviewVerdictHeadings(html: string): ReviewVerdictHeading[] {
-  const visible = html.replace(/<!--[\s\S]*?-->/g, '');
+  // Blanked, not removed, so that a heading's index is its place in the document as given.
+  const visible = html.replace(/<!--[\s\S]*?-->/g, (comment) => ' '.repeat(comment.length));
   const headings: ReviewVerdictHeading[] = [];
   for (const match of visible.matchAll(EMPHASIS_ELEMENT_REGEX)) {
     const text = normalizeHeading(match[2]);
@@ -60,6 +64,7 @@ export function extractReviewVerdictHeadings(html: string): ReviewVerdictHeading
     const promotesToQa = /(?:promoted to QA|approved\s*→\s*QA)\s*$/i.test(text);
     const passes = promotesToQa || /—\s*(?:approved|shipped)\b/i.test(text);
     headings.push({
+      index: match.index,
       text,
       confidence,
       promotesToQa,

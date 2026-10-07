@@ -152,7 +152,23 @@ describe('harness model catalog (M7.2·1)', () => {
           'gemma-4-26b',
           'qwen-3.8-27b',
         ]);
-        expect(byHarness.opencode).toEqual({ harness: 'opencode', efforts: [], models: [] });
+        expect(byHarness.opencode).toEqual({
+          harness: 'opencode',
+          efforts: [],
+          sandboxModes: [],
+          unsandboxedModes: [],
+          models: [],
+        });
+        // Each harness lists the sandbox modes a stage may set, and which of them have no sandbox.
+        expect(byHarness.codex).toMatchObject({
+          sandboxModes: ['read-only', 'workspace-write', 'danger-full-access'],
+          unsandboxedModes: ['danger-full-access'],
+        });
+        expect(byHarness.claude).toMatchObject({
+          sandboxModes: ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'],
+          unsandboxedModes: ['bypassPermissions'],
+        });
+        expect(byHarness.homelab).toMatchObject({ sandboxModes: [], unsandboxedModes: [] });
       } finally {
         await app.close();
       }

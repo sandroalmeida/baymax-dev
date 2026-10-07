@@ -36,6 +36,8 @@ export interface ExecutionRecord {
   haltReason: string | null;
   /** The session (Claude) or thread (Codex) ID the CLI reported; null when it reported none. */
   sessionId: string | null;
+  /** The sandbox the run was issued with; null when its stage set none. */
+  sandbox: string | null;
 }
 
 export interface StartExecutionInput {
@@ -49,6 +51,7 @@ export interface StartExecutionInput {
   harness: string;
   model: string;
   effort?: string | null;
+  sandbox?: string | null;
   command: string;
   args: string[];
   cwd: string;
@@ -95,6 +98,7 @@ interface ExecutionRow {
   timed_out: number;
   halt_reason: string | null;
   session_id: string | null;
+  sandbox: string | null;
 }
 
 function mapRow(row: ExecutionRow): ExecutionRecord {
@@ -122,6 +126,7 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     timedOut: row.timed_out === 1,
     haltReason: row.halt_reason,
     sessionId: row.session_id,
+    sandbox: row.sandbox ?? null,
   };
 }
 
@@ -134,9 +139,9 @@ export class ExecutionStore {
     this.db
       .prepare(
         `INSERT INTO executions (id, run_id, project_id, queue_id, task_id, task_file, phase,
-           harness, model, effort, command, args_json, cwd, env_json, state, started_at)
+           harness, model, effort, sandbox, command, args_json, cwd, env_json, state, started_at)
          VALUES (@id, @runId, @projectId, @queueId, @taskId, @taskFile, @phase, @harness, @model,
-           @effort, @command, @args, @cwd, @env, 'running', @startedAt)
+           @effort, @sandbox, @command, @args, @cwd, @env, 'running', @startedAt)
          ON CONFLICT(id) DO NOTHING`,
       )
       .run({
@@ -150,6 +155,7 @@ export class ExecutionStore {
         harness: input.harness,
         model: input.model,
         effort: input.effort ?? null,
+        sandbox: input.sandbox ?? null,
         command: input.command,
         args: JSON.stringify(input.args),
         cwd: input.cwd,

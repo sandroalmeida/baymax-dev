@@ -35,7 +35,13 @@ export type HarnessEvent =
       envelope?: unknown;
     }
   | { kind: 'error'; message: string; raw: unknown }
-  | { kind: 'turn_completed'; usage?: HarnessUsage; raw: unknown }
+  | {
+      kind: 'turn_completed';
+      usage?: HarnessUsage;
+      /** What the CLI returned for the output schema it was given, when it returned it here. */
+      structuredOutput?: unknown;
+      raw: unknown;
+    }
   /** An event this version does not know; nothing is lost, and nothing is shown for it. */
   | { kind: 'unknown'; raw: unknown; envelope?: unknown }
   /** A line that is not an event at all; it is passed on as text, exactly as printed. */
@@ -137,6 +143,7 @@ export class HarnessEventStream {
   private session: string | undefined;
   private total: HarnessUsage | undefined;
   private lastText: string | undefined;
+  private structured: unknown;
   private readonly errors: string[] = [];
 
   constructor(
@@ -162,6 +169,11 @@ export class HarnessEventStream {
   /** The assistant's last message: what a text-mode run would have printed. */
   get lastMessage(): string | undefined {
     return this.lastText;
+  }
+
+  /** What the last completed turn returned for the output schema; undefined when nothing did. */
+  get structuredOutput(): unknown {
+    return this.structured;
   }
 
   /** Every distinct error the CLI reported in its events, one per line; undefined when none. */
@@ -218,6 +230,9 @@ export class HarnessEventStream {
     if (event.kind === 'session' && !this.session) this.session = event.sessionId;
     if (event.kind === 'turn_completed' && event.usage) {
       this.total = addUsage(this.total, event.usage);
+    }
+    if (event.kind === 'turn_completed' && event.structuredOutput !== undefined) {
+      this.structured = event.structuredOutput;
     }
     let text = renderEventText(event);
     if (event.kind === 'error') {
@@ -334,6 +349,9 @@ export function createClaudeEventParser(): HarnessEventParser {
               outputTokens: count(usage.output_tokens),
             }
           : undefined,
+        ...(event.structured_output === undefined || event.structured_output === null
+          ? {}
+          : { structuredOutput: event.structured_output }),
         raw: event,
       });
       return events;

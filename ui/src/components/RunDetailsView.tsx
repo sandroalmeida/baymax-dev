@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { daemonAnswer, describeReadFailure } from '../daemonAnswer.js';
 import { RUN_POLL_INTERVAL_MS } from '../serverRunState.js';
+import { TranscriptView, type TranscriptSocket } from './TranscriptView.js';
 
 /** An execution record as `GET /api/executions` returns it. */
 export interface ExecutionView {
@@ -83,19 +85,6 @@ export function formatRunTokens(tokens: ExecutionView['tokens']): string {
   return tokens.isEstimated ? `${counts} (estimate)` : counts;
 }
 
-/** The daemon answered, with an error status; its own message says why. */
-class DaemonAnswerError extends Error {}
-
-/** What the daemon said went wrong, or the status when it said nothing readable. */
-async function daemonAnswer(response: Response): Promise<DaemonAnswerError> {
-  try {
-    const body = (await response.json()) as { error?: { message?: string } };
-    return new DaemonAnswerError(body.error?.message ?? `HTTP ${response.status}`);
-  } catch {
-    return new DaemonAnswerError(`HTTP ${response.status}`);
-  }
-}
-
 export interface RunDetailsViewProps {
   /** The selected project; the list is that project's executions of the task. */
   projectId: string | null | undefined;
@@ -104,11 +93,13 @@ export interface RunDetailsViewProps {
   taskIsRunning?: boolean;
   onBack: () => void;
   pollIntervalMs?: number;
+  /** The app's terminal socket: a running execution's output goes on from it. */
+  socket?: TranscriptSocket;
 }
 
 /**
- * The run details page for one task: every execution, newest first, and the exact call Baymax
- * made for each. Read-only: it sends GET requests and nothing else.
+ * The run details page for one task: every execution, newest first, the exact call Baymax made
+ * for each, and what each one output. Read-only: it sends GET requests and nothing else.
  */
 export function RunDetailsView({
   projectId,
@@ -116,11 +107,14 @@ export function RunDetailsView({
   taskIsRunning = false,
   onBack,
   pollIntervalMs = RUN_POLL_INTERVAL_MS,
+  socket,
 }: RunDetailsViewProps): React.JSX.Element {
   const [executions, setExecutions] = useState<ExecutionView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [copied, setCopied] = useState<string | null>(null);
+  /** The execution whose output is open; one at a time. */
+  const [outputOf, setOutputOf] = useState<string | null>(null);
   /** Counts requests, so an answer can be told from a newer one. */
   const requestRef = useRef(0);
   /** The request whose answer is on the page; 0 until one is, and Infinity once the page is left. */
@@ -142,13 +136,7 @@ export function RunDetailsView({
       setError(null);
     } catch (err) {
       if (request <= shownRef.current) return;
-      const message = err instanceof Error ? err.message : String(err);
-      // No answer at all is a different thing from an answer that says no.
-      setError(
-        err instanceof DaemonAnswerError
-          ? `The daemon answered with an error: ${message}`
-          : `The daemon is unreachable: ${message}`,
-      );
+      setError(describeReadFailure(err));
     }
   }, [projectId, task.id]);
 
@@ -159,6 +147,7 @@ export function RunDetailsView({
     setError(null);
     setExpanded(new Set());
     setCopied(null);
+    setOutputOf(null);
     void load();
     // Leaving the page drops every answer still on its way.
     return () => {
@@ -264,6 +253,8 @@ export function RunDetailsView({
             {executions.map((execution) => {
               const open = expanded.has(execution.id);
               const line = commandLine(execution.command, execution.args);
+              const outputOpen = outputOf === execution.id;
+              const runLabel = `the ${execution.phase} run started ${execution.startedAt}`;
               return (
                 <React.Fragment key={execution.id}>
                   <tr
@@ -302,6 +293,16 @@ export function RunDetailsView({
                         data-testid={`run-toggle-${execution.id}`}
                       >
                         {open ? 'Hide' : 'Show'}
+                      </button>{' '}
+                      <button
+                        type="button"
+                        className="baymax-btn baymax-btn--sm"
+                        aria-expanded={outputOpen}
+                        aria-label={`${outputOpen ? 'Hide' : 'Show'} the output of ${runLabel}`}
+                        onClick={() => setOutputOf(outputOpen ? null : execution.id)}
+                        data-testid={`run-output-toggle-${execution.id}`}
+                      >
+                        {outputOpen ? 'Hide output' : 'Output'}
                       </button>
                     </td>
                   </tr>
@@ -334,6 +335,19 @@ export function RunDetailsView({
                             </pre>
                           </dd>
                         </dl>
+                      </td>
+                    </tr>
+                  )}
+                  {outputOpen && (
+                    <tr className="run-output-row" data-testid={`run-output-${execution.id}`}>
+                      <td colSpan={11}>
+                        <TranscriptView
+                          key={execution.id}
+                          executionId={execution.id}
+                          running={execution.state === 'running'}
+                          socket={socket}
+                          label={runLabel}
+                        />
                       </td>
                     </tr>
                   )}

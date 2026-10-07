@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a run details page lists every agent run for a task and the command Baymax issued.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.2·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -31,24 +31,40 @@
   <p>The page is read-only and is filled from the daemon, like every other list in the cockpit; it
      never shows sample records.</p>
   <ul>
-    <li><b>Area touched</b> — <code>ui/src/App.tsx</code>, a new component in <code>ui/src/components/</code>, and entry points from a queue row (<code>ui/src/components/QueueTable.tsx</code>) and from the cockpit's active task (<code>ui/src/components/CockpitHeader.tsx</code>).</li>
-    <li><b>List</b> — every execution for the task, newest first: phase, harness, model, effort, start time, duration, exit code or timed out, the halt it led to, session ID and token counts.</li>
-    <li><b>Command</b> — expanding a row shows the binary and arguments as one copyable command line, the working directory, and the environment variables Baymax added.</li>
-    <li><b>States</b> — loading, never run, daemon unreachable, and a row for the execution that is running now.</li>
-    <li><b>Constraint</b> — no new dependency. The transcript view is M8.2·2.</li>
+    <li><b>Area touched</b> — <code>ui/src/App.tsx</code> (which task's runs are open, and the view shown in place of the tab content), a new component <code>ui/src/components/RunDetailsView.tsx</code> (exported from <code>ui/src/components/index.ts</code>), and entry points from a queue row (<code>ui/src/components/QueueTable.tsx</code>) and from the cockpit's active task (<code>ui/src/components/CockpitHeader.tsx</code>); <code>ui/src/theme.css</code> for its styles. On the daemon side, <code>src/db/executions.ts</code> and <code>src/server/routes/executions.ts</code>, for the token counts (below). <code>test/helpers/fakeDaemon.tsx</code> answers the executions endpoint for the UI tests. <code>README.md</code> where it describes the cockpit.</li>
+    <li><b>Page</b> — the app has no router: its views are tabs held in state. The run details page is a view that <code>App.tsx</code> shows in place of the current tab's content while a task's runs are open, with the task's ID and title in its heading and a Back control that returns to the tab it was opened from. No router and no URL change is added. M8.2·2 adds the transcript view inside this page.</li>
+    <li><b>List</b> — every execution for the task, newest first: phase, harness, model, effort, start time, duration, exit code or timed out, the halt it led to, session ID and token counts. It is read from <code>GET /api/executions?projectId=…&amp;taskId=…</code> for the selected project, with the task ID URL-encoded. An execution cut off by a daemon restart shows as interrupted; one a signal ended shows the signal.</li>
+    <li><b>Token counts</b> — the execution record does not hold them; the cost ledger row with the same ID does. The two execution endpoints return each record with its cost row's input, output and cache token counts and its estimate flag, or none when no cost row was written (a run still going, or one stopped before any harness output). The page marks estimated counts as estimates. No new table or column.</li>
+    <li><b>Command</b> — expanding a row shows the binary and arguments as one copyable command line, the working directory, and the environment variables Baymax added. The line is the stored binary and argument list quoted for a POSIX shell, so that pasting it runs exactly the stored arguments: an argument made only of safe characters is left as it is, and any other is wrapped in single quotes. A Copy button puts the line on the clipboard in one click; where the clipboard is unavailable the line stays selectable. Environment variables are shown as <code>NAME=value</code>, one per line, as stored (an API key is already stored as <code>[redacted]</code>).</li>
+    <li><b>States</b> — loading, never run, daemon unreachable (with the error and a way to try again), and a row for the execution that is running now, which shows that it is running in place of an exit code and duration.</li>
+    <li><b>Refresh</b> — while the page is open and the task has a running execution, or the queue run is on this task, the list is read again every 2 seconds, the interval the cockpit already uses for run state. Otherwise it is read once when the page opens. A failed refresh keeps the rows already shown and says the daemon is unreachable.</li>
+    <li><b>Approach</b>
+      <ol>
+        <li>Return the token counts with each execution record from the two execution endpoints.</li>
+        <li>Add <code>RunDetailsView</code>: the fetch and refresh, the four states, the list, and the expandable command with its Copy button; keep the shell quoting in a small exported function so it can be tested on its own.</li>
+        <li>Add an optional “runs” callback and its button to <code>QueueTable</code> rows and to <code>CockpitHeader</code>'s active task.</li>
+        <li>Hold the opened task in <code>App.tsx</code> and render the view in place of the tab content.</li>
+      </ol>
+    </li>
+    <li><b>Constraint</b> — no new dependency. The transcript view is M8.2·2. The page changes nothing: it sends only GET requests. The queue table's and the cockpit header's existing controls and test IDs are unchanged.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">From a queue row or the cockpit's active task, the user opens a page that lists that task's executions, newest first.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The command shown for an execution matches the stored record exactly and can be copied in one action.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A running execution appears while it runs and updates when it ends, without a page reload.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the loading, empty and error states.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">From a queue row or the cockpit's active task, the user opens a page that lists that task's executions, newest first, and Back returns to the tab it was opened from.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each row shows the phase, harness, model, effort, start time, duration, exit code or timed out, the halt it led to, the session ID and the token counts, with estimated counts marked.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The command shown for an execution matches the stored record exactly and can be copied in one action: a test passes the shown line to <code>sh</code> and gets back exactly the stored binary and arguments, including arguments with spaces, quotes and shell characters.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Expanding a row shows the working directory and the environment variables Baymax added, as stored.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A running execution appears while it runs and updates when it ends, without a page reload; a page whose task has nothing running does not keep requesting.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the loading, empty and error states, and that a failed refresh keeps the rows already shown.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The two execution endpoints return the cost row's token counts and estimate flag for a record that has one, and none for a record that has not.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The page sends no request other than GET, and <code>npm run ci</code> passes, with the new tests passing when run repeatedly.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.1·1 — the execution records and their API.</li>
+    <li>M8.1·1 — the execution records and their API. Done.</li>
+    <li>M8.1·2 — the session ID on the record and the estimate flag on the cost row. Done.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -56,7 +72,8 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code> describes the run details page and the token counts on the execution endpoints.</li>
+      <li><code>npm run ci</code> passes.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

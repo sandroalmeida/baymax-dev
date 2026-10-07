@@ -4,6 +4,7 @@ import type { WorkingTreeCleanlinessOptions } from '../catalog/types.js';
 import type { TerminalFrame, TerminalHaltPayload } from '../server/types.js';
 import { DEFAULT_MAX_REWORK_ROUNDS } from './stateMachine.js';
 import { requireRepositoryDirectory } from './repository.js';
+import { agentHaltFields, type OutcomeReport } from './outcomeReport.js';
 import type {
   HaltEvent,
   HaltEventPayload,
@@ -97,6 +98,8 @@ export class HaltSupervisor extends EventEmitter {
         failedRounds: haltEvent.failedRounds,
         maxReworkRounds: haltEvent.maxReworkRounds,
         clarificationQuestions: haltEvent.clarificationQuestions,
+        agentSummary: haltEvent.agentSummary,
+        agentQuestions: haltEvent.agentQuestions,
         foreignFiles: haltEvent.foreignFiles,
         metadata: haltEvent.metadata,
       };
@@ -140,6 +143,7 @@ export class HaltSupervisor extends EventEmitter {
       message?: string;
       clarificationQuestions?: string[];
       failedRounds?: number;
+      outcomeReport?: OutcomeReport | null;
     },
     context?: { taskId?: string; processId?: string },
   ): HaltEvent | null {
@@ -162,6 +166,7 @@ export class HaltSupervisor extends EventEmitter {
       exitCode: result.exitCode,
       failedRounds: result.failedRounds,
       clarificationQuestions: result.clarificationQuestions,
+      ...agentHaltFields(result.outcomeReport),
     });
   }
 

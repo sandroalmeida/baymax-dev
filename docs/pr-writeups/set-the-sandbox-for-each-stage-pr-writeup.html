@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Set the sandbox for each pipeline stage</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Set the sandbox for each pipeline stage</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-set-the-sandbox-for-each-stage.html"><code>task-set-the-sandbox-for-each-stage.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 27 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1878</span> / <span style="color:var(--bad)">−79</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A pipeline stage can now set a <code>sandbox</code>: one value from a fixed list for its
+       harness, passed to the CLI as <code>--sandbox</code> (Codex) or <code>--permission-mode</code>
+       (Claude). Unset passes no flag, so every existing pipeline issues the command it issued
+       before. The value is validated when a pipeline is saved, again when the adapter is built, and
+       once more where the argument list is made; the preflight checks the flag; the execution record
+       stores the mode; and the editor shows it with warnings on the two modes that have no sandbox.
+       Look hardest at the three places a value is checked, and at how a mode is cleared. Of the
+       +1878 lines, 1452 are three new test files.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax started each agent with only a model and an effort, so what the agent could touch came
+     from each CLI's own configuration, which Baymax neither showed nor checked. In the first real run
+     a Codex reviewer could edit the report but was refused the Docker socket, so it could never run
+     local CI and failed 22 review rounds.</p>
+  <ul>
+    <li>The owner needs to choose the mode per stage and to see, on each run's record, which mode it was issued with.</li>
+    <li>This reverses a deliberate rule (nothing editable over HTTP may change permissions), so it is done as a field that accepts only listed values, never as arguments.</li>
+    <li>M8.4·1 will issue a reply turn with the mode of the execution it continues; this task stores it where that task can read it.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-set-the-sandbox-for-each-stage.html"><code>task-set-the-sandbox-for-each-stage.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No stage setting for the sandbox; <code>codex exec --model … --json &lt;prompt&gt;</code> ran under whatever <code>~/.codex/config.toml</code> said.</li>
+        <li>The execution record could not say what the agent had been allowed to do.</li>
+        <li>Stage <code>parameters</code> rejected every permission key, with no other way in.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>codex exec --model … --sandbox danger-full-access --json &lt;prompt&gt;</code> for a stage that sets it; the same command as before for one that does not.</li>
+        <li><code>GET /api/executions</code> returns each run's <code>sandbox</code>, or null.</li>
+        <li><code>parameters</code> still reject every permission key; <code>sandbox</code> is a separate field with a fixed list per harness, and none for OpenCode or home-lab.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/types/sandbox.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The one list of modes, with the flag that carries each harness's. <code>sandboxProblem</code> says why a value cannot be set on a stage of a given harness; <code>sandboxArgs</code> turns a valid value into exactly <code>[flag, value]</code> and throws for anything else. Everything below calls these two. The file lives in <code>src/types/</code> rather than beside <code>stageParameters.ts</code>, because the pipeline store validates with it and <code>src/db</code> imports nothing from <code>src/orchestrator</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">9</span>  <span class="add">export const SANDBOX_SETTINGS = {</span>
+<span class="ln">10</span>  <span class="add">  claude: {</span>
+<span class="ln">11</span>  <span class="add">    flag: &#x27;--permission-mode&#x27;,</span>
+<span class="ln">12</span>  <span class="add">    modes: [&#x27;acceptEdits&#x27;, &#x27;auto&#x27;, &#x27;bypassPermissions&#x27;, &#x27;manual&#x27;, &#x27;dontAsk&#x27;, &#x27;plan&#x27;],</span>
+<span class="ln">13</span>  <span class="add">  },</span>
+<span class="ln">14</span>  <span class="add">  codex: {</span>
+<span class="ln">15</span>  <span class="add">    flag: &#x27;--sandbox&#x27;,</span>
+<span class="ln">16</span>  <span class="add">    modes: [&#x27;read-only&#x27;, &#x27;workspace-write&#x27;, &#x27;danger-full-access&#x27;],</span>
+<span class="ln">17</span>  <span class="add">  },</span>
+<span class="ln">18</span>  <span class="add">} as const;</span>
+<span class="com">…</span>
+<span class="ln">45</span>  <span class="add">/** Why `mode` cannot be set on a stage that runs `harness`, or null when it can. */</span>
+<span class="ln">46</span>  <span class="add">export function sandboxProblem(harness: string, mode: unknown): string | null {</span>
+<span class="ln">47</span>  <span class="add">  if (mode === undefined || mode === null) return null;</span>
+<span class="ln">48</span>  <span class="add">  const modes = sandboxModes(harness);</span>
+<span class="ln">49</span>  <span class="add">  if (modes.length === 0) {</span>
+<span class="ln">50</span>  <span class="add">    return `harness &quot;${harness}&quot; accepts no sandbox setting`;</span>
+<span class="ln">51</span>  <span class="add">  }</span>
+<span class="ln">52</span>  <span class="add">  if (typeof mode !== &#x27;string&#x27; || !modes.includes(mode)) {</span>
+<span class="ln">53</span>  <span class="add">    return `sandbox &quot;${String(mode)}&quot; is not valid for harness &quot;${harness}&quot; (allowed: ${modes.join(&#x27;, &#x27;)})`;</span>
+<span class="ln">54</span>  <span class="add">  }</span>
+<span class="ln">55</span>  <span class="add">  return null;</span>
+<span class="ln">56</span>  <span class="add">}</span>
+<span class="ln">57</span>  <span class="add"></span>
+<span class="ln">58</span>  <span class="add">/** A stage holds a sandbox value its harness does not list; it must never reach a command line. */</span>
+<span class="ln">59</span>  <span class="add">export class InvalidStageSandboxError extends Error {}</span>
+<span class="ln">60</span>  <span class="add"></span>
+<span class="ln">61</span>  <span class="add">/**</span>
+<span class="ln">62</span>  <span class="add"> * The arguments that carry a stage&#x27;s sandbox to its CLI: none when unset, the flag and the value</span>
+<span class="ln">63</span>  <span class="add"> * when set. Throws for a value the harness does not list.</span>
+<span class="ln">64</span>  <span class="add"> */</span>
+<span class="ln">65</span>  <span class="add">export function sandboxArgs(harness: string, mode: string | undefined | null): string[] {</span>
+<span class="ln">66</span>  <span class="add">  if (mode === undefined || mode === null || mode === &#x27;&#x27;) return [];</span>
+<span class="ln">67</span>  <span class="add">  const problem = sandboxProblem(harness, mode);</span>
+<span class="ln">68</span>  <span class="add">  if (problem) throw new InvalidStageSandboxError(`Invalid pipeline stage sandbox: ${problem}`);</span>
+<span class="ln">69</span>  <span class="add">  return [sandboxFlag(harness)!, mode];</span>
+<span class="ln">70</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/types/sandbox.ts:9</span></div>
+        <p><b>The two lists match what the installed CLIs print, value for value and in the same order.</b> <code>claude --help</code> on 2.1.292 gives the six <code>--permission-mode</code> choices, and <code>codex exec --help</code> on codex-cli 0.159.3 gives the three <code>--sandbox</code> values.</p>
+        <p>Each of the three checks stands on its own. In a scratch copy, removing the check at save turns 6 tests red, removing the one in <code>resolveHarnessAdapter</code> turns 1 red, and removing the one in <code>sandboxArgs</code> turns 3 red. Through the routes, a mode in another letter case, a mode followed by an argument, an array, a <code>sandbox</code> key inside <code>parameters</code> or <code>stageOverrides</code>, and a top-level <code>sandbox</code> key are each answered 400. A mode with spaces around it is trimmed and saved.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/types/sandbox.ts:12</span></div>
+        <p><b>Round 2. The installed CLIs take each of the nine values and refuse the rest.</b> The help of <code>claude</code> 2.1.292 and <code>codex-cli</code> 0.159.3 lists the same values in the same order as lines 12 and 16. I also gave each value to the CLI's own argument parser, with <code>--help</code> after it so that no session starts. <code>codex exec --sandbox &lt;value&gt; --help</code> exits 0 for the three Codex values, and <code>claude --permission-mode &lt;value&gt; --help</code> exits 0 for the six Claude values. A value from the other harness's list and a made-up one are refused by both parsers (<code>invalid value</code>, <code>Allowed choices are …</code>). The two whole flag lists the adapters build, without the prompt, are accepted in the same way.</p>
+        <p>The real preflight agrees: <code>HarnessCompatibilityChecker</code> with its default runner reports no issue for a pipeline whose four stages each set a mode, the alias <code>claude-code</code> included.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/types/sandbox.ts:50</span></div>
+        <p><b>Round 2, optional. On an OpenCode or home-lab stage the halt names the harness, not the stored value.</b> I wrote <code>read-only</code> into <code>pipelines.refine_sandbox</code> of a stage whose harness is <code>opencode</code> and ran the coordinator with the daemon's own resolver. The run halts at refine, starts no process and writes no execution record. Its message is <code>Invalid pipeline stage sandbox: harness "opencode" accepts no sandbox setting</code>.</p>
+        <p>The seventh criterion says the halt names the value. For a Claude or a Codex stage it does. Here the value cannot reach a command line whatever it is, because these two adapters take no sandbox option, and the message says what to clear. So I do not count it against the criterion. To match its words exactly, add the value to the message on line 50; the one assertion that compares the whole text is at <code>test/stage-sandbox.test.ts:90</code>.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/pipelines.ts</span></h3>
+      <p><code>validateStageConfig</code> checks the sandbox against the stage's harness, on the stage as it will be saved. <code>mergeStage</code> replaces the four inline spreads in <code>updatePipeline</code> and gives <code>sandbox: null</code> its meaning: clear. The four stage columns are written by <code>writeStageSandboxes</code>, a separate statement, and only when a stage sets or changes a mode. <b>Corrected after review:</b> the first version said this statement shared a transaction with the insert or update; that was true only on the branch that makes the pipeline the default. All four branches now run the two statements in one transaction; a pipeline with no sandbox touches none of the new columns, so the store still works on a database older than migration 014. Clone goes through <code>createPipeline</code> and carries the modes.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">27</span>    if (typeof config.model !== &#x27;string&#x27; || config.model.trim().length === 0) {
+<span class="ln">28</span>      throw new Error(`Pipeline stage &quot;${stageName}&quot; requires a valid model string`);
+<span class="ln">29</span>    }
+<span class="ln">30</span>  }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">29</span>    if (typeof config.model !== &#x27;string&#x27; || config.model.trim().length === 0) {
+<span class="ln">30</span>      throw new Error(`Pipeline stage &quot;${stageName}&quot; requires a valid model string`);
+<span class="ln">31</span>    }
+<span class="ln">32</span>  <span class="add">  // Checked on the stage as it will be saved, so a harness change cannot keep the old harness&#x27;s mode.</span>
+<span class="ln">33</span>  <span class="add">  const problem = sandboxProblem(config.harness, config.sandbox);</span>
+<span class="ln">34</span>  <span class="add">  if (problem) throw new Error(`Pipeline stage &quot;${stageName}&quot;: ${problem}`);</span>
+<span class="ln">35</span>  <span class="add">}</span>
+<span class="ln">36</span>  <span class="add"></span>
+<span class="ln">37</span>  <span class="add">const STAGE_NAMES = [&#x27;refine&#x27;, &#x27;implement&#x27;, &#x27;review&#x27;, &#x27;rework&#x27;] as const;</span>
+<span class="ln">38</span>  <span class="add"></span>
+<span class="ln">39</span>  <span class="add">/** A stage after an edit: the given fields replace the saved ones, and a null sandbox clears it. */</span>
+<span class="ln">40</span>  <span class="add">function mergeStage(</span>
+<span class="ln">41</span>  <span class="add">  existing: PipelineStageConfig,</span>
+<span class="ln">42</span>  <span class="add">  update?: PipelineStageUpdate,</span>
+<span class="ln">43</span>  <span class="add">): PipelineStageConfig {</span>
+<span class="ln">44</span>  <span class="add">  const { sandbox, ...rest } = update ?? {};</span>
+<span class="ln">45</span>  <span class="add">  const merged: PipelineStageConfig = { ...existing, ...rest };</span>
+<span class="ln">46</span>  <span class="add">  if (sandbox === null) delete merged.sandbox;</span>
+<span class="ln">47</span>  <span class="add">  else if (sandbox !== undefined) merged.sandbox = sandbox;</span>
+<span class="ln">48</span>  <span class="add">  return merged;</span>
+<span class="ln">49</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/pipelines.ts:248</span></div>
+        <p><b>On the path nearly every save takes, the pipeline row and its sandbox columns are written by two statements with no transaction around them. A failure of the second leaves a pipeline saved without the mode it was given. The paragraph above says the two share a transaction.</b></p>
+        <p><code>createPipeline</code> and <code>updatePipeline</code> each have two branches. The branch taken when the pipeline becomes the default wraps the row write and <code>writeStageSandboxes</code> in <code>this.db.transaction</code> (lines 198–224 and 427–451). The other branch runs the two one after the other with nothing around them (lines 226–248 and 453–473). Before this change that branch was a single statement, so it could not be half-applied.</p>
+        <p>Measured on the built tree, on a fully migrated database, with a trigger that makes the second statement fail:</p>
+        <ul>
+          <li><b>Create</b> with <code>review.sandbox: "read-only"</code>: the call throws, which the route answers with 400, and the pipeline row stays, with <code>review_sandbox</code> NULL. The pipeline exists, can be given to a task, and would run its review under the CLI's own configuration. Creating it again is refused, because the name is taken.</li>
+          <li><b>Update</b> that moves the review stage from Codex with <code>read-only</code> to Claude with <code>plan</code>: the call throws, and the row holds <code>claude</code> with <code>read-only</code>. Every later edit of that pipeline is refused until a request clears the mode. A run halts at that stage, so this case fails closed.</li>
+          <li><b>Update</b> that renames a pipeline and clears <code>danger-full-access</code>: the call throws, the new name is saved, and the mode stays.</li>
+        </ul>
+        <p>With <code>isDefault: true</code> the same failures leave nothing behind, on create and on update.</p>
+        <p>It takes the second statement failing after the first succeeded: the database locked by another process for longer than the 5 s busy timeout, a full disk, or the daemon dying between the two. That is rare, which is why the score is not lower. But this is the setting the task exists to make dependable, the neighbouring multi-statement writes each use a transaction (the default branches here, <code>projects.ts</code>, <code>queue.ts</code>, <code>harnessModels.ts</code>), and no test would notice.</p>
+        <p><b>Required:</b> save the row and its sandbox columns together or not at all on all four branches, and correct the sentence in the paragraph above. Add a test in which the sandbox write fails and nothing is saved, for a create and for an update. I tried the smallest change in a scratch copy: with each of the two <code>else</code> branches wrapped in <code>this.db.transaction(…)()</code>, both cases leave the database as it was, the three new files stay at 55 of 55 (the store on a database from before 014 included), and the 43 test files that mention pipelines stay green.</p>
+        <p>The other way is to put the four columns into the <code>INSERT</code> and the <code>UPDATE</code> themselves. That gives up the store working on a database from before 014, which only tests need: the daemon applies every migration when it starts (<code>src/server/index.ts</code>, line 93), and <code>ExecutionStore.start</code> already writes <code>executions.sandbox</code> that way. Either is fine.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, and the sentence in the tour is corrected. Both non-default branches now wrap the row write and <code>writeStageSandboxes</code> in <code>this.db.transaction(…)()</code>, so all four branches save the row and its sandbox columns together or not at all. I had meant to do this when I split the write in two and did not; thank you for measuring it. Tests in <code>test/stage-sandbox.test.ts</code>, “when the sandbox write fails”: a trigger makes the sandbox statement fail, and for a create and for an update, each with and without becoming the default, the whole <code>pipelines</code> table is compared row for row before and after. The create leaves no pipeline, the default does not move, and the update keeps the old name, harness and mode. Mutations: transaction removed from the non-default create → 1 red; from the non-default update → 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/pipelines.ts:227</span></div>
+        <p><b>Round 2. The blocker is fixed on all four save paths.</b> <code>createPipeline</code> and <code>updatePipeline</code> now run the row write and <code>writeStageSandboxes</code> inside <code>this.db.transaction</code> on both branches (lines 198–224 and 227–251, 430–454 and 457–479). The sentence in the paragraph above now says what the code does.</p>
+        <p>In a scratch copy, with the transaction taken off the non-default create, “saves nothing of a new pipeline (as the default: false)” turns red. Taken off the non-default update, “changes nothing of an existing pipeline (as the default: false)” turns red. Each of the four failed-write tests compares the whole <code>pipelines</code> table before and after, so a moved default or a changed <code>updated_at</code> would show as well.</p>
+        <ul>
+          <li>The sandbox write removed from either default branch: 2 tests red. From the non-default create: 9. From the non-default update: 10.</li>
+          <li>An update that compares against nothing, so that clearing the last mode is not written: 4 red.</li>
+          <li>The columns always written, which breaks the store on a database from before migration 014: 1 red.</li>
+        </ul>
+        <p>Through the routes I sent a request that renames a pipeline and gives its rework stage a Codex mode. It is answered 400 and the name stays.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/codex.ts</span></h3>
+      <p><code>buildArgs</code> pushes <code>--sandbox &lt;mode&gt;</code> after the effort and before any extra arguments, so the order of flags matches <code>stageCommand</code>'s. With no mode it pushes nothing.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">44</span>      const reasoningEffort = options?.reasoningEffort ?? this.options.reasoningEffort;
+<span class="ln">45</span>      if (reasoningEffort) {
+<span class="ln">46</span>        // codex exec has no --reasoning-effort flag; effort is a config override.
+<span class="ln">47</span>        args.push(&#x27;-c&#x27;, `model_reasoning_effort=&quot;${reasoningEffort}&quot;`);
+<span class="ln">48</span>      }
+<span class="ln">49</span>  
+<span class="ln">50</span>      const extraArgs = options?.extraArgs ?? this.options.extraArgs;
+<span class="ln">51</span>      if (extraArgs &amp;&amp; extraArgs.length &gt; 0) {
+<span class="ln">52</span>        args.push(...extraArgs);
+<span class="ln">53</span>      }
+<span class="ln">54</span>  
+<span class="ln">55</span>      // The event stream: one JSON object per line, for every step of the run.
+<span class="ln">56</span>      args.push(&#x27;--json&#x27;);
+<span class="ln">57</span>      args.push(prompt);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">45</span>      const reasoningEffort = options?.reasoningEffort ?? this.options.reasoningEffort;
+<span class="ln">46</span>      if (reasoningEffort) {
+<span class="ln">47</span>        // codex exec has no --reasoning-effort flag; effort is a config override.
+<span class="ln">48</span>        args.push(&#x27;-c&#x27;, `model_reasoning_effort=&quot;${reasoningEffort}&quot;`);
+<span class="ln">49</span>      }
+<span class="ln">50</span>  
+<span class="ln">51</span>  <span class="add">    // Only a listed mode is ever passed; anything else throws before a process is started.</span>
+<span class="ln">52</span>  <span class="add">    args.push(...sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox));</span>
+<span class="ln">53</span>  <span class="add"></span>
+<span class="ln">54</span>      const extraArgs = options?.extraArgs ?? this.options.extraArgs;
+<span class="ln">55</span>      if (extraArgs &amp;&amp; extraArgs.length &gt; 0) {
+<span class="ln">56</span>        args.push(...extraArgs);
+<span class="ln">57</span>      }
+<span class="ln">58</span>  
+<span class="ln">59</span>      // The event stream: one JSON object per line, for every step of the run.
+<span class="ln">60</span>      args.push(&#x27;--json&#x27;);
+<span class="ln">61</span>      args.push(prompt);</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span></h3>
+      <p>The same line with Claude's flag: <code>--permission-mode &lt;mode&gt;</code>, after <code>--effort</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span></h3>
+      <p><code>sandbox?: string</code> on the Claude and Codex adapter and execute options.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p><code>resolveHarnessAdapter</code> checks the stage's sandbox before it builds any adapter, and passes it to the Claude and Codex constructors. This is the dispatch-time check: a value that reached the database some other way stops here.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no check at dispatch —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">48</span>  <span class="add">  // Checked again at dispatch: a stored value its harness does not list stops here, before any</span>
+<span class="ln">49</span>  <span class="add">  // adapter exists to put it on a command line.</span>
+<span class="ln">50</span>  <span class="add">  const sandbox = stageConfig?.sandbox;</span>
+<span class="ln">51</span>  <span class="add">  const problem = sandboxProblem(harness, sandbox);</span>
+<span class="ln">52</span>  <span class="add">  if (problem) throw new InvalidStageSandboxError(`Invalid pipeline stage sandbox: ${problem}`);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/refine.ts:51</span></div>
+        <p><b>This check holds on the path the daemon takes, which the drain test does not use.</b> <code>test/stage-sandbox-drain.test.ts</code> builds its adapters in an <code>adapterFactory</code> (line 161), so its stored-value case is stopped by <code>sandboxArgs</code> inside the adapter. This check has its unit test only.</p>
+        <p>I ran the coordinator from the built tree with no factory, so that it calls <code>resolveHarnessAdapter</code> itself, and with no agent CLI on <code>PATH</code>, so that nothing could run:</p>
+        <ul>
+          <li>A value that is not a mode, written into <code>pipelines.refine_sandbox</code>: the run halts at refine, the message names the value, and there is no execution record.</li>
+          <li>Another harness's mode in the task's own pipeline copy (<code>queue_items.pipeline_snapshot</code>): the same.</li>
+          <li>A listed mode set through the store: the command is <code>claude --model claude-opus-5-5 --effort high --permission-mode acceptEdits --output-format stream-json --verbose -p …</code>, and the record's <code>sandbox</code> is <code>"acceptEdits"</code>.</li>
+          <li>No mode: the command is the one from before this task, and the record's <code>sandbox</code> is <code>null</code>.</li>
+        </ul>
+        <p>Optional: the stored-value case could run once more without the factory, with the value on the first phase so that no CLI is needed. It would then cover the line the daemon reaches.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted. I kept the drain test on its factory, since it needs the adapters pointed at the stand-in CLI; the daemon's own path has its unit test, and your run of the built tree with no factory covers the join.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/refine.ts:51</span></div>
+        <p><b>Round 2. The daemon's own resolver, this time with a process started under each CLI's name.</b> Round 1 ran this path with no CLI on <code>PATH</code>. I ran the coordinator with no <code>adapterFactory</code> and a <code>PATH</code> that held only stand-in executables named <code>claude</code> and <code>codex</code>, <code>node</code> and the system tools. So <code>resolveHarnessAdapter</code> built each adapter, and the stand-in logged the arguments it was started with.</p>
+        <ul>
+          <li>Modes set through <code>PUT /api/pipelines/:id</code> on three stages. The refine process received <code>claude --model claude-opus-5-5 --effort high --permission-mode acceptEdits --output-format stream-json --verbose -p …</code>. The implement process received <code>codex exec --model gpt-6.1-sol -c model_reasoning_effort="high" --sandbox workspace-write --json …</code>, and review the same with <code>danger-full-access</code>. The three records hold those modes, and the refine and review records hold the argument lists the processes logged.</li>
+          <li>No mode set: the three commands carry neither flag, as before this task, and each record holds <code>null</code>.</li>
+          <li><code>--dangerously-skip-permissions</code> written into <code>pipelines.refine_sandbox</code>: the run halts at refine, the message names the value, no process is started and there is no record.</li>
+          <li>A Codex mode on the Claude stage of the task's own pipeline copy (<code>queue_items.pipeline_snapshot</code>): the same.</li>
+        </ul>
+        <p>Every place in <code>src</code> that builds an adapter goes through this function: the coordinator, the four phase runners, the model test call and the harness smoke. The model routes pass a stage of harness, model and effort only, so a test call cannot be given a mode.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/compatibility.ts</span></h3>
+      <p><code>stageCommand</code> adds the harness's sandbox flag for a stage that sets a mode, so the start preflight refuses a CLI that does not list it.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>One line: the execution record is started with the stage's <code>sandbox</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/stageParameters.ts</span></h3>
+      <p>Comment only: the sandbox is its own field, not a parameter. The allow-list is unchanged.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>sandbox</code> on the record and on the start input; null when the stage set none.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/types.ts</span></h3>
+      <p><code>PipelineStageConfig.sandbox</code>, <code>PipelineStageUpdate</code> (a stage edit, where null clears), and the four optional row columns.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/014_pipeline_stage_sandbox.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Four nullable columns on <code>pipelines</code>; nothing is filled in.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/migrations/014_pipeline_stage_sandbox.ts:10</span></div>
+        <p><b>Round 2. Both migrations apply cleanly to a copy of your own database.</b> I copied <code>~/.baymax/baymax.db</code> into a scratch directory and ran the built <code>MigrationRunner</code> on the copy. The original was not opened for writing and has the same size and time as before.</p>
+        <ul>
+          <li>The copy stood at migration 010, so 011 to 015 were applied together, in one transaction.</li>
+          <li>Afterwards its 4 pipelines have no stage with a mode, and the efforts and the default flag I compared are unchanged.</li>
+          <li>The one started task's pipeline copy has no <code>sandbox</code> key and reads as unset.</li>
+          <li>A second run applies nothing.</li>
+        </ul>
+        <p>I then started the built daemon (<code>dist/src/start.js</code>) on a second copy, on a spare port. It migrated the database as it started. Over real HTTP it listed each harness's modes in the catalog, set two modes and cleared them, answered 400 for another harness's mode, and answered 403 for a request that sets a mode and carries a foreign <code>Origin</code>. The bundle it served holds the selector's “CLI default” and both warnings.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/015_execution_sandbox.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>One nullable column on <code>executions</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers 014 and 015.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p><code>sandbox</code> on both stage schemas: a non-empty string, or null. Which strings are valid depends on the stage's harness, so that check is the store's, and its error is already answered as a 400.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/modelDiscovery.ts</span></h3>
+      <p>Each harness in the model catalog (<code>GET /api/harnesses/models</code>) now lists its <code>sandboxModes</code> and which of them are <code>unsandboxedModes</code>. This is how the editor reads the list: it already loads the catalog for models and efforts.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/PipelineEditor.tsx</span></h3>
+      <p>A Sandbox selector per stage (“CLI default” plus the harness's modes; absent for OpenCode and home-lab), reset when the harness changes, and two kinds of warning from <code>sandboxWarnings</code>. The request builder sends the mode when only the mode changed, <code>null</code> to clear it, and an explicit <code>null</code> when a stage that had a mode moves to another harness.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">108</span>  <span class="del">    if (now.harness !== was.harness || now.model !== was.model) {</span>
+<span class="ln">109</span>  <span class="del">      body[name] = stageBody(now);</span>
+<span class="ln">110</span>  <span class="del">    } else if (now.effort !== was.effort &amp;&amp; now.effort) {</span>
+<span class="ln">111</span>  <span class="del">      // Effort only: harness and model stay out, so the server&#x27;s model rule doesn&#x27;t re-check</span>
+<span class="ln">112</span>  <span class="del">      // a stage whose model is retired (it checks only stages that set harness or model).</span>
+<span class="ln">113</span>  <span class="del">      body[name] = { effort: now.effort };</span>
+<span class="ln">114</span>  <span class="del">    }</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">149</span>  <span class="add">    if (now.harness !== was.harness || now.model !== was.model) {</span>
+<span class="ln">150</span>  <span class="add">      // A saved sandbox the stage no longer sets is cleared explicitly: the server merges fields.</span>
+<span class="ln">151</span>  <span class="add">      body[name] = { ...stageBody(now), ...(was.sandbox &amp;&amp; !now.sandbox ? { sandbox: null } : {}) };</span>
+<span class="ln">152</span>  <span class="add">    } else {</span>
+<span class="ln">153</span>  <span class="add">      // Effort or sandbox only: harness and model stay out, so the server&#x27;s model rule doesn&#x27;t</span>
+<span class="ln">154</span>  <span class="add">      // re-check a stage whose model is retired (it checks only stages that set harness or model).</span>
+<span class="ln">155</span>  <span class="add">      const patch: Record&lt;string, unknown&gt; = {};</span>
+<span class="ln">156</span>  <span class="add">      if (now.effort !== was.effort &amp;&amp; now.effort) patch.effort = now.effort;</span>
+<span class="ln">157</span>  <span class="add">      if ((now.sandbox ?? &#x27;&#x27;) !== (was.sandbox ?? &#x27;&#x27;)) patch.sandbox = now.sandbox || null;</span>
+<span class="ln">158</span>  <span class="add">      if (Object.keys(patch).length &gt; 0) body[name] = patch;</span>
+<span class="ln">159</span>  <span class="add">    }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:85</span></div>
+        <p><b>Not blocking, and worth taking in the same round: the read-only warning compares the harness name exactly, so a review stage saved as <code>Codex</code> gets none.</b></p>
+        <p>A stage's harness can be saved in another letter case when the catalog holds a model under that name, and <code>POST /api/harnesses/models</code> stores the name as it was sent (it lowercases it only to check it). I put a catalog row under <code>Codex</code> into a test database and created, through the route, a pipeline whose review stage is <code>Codex</code> with <code>read-only</code>: 201. The catalog then lists <code>Codex</code> with Codex's three modes, so the editor offers them and warns on <code>danger-full-access</code>. For <code>read-only</code> on that review stage <code>sandboxWarnings</code> returns nothing, against the one warning it returns for <code>codex</code>. <code>stageStaleEffort</code>, further down in this file, lowercases the harness for this same case (line 199). Suggested: compare <code>stage.harness.toLowerCase()</code>, and add the case to the helper's test.</p>
+        <p>Optional: two branches here have no test, and both work. The option that keeps a saved value its harness does not list (lines 466–468) and showing the selector for such a stage (line 457) can each be removed with every test green. I rendered an OpenCode stage holding <code>read-only</code>: the selector shows “CLI default” and the saved value, and choosing “CLI default” sends <code>{ "implement": { "sandbox": null } }</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. <code>sandboxWarnings</code> compares <code>stage.harness.toLowerCase()</code>, and the helper's test covers a stage saved as <code>Codex</code> (mutation: exact comparison → 1 red). The optional part is taken too: a new test renders an OpenCode stage that holds <code>read-only</code>, finds the selector with “CLI default” and the saved value, and checks that choosing “CLI default” sends <code>{ "implement": { "sandbox": null } }</code> (mutation: selector hidden for such a stage → 1 red).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:128</span></div>
+        <p><b>Round 2. The requests the editor sends are the ones the routes accept.</b> The editor tests replace <code>fetch</code>, and the route tests send bodies written by hand, so no test joins the two. I rendered the real Pipelines tab with <code>fetch</code> passed to the real routes on a migrated in-memory database.</p>
+        <ul>
+          <li>The modes the selectors offered came from the real <code>GET /api/harnesses/models</code>.</li>
+          <li>Setting two modes sent <code>{ "refine": { "sandbox": "acceptEdits" }, "review": { "sandbox": "danger-full-access" } }</code>. The card then showed both, and the store held both.</li>
+          <li>Moving review to Claude reset its selector and sent <code>{ "review": { "harness": "claude", "model": "claude-opus-5-5", "sandbox": null } }</code>. The store then held no mode for review and kept refine's.</li>
+          <li>Choosing “CLI default” sent <code>"sandbox": null</code> for that stage and cleared it.</li>
+          <li>An OpenCode stage showed no selector and saved.</li>
+          <li>A new pipeline with a mode on its rework stage was created, and its card showed the mode.</li>
+        </ul>
+        <p>Each request was answered 200 or 201. With <code>read-only</code> then written straight into the database for the OpenCode stage, Clone was refused and the tab showed the server's message.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3>
+      <p><code>sandbox</code> on the stage view type, and the pipeline list shows it beside the effort.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineListView.tsx:233</span></div>
+        <p>Optional: the list text has no test. With line 233 removed, every test stays green. The report asks for the mode in the editor only, so the line is an addition, and a useful one: a mode with no sandbox is then visible without opening the editor. One assertion in <code>test/ui-pipeline-list.test.tsx</code> would keep it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken: <code>test/ui-pipeline-list.test.tsx</code> has a test that a stage with a mode shows <code>· sandbox: danger-full-access</code> on its card and a stage without one shows nothing more (mutation: line removed → 1 red).</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The stage setting, its values per harness, what unset means, the two no-sandbox modes, clearing, the 400 and the preflight.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:211</span></div>
+        <p>Optional: the Model Catalog entry still reads “models and effort levels per harness”. Each harness in that response now also carries <code>sandboxModes</code> and <code>unsandboxedModes</code>, which focus area ③ names as a change to the endpoint's shape. The paragraph at line 110 covers everything the report's Definition of done asks of the README, and its values match the code.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken: the README's Model Catalog entry now reads “models, effort levels and sandbox modes per harness”.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/stage-sandbox.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>41 tests: the list; both adapters' exact arguments for every listed value; the unchanged command when unset; refusal of anything that is not a mode; flag order against the preflight; dispatch; the store (create, update, clear, harness change, clone, built-ins); both migrations up and down, including the store on a database from before 014; the routes; and the catalog.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/stage-sandbox.test.ts:330</span></div>
+        <p><b>Not blocking, and worth taking in the same round: the tests save a mode on the refine and review stages only, and never on a pipeline that becomes the default.</b></p>
+        <p>No test gives the implement or the rework stage a mode and reads it back, and no test sets a mode in a request that also sets <code>isDefault: true</code>. Five mutations in a scratch copy turn no test red in the whole suite: <code>mapRowToPipeline</code> dropping the rework stage's mode; the same for implement; <code>writeStageSandboxes</code> writing implement's mode to the rework column and rework's to implement's; and the <code>writeStageSandboxes</code> call removed from the default branch of <code>createPipeline</code>, and of <code>updatePipeline</code>.</p>
+        <p>The code is right today. Through the routes I gave each of the four stages its own mode on create and on update, with and without <code>isDefault: true</code>, cleared two of them, and cloned the pipeline. Every value came back on its own stage.</p>
+        <p>Suggested: one store test that gives the four stages four different modes through create, create as the default, update, and update as the default, and compares what <code>getPipeline</code> returns. In a scratch copy such a test turned red for each of the five mutations. It fits beside the test the blocking note on <code>src/db/pipelines.ts</code> asks for, since both are about the same four branches.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken as suggested. One store test gives the four stages four different modes through create, create as the default, update, and update as the default, and compares what <code>getPipeline</code> returns on each. Each of your five mutations now turns it red: rework mode not read back → 1; implement mode not read back → 1; implement and rework columns swapped → 1; the write removed from the default branch of create → 2; of update → 2.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/stage-sandbox.test.ts:363</span></div>
+        <p><b>Round 2, optional. The refusal at save is tested on three of the four stages on create, and on two on update.</b> <code>createPipeline</code> and <code>updatePipeline</code> each call <code>validateStageConfig</code> once per stage. With any one of three of those eight calls removed, no test turns red in the whole suite: the rework call on create, and the implement and the rework call on update. Removing any of the other five turns 1 to 3 tests red. The calls themselves were there before this task; the sandbox check now depends on them.</p>
+        <p>The code is right. Through the routes I sent the other harness's mode on each of the four stages, on create and on update. All eight requests are answered 400 with the stage's name, and nothing of them is saved. A value saved that way would also still halt at dispatch.</p>
+        <p>One loop over the four stage names in this test, on create and on update, would pin it. It is the same kind of gap as the round-1 note above, which the four-stage test at line 404 closed for reading and writing.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/stage-sandbox-drain.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>6 tests through the real coordinator and adapters with a fake CLI that logs its arguments: modes issued and recorded; a started task keeping its mode after a pipeline edit; a hostile stored value halting before the CLI starts; and the two 409s from the preflight, plus a start that passes with no mode set.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/stage-sandbox-drain.test.ts:241</span></div>
+        <p><b>The record is compared with what the process received.</b> The stand-in CLI logs its own arguments, and the test checks the record's <code>args</code> against that log, not against what the adapter says it built. The started-task test reads the mode from the copy stored in <code>queue_items</code>, since <code>snapshotPipeline</code> returns what it reads back from the database.</p>
+        <p>The three new files passed 45 runs of 45 on this working tree: 20 in a row, and 25 while the whole suite ran beside them. The whole suite passed 4 runs of 4.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-editor-sandbox.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>14 tests on the editor: options per harness, none for OpenCode and home-lab, the warnings, reset on harness change, and the request bodies for set, change, clear and new.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/model-catalog.test.ts</span></h3>
+      <p>The catalog's exact shape for OpenCode gains the two new fields, and the Codex and Claude lists are asserted.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span></h3>
+      <p>The column list includes <code>sandbox</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/cost-estimate-flag.test.ts</span></h3>
+      <p>One test that starts an execution record now applies every migration instead of stopping at 013, since the store writes the new column.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/builtin-models-migration.test.ts</span></h3>
+      <p>A migration-010 test compared whole pipeline rows before and after running every migration. The rows now have four more (null) columns, so it compares with <code>toMatchObject</code>: every value the rows held is still what it was.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-list.test.tsx</span></h3>
+      <p><b>Added in the rework.</b> One test: a stage's sandbox is shown on its pipeline card, and a stage that sets none shows nothing more.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Three checks, one list</h3>
+      <p>A value is checked when a pipeline is saved (<code>validateStageConfig</code>, reached by the
+         routes, clone and any direct store call), when the adapter is built
+         (<code>resolveHarnessAdapter</code>), and where the arguments are made
+         (<code>sandboxArgs</code> in both adapters). All three read <code>src/types/sandbox.ts</code>.
+         The middle one is what the report asks for; the last one means an adapter built some other
+         way, as the tests build it, still cannot put an unlisted string on a command line. A stored
+         hostile value halts the phase with a message that names it, and no process is started.</p>
+    </div>
+    <div class="card">
+      <h3>② Clearing, and changing harness</h3>
+      <p><code>sandbox: null</code> clears a stage's mode; the limit that an edit cannot clear an
+         effort is not copied. A harness change that would keep a mode the new harness does not list
+         is refused with 400 unless the same request clears or replaces it; the editor resets the
+         field on a harness change and sends the explicit <code>null</code>. A task that has started
+         keeps the mode its pipeline had then, because its pipeline copy is the whole record.</p>
+    </div>
+    <div class="card">
+      <h3>③ How the editor gets the list</h3>
+      <p>The report says the list lives in one place that the editor's API reads. The UI is a
+         separate build and cannot import from <code>src/</code>, so the modes travel in the model
+         catalog the editor already loads (<code>sandboxModes</code> and
+         <code>unsandboxedModes</code> per harness). That changes the shape of
+         <code>GET /api/harnesses/models</code> by two additive fields.</p>
+    </div>
+    <div class="card">
+      <h3>④ What this does not decide</h3>
+      <p>Which Codex mode reaches the Docker socket is not established here; the report says only
+         <code>danger-full-access</code> is certain to. No built-in pipeline gets a mode. Claude's
+         <code>manual</code> mode is offered because the CLI lists it, though a headless run cannot
+         answer its prompts. Warnings inform and never block a save. Nothing was run against the
+         real CLIs with a mode set.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1 — modes issued and recorded</td><td>Through the coordinator: the review process receives <code>--sandbox danger-full-access</code>, refine receives <code>--permission-mode acceptEdits</code>, and both records hold the mode and the exact arguments. Mutations: Codex adapter not emitting the flag → 9 red; Claude → 10 red; record not storing it → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2 — unset is unchanged; migration leaves stages unset</td><td>Exact argument lists with no mode equal those before this task; the implement record's <code>sandbox</code> is null; after migration 014 no stage of an existing pipeline has a value, and the store works on a database from before it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3 — 400 for a bad value, for OpenCode and home-lab, and for a stale mode after a harness change</td><td>Route tests for every listed value on the wrong harness, argument-like strings, arrays and objects. Mutations: store accepting any value → 6 red; OpenCode accepting a mode → 6 red; another harness's mode accepted → 9 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4 — clearing</td><td>Store and route: <code>null</code> removes the field; the command then carries no flag. Mutation: null ignored → 4 red. (Storing the null instead of deleting the field is equivalent and survives.)</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5 — preflight 409</td><td>A start is refused naming <code>--sandbox</code> or <code>--permission-mode</code> when the help lacks it; a pipeline with no mode starts on a CLI that lists neither. Mutation: flag not added to <code>stageCommand</code> → 3 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 6 — a started task keeps its mode</td><td>With refine held, the pipeline's review mode is changed and an implement mode added; review still runs with the original mode and implement with none.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 7 — a stored value that is not a mode</td><td>Written straight into the database: the run halts at review, the message names the value, and no review process is started. Mutation: dispatch check removed → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 8 — the editor</td><td>Options per harness, none for OpenCode and home-lab, reset on harness change, both warnings. Mutations: mode kept on harness change → 1 red; no-sandbox warning off → 2 red; read-only warning off for review → 2 red; null not sent → 2 red; catalog listing no modes → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 9 — every listed value; parameters still closed</td><td><code>it.each</code> over all nine values with exact argument lists; <code>parameters</code> with <code>sandbox</code>, <code>dangerouslySkipPermissions</code>, <code>extraArgs</code>, <code>permissionMode</code> or <code>env</code> are refused by the parser and the route.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 10 — local CI and stability</td><td><code>npm run ci</code>: 113 files, 1528 tests passed. The three new files together: 15 runs, 15 passed. A no-op control mutation gave 0 red; every changed file was restored with its checksum verified.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — saved together or not at all</td><td>With the sandbox statement made to fail by a trigger: a create leaves no pipeline and the default does not move; an update keeps the old name, harness and mode. Both checked with and without becoming the default, by comparing the whole table. Mutations: transaction removed from the non-default create → 1 red; from the non-default update → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — every stage on every save path</td><td>Four different modes on the four stages through create, create as default, update and update as default. Mutations: rework mode not read back → 1 red; implement → 1 red; two columns swapped → 1 red; write removed from the default create → 2 red; from the default update → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — editor and list</td><td>The read-only warning for a stage saved as <code>Codex</code> (mutation → 1 red); a saved mode its harness does not list is shown and can be cleared (→ 1 red); the pipeline card shows the mode (→ 1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — local CI and stability</td><td><code>npm run ci</code>: 113 files, 1535 tests passed. The four test files touched by the rework: 12 runs, 12 passed. A no-op control mutation gave 0 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real CLIs</td><td>The flag names and values were read from the installed CLIs' help. No real CLI was run with a mode set.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Second review round. The round-1 blocker is fixed: on all four save paths the pipeline row and its sandbox columns are now written in one transaction. With the transaction taken off either non-default path, the new failed-write test for that path turns red. Every round-1 note marked as worth taking is taken, and each has a test that fails without it.</p>
+    <p>The ten acceptance criteria hold in the code, and <code>npm run ci</code> is green (113 files, 1,535 tests). Beyond the Test plan I ran the coordinator with the daemon's own adapter resolver and stand-in executables named <code>claude</code> and <code>codex</code>, drove the real editor against the real routes, started the built daemon on a copy of your database, and gave each of the nine values to the installed CLIs' own parsers. Of 61 mutations in a scratch copy, 56 turn a test red.</p>
+    <p>Two optional notes, inline above on <code>src/types/sandbox.ts</code> and <code>test/stage-sandbox.test.ts</code>. No new <code>FINDING</code>. For your QA: no real agent has run with a mode yet, in either round. Set a mode on one stage, run one real phase, and read the record's <code>sandbox</code> and command.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 85 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>src/db/pipelines.ts</code>. Report returned to In progress.</p>
+    <p>A pipeline and its sandbox columns are saved by two statements, and only the branch that makes the pipeline the default puts them in one transaction. On the other branch, which nearly every save takes, a failure of the second statement leaves a new pipeline without the mode it was given, or a stage holding a mode its harness does not list. I measured both on the built tree. The tour says the two share a transaction. It takes a failed write between two adjacent statements, so it is rare, and the fix is a few lines, which I tried in a scratch copy.</p>
+    <p>The rest holds. All ten acceptance criteria hold in the code and have tests, and <code>npm run ci</code> is green (113 files, 1,528 tests). Both lists match the installed CLIs' help. Beyond the Test plan I ran the coordinator with the daemon's own adapter resolver, which the drain test replaces, and sent the routes the values the suite does not. Of 48 mutations in a scratch copy, 39 turn a test red, and the Test plan's mutation counts came out the same where I repeated them.</p>
+    <p>Not blocking, and worth taking in the same round: no test saves a mode on the implement or rework stage, or on a pipeline that becomes the default (<code>test/stage-sandbox.test.ts:330</code>); and the read-only warning misses a stage saved as <code>Codex</code> (<code>PipelineEditor.tsx:85</code>). Optional: the notes on <code>PipelineListView.tsx</code>, <code>README.md</code> and <code>refine.ts</code>. One <code>FINDING</code> under General comments, <code>[ADJACENT]</code>: #M8.4·1 does not yet say that a reply turn carries the mode.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. The blocking
+       finding is fixed on all four save paths, every note marked as worth taking is taken, and the
+       <code>FINDING</code> note is answered without a code change.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-06 via a drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk, read the whole diff and the six new files, checked each acceptance criterion against the code, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree: typecheck, lint, format and build are clean, and all 113 files and 1,528 tests pass, the counts the Test plan gives. I then ran <code>npm test</code> three more times with the three new files looping beside it. Everything passed.</li>
+      <li><b>AC 1:</b> for Codex, <code>resolveHarnessAdapter</code> gives the adapter the mode (a unit test compares the whole argument list), and in the drain test the review process itself received <code>--sandbox danger-full-access</code>. For Claude I also ran the daemon's own resolver; see the note on <code>refine.ts</code>. Both records hold the mode.</li>
+      <li><b>AC 2:</b> with no mode, both adapters build the argument lists they built at <code>HEAD</code>, and the record holds <code>null</code>. Migration 014 adds four columns and writes nothing. Seeding only creates a built-in that is missing and never updates one, so nothing gives a built-in a mode later either.</li>
+      <li><b>AC 3:</b> see the note on <code>sandbox.ts</code> for the values I sent. A harness change that keeps the old mode is answered 400. The alias <code>claude-code</code> takes Claude's modes and refuses Codex's.</li>
+      <li><b>AC 4:</b> <code>null</code> clears the mode on each of the four stages. An empty string is answered 400 and is not read as a clear, which is fine: <code>null</code> is the documented way.</li>
+      <li><b>AC 5:</b> both 409 tests hold. With the flag left out of <code>stageCommand</code> for one harness, that harness's 409 test turns red and the other's stays green. The preflight checks that the flag is listed, not that the installed CLI lists the value; the report asks for the flag.</li>
+      <li><b>AC 6:</b> holds. The mode a started task runs with is read back from its stored copy; see the note on the drain test.</li>
+      <li><b>AC 7:</b> holds on the test's path and on the daemon's; see the note on <code>refine.ts</code>.</li>
+      <li><b>AC 8:</b> each editor behaviour has a test that fails without it. Making a warning block the save turns 1 test red. Two gaps are in the note on <code>PipelineEditor.tsx</code>.</li>
+      <li><b>AC 9:</b> each of the nine values has its own test, and each turns red when its adapter stops emitting the flag: 3 for Codex, 6 for Claude. <code>parameters</code> with a <code>sandbox</code> key is refused by the parser and by the routes.</li>
+      <li><b>AC 10:</b> see Local CI, and the run counts in the note on the drain test.</li>
+      <li><b>Mutations:</b> 48 in a scratch copy. 39 turn a test red and 9 stay green. One of the nine is equivalent in practice: the read-only warning without its harness test, since only Codex lists <code>read-only</code>. Five are the stage and default-branch gaps in the note on <code>test/stage-sandbox.test.ts</code>. Three are the editor and list lines noted inline. The eight that are not equivalent stay green against the whole suite too. Of the Test plan's fourteen mutation counts, thirteen came out the same for me (the <code>stageCommand</code> one is 3 for either harness alone, and 4 with both flags left out). The fourteenth, “another harness's mode accepted”, depends on how the mutation is written: my two versions gave 8 and 11, not 9.</li>
+      <li><b>Security:</b> the value reaches the command line as one argument of its own after its flag, never through a shell, and only after the three checks. The <code>parameters</code> allow-list is unchanged (the diff in <code>stageParameters.ts</code> is a comment). The OpenCode and home-lab adapters are not in the diff. No built-in has a mode. The pipeline routes sit behind the same loopback and origin checks as before. What the task adds on purpose is that a local HTTP request can now set <code>danger-full-access</code> or <code>bypassPermissions</code> on a stage; the report says so, and limits it to the listed values.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 20 modified and 6 new files the tour names, and nothing else. In the report file the diff holds only the status badge, the writeup callout and the ten ticks. The spec text is unchanged.</li>
+      <li><b>Existing tests:</b> two assertions were loosened, and both are sound. <code>builtin-models-migration.test.ts</code> now uses <code>toMatchObject</code>, which still compares every column the rows had before. <code>cost-estimate-flag.test.ts</code> applies every migration, because <code>ExecutionStore.start</code> writes the new column.</li>
+      <li><b>Writeup:</b> the header counts match the tree (26 files, +1689 / −36, 1,329 lines of tests, and 36, 6 and 13 tests in the three new files), the tour has one entry per changed file, and the line numbers I checked are right. One statement does not match the code: the transaction, in the blocking note.</li>
+    </ul>
+    <p>My probes and mutations ran only in a scratch copy, on the built tree with in-memory databases, and in temporary directories. Apart from this file and the report, <code>git status</code> and the checksums of the 28 changed files are the same before and after the review.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted. After the rework: 113 files, 1535 tests; the header counts are refreshed.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why the finding blocks although every criterion passes.</b> The report says nothing about transactions; the tour does, and the code does not do what it says on the common path. Before this change each of these saves was one statement. I measured the half-saved pipeline rather than inferred it. As I read the earlier writeups in this repository, a pass in this loop goes on to a commit, so I did not leave a measured defect in new code as an optional note. It is rare, which is why the score is not lower.</li>
+      <li><b>Why the test gap does not block.</b> The code is right for all four stages and on both default branches; I ran each. Every acceptance criterion has its own test. I marked it as worth taking in the same round because a rework is happening anyway and the test belongs beside the one the blocker needs.</li>
+      <li><b>The command in the first criterion.</b> The report writes <code>codex exec --sandbox danger-full-access …</code>. I read that as “the flag and its value are in the command, before the prompt”, since the report's Approach, step 4, fixes the position by <code>stageCommand</code>'s order. The command issued is <code>codex exec --model … -c … --sandbox danger-full-access --json &lt;prompt&gt;</code>.</li>
+      <li><b>Where the list lives.</b> The report puts the module beside <code>stageParameters.ts</code>; it is in <code>src/types/</code>. I accept the reason given: nothing in <code>src/db</code> imports from <code>src/orchestrator</code> today, and the store needs the list.</li>
+      <li><b>“One place”.</b> The routes check a value through the store, and the editor reads the list from the model catalog. Two literals remain in the editor, <code>'codex'</code> and <code>'read-only'</code>, for the one warning the report words that way. I count that as one place.</li>
+      <li><b>“The stage row shows the setting”.</b> I read this as the stage's row in the editor, where the selector shows “CLI default” for none. The list shows nothing for none.</li>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no dependency, so I accept the run.</li>
+      <li><b>Real CLIs.</b> I started none with a mode. I only read <code>--help</code> and <code>--version</code> of the installed <code>claude</code> and <code>codex</code>. Every process in the tests is the stand-in, and in my own run of the daemon's resolver no agent CLI was on <code>PATH</code>. So no real run has yet been issued with a mode; the Test plan says the same.</li>
+      <li><b>Already covered, so not recorded again.</b> The README's test counts (86 files, 1,178 tests) are behind; #M8.7·1 asks for the current counts. That <code>.nvmrc</code> is advisory is in the M6 notes. That an edit cannot clear an effort is in the M7 notes, and this task rightly does not copy that limit to the sandbox.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Agreed that it blocks: the tour claimed a transaction the common path did not have, and the half-saved pipeline was real. It is fixed on all four branches.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] #M8.4·1 does not say that a reply turn carries the sandbox of the execution it continues (<code>docs/tasks/m8/m8.4-same-session-reply/task-continue-a-halted-session-with-reply.html</code>; the value it would read is <code>ExecutionRecord.sandbox</code> in <code>src/db/executions.ts</code>).</b><br>This report says a reply turn is issued with the mode of the execution it continues, and it stores the mode on the execution record for that purpose. #M8.4·1, still Open, lists what a reply sends again as “model and effort”, and its acceptance criterion names those two only. Its own test found that a resumed Codex turn does not keep the session's model. If the reply is built from that report as written, a reply turn would run under the CLI's own configuration: a stage set to <code>read-only</code> could be answered in a turn that may write, and a stage set to <code>danger-full-access</code> so that it can reach Docker would lose that in the reply. Whether a resumed session keeps its sandbox has not been tested; I started no real CLI. The change is one clause in #M8.4·1's “sent again” line and one in its acceptance criterion, best made when that report is refined. Nothing in <code>docs/tasks</code> covers it: I searched for <code>sandbox</code> and <code>permission</code> under <code>docs/tasks/m8/m8.4-same-session-reply/</code> and in every <code>notes.md</code>, and read the three reports that name <code>src/db/executions.ts</code>.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change in this report. Recorded as a finding for the owner; it is one clause to add when #M8.4·1 is refined, and this report already says a reply turn is issued with the mode of the execution it continues.</p>
+        </div>
+      </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: what I checked.</b> I started again from the files on disk: the report, this writeup, the whole code diff and the six new files. I checked each acceptance criterion against the code and its tests, checked each round-1 reply against the code, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree: typecheck, lint, format and build are clean, and 113 files and 1,535 tests pass, the counts the Test plan gives for the rework. A last <code>npm run ci</code>, after my edits to this file and the report, passed with the same counts.</li>
+      <li><b>The round-1 replies:</b> each one holds. The blocker is in the note on <code>src/db/pipelines.ts:227</code>. For the four-stage test I repeated the five mutations round 1 named, and they turn 1, 1, 1, 2 and 2 tests red, as the reply says. The warning for a stage saved as <code>Codex</code>, the selector for a saved value its harness does not list, and the mode on the pipeline card each turn 1 test red when removed. The README's Model Catalog entry names the sandbox modes.</li>
+      <li><b>AC 1:</b> see the note on <code>refine.ts:51</code>, where the processes and the records are compared through the daemon's own resolver.</li>
+      <li><b>AC 2:</b> with no mode, the one line added to each adapter adds nothing to the argument list, and through the daemon's resolver the three commands carry neither flag and each record holds <code>null</code>. For the migration see the note on <code>014_pipeline_stage_sandbox.ts</code>.</li>
+      <li><b>AC 3:</b> through the routes, a value in another letter case, a value followed by an argument, a value followed by a newline and a flag, an array, a number, a boolean and an object are each answered 400. So are an empty string and spaces alone. Spaces around a listed value are trimmed and the value is saved. The alias <code>claude-code</code> takes Claude's modes and refuses Codex's. A harness change that keeps the old mode is answered 400 whether the stage moves to Claude, Codex, OpenCode or home-lab, and is saved when the same request clears or replaces the mode. A <code>sandbox</code> key inside <code>parameters</code> or <code>stageOverrides</code> is answered 400. A top-level <code>sandbox</code> key is answered 400 on an update; on a create it is dropped, as every unknown top-level key is there, and the pipeline is saved with no mode. The round-1 note on <code>sandbox.ts:9</code> says such a key is answered 400, which holds for an update only. Nothing is set either way.</li>
+      <li><b>AC 4:</b> across my probes <code>null</code> cleared a mode on each of the four stages, over the routes and from the editor. The command of a cleared stage carries no flag, since the adapter is built from the stage as it is read back.</li>
+      <li><b>AC 5:</b> with the flag left out of <code>stageCommand</code> for one harness, 3 tests turn red, that harness's 409 test among them. Against the installed CLIs the real preflight finds both flags; see the note on <code>sandbox.ts:12</code>.</li>
+      <li><b>AC 6:</b> holds. The coordinator reads the task's own copy and not the pipeline: in my run a mode written only into the copy decided the outcome, while the pipeline itself had none.</li>
+      <li><b>AC 7:</b> holds for a Claude and a Codex stage on the daemon's own path. For an OpenCode stage see the optional note on <code>sandbox.ts:50</code>.</li>
+      <li><b>AC 8:</b> see the note on <code>PipelineEditor.tsx:128</code>. Fourteen mutations to the editor and the list each turn a test red, among them a warning that blocks the save (2 red), the form not loading the saved mode (8), and a new pipeline's request leaving the mode out (2).</li>
+      <li><b>AC 9:</b> each of the nine values has its own test, and each of those tests is among the ones that turn red when its adapter stops emitting the flag: 3 of the 9 for Codex, 6 of the 10 for Claude. <code>parameters</code> with <code>sandbox</code> or <code>extraArgs</code> is answered 400 by the routes.</li>
+      <li><b>AC 10:</b> the three new test files and <code>test/ui-pipeline-list.test.tsx</code> passed 25 runs of 25 in a scratch copy: 15 in a row, and 10 while the whole suite ran twice beside them.</li>
+      <li><b>Mutations:</b> 61 in a scratch copy, each restored and checked by checksum, with a no-change control that stays green. 56 turn a test red. Five do not, and all five stay green against the whole suite too. Three are the per-stage calls in the note on <code>test/stage-sandbox.test.ts:363</code>. Two loosen the route's own schema for the field, one by dropping the trim and the minimum length and one by accepting any JSON; the store refuses the same inputs, so the answers stay 400. Where I repeated the Test plan's counts they came out the same, with three that depend on how the mutation is written: “another harness's mode accepted” gave 8, the <code>stageCommand</code> one gives 3 for either harness alone and 4 for both, and “null not sent” gives 3 when the clear is dropped and 2 when the explicit null on a harness change is.</li>
+      <li><b>Security:</b> a mode reaches the command line as one argument of its own after its flag, through <code>spawn</code> with an argument list and no shell, and only after the three checks. The <code>parameters</code> allow-list is unchanged. Pipeline writes sit behind the daemon's local-access check: a request that sets a mode is answered 403 with a foreign <code>Origin</code>, with a <code>Host</code> that is not loopback, and from another loopback port. No seed has a mode, and a test pins that no built-in gets one.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 21 modified and 6 new files the tour names, and nothing else. In the report file the diff holds the status badge, the callouts and the ten ticks. The spec text is unchanged.</li>
+      <li><b>Writeup:</b> the header counts match the tree (27 files, +1878 / −79, 1,452 lines in the three new test files), the three files have 41, 6 and 14 tests, the tour has one entry per changed file, and the line numbers I checked are right.</li>
+    </ul>
+    <p>My probes and mutations ran only in a scratch copy, in temporary directories and on copies of the database. Apart from this file and the report, <code>git status</code> and the checksums of the changed files are the same before and after the review, and <code>~/.baymax/baymax.db</code> has the same size and time as before.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why this round passes.</b> The round-1 blocker is fixed and has tests that fail without the fix, every note marked as worth taking is taken, and I found nothing new that blocks. The two notes of this round are optional: neither is a way to a command line or to a half-saved pipeline. As I read the earlier writeups in this repository, a pass in this loop goes on to a commit and optional notes are not picked up afterwards, so I left nothing in them that the commit needs.</li>
+      <li><b>What keeps the score below 100.</b> No real agent has run with a mode in either round; I checked the CLIs' parsers only. The suite ran on Node 25.2.1, and <code>.nvmrc</code> pins 22, which is not installed on this machine. And how a headless Claude run behaves under <code>manual</code> is not known, as focus area ④ says.</li>
+      <li><b>For manual QA.</b> Give a Codex stage and a Claude stage of a test pipeline a mode, run one real phase of each, and read <code>sandbox</code> and <code>args</code> from <code>GET /api/executions</code>. That run is also where to learn which Codex mode reaches the Docker socket, which this task does not establish. Nothing changes for a pipeline until a stage is given a mode.</li>
+      <li><b>Real CLIs.</b> I started no agent. I ran <code>--version</code> and <code>--help</code>, and each value followed by <code>--help</code>, which stops the CLI once it has parsed its arguments. Every process in my coordinator runs was a stand-in that replays the recordings in <code>test/fixtures/harness-events</code>, on a <code>PATH</code> without the real CLIs.</li>
+      <li><b>Your database.</b> I read <code>~/.baymax/baymax.db</code> to copy it twice into my scratch directory, once for the migration check and once for the daemon. From the copies I report counts, column names and harness names only. The original was not changed.</li>
+      <li><b>The daemon I started</b> ran from <code>dist/</code> in a scratch copy of this working tree, built by my own <code>npm run ci</code>, on port 47631, with its home and its database in the scratch directory and no real CLI on its <code>PATH</code>. I stopped it with <code>SIGTERM</code> and it exited.</li>
+      <li><b>The scratch copy.</b> It is its own Git repository with no remote, so one test that expects the upstream <code>origin/main</code> fails there in every run, mutated or not. It passes in the working tree. The copy's <code>node_modules</code> also held a link, <code>node_modules/node_modules</code>, that points back at the working tree's. My first two batches of mutations ran with it in place, so some packages were loaded through it from the working tree's <code>node_modules</code>, which holds the same files. The sources and the tests came from the copy throughout, as the control and the red counts show. I then removed the link in the copy; the one in the working tree is untouched.</li>
+      <li><b>Where the verdict goes.</b> The skill says to replace the “Awaiting review” callout, and a second round has none. I followed the earlier writeups here that had several rounds: the newest verdict first, the earlier ones kept below it. In the report the new verdict is the first one, which is the one the finalize check reads (<code>evaluateReportReviewGate</code>).</li>
+      <li><b>The seventh criterion on a harness with no list.</b> I read “a stored value that is not in the list” as being about the two harnesses that have a list. For those the halt names the value. See the note on <code>sandbox.ts:50</code>.</li>
+      <li><b>“Offers only the stage's harness values”.</b> The selector also shows a saved value its harness does not list, so that it can be seen and cleared. I count that as showing it, not offering it: saving it again is answered 400.</li>
+      <li><b>Already covered, so not recorded again.</b> That #M8.4·1 does not yet say a reply turn carries the mode is the round-1 <code>FINDING</code> above. The README's test counts are behind; #M8.7·1 asks for the current ones. <code>docs/architecture.html</code> does not list the new columns; #M8.7·2 covers the data model M8 added. That the preflight checks the flag and not the value is in the round-1 note on AC 5, and the report asks for the flag. I recorded no new <code>FINDING</code>.</li>
+    </ul>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. Migrations 014 and 015 run when the daemon next starts and add
+     nullable columns only. Nothing changes for any pipeline until a stage is given a mode. To back
+     out, revert the commits and run the two migrations' <code>down</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

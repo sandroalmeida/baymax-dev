@@ -98,6 +98,13 @@ export interface TerminalFrame<T = unknown> {
   timestamp: string;
   processId?: string;
   taskId?: string;
+  /** The harness execution an output frame belongs to. */
+  executionId?: string;
+  /**
+   * The frame's line number in that execution's transcript. A frame without one is not a
+   * transcript line (the readable text of an event-mode run repeats its event).
+   */
+  seq?: number;
   chunk?: string;
   data?: T;
 }

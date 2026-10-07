@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import { ProcessSupervisor } from '../supervisor.js';
 import { describeInvocation, toHarnessResult } from '../invocation.js';
+import { sandboxArgs } from '../../types/sandbox.js';
 import { HarnessEventStream, createCodexEventParser } from '../events.js';
 
 export class CodexAdapter extends EventEmitter implements HarnessAdapter {
@@ -46,6 +47,9 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
       // codex exec has no --reasoning-effort flag; effort is a config override.
       args.push('-c', `model_reasoning_effort="${reasoningEffort}"`);
     }
+
+    // Only a listed mode is ever passed; anything else throws before a process is started.
+    args.push(...sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox));
 
     const extraArgs = options?.extraArgs ?? this.options.extraArgs;
     if (extraArgs && extraArgs.length > 0) {

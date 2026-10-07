@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the review round limit is enforced from Baymax's own records, not only from headings the agent writes.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -35,26 +35,47 @@
      <code>Re-review</code> heading; the reviewer chose that wording itself. From the second round on it found no
      code defect and failed each round only because its session could not reach the Docker socket to run CI.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/orchestrator/stateMachine.ts</code> (<code>countFailedReviewRounds</code>, <code>evaluateTaskContent</code>), <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/orchestrator/phases/review.ts</code>, <code>src/orchestrator/phases/rework.ts</code>, and the execution store.</li>
-    <li><b>Verdict on the record</b> — each review execution stores how it left the Status badge: <code>QA</code> is a promotion and <code>In progress</code> is a failed round, whatever the heading says. It also stores the confidence when the heading can be read.</li>
-    <li><b>Count</b> — a task's failed rounds are the larger of two numbers: failed review executions recorded for its queue item, and failed headings on disk. The disk count stays so that a lost database, or a review made outside Baymax, still counts.</li>
-    <li><b>Heading parser</b> — <code>extractReviewVerdictHeadings</code> (<code>src/orchestrator/reviewHeadings.ts</code>) also accepts a heading that begins <code>Re-review</code>, so the disk count is right for a report like this one. The finalize review gate reads headings through the same parser and must be covered by the tests.</li>
-    <li><b>Halt payload</b> — <code>failedRounds</code> and <code>maxReworkRounds</code> report the new count.</li>
-    <li><b>Constraint</b> — the limit still comes from the task's pipeline copy (<code>maxReviewRounds</code>). The <code>approve</code> resolution and the finalize gate are unchanged.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/orchestrator/reviewHeadings.ts</code> — <code>VERDICT_TEXT_REGEX</code>, the pattern every verdict heading must match.</li>
+        <li><code>src/orchestrator/humanApproval.ts</code> — <code>VERDICT_HEADING_REGEX</code>, a second copy of that pattern, used to place an operator's approval above the newest verdict.</li>
+        <li><code>src/orchestrator/stateMachine.ts</code> — <code>countFailedReviewRounds</code> and <code>evaluateTaskContent</code>; <code>StateMachineOptions</code> in <code>src/orchestrator/types.ts</code>.</li>
+        <li><code>src/orchestrator/drainCoordinator.ts</code> — <code>recordingAdapter</code> (writes the verdict) and the task's <code>DrainStateMachine</code> (reads the count).</li>
+        <li><code>src/db/executions.ts</code>, a new <code>src/db/migrations/017_execution_review_verdict.ts</code> and <code>src/db/migrations/index.ts</code>.</li>
+        <li><code>src/orchestrator/phases/review.ts</code> and <code>src/orchestrator/phases/rework.ts</code> — both evaluate the report through the task's state machine, so they get the new count from it. They change only if a test shows one of them goes around the machine.</li>
+        <li><code>README.md</code> — the sentence on <code>REWORK_CAP_EXCEEDED</code> and the list of execution record fields.</li>
+        <li>Tests: <code>test/drain-state-machine.test.ts</code>, <code>test/execution-store.test.ts</code>, <code>test/execution-records-drain.test.ts</code>, <code>test/human-approval.test.ts</code>, <code>test/confidence-threshold-evaluator.test.ts</code> (the parser and the gate) and <code>test/release-gate-e2e.test.ts</code>, whose stand-in CLI (<code>test/helpers/fakeHarnessCli.mjs</code>) writes the review headings.</li>
+      </ul>
+    </li>
+    <li><b>Scope check</b> — the defect in the parser is a pattern that reads only a verdict heading beginning <code>Review</code>. <code>grep -rnE 'Review\s|Re-review' src ui/src</code> gives three lines. Two are that pattern: <code>reviewHeadings.ts</code> line 20 and <code>humanApproval.ts</code> line 61. Both are in this task. If only the first changed, an approval would be placed below a newer <code>Re-review</code> heading that the gate now reads, and the approved task would halt at finalize. The third line (<code>humanApproval.ts</code> line 90) matches the title of the writeup's Review section, not a verdict. <code>src/catalog/reviewParser.ts</code> (line 75, the review history shown in the UI) takes any heading that contains <code>Review</code>, so it already reads <code>Re-review</code> and is not changed.</li>
+    <li><b>Verdict on the record</b> — each review execution stores how it left the Status badge: <code>QA</code> is a promotion and <code>In progress</code> is a failed round, whatever the heading says and whatever the exit code. Any other badge stores no verdict: a review that ended before it touched the badge is not a round. Two nullable columns hold it: <code>review_verdict</code> (<code>promoted</code> or <code>failed</code>) and <code>review_confidence</code>. The confidence is that of the newest verdict heading, and only when the review added a heading the parser can read. Otherwise it is null, so an older round's score is never stored for a new round. Both are null for every other phase. <code>GET /api/executions</code> returns them as <code>reviewVerdict</code> and <code>reviewConfidence</code>.</li>
+    <li><b>When it is written</b> — when the review's process ends, before the review runner evaluates the report again. So the review that reaches the limit is the one whose result halts the run. As with every write to an execution record, a failure is logged and does not stop the run; the count on disk still applies.</li>
+    <li><b>Count</b> — a task's failed rounds are the larger of two numbers: failed review executions recorded for its queue item (<code>executions.queue_id</code>), and failed headings on disk. The disk count stays so that a lost database, or a review made outside Baymax, still counts. The state machine takes the recorded number as an option. A machine given none counts from disk only, as today.</li>
+    <li><b>What the count decides</b> — for a report at <code>In progress</code>: at or over the limit, <code>REWORK_CAP_EXCEEDED</code>; above zero, rework; zero, <code>INTERRUPTED_IMPLEMENTATION</code> as today. So a report sent back with a heading the parser cannot read goes to rework, where today it halts as an interrupted implementation.</li>
+    <li><b>What the recorded count does not do</b> — it is never reset while the task stays in the queue. Removing a task from the queue and adding it again gives it a new queue item, and so a recorded count of zero; the headings on disk still count.</li>
+    <li><b>Heading parser</b> — <code>extractReviewVerdictHeadings</code> also accepts a heading that begins <code>Re-review</code>, in any letter case, so the disk count is right for a report like this one. The finalize review gate (<code>evaluateReportReviewGate</code>, <code>src/orchestrator/evaluator.ts</code>) and the halt's <code>latestReview</code> read headings through the same parser and must be covered by the tests. A <code>Re-review</code> heading is then judged as the same heading beginning <code>Review</code> would be. <code>applyHumanApproval</code> finds the newest verdict through the same parser, not through its own pattern.</li>
+    <li><b>Halt payload</b> — <code>failedRounds</code> and <code>maxReworkRounds</code> report the new count. Both come from the state machine's decision, in the two places where the coordinator halts on the limit.</li>
+    <li><b>Constraint</b> — the limit still comes from the task's pipeline copy (<code>maxReviewRounds</code>). The rules of the <code>approve</code> resolution and of the finalize gate are unchanged. The comment on <code>ExecutionStore</code> says the records are never read to decide a dispatch; it must then name this one read.</li>
+    <li><b>Not in this task</b> — the review history drawer counts failed rounds from the report's callouts (<code>src/catalog/reviewParser.ts</code>). <code>docs/architecture.html</code> describes the limit as a count of callouts; #M8.7·2 amends it.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">With a limit of 3, a task whose reviewer heads its failed rounds <code>Re-review …</code> halts with <code>REWORK_CAP_EXCEEDED</code> after its third failed review.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A failed review whose heading the parser cannot read at all still counts as a round, from its execution record.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The count survives a daemon restart.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A report with failed headings on disk and no execution records counts as it does today.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover both sources of the count and the case where they disagree.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With a limit of 3, a task whose reviewer heads its failed rounds <code>Re-review …</code> halts with <code>REWORK_CAP_EXCEEDED</code> after its third failed review. The halt carries <code>failedRounds: 3</code> and <code>maxReworkRounds: 3</code>, and three review executions ran. Shown through the daemon, and from the headings alone with no execution record.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A failed review whose heading the parser cannot read at all still counts as a round, from its execution record. With a limit of 3 the first two such reviews are followed by rework and the third halts with <code>REWORK_CAP_EXCEEDED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each review execution's record holds <code>reviewVerdict</code>: <code>failed</code> when it left the badge at <code>In progress</code>, <code>promoted</code> when it left it at <code>QA</code>, null otherwise. <code>reviewConfidence</code> holds the score when the review added a heading the parser reads, and null when it did not. Records of other phases hold null for both. <code>GET /api/executions</code> returns both fields.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The count survives a daemon restart: a second daemon on the same database answers a Retry of that halt with the same halt and the same <code>failedRounds</code>, and starts no harness.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A report with failed headings on disk and no execution records counts as it does today: the existing tests of the state machine pass with their expectations unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover both sources of the count and the case where they disagree, in both directions: three records with one heading count 3, and one record with three headings count 3.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The finalize gate judges a newest heading that begins <code>Re-review</code> as it judges one that begins <code>Review</code>: a score of 90 or more with <code>promoted to QA</code> authorizes, a lower score does not. An <code>approve</code> on a report whose newest verdict begins <code>Re-review</code> is placed above it, so the gate reads the approval first.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tests are shown to hold the change. Each of these mutations turns at least one test red, and the suite is green again once it is restored: the recorded count ignored; the pattern put back to <code>Review</code> only, in each of its two places; the larger of the two counts replaced by the disk count; the verdict written as <code>failed</code> for every badge.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>README.md</code> says how failed rounds are counted, and <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.1·1 — the execution records that hold the verdicts.</li>
+    <li>M8.1·1 — the execution records that hold the verdicts. Done.</li>
+    <li>M8.3·1 — changed <code>recordingAdapter</code> and the execution store last, and added migration 016. Done.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -62,7 +83,8 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code>.</li>
+      <li><code>npm run ci</code> passes.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

@@ -90,12 +90,20 @@ export interface FakeDaemon {
     efforts: string[];
     models: Array<Record<string, unknown>>;
   }>;
+  /** `GET /api/executions` records, newest first; the endpoint filters them by task and project. */
+  executions: Array<{ taskId?: string; projectId?: string }>;
   /** `GET /api/rate-cards`; `PUT /api/rate-cards/:model` upserts here (negative rates refused). */
   rateCards: Array<Record<string, unknown>>;
   /** JSON bodies of write requests, keyed `"METHOD url"`, in order. */
   bodies: Record<string, unknown[]>;
   /** `POST /api/harnesses/models` outcome per model: an error message fails it, else verified. */
   registerFailures: Record<string, string>;
+  /** When set, `POST /api/projects/:id/activate` answers 409 with this message. */
+  rejectActivation: string | null;
+  /** When set, `GET /api/executions` answers with this status and message. */
+  executionsError: { status: number; message: string } | null;
+  /** When set, `GET /api/executions` waits this many milliseconds before it answers. */
+  executionsDelayMs: number;
   /** When set, `POST`/`PUT /api/pipelines…` answer 400 with this message. */
   rejectPipelineWrite: string | null;
   /** `GET /api/pipelines/:id/archive-preview` answers, keyed by pipeline id. */
@@ -139,10 +147,14 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     harnesses: [],
     homelab: [],
     modelCatalog: [],
+    executions: [],
     archivePreviews: {},
     bodies: {},
     registerFailures: {},
     rejectPipelineWrite: null,
+    rejectActivation: null,
+    executionsError: null,
+    executionsDelayMs: 0,
     rateCards: [],
     down: false,
     hold(prefix) {
@@ -175,6 +187,22 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         return json({
           data: { projects: daemon.projects, activeProjectId: daemon.activeProjectId },
         });
+      const activation = /^\/api\/projects\/([^/]+)\/activate$/.exec(url);
+      if (activation && method === 'POST') {
+        const id = decodeURIComponent(activation[1]!);
+        if (daemon.rejectActivation) {
+          return json({ error: { message: daemon.rejectActivation } }, 409);
+        }
+        if (!daemon.projects.some((project) => project.id === id)) {
+          return json({ error: { message: `Unknown project ID: ${id}` } }, 404);
+        }
+        daemon.activeProjectId = id;
+        daemon.projects = daemon.projects.map((project) => ({
+          ...project,
+          isActive: project.id === id,
+        }));
+        return json({ data: { id } });
+      }
       if (/^\/api\/projects\/[^/]+\/catalogs$/.test(url))
         return json({ data: { catalog: daemon.catalog } });
       if (url.startsWith('/api/queue?')) return json({ data: { items: daemon.items } });
@@ -305,6 +333,23 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         });
         if (!updated) return json({ error: { message: `Pipeline preset "${id}" not found` } }, 404);
         return json({ data: updated });
+      }
+      if (url.startsWith('/api/executions?') && method === 'GET') {
+        const query = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+        // The answer is what the daemon held when the request arrived, however late it is sent.
+        const snapshot = daemon.executions;
+        const failure = daemon.executionsError;
+        if (daemon.executionsDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, daemon.executionsDelayMs));
+        }
+        if (failure) return json({ error: { message: failure.message } }, failure.status);
+        return json({
+          data: snapshot.filter(
+            (execution) =>
+              (!query.get('taskId') || execution.taskId === query.get('taskId')) &&
+              (!query.get('projectId') || execution.projectId === query.get('projectId')),
+          ),
+        });
       }
       if (url === '/api/rate-cards' && method === 'GET') return json({ data: daemon.rateCards });
       const rateCard = /^\/api\/rate-cards\/([^/]+)$/.exec(url);

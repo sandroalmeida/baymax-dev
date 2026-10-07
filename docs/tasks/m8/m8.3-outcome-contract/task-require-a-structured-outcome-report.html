@@ -15,13 +15,61 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: every agent run ends with a report saying it completed, halted, or needs an owner decision.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.3·1</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-07 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b> Committed to main. Three review findings are open; see Findings below. No real agent has yet run a phase with a slash command and the instruction after it: watch the first real phase on each CLI.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/require-a-structured-outcome-report-pr-writeup.html"><code>pr-writeups/require-a-structured-outcome-report-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-07 — confidence 92 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Third review round. Both round-2 blockers are fixed. A commit made by a refine or review agent now halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code> whatever its report says, with the agent's summary and questions on the halt. Two tests through the daemon hold it, and my own probes show the same for a report of <code>halted</code>. The release-gate test that failed about one run in six did not fail in 22 runs of the whole suite. The round-1 blocker stays fixed: under a stand-in <code>HOME</code> the suite leaves no <code>.baymax</code>.</p>
+    <p>All ten acceptance criteria hold in the code and in the tests. <code>npm run ci</code> passed before my edits and again after them (117 files, 1,682 tests). Of 42 mutations, 38 turn a test red. The four that do not are named in the PR writeup; two of them are lines its Test plan already names. The project's own start check finds no issue with the installed CLIs (<code>claude</code> 2.1.293, <code>codex-cli</code> 0.159.3).</p>
+    <p>Two optional notes are in the PR writeup. One half of <code>isReportHalt</code> has no test; the code is right. And some counts in the writeup are from before round 2. There is no new <code>FINDING</code>. The three of rounds 1 and 2 stand as written, for the owner to decide: the smoke's probe (<code>[ADJACENT]</code>), the 15 returns where a halt hides a commit made in the same phase (<code>[SAME-CLASS]</code>), and the resume that does not check the CLIs (<code>[ADJACENT]</code>).</p>
+    <p>For your QA, or for the first real run when QA is waived: no real agent has run a phase with a slash command and the instruction after it, in this review or in the implementation. Watch the first real phase on each CLI. The skill should load, and the record should show <code>reported: true</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-07</b>
+    <p>Round 2. Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-07 — confidence 84</b>
+    <ul>
+      <li>A commit made by the agent does not always keep its halt, which the fifth acceptance criterion asks for. In refine and review, an agent that commits and also asks halts as <code>NEEDS_OWNER_DECISION</code>; the same commit with a <code>completed</code> report halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code>. Those two runners have no check of their own, and a halt that a runner returns leaves the coordinator's loop before its check of HEAD (<code>src/orchestrator/drainCoordinator.ts</code>, lines 942 and 965). Measured through the daemon for both phases. A Retry is then refused with <code>409</code> and names the commit, so nothing is pushed, but the halt itself does not name it. The check must come first for these two phases, with a test for each.</li>
+      <li>One new release-gate test fails by itself about one run in six, and <code>npm run ci</code> fails with it: “halts as NEEDS_OWNER_DECISION with the agent's questions when the agent ends by asking” (<code>test/release-gate-e2e.test.ts</code>, line 377). It reads the <code>task:halt</code> frame from the socket without waiting for it. On the tree as I found it: 3 failures in 19 runs of the whole suite, one of them in the repository. Waiting for the frame is one line; with that line, this test did not fail in 20 more runs.</li>
+    </ul>
+    <p>Not blocking, and worth taking in the same round. One sentence of the writeup's tour is not true: the preflight refuses a start, not a resume (the same clause is in the Start check of the Details below). Two returns that the rule changes have no test with a report: the badge left at <code>In progress</code> by implement, which is one of the six places of the scope check, and a review that sends the work back. No test notices where the coordinator has the schema file written. Two notes marked <code>FINDING</code>, outside this report's scope, are in the writeup: <code>[SAME-CLASS]</code>, 15 more returns where a halt hides a commit made in the same phase, as before this report; and <code>[ADJACENT]</code>, a resume does not check the CLIs.</p>
+    <p>The round-1 blocker is fixed, and the other nine criteria hold in the code and the tests. <code>npm run ci</code> was green when I first ran it (117 files, 1,678 tests). No real agent ran in this review, as in the implementation.</p>
+    See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-07</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-07 — confidence 86</b>
+    <ul>
+      <li><code>npm test</code> now writes into the real Baymax data directory. A runner called without <code>outcomeSchemaDir</code> takes the default, <code>getDefaultBaymaxDir()</code> (<code>src/orchestrator/outcomeReport.ts</code>, line 138), and two test files call the four runners that way with a real Codex adapter: <code>test/phase-timeout.test.ts</code> (lines 74 and 100) and <code>test/harness-failure-text.test.ts</code> (line 93). With <code>BAYMAX_HOME</code> unset, each creates, or rewrites, <code>~/.baymax/schemas/outcome-report.schema.json</code>. With <code>BAYMAX_HOME</code> set to an empty scratch directory the whole suite leaves that one file there and nothing else. The PR writeup says tests never write to the real home directory. The file's content is what a daemon would write, so nothing is lost; the suite must still leave that directory alone, and the sentence must say what is true.</li>
+    </ul>
+    <p>Not blocking, and worth taking in the same round: the implementation changed one clause of the Details below (where the schema file is kept, and the name of the function) and the writeup does not say so; and some lines have no test that fails without them: the agent fields on the halt raised when a check after the phase fails (<code>src/orchestrator/drainCoordinator.ts</code>, line 1000), <code>evaluatePhaseResult</code>, the <code>down</code> of migration 016, and three small parts of criteria 5, 6 and 7. One FINDING outside this report's scope is in the writeup, tagged [ADJACENT]: outside a real phase, nothing that runs an installed CLI sends what a phase now sends.</p>
+    <p>All ten acceptance criteria hold in the code as written, and <code>npm run ci</code> is green (117 files, 1,671 tests). No real agent ran in this review, as in the implementation.</p>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Today Baymax infers what happened from the exit code and from HTML the agent edited. When an
@@ -60,7 +108,7 @@
       <ul>
         <li>Both flags are on the CLIs installed here on 2026-10-07: <code>claude --help</code> (2.1.292) lists <code>--json-schema &lt;schema&gt;</code> and <code>codex exec --help</code> (0.159.3) lists <code>--output-schema &lt;FILE&gt;</code>.</li>
         <li>The adapters add the flag only when the caller asks for a report (a new execute option). The harness smoke and model verification use the same adapters and ask for none, so their commands do not change.</li>
-        <li>Claude takes the schema as JSON text in the argument. Codex takes a file. The file must be outside every repository, or it would be a foreign change and trip the bundle check: write it under the Baymax data directory (<code>getDefaultDataDir()</code> in <code>src/db/paths.ts</code>), at a path that stays the same from run to run so the command on the execution record can be run again by hand. If the file cannot be written, or the path is inside the repository (<code>isInsideRepository</code> in <code>src/orchestrator/transcript.ts</code>), the run goes without the flag, the reason is logged, and the execution is unreported.</li>
+        <li>Claude takes the schema as JSON text in the argument. Codex takes a file. The file must be outside every repository, or it would be a foreign change and trip the bundle check: write it under the Baymax data directory (the directory of the database file, <code>$BAYMAX_HOME</code> by default; <code>getDefaultBaymaxDir()</code> in <code>src/db/paths.ts</code>), at a path that stays the same from run to run so the command on the execution record can be run again by hand. If the file cannot be written, or the path is inside the repository (<code>isInsideRepository</code> in <code>src/orchestrator/transcript.ts</code>), the run goes without the flag, the reason is logged, and the execution is unreported.</li>
         <li>The prompt for a Claude or Codex stage is the slash command and the report path as today, then an empty line, then the instruction. The instruction says: end with the report; <code>completed</code> means the command was carried out to its end, whatever its verdict (a review that sends the work back is completed); <code>needs_owner_decision</code> means an answer from the owner is needed, each question goes in <code>questions</code>, and it is to be chosen over guessing; <code>halted</code> means something the agent cannot fix stopped it; <code>summary</code> says what was done or why it stopped.</li>
         <li>Reading it back: Claude's <code>result</code> event carries the object as <code>structured_output</code>. Codex's last <code>agent_message</code> is the JSON text, which Baymax parses. A last message that is not JSON is an invalid report.</li>
         <li><code>recordingAdapter</code> in the coordinator returns only <code>kind</code>, <code>name</code> and <code>execute</code>. Whatever tells a runner that an adapter takes a schema has to pass through that wrapper, or no run through the coordinator ever asks for a report.</li>
@@ -80,23 +128,23 @@
       </ul>
     </li>
     <li><b>Missing or invalid report</b> — today's behavior applies, and the execution is marked unreported. OpenCode and home-lab stages, which have no verified schema flag, are always unreported in this task. Their prompts get no instruction, since nothing would read the answer.</li>
-    <li><b>Start check</b> — <code>stageCommand</code> adds <code>--json-schema</code> to the flags of a Claude stage and <code>--output-schema</code> to those of a Codex stage. The existing preflight then refuses a start, or a resume, with <code>409</code> and the flag's name when the installed CLI does not list it.</li>
+    <li><b>Start check</b> — <code>stageCommand</code> adds <code>--json-schema</code> to the flags of a Claude stage and <code>--output-schema</code> to those of a Codex stage. The existing preflight then refuses a start with <code>409</code> and the flag's name when the installed CLI does not list it.</li>
     <li><b>Constraint</b> — the existing known halts (<code>NEEDS_CLARIFICATION</code>, the review halts, the git and finalize halts) keep their reasons and their resolution paths. A run whose report is missing or invalid behaves as it does today. No new dependency.</li>
     <li><b>Known side effect</b> — a Codex run's last message is now JSON, so <code>lastMessage</code>, the readable console text and the transcript end with the report as JSON text. <code>harnessFailureText</code> can fall back to it when a failed run printed no error and nothing on stderr.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">An agent that ends by asking a question halts the run as <code>NEEDS_OWNER_DECISION</code>, and the halt lists its questions. Tested in each of the four runners with exit code 0, once with the badge unchanged and once with the expected badge change, and once through the daemon with the stand-in CLI: the <code>task:halt</code> frame and the halt-status answer carry <code>agentSummary</code> and <code>agentQuestions</code>, and the task does not advance.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A report of <code>halted</code> halts the run as <code>AGENT_HALTED</code> with the agent's summary, in each of the four runners.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A <code>STATUS_UNCHANGED</code> halt shows the agent's own summary next to Baymax's message: the halt payload carries <code>agentSummary</code> for all six places named in the scope check, and the halt modal renders it. The modal shows the agent's questions as text and offers no answer fields for them.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A report that says <code>completed</code> while the badge did not change still halts, and never advances the task. Verified by a mutation: with the runner made to trust the report, the test fails.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The halts that exist today keep their reasons when a report says otherwise: a non-zero exit code, a timeout, <code>NEEDS_CLARIFICATION</code> read from disk and <code>UNAUTHORIZED_COMMITS_DETECTED</code> each win over a <code>needs_owner_decision</code> report, and Clarify is still refused for the new reasons.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A missing or malformed report does not fail the run by itself; the execution is recorded as unreported. Tested with no report, a report with an unknown <code>outcome</code>, a blank <code>summary</code>, and (Codex) a last message that is not JSON: each run ends as it does today, and its record has <code>reported: false</code> and no report.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A valid report is stored on its execution record and returned by <code>GET /api/executions</code>, for a run that succeeds as well as one that halts. An OpenCode or home-lab stage gets no schema flag and no instruction, and its record is unreported.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The command Baymax records for a Claude phase has <code>--json-schema</code> with the schema, and for a Codex phase <code>--output-schema</code> with a file outside the repository that holds the same schema. The harness smoke and model verification commands are unchanged.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when the installed CLI does not list <code>--json-schema</code> or <code>--output-schema</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A halt with an agent summary and questions still has both after the daemon restarts.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">An agent that ends by asking a question halts the run as <code>NEEDS_OWNER_DECISION</code>, and the halt lists its questions. Tested in each of the four runners with exit code 0, once with the badge unchanged and once with the expected badge change, and once through the daemon with the stand-in CLI: the <code>task:halt</code> frame and the halt-status answer carry <code>agentSummary</code> and <code>agentQuestions</code>, and the task does not advance.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A report of <code>halted</code> halts the run as <code>AGENT_HALTED</code> with the agent's summary, in each of the four runners.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A <code>STATUS_UNCHANGED</code> halt shows the agent's own summary next to Baymax's message: the halt payload carries <code>agentSummary</code> for all six places named in the scope check, and the halt modal renders it. The modal shows the agent's questions as text and offers no answer fields for them.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A report that says <code>completed</code> while the badge did not change still halts, and never advances the task. Verified by a mutation: with the runner made to trust the report, the test fails.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The halts that exist today keep their reasons when a report says otherwise: a non-zero exit code, a timeout, <code>NEEDS_CLARIFICATION</code> read from disk and <code>UNAUTHORIZED_COMMITS_DETECTED</code> each win over a <code>needs_owner_decision</code> report, and Clarify is still refused for the new reasons.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A missing or malformed report does not fail the run by itself; the execution is recorded as unreported. Tested with no report, a report with an unknown <code>outcome</code>, a blank <code>summary</code>, and (Codex) a last message that is not JSON: each run ends as it does today, and its record has <code>reported: false</code> and no report.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A valid report is stored on its execution record and returned by <code>GET /api/executions</code>, for a run that succeeds as well as one that halts. An OpenCode or home-lab stage gets no schema flag and no instruction, and its record is unreported.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The command Baymax records for a Claude phase has <code>--json-schema</code> with the schema, and for a Codex phase <code>--output-schema</code> with a file outside the repository that holds the same schema. The harness smoke and model verification commands are unchanged.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when the installed CLI does not list <code>--json-schema</code> or <code>--output-schema</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A halt with an agent summary and questions still has both after the daemon restarts.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
@@ -104,6 +152,14 @@
     <li>M8.1·2 — the report is read from the event stream. Done.</li>
     <li>M8.1·1 — the execution records the report is stored on. Done.</li>
     <li>Later tasks that build on this one: M8.4·1 (the reply answers these halts) and M8.4·2 (the reply box beside the summary and questions).</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the reviews of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/require-a-structured-outcome-report-pr-writeup.html">PR writeup</a>.</p>
+  <ul>
+    <li><b>2026-10-07 · [SAME-CLASS] A halt that a phase runner returns hides a commit the agent made in the same phase.</b> The coordinator checks HEAD after a phase only when the runner did not halt (<code>DrainCoordinator.run</code> in <code>src/orchestrator/drainCoordinator.ts</code>, the return after a runner's halt and <code>assertPhaseLeftRepositorySafe</code>). This report made the check come first for the two halts a report raises. It does not for the other halts: 15 returns, counted by the round-2 review from the four runners in <code>src/orchestrator/phases/</code> (5 in <code>refine.ts</code>, 6 in <code>review.ts</code>, 2 each in <code>implement.ts</code> and <code>rework.ts</code>, the time limit and the exit code). In each, the halt does not name the commit, and the README's sentence that a commit during any phase halts the run as <code>UNAUTHORIZED_COMMITS_DETECTED</code> does not hold. It was so before this report. What limits the harm: a Retry, a Skip and a new start refuse unpushed commits the queue did not make (<code>409</code>, naming the SHA), when the repository has an <code>origin</code>; without one a resume takes HEAD as it finds it (read from the code, not run). The fix is small: make the same call before any runner's halt is acted on. It changes which of two existing halts wins when a run both failed and committed, so it is the owner's decision.</li>
+    <li><b>2026-10-07 · [ADJACENT] A resume does not check the installed CLIs.</b> The harness preflight (<code>assertHarnessesCompatible</code> in <code>src/orchestrator/drainCoordinator.ts</code>) is called once, in <code>start()</code>. <code>resolve()</code> checks Git and the remote before it resumes, not the flags the stages pass. Measured by the round-2 review with a stand-in <code>claude</code> whose help lacks <code>--json-schema</code>: a start answers <code>409</code> and names the flag; a retry of a halted run answers <code>200</code> and the phase runs. With a real CLI the phase would most likely fail at once with the CLI's own message and <code>HARNESS_EXECUTION_FAILED</code>, so the cost is a less clear halt, not lost work. #M8.6·2 adds its own check at a resume, for skills; that is the cheapest place to add this one.</li>
+    <li><b>2026-10-07 · [ADJACENT] Outside a real phase, nothing that runs an installed CLI sends what a phase now sends.</b> The harness smoke's slash probe (<code>runHarnessSmoke</code> in <code>src/supervisor/smoke.ts</code>, lines 93 and 273) sends the bare command, with no schema flag and no instruction after it. So that a skill still loads when the instruction follows the slash command, and what each CLI does when the model returns no object, are shown by no check; the first real phase on each CLI is the proof. Recorded by the round-1 review.</li>
   </ul>
 
   <h2>Definition of done</h2>

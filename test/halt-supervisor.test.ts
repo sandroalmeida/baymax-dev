@@ -201,6 +201,35 @@ describe('Halt Supervisor Failure Detection (M3.3·2)', () => {
       expect(supervisor.isHalted).toBe(false);
     });
 
+    it('puts what the agent reported on the halt of a phase result (M8.3·1)', () => {
+      const supervisor = new HaltSupervisor();
+      const asked = supervisor.evaluatePhaseResult(
+        {
+          shouldHalt: true,
+          haltReason: 'NEEDS_OWNER_DECISION',
+          error: 'The agent needs an owner decision: two tables fit.',
+          outcomeReport: {
+            outcome: 'needs_owner_decision',
+            summary: 'Two tables fit.',
+            questions: ['Which table?'],
+          },
+        },
+        { taskId: 'task-asks' },
+      );
+      expect(asked).toMatchObject({
+        reason: 'NEEDS_OWNER_DECISION',
+        agentSummary: 'Two tables fit.',
+        agentQuestions: ['Which table?'],
+      });
+      const silent = supervisor.evaluatePhaseResult({
+        shouldHalt: true,
+        haltReason: 'STATUS_UNCHANGED',
+        outcomeReport: null,
+      });
+      expect(silent).not.toHaveProperty('agentSummary');
+      expect(silent).not.toHaveProperty('agentQuestions');
+    });
+
     it('halts on phase result with shouldHalt: true (BLOCKED_SELF_CHECK)', () => {
       const supervisor = new HaltSupervisor();
       const haltEvent = supervisor.evaluatePhaseResult(

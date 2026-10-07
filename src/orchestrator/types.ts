@@ -62,6 +62,11 @@ export interface StateMachineOptions {
   repoRoot?: string;
   maxReworkRounds?: number;
   pipeline?: PipelineRecord;
+  /**
+   * The failed review executions Baymax recorded for the task. A task's failed rounds are the
+   * larger of this and the failed headings in its report; unset, only the headings count.
+   */
+  recordedFailedRounds?: () => number;
 }
 
 export interface RefinementPhaseOptions {

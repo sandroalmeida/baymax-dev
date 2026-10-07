@@ -12,17 +12,32 @@ export interface HarnessUsage {
 
 /**
  * One step of a harness run, in the shape both CLIs' event streams are parsed into. `raw` is the
- * CLI's own object (or the part of it the event came from), kept whole.
+ * CLI's own object (or the part of it the event came from), kept whole. When one CLI line yields
+ * an event per content block, the first of them also carries `envelope`: the rest of that line.
  */
 export type HarnessEvent =
   | { kind: 'session'; sessionId: string; raw: unknown }
-  | { kind: 'text'; text: string; raw: unknown }
-  | { kind: 'tool_call'; id?: string; name: string; input: unknown; raw: unknown }
-  | { kind: 'tool_result'; id?: string; output: string; isError: boolean; raw: unknown }
+  | { kind: 'text'; text: string; raw: unknown; envelope?: unknown }
+  | {
+      kind: 'tool_call';
+      id?: string;
+      name: string;
+      input: unknown;
+      raw: unknown;
+      envelope?: unknown;
+    }
+  | {
+      kind: 'tool_result';
+      id?: string;
+      output: string;
+      isError: boolean;
+      raw: unknown;
+      envelope?: unknown;
+    }
   | { kind: 'error'; message: string; raw: unknown }
   | { kind: 'turn_completed'; usage?: HarnessUsage; raw: unknown }
   /** An event this version does not know; nothing is lost, and nothing is shown for it. */
-  | { kind: 'unknown'; raw: unknown }
+  | { kind: 'unknown'; raw: unknown; envelope?: unknown }
   /** A line that is not an event at all; it is passed on as text, exactly as printed. */
   | { kind: 'raw_text'; text: string };
 
@@ -258,6 +273,7 @@ export function createClaudeEventParser(): HarnessEventParser {
     }
     const content = asRecord(event.message)?.content;
     if ((event.type === 'assistant' || event.type === 'user') && Array.isArray(content)) {
+      const blocks: HarnessEvent[] = [];
       for (const item of content) {
         const block = asRecord(item);
         if (
@@ -265,9 +281,9 @@ export function createClaudeEventParser(): HarnessEventParser {
           block?.type === 'text' &&
           typeof block.text === 'string'
         ) {
-          events.push({ kind: 'text', text: block.text, raw: block });
+          blocks.push({ kind: 'text', text: block.text, raw: block });
         } else if (event.type === 'assistant' && block?.type === 'tool_use') {
-          events.push({
+          blocks.push({
             kind: 'tool_call',
             id: typeof block.id === 'string' ? block.id : undefined,
             name: typeof block.name === 'string' ? block.name : 'tool',
@@ -275,7 +291,7 @@ export function createClaudeEventParser(): HarnessEventParser {
             raw: block,
           });
         } else if (event.type === 'user' && block?.type === 'tool_result') {
-          events.push({
+          blocks.push({
             kind: 'tool_result',
             id: typeof block.tool_use_id === 'string' ? block.tool_use_id : undefined,
             output: contentText(block.content),
@@ -283,9 +299,20 @@ export function createClaudeEventParser(): HarnessEventParser {
             raw: block,
           });
         } else {
-          events.push({ kind: 'unknown', raw: item });
+          blocks.push({ kind: 'unknown', raw: item });
         }
       }
+      const [first] = blocks;
+      if (first) {
+        // The rest of the line (who said it, when, for which tool call) rides on the first block,
+        // so every field the CLI printed is kept once.
+        const message = without(asRecord(event.message) ?? {}, ['content']);
+        (first as { envelope?: unknown }).envelope = { ...event, message };
+      } else {
+        // A message with no content blocks is still a line the CLI printed.
+        blocks.push({ kind: 'unknown', raw: event });
+      }
+      events.push(...blocks);
       return events;
     }
     if (event.type === 'result') {

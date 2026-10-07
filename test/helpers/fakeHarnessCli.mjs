@@ -8,7 +8,9 @@
 // `--output-format stream-json` and `--json`, it prints one JSON event per line: the session, its
 // messages, and the usage. BAYMAX_E2E_CONTROL names a JSON file that scripts its behaviour:
 //   { "reviews": [70, 95], "block": "implement", "outcomes": { "refine": { ... } } }
-// `reviews` gives each successive review's confidence (>= 90 promotes to QA). `block` makes that
+// `reviews` gives each successive review's confidence (>= 90 promotes to QA). `failedHeading` is
+// the heading of a failed round, with `{date}` and `{n}` filled in, or a list with one heading per
+// review; unset, it is the heading review-report writes. `block` makes that
 // phase touch `<control dir>/blocked-<phase>` and wait until `<control dir>/release` exists.
 // `outcomes` scripts how a phase ends: `report` is the outcome report it returns (null for none,
 // any other value as it is, valid or not), `keepBadge` leaves the report file untouched, and
@@ -149,9 +151,13 @@ switch (scripted.keepBadge ? 'none' : phase) {
       );
       setStatus('QA');
     } else {
-      addVerdict(
-        `<div class="callout callout--bad"><b>Review ${today} — confidence ${confidence}</b></div>`,
-      );
+      const template = Array.isArray(control.failedHeading)
+        ? control.failedHeading[state.reviews - 1]
+        : control.failedHeading;
+      const heading = (template ?? 'Review {date} — confidence {n}')
+        .replace('{date}', today)
+        .replace('{n}', confidence);
+      addVerdict(`<div class="callout callout--bad"><b>${heading}</b></div>`);
       setStatus('In progress');
     }
     break;

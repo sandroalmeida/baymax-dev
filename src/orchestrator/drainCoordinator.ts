@@ -1148,6 +1148,7 @@ export class DrainCoordinator {
                   harness: stageConfig.harness,
                   model: stageConfig.model,
                   effort: stageConfig.effort,
+                  sandbox: stageConfig.sandbox,
                   command: invocation.command,
                   args: invocation.args,
                   cwd: invocation.cwd,

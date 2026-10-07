@@ -10,7 +10,8 @@ const httpUrl = z
  * The only pipeline stage parameters that may reach a harness. Anything that chooses the
  * executable, its arguments, its environment or its permissions (binaryPath, extraArgs, env,
  * dangerouslySkipPermissions, apiKey, verifyCommand) is rejected, because presets are editable
- * over HTTP.
+ * over HTTP. A stage's sandbox is not a parameter: it is its own field (`sandbox`), which accepts
+ * only a mode from its harness's fixed list (`src/types/sandbox.ts`) and never arguments.
  */
 export const stageParametersSchema = z
   .object({

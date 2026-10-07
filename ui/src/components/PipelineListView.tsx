@@ -8,6 +8,8 @@ export interface PipelineStageView {
   harness: string;
   model: string;
   effort?: string;
+  /** The sandbox the stage sets for its harness; absent when the CLI's own configuration applies. */
+  sandbox?: string;
 }
 
 /** A pipeline as `GET /api/pipelines?includeArchived=true` returns it. */
@@ -36,6 +38,8 @@ interface CatalogModel {
 interface CatalogHarness {
   harness: string;
   efforts?: string[];
+  sandboxModes?: string[];
+  unsandboxedModes?: string[];
   models: CatalogModel[];
 }
 
@@ -226,6 +230,7 @@ export function PipelineListView({
             <li key={stage} data-testid={`pipeline-stage-${pipeline.id}-${stage}`}>
               {stage}: {config.harness} · {config.model}
               {config.effort ? ` · ${config.effort}` : ''}
+              {config.sandbox ? ` · sandbox: ${config.sandbox}` : ''}
               {warning && (
                 <span
                   role="note"

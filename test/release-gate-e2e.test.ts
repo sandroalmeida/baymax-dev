@@ -6,6 +6,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { CostLedgerStore } from '../src/db/costLedger.js';
+import {
+  OUTCOME_INSTRUCTION,
+  OUTCOME_REPORT_SCHEMA,
+  OUTCOME_SCHEMA_FILE,
+} from '../src/orchestrator/outcomeReport.js';
 import { createDaemonServer, type DaemonServerInstance } from '../src/server/index.js';
 import { defaultFingerprint } from '../src/supervisor/compatibility.js';
 
@@ -57,7 +62,11 @@ describe('release gate: a disposable end-to-end drain', () => {
   });
 
   /** A repository with one Open report, a bare origin, fake CLIs and a scripted harness. */
-  async function world(control: { reviews: number[]; block?: string }) {
+  async function world(control: {
+    reviews: number[];
+    block?: string;
+    outcomes?: Record<string, { report?: unknown; keepBadge?: boolean; commit?: boolean }>;
+  }) {
     directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-gate-')));
     const root = path.join(directory, 'repo');
     const remote = path.join(directory, 'origin.git');
@@ -209,13 +218,22 @@ describe('release gate: a disposable end-to-end drain', () => {
       'claude-opus-5-5',
       '--effort',
       'high',
+      '--json-schema',
+      JSON.stringify(OUTCOME_REPORT_SCHEMA),
       '--output-format',
       'stream-json',
       '--verbose',
       '-p',
-      `/refine-report ${path.join(root, 'docs', 'tasks', REPORT)}`,
+      `/refine-report ${path.join(root, 'docs', 'tasks', REPORT)}\n\n${OUTCOME_INSTRUCTION}`,
     ]);
     expect(invoked[1].slice(0, 5)).toEqual(['codex', 'exec', '--model', 'gpt-6.1-sol', '-c']);
+    // Codex reads the same schema from a file, which is kept outside the repository.
+    const schemaFile = invoked[1][invoked[1].indexOf('--output-schema') + 1];
+    expect(invoked[1].at(-2)).toBe('--json');
+    expect(JSON.parse(await fs.readFile(schemaFile, 'utf8'))).toEqual(OUTCOME_REPORT_SCHEMA);
+    expect(path.relative(root, schemaFile).startsWith('..')).toBe(true);
+    // It is beside the database file of this daemon, not in the default data directory.
+    expect(schemaFile).toBe(path.join(path.dirname(dbPath), OUTCOME_SCHEMA_FILE));
 
     // Cost: one attributed row per harness execution, with the tokens each CLI printed.
     const rows = new CostLedgerStore(instance.app.db!.getDatabase()).getByProject(projectId);
@@ -322,4 +340,252 @@ describe('release gate: a disposable end-to-end drain', () => {
       frames.filter((frame) => frame.type === 'task:stage_start').map((f) => f.data?.phase),
     ).toEqual(['refine', 'implement', 'review', 'rework', 'review', 'rework', 'review']);
   }, 60_000);
+
+  const ASKS = {
+    outcome: 'needs_owner_decision',
+    summary: 'The report names two tables and I cannot tell which one to change.',
+    questions: ['Which table holds the run records?', 'May I add a column?'],
+  };
+  const haltOf = async (instance: DaemonServerInstance) =>
+    (await instance.app.inject({ method: 'GET', url: '/api/queue/halt-status' })).json().data
+      .currentHalt as Record<string, unknown>;
+  const recordsOf = async (instance: DaemonServerInstance, projectId: string) =>
+    (
+      await instance.app.inject({
+        method: 'GET',
+        url: `/api/executions?projectId=${projectId}&taskId=${encodeURIComponent('E2E·1')}`,
+      })
+    ).json().data as {
+      phase: string;
+      haltReason: string | null;
+      reported: boolean | null;
+      report: Record<string, unknown> | null;
+    }[];
+
+  it('halts as NEEDS_OWNER_DECISION with the agent’s questions when the agent ends by asking', async () => {
+    // The refine agent exits 0, leaves the badge alone, and reports that it needs the owner.
+    const { root, dbPath } = await world({
+      reviews: [95],
+      outcomes: { refine: { report: ASKS, keepBadge: true } },
+    });
+    const first = await daemon(dbPath);
+    const frames = await terminal(first);
+    const projectId = await stage(first, root);
+    expect((await start(first, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await execution(first)).state === 'halted');
+
+    expect(await execution(first)).toMatchObject({
+      haltReason: 'NEEDS_OWNER_DECISION',
+      message: `The agent needs an owner decision: ${ASKS.summary}`,
+    });
+    const carried = { agentSummary: ASKS.summary, agentQuestions: ASKS.questions };
+    expect(await haltOf(first)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION', ...carried });
+    // The frame crosses a real socket, so it can arrive after the run reads as halted.
+    await waitFor(() => frames.some((candidate) => candidate.type === 'task:halt'));
+    const frame = frames.find((candidate) => candidate.type === 'task:halt')!;
+    expect(frame.data).toMatchObject({ reason: 'NEEDS_OWNER_DECISION', ...carried });
+    // They are the agent's questions, not a clarification list a Clarify could answer.
+    expect((await haltOf(first)).clarificationQuestions).toBeUndefined();
+    const clarify = await first.app.inject({
+      method: 'POST',
+      url: '/api/queue/resolve',
+      payload: { action: 'clarify', taskId: 'E2E·1', answers: ['runs', 'yes'] },
+    });
+    expect(clarify.statusCode).toBe(409);
+
+    // The task did not advance, and the execution holds the report and the halt it led to.
+    expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
+    expect(await recordsOf(first, projectId)).toEqual([
+      expect.objectContaining({
+        phase: 'refine',
+        haltReason: 'NEEDS_OWNER_DECISION',
+        reported: true,
+        report: ASKS,
+      }),
+    ]);
+
+    // The halt, with what the agent said, is still there after a restart.
+    await first.stop();
+    daemons.splice(daemons.indexOf(first), 1);
+    const second = await daemon(dbPath);
+    expect(await haltOf(second)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION', ...carried });
+  }, 60_000);
+
+  it('puts the agent’s summary on a STATUS_UNCHANGED halt, and runs on without a report that holds', async () => {
+    const summary = 'I refined the report but could not write the file.';
+    const { root, remote, controlDir, dbPath } = await world({
+      reviews: [95],
+      outcomes: {
+        refine: { report: { outcome: 'completed', summary, questions: [] }, keepBadge: true },
+      },
+    });
+    const instance = await daemon(dbPath);
+    const projectId = await stage(instance, root);
+    expect((await start(instance, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await execution(instance)).state === 'halted');
+
+    // The report says completed; the badge did not change, so the task does not advance.
+    expect((await execution(instance)).haltReason).toBe('STATUS_UNCHANGED');
+    expect(await haltOf(instance)).toMatchObject({
+      reason: 'STATUS_UNCHANGED',
+      message: "Task status remained 'Open' after refinement process completed with exit code 0",
+      agentSummary: summary,
+    });
+    expect((await haltOf(instance)).agentQuestions).toBeUndefined();
+    expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
+
+    // Retried: Claude now returns something that is no report, and Codex ends implement with a
+    // last message that is not JSON. Neither fails the run.
+    await fs.writeFile(
+      path.join(controlDir, 'control.json'),
+      JSON.stringify({
+        reviews: [95],
+        outcomes: {
+          refine: { report: { outcome: 'finished', summary: 'x', questions: [] } },
+          implement: { report: 'All done, see the writeup.' },
+        },
+      }),
+    );
+    const retried = await instance.app.inject({
+      method: 'POST',
+      url: '/api/queue/resolve',
+      payload: { action: 'retry', taskId: 'E2E·1' },
+    });
+    expect(retried.statusCode).toBe(200);
+    await waitFor(async () => (await execution(instance)).state === 'completed');
+    expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).toMatch(/">Done</);
+
+    const records = (await recordsOf(instance, projectId)).reverse();
+    expect(
+      records.map((record) => [record.phase, record.haltReason, record.reported, record.report]),
+    ).toEqual([
+      ['refine', 'STATUS_UNCHANGED', true, { outcome: 'completed', summary, questions: [] }],
+      ['refine', null, false, null],
+      ['implement', null, false, null],
+      // A run that succeeds stores its report too.
+      [
+        'review',
+        null,
+        true,
+        { outcome: 'completed', summary: '[fake codex] review done', questions: [] },
+      ],
+    ]);
+  }, 60_000);
+
+  it('halts as AGENT_HALTED with the agent’s reason, and runs on when a retried agent gives no report', async () => {
+    const summary = 'The Docker socket is not reachable, so CI cannot run.';
+    const { root, remote, controlDir, dbPath } = await world({
+      reviews: [95],
+      outcomes: {
+        refine: { report: { outcome: 'halted', summary, questions: [] }, keepBadge: true },
+      },
+    });
+    const instance = await daemon(dbPath);
+    const projectId = await stage(instance, root);
+    expect((await start(instance, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await execution(instance)).state === 'halted');
+
+    expect(await execution(instance)).toMatchObject({
+      haltReason: 'AGENT_HALTED',
+      message: `The agent halted: ${summary}`,
+    });
+    expect(await haltOf(instance)).toMatchObject({ reason: 'AGENT_HALTED', agentSummary: summary });
+    expect((await haltOf(instance)).agentQuestions).toBeUndefined();
+    const clarify = await instance.app.inject({
+      method: 'POST',
+      url: '/api/queue/resolve',
+      payload: { action: 'clarify', taskId: 'E2E·1', answers: ['start it'] },
+    });
+    expect(clarify.statusCode).toBe(409);
+
+    // Retried: refine returns no report at all, and implement one with a blank summary.
+    await fs.writeFile(
+      path.join(controlDir, 'control.json'),
+      JSON.stringify({
+        reviews: [95],
+        outcomes: {
+          refine: { report: null },
+          implement: { report: { outcome: 'completed', summary: '  ', questions: [] } },
+        },
+      }),
+    );
+    const retried = await instance.app.inject({
+      method: 'POST',
+      url: '/api/queue/resolve',
+      payload: { action: 'retry', taskId: 'E2E·1' },
+    });
+    expect(retried.statusCode).toBe(200);
+    await waitFor(async () => (await execution(instance)).state === 'completed');
+    expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).toMatch(/">Done</);
+
+    const records = (await recordsOf(instance, projectId)).reverse();
+    expect(
+      records.slice(0, 3).map((record) => [record.phase, record.haltReason, record.reported]),
+    ).toEqual([
+      ['refine', 'AGENT_HALTED', true],
+      ['refine', null, false],
+      ['implement', null, false],
+    ]);
+    expect(records[1]!.report).toBeNull();
+    expect(records[2]!.report).toBeNull();
+  }, 60_000);
+
+  it('puts the agent’s summary on a halt raised after the phase, when the agent committed', async () => {
+    const summary = 'Refined the report and committed it.';
+    // Refine has no commit check of its own: the coordinator finds HEAD moved after the phase.
+    const { root, dbPath } = await world({
+      reviews: [95],
+      outcomes: {
+        refine: { report: { outcome: 'completed', summary, questions: [] }, commit: true },
+      },
+    });
+    const instance = await daemon(dbPath);
+    const projectId = await stage(instance, root);
+    expect((await start(instance, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await execution(instance)).state === 'halted');
+
+    expect((await execution(instance)).haltReason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+    expect(await haltOf(instance)).toMatchObject({
+      reason: 'UNAUTHORIZED_COMMITS_DETECTED',
+      agentSummary: summary,
+    });
+    expect(await recordsOf(instance, projectId)).toEqual([
+      expect.objectContaining({
+        phase: 'refine',
+        haltReason: 'UNAUTHORIZED_COMMITS_DETECTED',
+        reported: true,
+      }),
+    ]);
+  }, 60_000);
+
+  it.each(['refine', 'review'] as const)(
+    'halts as UNAUTHORIZED_COMMITS_DETECTED when the %s agent committed, though it also asks',
+    async (phase) => {
+      // Neither runner checks HEAD itself, and the report alone would halt the run as
+      // NEEDS_OWNER_DECISION: the commit must still be the reason, with what the agent said.
+      const { root, dbPath } = await world({
+        reviews: [95],
+        outcomes: { [phase]: { report: ASKS, commit: true } },
+      });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+
+      expect((await execution(instance)).haltReason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+      expect(await haltOf(instance)).toMatchObject({
+        reason: 'UNAUTHORIZED_COMMITS_DETECTED',
+        agentSummary: ASKS.summary,
+        agentQuestions: ASKS.questions,
+      });
+      const records = await recordsOf(instance, projectId);
+      expect(records.find((record) => record.phase === phase)).toMatchObject({
+        phase,
+        haltReason: 'UNAUTHORIZED_COMMITS_DETECTED',
+        reported: true,
+        report: ASKS,
+      });
+    },
+    60_000,
+  );
 });

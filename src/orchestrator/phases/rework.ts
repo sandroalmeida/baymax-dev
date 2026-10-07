@@ -5,6 +5,12 @@ import {
   parseStageParameters,
   phaseTimeoutMessage,
 } from '../stageParameters.js';
+import {
+  applyOutcomeReport,
+  parseOutcomeReport,
+  requestOutcomeReport,
+  type OutcomeReport,
+} from '../outcomeReport.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -62,7 +68,14 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
   const adapter = options.adapter ?? resolveHarnessAdapter(options.stageConfig, workingDirectory);
 
   // Construct prompt
-  const prompt = buildReworkPrompt(options.taskFilePath);
+  // The outcome report is asked for where the adapter's CLI can be asked.
+  const request = requestOutcomeReport(
+    adapter,
+    buildReworkPrompt(options.taskFilePath),
+    workingDirectory,
+    options.outcomeSchemaDir,
+  );
+  const prompt = request.prompt;
 
   // Construct execute options
   const parameters = parseStageParameters(options.stageConfig?.parameters);
@@ -73,6 +86,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    ...request.options,
   };
 
   const startTime = Date.now();
@@ -85,8 +99,12 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
     failure: string;
   };
 
+  let report: OutcomeReport | null;
+
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
+    // A run that was not asked gave no report, whatever its last message looks like.
+    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -114,36 +132,42 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
 
   // The time limit decides before the exit code or the report does: a stopped CLI may exit 0.
   if (executionResult.timedOut) {
-    return {
-      success: false,
-      taskStatus: initialDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs: executionResult.durationMs,
-      initialCommitSha,
-      error: phaseTimeoutMessage('rework', executeOptions.timeoutMs),
-    };
+    return applyOutcomeReport<ReworkPhaseResult>(
+      {
+        success: false,
+        taskStatus: initialDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs: executionResult.durationMs,
+        initialCommitSha,
+        error: phaseTimeoutMessage('rework', executeOptions.timeoutMs),
+      },
+      report,
+    );
   }
 
   const durationMs = executionResult.durationMs;
 
   // Process non-zero exit code failure
   if (executionResult.exitCode !== 0) {
-    return {
-      success: false,
-      taskStatus: initialDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      initialCommitSha,
-      error: `Rework harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
-    };
+    return applyOutcomeReport<ReworkPhaseResult>(
+      {
+        success: false,
+        taskStatus: initialDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        initialCommitSha,
+        error: `Rework harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+      },
+      report,
+    );
   }
 
   // Inspect git commit status post-execution to enforce on-main uncommitted invariant
@@ -153,19 +177,22 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
       const { stdout } = await execGit(['rev-parse', 'HEAD'], { cwd: workingDirectory });
       finalCommitSha = stdout.trim();
       if (initialCommitSha && finalCommitSha !== initialCommitSha) {
-        return {
-          success: false,
-          taskStatus: 'In Review',
-          shouldHalt: true,
-          haltReason: 'UNAUTHORIZED_COMMITS_DETECTED',
-          exitCode: 0,
-          stdout: executionResult.stdout,
-          stderr: executionResult.stderr,
-          durationMs,
-          initialCommitSha,
-          finalCommitSha,
-          error: `Halted: Unauthorized git commits detected on main during rework (HEAD moved from ${initialCommitSha} to ${finalCommitSha}). All rework changes must remain uncommitted.`,
-        };
+        return applyOutcomeReport<ReworkPhaseResult>(
+          {
+            success: false,
+            taskStatus: 'In Review',
+            shouldHalt: true,
+            haltReason: 'UNAUTHORIZED_COMMITS_DETECTED',
+            exitCode: 0,
+            stdout: executionResult.stdout,
+            stderr: executionResult.stderr,
+            durationMs,
+            initialCommitSha,
+            finalCommitSha,
+            error: `Halted: Unauthorized git commits detected on main during rework (HEAD moved from ${initialCommitSha} to ${finalCommitSha}). All rework changes must remain uncommitted.`,
+          },
+          report,
+        );
       }
     } catch {
       // Non-git directory
@@ -177,65 +204,77 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
 
   // If state machine signaled a halt (e.g. BLOCKED_SELF_CHECK, NEEDS_CLARIFICATION, REWORK_CAP_EXCEEDED)
   if (postDecision.action === 'halt') {
-    return {
-      success: false,
-      taskStatus: postDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: postDecision.reason,
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      initialCommitSha,
-      finalCommitSha,
-      error: postDecision.message,
-    };
+    return applyOutcomeReport<ReworkPhaseResult>(
+      {
+        success: false,
+        taskStatus: postDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: postDecision.reason,
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        initialCommitSha,
+        finalCommitSha,
+        error: postDecision.message,
+      },
+      report,
+    );
   }
 
   // If successfully returned to In Review
   if (postDecision.taskStatus === 'In Review') {
-    return {
-      success: true,
-      taskStatus: 'In Review',
-      shouldHalt: false,
-      exitCode: 0,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      initialCommitSha,
-      finalCommitSha,
-    };
+    return applyOutcomeReport<ReworkPhaseResult>(
+      {
+        success: true,
+        taskStatus: 'In Review',
+        shouldHalt: false,
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        initialCommitSha,
+        finalCommitSha,
+      },
+      report,
+    );
   }
 
   // If status is still In progress without transitioning to In Review
   if (postDecision.taskStatus === 'In progress') {
-    return {
+    return applyOutcomeReport<ReworkPhaseResult>(
+      {
+        success: false,
+        taskStatus: 'In progress',
+        shouldHalt: true,
+        haltReason: 'STATUS_UNCHANGED',
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        initialCommitSha,
+        finalCommitSha,
+        error: `Task status remained 'In progress' after rework process completed with exit code 0`,
+      },
+      report,
+    );
+  }
+
+  // Any other status (e.g. Open, Ready, etc.)
+  return applyOutcomeReport<ReworkPhaseResult>(
+    {
       success: false,
-      taskStatus: 'In progress',
+      taskStatus: postDecision.taskStatus,
       shouldHalt: true,
-      haltReason: 'STATUS_UNCHANGED',
+      haltReason: 'UNEXPECTED_STATUS',
       exitCode: 0,
       stdout: executionResult.stdout,
       stderr: executionResult.stderr,
       durationMs,
       initialCommitSha,
       finalCommitSha,
-      error: `Task status remained 'In progress' after rework process completed with exit code 0`,
-    };
-  }
-
-  // Any other status (e.g. Open, Ready, etc.)
-  return {
-    success: false,
-    taskStatus: postDecision.taskStatus,
-    shouldHalt: true,
-    haltReason: 'UNEXPECTED_STATUS',
-    exitCode: 0,
-    stdout: executionResult.stdout,
-    stderr: executionResult.stderr,
-    durationMs,
-    initialCommitSha,
-    finalCommitSha,
-    error: `Unexpected task status '${postDecision.taskStatus}' after rework phase`,
-  };
+      error: `Unexpected task status '${postDecision.taskStatus}' after rework phase`,
+    },
+    report,
+  );
 }

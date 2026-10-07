@@ -246,6 +246,117 @@ describe('Deterministic Drain State Machine', () => {
       });
     });
 
+    describe('review rounds counted from run records (M8.3·2)', () => {
+      const failed = (heading: string) =>
+        `<div class="callout callout--bad"><b>${heading}</b></div>`;
+      // The first real run: one round headed Review, every later one headed Re-review.
+      const asTheReviewerWroteThem = [
+        failed('Re-review 2026-10-03 — confidence 62'),
+        failed('RE-REVIEW 2026-10-02 &mdash; confidence 64'),
+        failed('Review 2026-10-01 — confidence 70'),
+      ].join('\n');
+      // Headings the parser cannot read at all.
+      const unreadable = (count: number) =>
+        Array.from({ length: count }, (_, round) =>
+          failed(`Round ${round + 1}: not good enough`),
+        ).join('\n');
+      const inProgress = (extraCallouts: string) =>
+        createSampleDoc({ status: 'In progress', extraCallouts });
+
+      it('counts a heading that begins Re-review, from the report alone', () => {
+        expect(countFailedReviewRounds(asTheReviewerWroteThem)).toBe(3);
+        const decision = evaluateTaskContent(inProgress(asTheReviewerWroteThem), undefined, {
+          pipeline: mockPipeline,
+        });
+        expect(decision).toMatchObject({
+          action: 'halt',
+          reason: 'REWORK_CAP_EXCEEDED',
+          failedRounds: 3,
+          maxReworkRounds: 3,
+        });
+      });
+
+      it('counts a round the report does not show, from the records', () => {
+        const content = inProgress(unreadable(3));
+        expect(countFailedReviewRounds(content)).toBe(0);
+        // No record: an In progress report with no readable round is an interrupted implement.
+        expect(evaluateTaskContent(content)).toMatchObject({
+          action: 'halt',
+          reason: 'INTERRUPTED_IMPLEMENTATION',
+        });
+        expect(
+          evaluateTaskContent(content, undefined, { recordedFailedRounds: () => 0 }),
+        ).toMatchObject({ action: 'halt', reason: 'INTERRUPTED_IMPLEMENTATION' });
+        // One and two recorded rounds go to rework; the third reaches the limit.
+        for (const recorded of [1, 2]) {
+          expect(
+            evaluateTaskContent(content, undefined, {
+              pipeline: mockPipeline,
+              recordedFailedRounds: () => recorded,
+            }),
+          ).toMatchObject({ action: 'dispatch', phase: 'rework', failedRounds: recorded });
+        }
+        expect(
+          evaluateTaskContent(content, undefined, {
+            pipeline: mockPipeline,
+            recordedFailedRounds: () => 3,
+          }),
+        ).toMatchObject({
+          action: 'halt',
+          reason: 'REWORK_CAP_EXCEEDED',
+          failedRounds: 3,
+          maxReworkRounds: 3,
+          message: 'Halted: Rework attempt cap exceeded (3/3 failed review rounds).',
+        });
+      });
+
+      it('takes the larger count when the records and the report disagree', () => {
+        const oneHeading = inProgress(failed('Review 2026-10-01 — confidence 70'));
+        // Three records, one heading.
+        expect(
+          evaluateTaskContent(oneHeading, undefined, { recordedFailedRounds: () => 3 }),
+        ).toMatchObject({ action: 'halt', reason: 'REWORK_CAP_EXCEEDED', failedRounds: 3 });
+        // One record, three headings: a lost database, or reviews made outside Baymax.
+        expect(
+          evaluateTaskContent(inProgress(asTheReviewerWroteThem), undefined, {
+            recordedFailedRounds: () => 1,
+          }),
+        ).toMatchObject({ action: 'halt', reason: 'REWORK_CAP_EXCEEDED', failedRounds: 3 });
+        // Two records, one heading: the larger number is the count, not the sum.
+        expect(
+          evaluateTaskContent(oneHeading, undefined, { recordedFailedRounds: () => 2 }),
+        ).toMatchObject({ action: 'dispatch', phase: 'rework', failedRounds: 2 });
+      });
+
+      it('holds the pipeline limit against the recorded count', () => {
+        const options = (recorded: number) => ({
+          pipeline: { ...mockPipeline, maxReviewRounds: 5 },
+          recordedFailedRounds: () => recorded,
+        });
+        const content = inProgress(unreadable(1));
+        expect(evaluateTaskContent(content, undefined, options(4))).toMatchObject({
+          action: 'dispatch',
+          phase: 'rework',
+        });
+        expect(evaluateTaskContent(content, undefined, options(5))).toMatchObject({
+          action: 'halt',
+          reason: 'REWORK_CAP_EXCEEDED',
+          failedRounds: 5,
+          maxReworkRounds: 5,
+        });
+      });
+
+      it('reads the records only for a report at In progress', () => {
+        let reads = 0;
+        const options = { recordedFailedRounds: () => ((reads += 1), 9) };
+        for (const status of ['Open', 'Ready', 'In Review', 'QA', 'Done']) {
+          const decision = evaluateTaskContent(createSampleDoc({ status }), undefined, options);
+          expect(decision.action).not.toBe('halt');
+        }
+        expect(reads).toBe(0);
+      });
+    });
+
     it('halts with INTERRUPTED_IMPLEMENTATION when In progress has no review feedback callouts', () => {
       const content = createSampleDoc({ status: 'In progress' });
       const decision = evaluateTaskContent(content);

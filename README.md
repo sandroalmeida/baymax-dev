@@ -107,7 +107,16 @@ upgrades whose `Origin` is not its own. A gateway or tunnel in front of it must 
 present a loopback `Host` and, for browser writes, the daemon's own origin including the port
 (for example, an `ssh -L 4000:127.0.0.1:4000` forward opened at `http://127.0.0.1:4000`); a proxy
 that keeps its external hostname gets `403` on every request. Pipeline stage `parameters` accept only `endpoint`,
-`endpointUrl`, `baseUrl`, `server`, and `timeoutMs`. Each harness phase runs with a 60-minute default
+`endpointUrl`, `baseUrl`, `server`, and `timeoutMs`. A stage can also set a `sandbox`, a separate
+field that takes one value from a fixed list for its harness and never arguments: for Codex
+`read-only`, `workspace-write` or `danger-full-access` (passed as `--sandbox`), and for Claude
+`acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk` or `plan` (passed as
+`--permission-mode`). OpenCode and home-lab stages accept none. A stage with no `sandbox` passes no
+flag, so the CLI's own configuration decides what the agent may touch; no built-in pipeline sets one.
+`danger-full-access` and `bypassPermissions` run the agent without a sandbox on the daemon host.
+`PUT /api/pipelines/:id` with `"sandbox": null` on a stage clears it, a value outside the stage's
+harness list is refused with `400`, and the start preflight checks the flag for every stage that
+sets a mode. Each execution record stores the mode its run was issued with (`sandbox`, or `null`). Each harness phase runs with a 60-minute default
 time limit (`timeoutMs` overrides it). On timeout, Baymax terminates the harness's whole process
 group and halts the run with `HARNESS_EXECUTION_FAILED`, whatever the CLI exited with (Codex exits 0
 when it is stopped). Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,
@@ -169,7 +178,7 @@ When you navigate to **`http://127.0.0.1:4000`**, you have access to the complet
 2. **Visual Planning Execution Queue**:
    - **Catalog Staging Drawer**: Browse and stage pending tasks from the project's Window Tide task catalogs (`docs/tasks/`). Reports that discovery skipped (unreadable, or missing an ID or title) or that share an ID are listed in an expandable notice at the top of the drawer, and the daemon logs them as a warning.
    - **Drag-and-Drop Reordering**: Intuitively prioritize task execution order.
-   - **Pipeline Presets**: Assign one of the presets saved in the daemon (`GET /api/pipelines`) to each queued task. The **Pipelines** tab lists every saved preset with its stages, its review round limit and any failed or stale model, offers New pipeline, Edit, Clone, Set default and Archive, and lists archived presets (`GET /api/pipelines?includeArchived=true`) with Restore (`POST /api/pipelines/:id/unarchive`). Archive shows which waiting tasks (never started) will leave their queues, in every project (`GET /api/pipelines/:id/archive-preview`), and asks for a new default when archiving the default; `POST /api/pipelines/:id/archive` then removes them and archives in one transaction. Started tasks keep running on their pipeline copy, and a running drain skips any task removed from its queue. The editor sets each stage as harness → model → effort from the model catalog (`claude`, `codex`, `opencode`, `homelab`; failed models are disabled), sets the review round limit, and can register and test a missing model in place; an edit sends only the fields you changed. Pipelines are global: the tab is the same whichever project is selected. The drawer re-reads the catalog from disk each time it opens.
+   - **Pipeline Presets**: Assign one of the presets saved in the daemon (`GET /api/pipelines`) to each queued task. The **Pipelines** tab lists every saved preset with its stages, its review round limit and any failed or stale model, offers New pipeline, Edit, Clone, Set default and Archive, and lists archived presets (`GET /api/pipelines?includeArchived=true`) with Restore (`POST /api/pipelines/:id/unarchive`). Archive shows which waiting tasks (never started) will leave their queues, in every project (`GET /api/pipelines/:id/archive-preview`), and asks for a new default when archiving the default; `POST /api/pipelines/:id/archive` then removes them and archives in one transaction. Started tasks keep running on their pipeline copy, and a running drain skips any task removed from its queue. The editor sets each stage as harness → model → effort → sandbox from the model catalog (`claude`, `codex`, `opencode`, `homelab`; failed models are disabled), sets the review round limit, and can register and test a missing model in place; an edit sends only the fields you changed. Pipelines are global: the tab is the same whichever project is selected. The drawer re-reads the catalog from disk each time it opens.
    - Every list comes from the daemon: projects, catalogs, queue rows, pipelines, CLI harnesses and home-lab servers. When the daemon is unreachable or a probe fails, the cockpit shows empty or error states, never sample records.
 3. **Live Integrated Terminal Console**:
    - Shows the active task's harness stdout and stderr, streamed over `/ws/terminal`. The socket survives React StrictMode and reconnects after drops or a daemon restart (retrying again on a network or visibility change once its attempts run out). It refreshes the run on every reconnect (re-sending any subscription), shows only the active task's output, and keeps at most 1,000 frames. The server pings clients every 30 s and drops any that stop answering. A closed browser never stops a harness.
@@ -199,7 +208,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
   ```bash
   curl -s http://127.0.0.1:4000/api/harnesses | jq .
   ```
-- **Model Catalog** (models and effort levels per harness):
+- **Model Catalog** (models, effort levels and sandbox modes per harness):
   ```bash
   curl -s http://127.0.0.1:4000/api/harnesses/models | jq .
   ```

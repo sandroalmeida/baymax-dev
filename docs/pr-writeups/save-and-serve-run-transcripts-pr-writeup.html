@@ -1,0 +1,761 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Save and serve run transcripts</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Save and serve run transcripts</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-save-and-serve-run-transcripts.html"><code>task-save-and-serve-run-transcripts.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 12 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1453</span> / <span style="color:var(--bad)">−37</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Every harness execution now has a transcript: one JSON line per event or raw chunk, appended
+       synchronously to <code>transcripts/&lt;executionId&gt;.jsonl</code> beside the database file as
+       it arrives. A new route serves it in pages by sequence number, and the live frames on
+       <code>/ws/terminal</code> carry the same <code>executionId</code> and <code>seq</code>, so a
+       client can read the saved part and continue from the socket. A Claude message line now keeps
+       its other fields, so the transcript holds everything the CLI printed. Look hardest at the
+       write-then-send order in <code>executionOutput</code> and at the path rules. Of the +1453
+       lines, 1033 are two new test files.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Agent output went only to the browser sockets open at that moment, and the cockpit keeps at
+     most 1,000 frames. Nothing could be read back afterwards, and a run that halted overnight left
+     only its halt message.</p>
+  <ul>
+    <li>M8.2·2 (the transcript view) needs the saved lines, the sequence numbers and a way to join a live run without a gap.</li>
+    <li>The M8.1·2 review found that Claude message events dropped the rest of the CLI's line; the report folded that fix in, because a transcript is meant to be the run's full output.</li>
+    <li>A transcript is an audit trail, like the execution record: it must never be able to fail a run.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.1-run-records-and-transcripts/task-save-and-serve-run-transcripts.html"><code>task-save-and-serve-run-transcripts.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Output frames were broadcast and forgotten; nothing was on disk.</li>
+        <li>Frames named the task but not the execution, and had no order a client could resume from.</li>
+        <li>A Claude message event carried one content block; the line's <code>parent_tool_use_id</code>, <code>uuid</code>, <code>timestamp</code> and <code>tool_use_result</code> were dropped.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>One append-only JSONL file per execution, written line by line, readable after a restart or a kill.</li>
+        <li><code>GET /api/executions/:id/transcript</code> pages through it; frames carry <code>executionId</code> and <code>seq</code>, and a line is on disk before its frame is sent.</li>
+        <li>The first event of each Claude message line carries the rest of that line as <code>envelope</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/transcript.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The writer and the reader. <code>TranscriptWriter</code> appends to <code>&lt;directory&gt;/&lt;executionId&gt;.jsonl</code> with a synchronous <code>writeSync</code> per line, so nothing is buffered in the daemon. Since the rework it opens the file with its first line (mode 600, directory 700), so an execution that prints nothing leaves no file. The sequence number advances only once a line is written. <code>readTranscript</code> returns the lines after a sequence number, at most a page of them, with the file size; a missing file, an unusable directory and a torn last line are all an empty or shorter transcript, never an error. <code>transcriptPath</code> refuses any ID that is not letters, digits, <code>_</code> or <code>-</code>, and <code>isInsideRepository</code> resolves symlinks through the part of the path that exists.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">68</span>  <span class="add">let openTranscripts = 0;</span>
+<span class="ln">69</span>  <span class="add"></span>
+<span class="ln">70</span>  <span class="add">/** How many transcript files this process holds open right now. */</span>
+<span class="ln">71</span>  <span class="add">export function openTranscriptCount(): number {</span>
+<span class="ln">72</span>  <span class="add">  return openTranscripts;</span>
+<span class="ln">73</span>  <span class="add">}</span>
+<span class="ln">74</span>  <span class="add"></span>
+<span class="ln">75</span>  <span class="add">/**</span>
+<span class="ln">76</span>  <span class="add"> * Appends an execution&#x27;s output to its transcript, one JSON object per line, as each line</span>
+<span class="ln">77</span>  <span class="add"> * arrives. Every append is synchronous, so a daemon killed mid-phase has lost nothing it received.</span>
+<span class="ln">78</span>  <span class="add"> * The file is opened by the first line: an execution that prints nothing leaves no file, and has</span>
+<span class="ln">79</span>  <span class="add"> * nothing to close. A transcript holds whatever an agent printed and whatever its tools showed</span>
+<span class="ln">80</span>  <span class="add"> * it, so the directory and the file are readable by the owner only.</span>
+<span class="ln">81</span>  <span class="add"> */</span>
+<span class="ln">82</span>  <span class="add">export class TranscriptWriter {</span>
+<span class="ln">83</span>  <span class="add">  private fd: number | null = null;</span>
+<span class="ln">84</span>  <span class="add">  private closed = false;</span>
+<span class="ln">85</span>  <span class="add">  private seq = 0;</span>
+<span class="ln">86</span>  <span class="add">  readonly filePath: string;</span>
+<span class="ln">87</span>  <span class="add"></span>
+<span class="ln">88</span>  <span class="add">  constructor(</span>
+<span class="ln">89</span>  <span class="add">    private readonly directory: string,</span>
+<span class="ln">90</span>  <span class="add">    executionId: string,</span>
+<span class="ln">91</span>  <span class="add">  ) {</span>
+<span class="ln">92</span>  <span class="add">    const filePath = transcriptPath(directory, executionId);</span>
+<span class="ln">93</span>  <span class="add">    if (!filePath) throw new Error(`Invalid execution ID for a transcript: ${executionId}`);</span>
+<span class="ln">94</span>  <span class="add">    this.filePath = filePath;</span>
+<span class="ln">95</span>  <span class="add">  }</span>
+<span class="ln">96</span>  <span class="add"></span>
+<span class="ln">97</span>  <span class="add">  /** Writes one line and returns it. The sequence number advances only once the line is written. */</span>
+<span class="ln">98</span>  <span class="add">  append(stream: TranscriptStream, payload: TranscriptPayload, ts: string): TranscriptLine {</span>
+<span class="ln">99</span>  <span class="add">    if (this.closed) throw new Error(&#x27;Transcript is closed&#x27;);</span>
+<span class="ln">100</span>  <span class="add">    const line: TranscriptLine = { seq: this.seq + 1, ts, stream, ...payload };</span>
+<span class="ln">101</span>  <span class="add">    const text = `${JSON.stringify(line)}\n`;</span>
+<span class="ln">102</span>  <span class="add">    if (this.fd === null) {</span>
+<span class="ln">103</span>  <span class="add">      fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });</span>
+<span class="ln">104</span>  <span class="add">      this.fd = fs.openSync(this.filePath, &#x27;a&#x27;, 0o600);</span>
+<span class="ln">105</span>  <span class="add">      openTranscripts += 1;</span>
+<span class="ln">106</span>  <span class="add">    }</span>
+<span class="ln">107</span>  <span class="add">    fs.writeSync(this.fd, text);</span>
+<span class="ln">108</span>  <span class="add">    this.seq = line.seq;</span>
+<span class="ln">109</span>  <span class="add">    return line;</span>
+<span class="ln">110</span>  <span class="add">  }</span>
+<span class="ln">111</span>  <span class="add"></span>
+<span class="ln">112</span>  <span class="add">  close(): void {</span>
+<span class="ln">113</span>  <span class="add">    this.closed = true;</span>
+<span class="ln">114</span>  <span class="add">    if (this.fd === null) return;</span>
+<span class="ln">115</span>  <span class="add">    const fd = this.fd;</span>
+<span class="ln">116</span>  <span class="add">    this.fd = null;</span>
+<span class="ln">117</span>  <span class="add">    openTranscripts -= 1;</span>
+<span class="ln">118</span>  <span class="add">    fs.closeSync(fd);</span>
+<span class="ln">119</span>  <span class="add">  }</span>
+<span class="ln">120</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/transcript.ts:60</span></div>
+        <p><b>A directory inside the repository whose name starts with two dots is judged to be outside it.</b> <code>relative.startsWith('..')</code> is also true for <code>..baymax/transcripts</code>, so <code>isInsideRepository('&lt;repo&gt;/..baymax/transcripts', '&lt;repo&gt;')</code> returns <code>false</code>. I ran a queue with that directory on the built tree. The transcript was written inside the repository, and the next step halted the run as <code>FOREIGN_GIT_CONFLICT</code> on <code>..baymax/transcripts/&lt;id&gt;.jsonl</code>. That is the case the report's Constraint rules out. With <code>.baymax/transcripts</code> the check holds and nothing is written.</p>
+        <p>Not blocking, because it takes a directory name nobody is likely to choose. It is worth taking in the same round: test for <code>relative === '..'</code> or a <code>'..' + path.sep</code> prefix, and add the case to the unit test at <code>test/transcript.test.ts:53</code>. <code>assertRepositoryFileContained</code> in <code>src/orchestrator/repository.ts</code> uses the same test, but there a false match only refuses a file.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>isInsideRepository</code> (<code>src/orchestrator/transcript.ts</code>): a path is outside only when it is <code>..</code> or starts with <code>..</code> followed by the path separator, so <code>&lt;repo&gt;/..baymax/transcripts</code> is inside and nothing is written there. The unit test covers <code>..baymax</code>, <code>...</code>, <code>..</code> and <code>../..baymax</code>. Mutation: the old <code>startsWith('..')</code> → 1 red. I left <code>assertRepositoryFileContained</code> alone, as you note its false match only refuses a file; it is outside this report.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/transcript.ts:144</span></div>
+        <p>Two small things, both optional.</p>
+        <p><b><code>size</code> is the length of the decoded text, not of the file.</b> The two differ when the cut-off last line ends inside a multi-byte character: <code>readTranscript</code> returned 150 for a file of 148 bytes. Reading the file as a <code>Buffer</code> gives the real size and saves a second pass over the text.</p>
+        <p><b>File modes (line 76).</b> The directory and the files get the default modes, 755 and 644 under the usual umask, the same as the database beside them. A transcript holds everything an agent printed, including whatever a tool showed it. Creating them as 700 and 600 would cost nothing.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both taken. <code>readTranscript</code> reads the file as a <code>Buffer</code> and reports its length, and a test cuts a line inside the three bytes of “→” and compares with <code>fs.statSync</code> (mutation: decoded length → 1 red). The directory is created with mode 700 and the file with 600, with a test that no group or other bit is set (mutation: 644 → 1 red). The README says so.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/transcript.ts:54</span></div>
+        <p><b>Round 2. On a volume that ignores letter case, a directory inside the repository that is spelled in another case is judged to be outside it.</b> It is the gap round 1 found for a two-dot name, reached another way. macOS volumes ignore case by default. <code>resolveExisting</code> calls <code>fs.realpathSync</code>, which keeps the spelling it is given. The repository path comes from <code>fs.realpath</code>, which returns the spelling on disk. So <code>isInsideRepository('&lt;parent&gt;/REPO/.baymax/transcripts', '&lt;parent&gt;/repo')</code> returns <code>false</code>.</p>
+        <p>I ran a queue with that directory through the coordinator. The transcript was written to <code>.baymax/transcripts/&lt;id&gt;.jsonl</code> inside the repository, and nothing was logged. The run halted after refine as <code>FOREIGN_GIT_CONFLICT</code> on that file. That is the case the report's Constraint rules out.</p>
+        <p>Not blocking. It needs the data directory to be inside a managed repository, and its path to be spelled in another case, for example in <code>BAYMAX_DB_PATH</code>. It is worth taking in this round because the fix is one word: <code>fs.realpathSync.native</code> on line 54 returns the spelling on disk. With it the same run completes, nothing is written in the repository, the reason is logged for each of the three executions, and the 33 tests of the two new files pass. A unit case for it has to check first that the volume ignores case.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken: <code>resolveExisting</code> now uses <code>fs.realpathSync.native</code>, which returns the spelling on disk, so two spellings of one directory resolve to the same path and a transcripts directory inside the repository is recognised whatever its case. The unit test “knows a directory inside the repository when its path is spelled in another letter case” first checks whether the volume ignores case (it does on this machine) and asserts the answer for each kind of volume. Mutation: the non-native call → 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/transcript.ts:56</span></div>
+        <p><b>Round 3. The letter-case gap is closed.</b> With the call changed back to the non-native one, the new unit test turns red on this volume. On the built module I also tried the repository's name in another case, a name in the other Unicode normal form, a symlink in the data directory that points into the repository, a repository reached through a symlink, a relative directory, and a sibling directory whose name starts with the repository's name. Each is judged correctly.</p>
+        <p>One case is judged wrongly and is still safe. A symlink in the data directory that points at a directory in the repository which does not exist yet is judged to be outside. The first write through it then fails with <code>ENOENT</code>, which the coordinator logs, and nothing is created in the repository. No change needed.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>executePhase</code> used to broadcast stdout and stderr chunks itself. It now builds one <code>ExecutionOutput</code> per execution and hands it to the runner (for stdout and stderr) and to <code>recordingAdapter</code> (for events). Each line is saved first and then sent as a frame carrying <code>executionId</code> and the line's <code>seq</code>. An event-mode adapter's stdout is rendered text: it is sent with the <code>executionId</code> and never saved. If the transcript cannot be opened or written, the reason is logged once for that execution and the frames go on without a sequence number. Since the rework the writer is built by the first saved line, and the output is closed when the adapter returns or throws and again when the runner returns or throws.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1048</span>  <span class="del">      onStdoutChunk: (chunk: string) =&gt;</span>
+<span class="ln">1049</span>  <span class="del">        this.options.multiplexer?.broadcast({</span>
+<span class="ln">1050</span>  <span class="del">          type: &#x27;task:stdout&#x27;,</span>
+<span class="ln">1051</span>  <span class="del">          timestamp: new Date().toISOString(),</span>
+<span class="ln">1052</span>  <span class="del">          taskId,</span>
+<span class="ln">1053</span>  <span class="del">          chunk,</span>
+<span class="ln">1054</span>  <span class="del">          data: { chunk },</span>
+<span class="ln">1055</span>  <span class="del">        }),</span>
+<span class="ln">1056</span>  <span class="del">      onStderrChunk: (chunk: string) =&gt;</span>
+<span class="ln">1057</span>  <span class="del">        this.options.multiplexer?.broadcast({</span>
+<span class="ln">1058</span>  <span class="del">          type: &#x27;task:stderr&#x27;,</span>
+<span class="ln">1059</span>  <span class="del">          timestamp: new Date().toISOString(),</span>
+<span class="ln">1060</span>  <span class="del">          taskId,</span>
+<span class="ln">1061</span>  <span class="del">          chunk,</span>
+<span class="ln">1062</span>  <span class="del">          data: { chunk },</span>
+<span class="ln">1063</span>  <span class="del">        }),</span>
+<span class="ln">1064</span>  <span class="del">    };</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1079</span>  <span class="add">      onStdoutChunk: output.stdout,</span>
+<span class="ln">1080</span>  <span class="add">      onStderrChunk: output.stderr,</span>
+<span class="ln">1081</span>      };
+<span class="com">…</span>
+<span class="ln">1094</span>  <span class="add">    try {</span>
+<span class="ln">1095</span>  <span class="add">      return { ...(await runPhase()), ...reported };</span>
+<span class="ln">1096</span>  <span class="add">    } finally {</span>
+<span class="ln">1097</span>  <span class="add">      // Whatever the runner did, including returning before it reached the adapter.</span>
+<span class="ln">1098</span>  <span class="add">      output.close();</span>
+<span class="ln">1099</span>  <span class="add">    }</span>
+<span class="com">…</span>
+<span class="ln">1194</span>  <span class="add">  private executionOutput(</span>
+<span class="ln">1195</span>  <span class="add">    executionId: string,</span>
+<span class="ln">1196</span>  <span class="add">    taskId: string,</span>
+<span class="ln">1197</span>  <span class="add">    repositoryPath: string,</span>
+<span class="ln">1198</span>  <span class="add">    readsEvents: boolean,</span>
+<span class="ln">1199</span>  <span class="add">  ): ExecutionOutput {</span>
+<span class="ln">1200</span>  <span class="add">    // The transcript is opened by its first line, so a phase that prints nothing (a runner that</span>
+<span class="ln">1201</span>  <span class="add">    // stops in its own pre-check) leaves no file and holds nothing open.</span>
+<span class="ln">1202</span>  <span class="add">    let writer: TranscriptWriter | null = null;</span>
+<span class="ln">1203</span>  <span class="add">    let unavailable = false;</span>
+<span class="ln">1204</span>  <span class="add">    const disable = (reason: string) =&gt; {</span>
+<span class="ln">1205</span>  <span class="add">      console.error(`[baymax] transcript not saved for execution ${executionId}: ${reason}`);</span>
+<span class="ln">1206</span>  <span class="add">      unavailable = true;</span>
+<span class="ln">1207</span>  <span class="add">      try {</span>
+<span class="ln">1208</span>  <span class="add">        writer?.close();</span>
+<span class="ln">1209</span>  <span class="add">      } catch {</span>
+<span class="ln">1210</span>  <span class="add">        // Already unusable.</span>
+<span class="ln">1211</span>  <span class="add">      }</span>
+<span class="ln">1212</span>  <span class="add">      writer = null;</span>
+<span class="ln">1213</span>  <span class="add">    };</span>
+<span class="ln">1214</span>  <span class="add">    const save = (stream: TranscriptStream, payload: TranscriptPayload, ts: string) =&gt; {</span>
+<span class="ln">1215</span>  <span class="add">      if (unavailable) return undefined;</span>
+<span class="ln">1216</span>  <span class="add">      try {</span>
+<span class="ln">1217</span>  <span class="add">        if (!writer) {</span>
+<span class="ln">1218</span>  <span class="add">          const directory = this.transcriptsDir;</span>
+<span class="ln">1219</span>  <span class="add">          if (!directory) {</span>
+<span class="ln">1220</span>  <span class="add">            unavailable = true;</span>
+<span class="ln">1221</span>  <span class="add">            return undefined;</span>
+<span class="ln">1222</span>  <span class="add">          }</span>
+<span class="ln">1223</span>  <span class="add">          if (isInsideRepository(directory, repositoryPath)) {</span>
+<span class="ln">1224</span>  <span class="add">            // A file there would be a foreign change and trip the bundle check.</span>
+<span class="ln">1225</span>  <span class="add">            disable(`${directory} is inside the repository ${repositoryPath}`);</span>
+<span class="ln">1226</span>  <span class="add">            return undefined;</span>
+<span class="ln">1227</span>  <span class="add">          }</span>
+<span class="ln">1228</span>  <span class="add">          writer = new TranscriptWriter(directory, executionId);</span>
+<span class="ln">1229</span>  <span class="add">        }</span>
+<span class="ln">1230</span>  <span class="add">        return writer.append(stream, payload, ts).seq;</span>
+<span class="ln">1231</span>  <span class="add">      } catch (error) {</span>
+<span class="ln">1232</span>  <span class="add">        disable(error instanceof Error ? error.message : String(error));</span>
+<span class="ln">1233</span>  <span class="add">        return undefined;</span>
+<span class="ln">1234</span>  <span class="add">      }</span>
+<span class="ln">1235</span>  <span class="add">    };</span>
+<span class="ln">1236</span>  <span class="add">    const chunkFrame = (type: &#x27;task:stdout&#x27; | &#x27;task:stderr&#x27;, chunk: string, saved: boolean) =&gt; {</span>
+<span class="ln">1237</span>  <span class="add">      const timestamp = new Date().toISOString();</span>
+<span class="ln">1238</span>  <span class="add">      const stream = type === &#x27;task:stdout&#x27; ? &#x27;stdout&#x27; : &#x27;stderr&#x27;;</span>
+<span class="ln">1239</span>  <span class="add">      const seq = saved ? save(stream, { chunk }, timestamp) : undefined;</span>
+<span class="ln">1240</span>  <span class="add">      this.options.multiplexer?.broadcast({</span>
+<span class="ln">1241</span>  <span class="add">        type,</span>
+<span class="ln">1242</span>  <span class="add">        timestamp,</span>
+<span class="ln">1243</span>  <span class="add">        taskId,</span>
+<span class="ln">1244</span>  <span class="add">        executionId,</span>
+<span class="ln">1245</span>  <span class="add">        ...(seq === undefined ? {} : { seq }),</span>
+<span class="ln">1246</span>  <span class="add">        chunk,</span>
+<span class="ln">1247</span>  <span class="add">        data: { chunk },</span>
+<span class="ln">1248</span>  <span class="add">      });</span>
+<span class="ln">1249</span>  <span class="add">    };</span>
+<span class="ln">1250</span>  <span class="add">    return {</span>
+<span class="ln">1251</span>  <span class="add">      // An event-mode adapter&#x27;s stdout is text rendered from its events: sent, never saved twice.</span>
+<span class="ln">1252</span>  <span class="add">      stdout: (chunk) =&gt; chunkFrame(&#x27;task:stdout&#x27;, chunk, !readsEvents),</span>
+<span class="ln">1253</span>  <span class="add">      stderr: (chunk) =&gt; chunkFrame(&#x27;task:stderr&#x27;, chunk, true),</span>
+<span class="ln">1254</span>  <span class="add">      event: (event) =&gt; {</span>
+<span class="ln">1255</span>  <span class="add">        const timestamp = new Date().toISOString();</span>
+<span class="ln">1256</span>  <span class="add">        const seq = save(&#x27;event&#x27;, { event }, timestamp);</span>
+<span class="ln">1257</span>  <span class="add">        this.options.multiplexer?.broadcast({</span>
+<span class="ln">1258</span>  <span class="add">          type: &#x27;task:event&#x27;,</span>
+<span class="ln">1259</span>  <span class="add">          timestamp,</span>
+<span class="ln">1260</span>  <span class="add">          taskId,</span>
+<span class="ln">1261</span>  <span class="add">          executionId,</span>
+<span class="ln">1262</span>  <span class="add">          ...(seq === undefined ? {} : { seq }),</span>
+<span class="ln">1263</span>  <span class="add">          data: { event },</span>
+<span class="ln">1264</span>  <span class="add">        });</span>
+<span class="ln">1265</span>  <span class="add">      },</span>
+<span class="ln">1266</span>  <span class="add">      close: () =&gt; {</span>
+<span class="ln">1267</span>  <span class="add">        // Nothing is saved after the phase has ended; closing twice is harmless.</span>
+<span class="ln">1268</span>  <span class="add">        unavailable = true;</span>
+<span class="ln">1269</span>  <span class="add">        try {</span>
+<span class="ln">1270</span>  <span class="add">          writer?.close();</span>
+<span class="ln">1271</span>  <span class="add">        } catch {</span>
+<span class="ln">1272</span>  <span class="add">          // Nothing more can be written either way.</span>
+<span class="ln">1273</span>  <span class="add">        }</span>
+<span class="ln">1274</span>  <span class="add">        writer = null;</span>
+<span class="ln">1275</span>  <span class="add">      },</span>
+<span class="ln">1276</span>  <span class="add">    };</span>
+<span class="ln">1277</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1210</span></div>
+        <p><b>The transcript file is opened before the phase runner starts and closed only inside the adapter call. A phase that never reaches the adapter leaves the file open, and leaves an empty transcript that no execution record names.</b></p>
+        <p><code>executePhase</code> builds the output at line 1057, and <code>executionOutput</code> opens the file there (line 1210). The only call that closes the output is in the <code>finally</code> of <code>recordingAdapter</code>'s <code>execute</code> (line 1171). Each of the four runners can return before it calls <code>adapter.execute</code>: the pre-check at <code>refine.ts:114</code>, <code>implement.ts:34</code>, <code>review.ts:34</code> and <code>rework.ts:36</code>.</p>
+        <p>Measured on the built tree, with the report changed between the coordinator's evaluation and the runner's pre-check. The run halts as <code>NEEDS_CLARIFICATION</code>. <code>transcripts/</code> holds a 0-byte <code>&lt;id&gt;.jsonl</code>. No execution record has that ID, so nothing can reach the file through the API. <code>lsof</code> still lists the file as open after the run has ended, and after <code>daemon.stop()</code>.</p>
+        <p>The report's Approach, step 2, says the writer opens on the first line and closes when the adapter returns or throws. The closing is not tested either: with <code>output.close()</code> removed from line 1171, all 26 new tests pass.</p>
+        <p>The window is small in normal use: the report has to change in the few milliseconds between the two evaluations. Each time it does, the daemon keeps one descriptor until it exits, and the empty file stays for good, because nothing deletes transcripts.</p>
+        <p><b>Required:</b> open the file when the first line is written, as the report says, so that a phase which writes nothing leaves no file and has nothing to close. Or close the output in <code>executePhase</code> when the runner returns or throws. Add a test for a phase whose runner returns before the adapter runs, and a test that fails when a transcript is still open after its phase has ended. I tried the first option in a scratch copy: the same probe then finds no file and no open descriptor, and all 26 tests stay green.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed the first way, and the second as well. <code>TranscriptWriter</code> no longer touches the file system in its constructor: the first <code>append</code> creates the directory and opens the file, so an execution that prints nothing leaves no file and holds nothing open. In <code>executionOutput</code> the writer itself is now built on the first saved line, with the inside-repository check at that point. <code>executePhase</code> also closes the output in a <code>finally</code> around the runner, so the transcript is closed when the phase ends whatever path the runner took; the close in <code>recordingAdapter</code> stays, and closing twice is harmless. Tests in <code>test/transcript-drain.test.ts</code>: “leaves no file and nothing open for a phase whose runner stops before the harness runs” changes the report between the coordinator's evaluation and the runner's pre-check, and finds a <code>NEEDS_CLARIFICATION</code> halt, no execution record, no transcripts directory and no open transcript; “holds a transcript open only while its phase runs” counts open transcripts (<code>openTranscriptCount</code>) during a held phase and after the run. Mutations: file opened in the constructor → 1 red; coordinator saving a line before the runner → 7 red; transcript never closed → 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1199</span></div>
+        <p><b>Round 2. The round-1 blocker is fixed.</b> I checked it against the operating system, not only against the module's own counter. With a phase held open, <code>lsof</code> lists one <code>.jsonl</code> file open in the daemon's process, the running execution's. After the run it lists none. For a phase whose runner stops in its pre-check, with the report changed synchronously, the run halts as <code>NEEDS_CLARIFICATION</code> with no execution record, no transcripts directory and no open file.</p>
+        <p>A write that really fails behaves as the report says. I made <code>fs.writeSync</code> throw <code>ENOSPC</code> on the fourth line of each transcript. The run completed, the reason was logged once per execution, three lines read back, every frame was sent, only the first three carried <code>seq</code>, and no file stayed open.</p>
+        <p>One small thing, optional: the comment above <code>executionOutput</code> (line 1188) still begins “Opens an execution's transcript”. Since the rework the first saved line opens it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thank you for checking with <code>lsof</code>. The comment above <code>executionOutput</code> is corrected: it now says the transcript is opened by the first line saved.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/events.ts</span></h3>
+      <p>The Claude parser now builds a message line's block events first and puts the rest of the line (<code>envelope</code>: everything but the content blocks) on the first of them. A message line with no content blocks is kept as an unknown event instead of vanishing. Event kinds, rendered text, usage and session ID are unchanged; the existing suites pass unedited.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">286</span>            events.push({ kind: &#x27;unknown&#x27;, raw: item });
+<span class="ln">287</span>          }
+<span class="ln">288</span>        }
+<span class="ln">289</span>  <span class="del">      return events;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">301</span>          } else {
+<span class="ln">302</span>            blocks.push({ kind: &#x27;unknown&#x27;, raw: item });
+<span class="ln">303</span>          }
+<span class="ln">304</span>        }
+<span class="ln">305</span>  <span class="add">      const [first] = blocks;</span>
+<span class="ln">306</span>  <span class="add">      if (first) {</span>
+<span class="ln">307</span>  <span class="add">        // The rest of the line (who said it, when, for which tool call) rides on the first block,</span>
+<span class="ln">308</span>  <span class="add">        // so every field the CLI printed is kept once.</span>
+<span class="ln">309</span>  <span class="add">        const message = without(asRecord(event.message) ?? {}, [&#x27;content&#x27;]);</span>
+<span class="ln">310</span>  <span class="add">        (first as { envelope?: unknown }).envelope = { ...event, message };</span>
+<span class="ln">311</span>  <span class="add">      } else {</span>
+<span class="ln">312</span>  <span class="add">        // A message with no content blocks is still a line the CLI printed.</span>
+<span class="ln">313</span>  <span class="add">        blocks.push({ kind: &#x27;unknown&#x27;, raw: event });</span>
+<span class="ln">314</span>  <span class="add">      }</span>
+<span class="ln">315</span>  <span class="add">      events.push(...blocks);</span>
+<span class="ln">316</span>  <span class="add">      return events;</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/executions.ts</span></h3>
+      <p><code>GET /api/executions/:id/transcript?after=&amp;limit=</code>. The execution is looked up first and an unknown ID is a 404; only then is the file read, from the record's own ID. The response adds <code>running</code> (the record's state) to the page.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no transcript route —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">58</span>  <span class="add">  app.get&lt;{ Params: { id: string } }&gt;(&#x27;/api/executions/:id/transcript&#x27;, async (request, reply) =&gt; {</span>
+<span class="ln">59</span>  <span class="add">    if (!app.db) return reply.status(503).send(unavailable);</span>
+<span class="ln">60</span>  <span class="add">    const record = new ExecutionStore(app.db.getDatabase()).get(request.params.id);</span>
+<span class="ln">61</span>  <span class="add">    if (!record) {</span>
+<span class="ln">62</span>  <span class="add">      return reply.status(404).send({</span>
+<span class="ln">63</span>  <span class="add">        error: {</span>
+<span class="ln">64</span>  <span class="add">          code: &#x27;NOT_FOUND&#x27;,</span>
+<span class="ln">65</span>  <span class="add">          message: `Unknown execution ID: ${request.params.id}`,</span>
+<span class="ln">66</span>  <span class="add">          statusCode: 404,</span>
+<span class="ln">67</span>  <span class="add">        },</span>
+<span class="ln">68</span>  <span class="add">      });</span>
+<span class="ln">69</span>  <span class="add">    }</span>
+<span class="ln">70</span>  <span class="add">    const parsed = transcriptQuerySchema.safeParse(request.query);</span>
+<span class="ln">71</span>  <span class="add">    if (!parsed.success) {</span>
+<span class="ln">72</span>  <span class="add">      return reply</span>
+<span class="ln">73</span>  <span class="add">        .status(400)</span>
+<span class="ln">74</span>  <span class="add">        .send({ error: { code: &#x27;BAD_REQUEST&#x27;, message: parsed.error.message, statusCode: 400 } });</span>
+<span class="ln">75</span>  <span class="add">    }</span>
+<span class="ln">76</span>  <span class="add">    const directory = app.drainCoordinator?.transcriptsDir ?? getTranscriptsDir(app.db.dbPath);</span>
+<span class="ln">77</span>  <span class="add">    const page = directory</span>
+<span class="ln">78</span>  <span class="add">      ? readTranscript(directory, record.id, parsed.data)</span>
+<span class="ln">79</span>  <span class="add">      : { lines: [], lastSeq: parsed.data.after ?? 0, hasMore: false, size: 0 };</span>
+<span class="ln">80</span>  <span class="add">    return reply.send({</span>
+<span class="ln">81</span>  <span class="add">      data: { executionId: record.id, running: record.state === &#x27;running&#x27;, ...page },</span>
+<span class="ln">82</span>  <span class="add">    });</span>
+<span class="ln">83</span>  <span class="add">  });</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/executions.ts:60</span></div>
+        <p>Looking the ID up first and building the path from the record keeps request input away from the file system, and <code>transcriptPath</code> is a second gate behind it. Over real HTTP, <code>..%2Fbaymax.db</code>, <code>%2e%2e%2fbaymax.db</code>, <code>..%2F..%2Fbaymax.db</code> and a literal <code>../baymax.db</code> all answer 404. With the lookup no longer deciding, the 404 test turns red.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/executions.ts:81</span></div>
+        <p><b>Round 3, optional. No test reads the transcript of an <code>interrupted</code> execution.</b> With <code>running</code> changed to “anything not finished”, all 34 new tests pass. An interrupted record is what a killed daemon leaves behind, and it is the case where a client has to be told to stop waiting for the socket. The code is right: I killed a real daemon mid-phase, and a new daemon on the same database answered <code>running: false</code> for that execution. One assertion on a record that is still <code>running</code> when the daemon restarts would pin it.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/paths.ts</span></h3>
+      <p><code>getTranscriptsDir(dbPath)</code>: <code>transcripts/</code> beside the database file, or null for an in-memory database.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span></h3>
+      <p><code>HarnessAdapter.readsEvents</code>: an adapter says its stdout chunks are text rendered from events.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span></h3>
+      <p><code>readonly readsEvents = true</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/supervisor/adapters/codex.ts</span></h3>
+      <p><code>readonly readsEvents = true</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/types.ts</span></h3>
+      <p><code>TerminalFrame</code> gains optional <code>executionId</code> and <code>seq</code>. <code>src/server/ws/terminal.ts</code> did not need to change: it sends the frames it is given.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Where transcripts are kept, the transcript endpoint and its fields, and the two new frame fields with how a client joins a live run.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:262</span></div>
+        <p><b>The README does not name <code>envelope</code>.</b> It says a <code>task:event</code> carries a <code>kind</code> and the CLI's own object in <code>raw</code>. For a Claude message line, <code>raw</code> is one content block, and the rest of the line is now in <code>envelope</code> on the first block's event. #M8.2·2's raw-line toggle has to rebuild the line from the two. One sentence would do.</p>
+        <p>The same paragraph could say that a client connects to the socket before it reads the saved part. Focus area ① says so; the README does not. Both optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both sentences added to the README paragraph on frames: a client connects to the socket first and then reads the saved part, and for a Claude message <code>raw</code> is one block while the first event of each message line carries <code>envelope</code>, from which the line can be rebuilt.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/transcript.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>21 tests: the directory and file-name rules, the file opened by its first line and readable by its owner only, the writer (line on disk before the next call, numbering, a failed line not consuming a number), the reader (paging, the cap, a torn last line, a missing file) and the whole-line guarantee: every recorded Claude line is rebuilt from its events and compared with the recording.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/transcript.test.ts:130</span></div>
+        <p><b>The paging loop has no bound, so a paging regression hangs the suite instead of failing it.</b> With the reader changed to ignore <code>after</code>, this test never ends. The loop is synchronous, so Vitest's timeout cannot stop it. In my scratch copy the worker ran at full CPU until my runner's 240 s limit, and I then had to kill it by hand. <code>.github/workflows/ci.yml</code> sets no job timeout. <code>readAll</code> at <code>test/transcript-drain.test.ts:249</code> has the same shape. Give both loops a bound. Worth taking in the same round.</p>
+        <p>Two smaller gaps in this file, both optional:</p>
+        <ul>
+          <li><b>“Kept once” is not pinned.</b> With the envelope changed to keep <code>message.content</code> as well, all tests pass, because the rebuild at line 219 overwrites it. One assertion that <code>envelope.message</code> has no <code>content</code> would do.</li>
+          <li><b>No message line with several blocks.</b> Every message line in the recording has one block, so the check at line 218, that only the first block carries <code>envelope</code>, never sees a second one. I ran a line with four blocks by hand: the envelope is on the first only, and the line rebuilds exactly.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>All three taken. The paging loop in <code>test/transcript.test.ts</code> is bounded at 10 pages and <code>readAll</code> in <code>test/transcript-drain.test.ts</code> at 200, so a reader that stops advancing fails the test. “Kept once” is pinned: the rebuild test asserts that <code>envelope.message</code> has no <code>content</code> (mutation: content kept in the envelope → 2 red). A message line with four blocks (thinking, text, tool call, text) is now a test: the envelope is on the first block only and the line rebuilds exactly (mutation: envelope on every block → 1 red).</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/transcript-drain.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>13 tests through the real coordinator, adapters and API with a fake CLI that replays the recordings: read-back after a daemon restart; joining mid-phase from the API and the socket; the file on disk while the phase still runs; event-mode and raw harnesses; 404 for unknown and traversal IDs; query validation; a record with no file; a transcripts directory inside the repository; and a directory that cannot be written.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/transcript-drain.test.ts:529</span></div>
+        <p>Three things about this file. None blocks. The first two are worth taking in the same round.</p>
+        <ul>
+          <li><b>AC 8, a write that fails.</b> The test at line 529 makes the <i>open</i> fail. A failing append takes the <code>catch</code> at <code>drainCoordinator.ts:1219</code>, and nothing tests it. With that <code>catch</code> changed to rethrow, or to carry on without closing the transcript, all 26 tests pass. A throw there happens inside the supervisor's <code>data</code> handler for the child's output. I made <code>fs.writeSync</code> fail on the fourth line of each transcript by hand: the run completes, the reason is logged once per execution, the later frames carry no <code>seq</code>, and lines 1 to 3 read back. So it works, and it is not pinned. The Test plan's “failure rethrown → 1 red” holds for the open only.</li>
+          <li><b>Codex.</b> With <code>readsEvents</code> removed from <code>codex.ts</code>, all tests pass. The “never its rendered text” assertions at lines 394–408 read only the refine record, which is the Claude phase. The same assertions on the implement or review record would pin the second adapter.</li>
+          <li><b>A failing blocked test takes others with it.</b> <code>afterEach</code> waits for the run to end, and the stand-in CLI gives up after 15 s (line 65), which is longer than Vitest's 10 s hook limit. When a <code>block</code> test fails before it writes <code>release</code>, the hook fails with <code>Hook timed out in 10000ms</code> and keeps running. About five seconds later it stops and clears the shared <code>daemon</code>, and removes the shared <code>directory</code>, under whichever test is running by then. I reproduced it in a scratch copy with one failing assertion: an unrelated test then failed with <code>Cannot read properties of undefined (reading 'app')</code>. The failed test's own directory stays in the OS temp directory, sometimes next to a second one that holds only a new <code>baymax.db</code>. I saw this in every mutation run that failed a blocked test. Seven <code>baymax-transcripts-*</code> directories dated 15:10 to 15:39 today, before this review began, are still there; I left them. Writing <code>release</code> first in <code>afterEach</code>, or a stand-in limit under the hook limit, would avoid it. A green run leaves nothing behind.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>All three taken. A failing append is pinned by “logs a line it cannot append, once per execution, and carries on without it”: the fourth write of every transcript throws, the run completes, the reason is logged once per execution, lines 1 to 3 read back, every frame is still sent and only the first three carry <code>seq</code>, and no transcript is left open (mutations: rethrow → 2 red; carrying on without closing → 3 red). The event-mode assertions now run on the implement record as well as refine, which pins the Codex adapter's <code>readsEvents</code> (mutation: flag removed from <code>codex.ts</code> → 1 red). The stand-in CLI now gives up after 8 s, inside Vitest's 10 s hook limit, so a failed block test cannot outlive its own cleanup.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/transcript-drain.test.ts:589</span></div>
+        <p><b>Round 2. This test fails some of the time, and <code>npm run ci</code> fails with it. It changes the report and does not wait for the change to finish.</b></p>
+        <p>The test is “leaves no file and nothing open for a phase whose runner stops before the harness runs”, added in the rework. Its <code>beforeRunner</code> hook changes the report with <code>fs.writeFile</code> from <code>node:fs/promises</code> (line 589). The hook is called with <code>void</code> (line 154), so nothing waits for the write. <code>fs.writeFile</code> empties the file first and writes the new text afterwards. The runner's pre-check reads the report a moment later, and sometimes reads it while it is empty. An empty report is evaluated as <code>UNEXPECTED_STATUS</code>, so the run halts with that reason and line 596 fails:</p>
+<pre><code>AssertionError: expected &#x27;UNEXPECTED_STATUS&#x27; to be &#x27;NEEDS_CLARIFICATION&#x27;
+ ❯ test/transcript-drain.test.ts:596:30</code></pre>
+        <p>Measured on this working tree, unchanged, on Node 25.2.1:</p>
+        <ul>
+          <li>The full suite, <code>npm run ci</code> twice and <code>npm test</code> 16 times: 17 runs passed and 1 failed.</li>
+          <li>The two new test files run together: 41 runs, 7 failed.</li>
+          <li><code>test/transcript-drain.test.ts</code> run alone: 15 runs, 1 failed.</li>
+          <li>This test run alone: 38 runs, none failed.</li>
+        </ul>
+        <p>Every failure was this test, with this message. The test also failed in 17 of my 36 mutation runs. It saves no line and reads no transcript, so none of those mutations can have caused it. Any “n red” count in the Test plan that came from a run of this file may include it.</p>
+        <p>The code under test is right. With the report changed by <code>writeFileSync</code>, the same scenario gives a <code>NEEDS_CLARIFICATION</code> halt, no execution record, no transcripts directory and no open file. With that one change the two files passed 20 runs of 20. I alternated them with 20 runs of the file as it is, and 4 of those failed.</p>
+        <p><b>Required:</b> make the change to the report complete before the runner reads it. <code>writeFileSync</code> in the hook does that. The hook runs inside <code>adapterFactory</code>, which is synchronous, so it cannot be awaited there. Type the hook as returning <code>void</code> (line 116), so that a promise cannot be handed to it again. Then run the suite several times, and count the rework's mutations again.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed as required. The hook writes the report with <code>writeFileSync</code>, so the change is complete before the factory returns and the runner can never read the report half-written. The hook is typed as returning <code>void</code> and is no longer called with <code>void</code>, so a promise cannot be handed to it again. Stability, measured on this machine after the fix: the two new test files run together passed 30 runs of 30, and the full suite passed 5 runs of 5 (one <code>npm run ci</code> and four <code>npm test</code>; 110 files, 1473 tests). You were right that the flaky test could inflate the mutation counts: I re-ran all of the rework's mutations on the fixed tests, with a no-op control that gave 0 red. One count changed: “carrying on without closing” is 2 red, not 3. The Test plan is corrected.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/transcript-drain.test.ts:592</span></div>
+        <p><b>Round 3. The round-2 blocker is fixed.</b> The hook changes the report with <code>writeFileSync</code>, so the write is complete before the factory returns, and the runner cannot read the report half-written. I read the other twelve tests in this file for the same kind of race and found none. Each waits on a condition, or compares frames with lines while the stand-in CLI is held and has nothing more to print.</p>
+        <p>Measured on this working tree, unchanged, on Node 25.2.1. The machine was busy with other work the whole time (load average 5 to 52 on 10 cores):</p>
+        <ul>
+          <li>The two new test files run together: 70 runs, 70 passed.</li>
+          <li>The full suite: 12 runs, 12 passed (two <code>npm run ci</code> and ten <code>npm test</code>; 110 files, 1,473 tests). Three of them ran at a load average of 37 to 48.</li>
+          <li>The test that used to fail also passed in each of my 42 mutation runs. In round 2 it failed in 17 of 36.</li>
+        </ul>
+        <p>Round 2 measured 7 failures in 41 runs of the two files. At that rate, 70 passes in a row would happen less than once in 100,000 tries.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/transcript-drain.test.ts:119</span></div>
+        <p><b>Round 3, optional. The <code>void</code> return type does not stop a promise.</b> The round-2 reply says the hook's type means a promise cannot be handed to it again. TypeScript accepts an <code>async</code> function where a function returning <code>void</code> is expected. I checked with this repository's <code>tsc --strict</code>, which accepts it. The lint rules in <code>eslint.config.js</code> are the set that needs no type information, so they do not flag it either. What guards the hook today is its comment. To have the test enforce it, <code>adapterFactory</code> could throw when the hook returns anything. Not needed for this report.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Write, then send; one counter per execution</h3>
+      <p>The live join is correct only if a frame with <code>seq</code> n is never sent before line n
+         is readable, and if events, stdout and stderr share one counter in arrival order. Both hold
+         because <code>executionOutput</code> does the synchronous append and then the broadcast in
+         the same call, and the writer owns the counter. When the transcript is unavailable, frames
+         are sent without <code>seq</code> rather than with numbers that name no line. A client
+         should subscribe before it reads the saved part, then drop frames whose <code>seq</code> is
+         not greater than the page's <code>lastSeq</code>.</p>
+    </div>
+    <div class="card">
+      <h3>② Where transcripts live</h3>
+      <p>The report says <code>$BAYMAX_HOME/transcripts</code>. They are written to
+         <code>transcripts/</code> beside the database file, which is the same place in the default
+         setup and follows <code>BAYMAX_DB_PATH</code> when that is set. The reason is isolation:
+         every test daemon runs on its own temporary database, so no test can write into the real
+         data directory, and a transcript stays with the execution records that name it. With an
+         in-memory database nothing is written. After the full suite,
+         <code>~/.baymax</code> still holds only <code>baymax.db</code>.</p>
+    </div>
+    <div class="card">
+      <h3>③ The path rules</h3>
+      <p>The route never builds a path from the request. It looks the ID up in
+         <code>executions</code> and answers 404 if there is no such record; the file name comes from
+         the record. <code>transcriptPath</code> is a second gate that refuses anything but letters,
+         digits, <code>_</code> and <code>-</code>. Before writing, the coordinator refuses a
+         directory that resolves inside the run's repository, following symlinks through the part
+         of the path that exists, because a file there would trip the bundle check.</p>
+    </div>
+    <div class="card">
+      <h3>④ What is and is not saved</h3>
+      <p>Event-mode runs save events and raw stderr; the rendered text is not saved because it
+         repeats its event. Runs with no event mode save raw stdout and stderr. The reader loads the
+         whole file for each page, which is simple and fine at today's sizes; an index is the
+         obvious next step if transcripts grow large. Known limit, stated in the report: the
+         supervisor decodes each output chunk on its own, so a multi-byte character split across
+         two pipe reads is already damaged before it reaches the transcript.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1 — full output after a restart</td><td>Three phases run, the daemon is stopped and started again on the same database, and each transcript read in pages of 4 equals the frames the socket delivered, numbered 1..n.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2 — joining mid-phase</td><td>With the CLI held before its last event, the saved part equals the frames so far; after release, the saved part plus the later frames give every number once and equal the final transcript. Mutations: frame sent before its line is written → 5 red; no <code>executionId</code> on frames → 5 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3 — killed daemon</td><td>The file read directly while the phase is still running ends in a newline and holds every line delivered so far; a file whose last line is cut off reads without an error. Mutations: writer deferring its write → 15 red; torn line raised as an error → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4 — unknown IDs and traversal</td><td>Unknown, encoded-traversal, <code>.jsonl</code>-suffixed and stray-file IDs all get 404 and no file content. Mutations: route skipping the lookup → 1 red; file name not checked → 2 red. One mutation survives and is equivalent: reading by the request's ID instead of the record's, after the lookup has matched them.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5 — what each kind of run saves</td><td>Event-mode: events and stderr only, rendered text sent without <code>seq</code>. Raw harness: stdout and stderr chunks in arrival order, including a line that looks like an event. Mutation: rendered text also saved → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 6 — whole lines</td><td>Every line of the Claude recording is rebuilt from its events (<code>envelope</code> plus the blocks' <code>raw</code>) and equals the recording; every Codex line is some event's <code>raw</code>. The M8.1·2 suites pass unedited. Mutation: envelope not set → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 7 — paging and validation</td><td>Pages neither skip nor repeat; <code>limit</code> 0, 2001, text and <code>after</code> −1, 1.5 are 400; size and <code>running</code> are returned. Mutations: <code>after</code> ignored → 1 red; sequence advancing on a failed write → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 8 — never inside the repository; failures logged</td><td>A directory inside the repository: nothing created, three log lines, run completes, frames sent without <code>seq</code>. An unwritable directory: three log lines, records and outcome unchanged. Mutations: inside-repository check removed → 1 red; lexical-only check → 1 red; failure rethrown → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 9 — tests stay in their temp directories; local CI</td><td><code>npm run ci</code>: 110 files, 1465 tests passed. Mutation: in-memory database given a directory → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — opened by the first line, closed when the phase ends</td><td>A phase whose runner stops in its pre-check: halt <code>NEEDS_CLARIFICATION</code>, no record, no transcripts directory, nothing open. A held phase has one transcript open; after the run, none. Mutations: opened in the constructor → 1 red; a line saved before the runner → 7 red; never closed → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — a failing append</td><td>The fourth write of every transcript throws: the run completes, one log line per execution, lines 1–3 read back, every frame sent and only three carry <code>seq</code>. Mutations: rethrow → 2 red; carrying on without closing → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — the nits taken</td><td>Two-dot directory inside the repository (mutation → 1 red); size in bytes (→ 1 red); owner-only modes (→ 1 red); Codex <code>readsEvents</code> (→ 1 red); envelope without content (→ 2 red) and on the first of several blocks only (→ 1 red); bounded paging loops.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — local CI</td><td><code>npm run ci</code> after the rework: 110 files, 1472 tests passed. All 11 rework mutations turned tests red and were restored with checksums verified.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework 2 — the flaky test, and stability</td><td>The pre-check test writes the report synchronously. The two new files together: 30 runs, 30 passed. The full suite: 5 runs, 5 passed (110 files, 1473 tests). All rework mutations were run again on the fixed tests, with a no-op control (0 red): 12 of 12 turn tests red, and the counts above are from that run.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework 2 — a path spelled in another letter case</td><td>On a volume that ignores case, a directory inside the repository is recognised under either spelling. Mutation: non-native <code>realpath</code> → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real data directory untouched</td><td>After the full suite and the mutation runs, <code>~/.baymax</code> holds only <code>baymax.db</code>, last modified before this run. Checked by hand.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Mutation restore</td><td>15 mutations, 14 red and 1 equivalent. Each file was restored from a saved copy with its checksum verified.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Real CLIs</td><td>Not run. Every process in the tests is a fake script replaying the recordings through the real adapters and supervisor.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Third review round. The round-2 blocker is fixed: the pre-check test now changes the report in one synchronous write. On this working tree, unchanged, the two new test files passed 70 runs of 70 and the full suite 12 runs of 12 (110 files, 1,473 tests), on a machine that was busy throughout. The letter-case gap in the inside-repository check is closed and has a test.</p>
+    <p>The nine acceptance criteria hold in the code, and each has a test that fails without it. Beyond the Test plan I killed a real daemon mid-phase and read its transcript back from a new one, joined a live phase from a real WebSocket client, ran the real OpenCode adapter, compared the Claude parser with the one at <code>HEAD</code>, and recorded every transcript file the whole suite writes: all 85 are inside the tests' own temporary directories. Of 42 mutations in a scratch copy, 38 turn a test red.</p>
+    <p>Two optional notes, inline above on <code>src/server/routes/executions.ts</code> and <code>test/transcript-drain.test.ts</code>. No new <code>FINDING</code>. For your QA: no real CLI has written a transcript yet, so run one real phase and open its transcript through the API.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 85 — Changes requested</b>
+    <p>Second review round. One blocking finding, inline above on <code>test/transcript-drain.test.ts</code>. Report returned to In progress.</p>
+    <p>A test added in the rework fails some of the time. “Leaves no file and nothing open for a phase whose runner stops before the harness runs” changes the report and does not wait for the write, so the runner sometimes reads the report while it is empty and halts as <code>UNEXPECTED_STATUS</code>. On this working tree the test failed in 1 of 18 runs of the full suite, in 7 of 41 runs of the two new test files, and in 1 of 15 runs of its own file. So <code>npm run ci</code> can fail with no change to the code, which the last acceptance criterion rules out. With the write made synchronous, a one-line change in the test, 20 runs of 20 passed.</p>
+    <p>The code itself holds. The round-1 blocker is fixed and every round-1 note is taken; I checked each one. The nine acceptance criteria hold in the code. Beyond the Test plan I killed a real daemon mid-phase and read its transcript back from a new one, joined a live phase from a real WebSocket client, ran the real OpenCode adapter, and made a real write fail. Of 36 mutations in a scratch copy, 31 turn a test red for a cause.</p>
+    <p>Not blocking, and worth taking in the same round: the inside-repository check misses a directory spelled in another letter case, on a volume that ignores case (<code>transcript.ts:54</code>). Optional: a stale comment (<code>drainCoordinator.ts:1188</code>), and one test count in this writeup, under General comments. No new <code>FINDING</code>.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 86 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>src/orchestrator/drainCoordinator.ts</code>. Report returned to In progress.</p>
+    <p>The transcript file is opened before the phase runner starts and closed only inside the adapter call. When a runner returns before it calls the adapter, the file stays open until the daemon exits, and an empty transcript that no execution record names is left behind. I measured both on the built tree. The report's Approach says to open the file on the first line, and nothing tests the closing. It takes the report changing in a window of a few milliseconds, so it is rare. The fix is a few lines.</p>
+    <p>The rest holds. All nine acceptance criteria pass their own tests, and <code>npm run ci</code> is green (110 files, 1,465 tests). Beyond the Test plan I killed a real daemon mid-phase and read its transcript back from a new one, joined a live phase from a real WebSocket client, and ran the real OpenCode adapter. Of 32 mutations in a scratch copy, 25 turn tests red.</p>
+    <p>Not blocking, and worth taking in the same round: the inside-repository check misses a directory whose name starts with two dots (<code>transcript.ts:60</code>); a paging regression hangs the unit suite instead of failing it (<code>transcript.test.ts:130</code>); and a failing append and the Codex flag are not tested (<code>transcript-drain.test.ts:529</code>). Optional: the smaller notes inline on <code>transcript.ts:144</code>, <code>README.md:262</code> and the two test files. One <code>FINDING</code> under General comments, <code>[ADJACENT]</code>: what a page read costs as a transcript grows.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. The blocking
+       finding is fixed, every note marked as worth taking in the same round is taken, and the
+       <code>FINDING</code> note is answered without a code change.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. The flaky test
+       is fixed and the suite was run repeatedly to confirm it; the letter-case gap is closed.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-06 via a drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk, read the whole diff and the three new files, checked each acceptance criterion against the code, and ran my own probes on the built tree on top of the Test plan.</p>
+    <ul>
+      <li><b>AC 1 and 3:</b> beyond the restart test, I killed a real daemon process with <code>SIGKILL</code> while the stand-in CLI was held before its last event. The file ended in a newline and held 13 lines, one for each of the 13 frames delivered before the kill. A new daemon on the same database reported the record as <code>interrupted</code> and <code>running: false</code>, and returned the 13 lines in pages of 5, equal to the file.</li>
+      <li><b>AC 2:</b> a real WebSocket client connected mid-phase, read 13 saved lines over HTTP, and received frame 14 from the socket. Saved lines plus later frames gave 1 to 14 once each, and the socket frame equalled its line. So <code>src/server/ws/terminal.ts</code> did not need to change.</li>
+      <li><b>AC 4:</b> see the note on <code>executions.ts</code>. The path is built from the record's ID, and <code>transcriptPath</code> refuses anything but letters, digits, <code>_</code> and <code>-</code>.</li>
+      <li><b>AC 5:</b> I ran the real <code>OpenCodeAdapter</code> with a stand-in binary through the coordinator. Stdout and stderr chunks are saved in arrival order, the stdout chunks joined equal what the binary printed, and every frame equals its line. For event mode, the Claude flag is pinned by a test and the Codex flag is not; see the note on <code>transcript-drain.test.ts</code>.</li>
+      <li><b>AC 6:</b> the recording has one block per message line, so I also ran a line with four blocks, a message with string content, and a user message with a text block. Each is whole in the events, and none changes the rendered text. A newline, U+2028, a lone surrogate, a NUL and an emoji each stay on one line of the file and read back unchanged. The M8.1·2 test files are not in the diff.</li>
+      <li><b>AC 7:</b> validation and paging hold as the Test plan says. One difference: ignoring <code>after</code> inside the reader does not turn a test red, it hangs one; see the note on <code>transcript.test.ts</code>.</li>
+      <li><b>AC 8:</b> a directory inside the repository is refused, through a symlinked parent too. It is not refused when its name starts with two dots; see the note on <code>transcript.ts:60</code>. A failing append behaves as the report says; see the note on <code>transcript-drain.test.ts</code>.</li>
+      <li><b>AC 9:</b> <code>npm run ci</code> passes on the working tree: typecheck, lint, format and build are clean, and all 110 files and 1,465 tests pass, the counts the Test plan gives. After it, <code>~/.baymax</code> held only <code>baymax.db</code> with the same size and modification time as before, <code>git status</code> was unchanged, and the run left nothing new in the OS temp directory. The two new files passed six more runs in a row in a scratch copy.</li>
+      <li><b>Mutations:</b> 32 in a scratch copy. 25 turn tests red, one of them by never finishing. Seven stay green. One is the equivalent one the writeup names. The other six are untested behaviour that works today: the close (the blocking note), a failing append (two mutations), the Codex flag, the envelope without the content blocks, and the route reading from the directory the coordinator was given.</li>
+      <li><b>Security:</b> the route is a read-only <code>GET</code> behind the same loopback-only boundary as the other execution routes. No secret is added to a record or a frame. The files themselves are covered in the note on <code>transcript.ts:144</code>.</li>
+      <li><b>Scope:</b> <code>git status</code> lists the nine modified and three new code files the tour names, and nothing else. In the report file the diff holds only the status badge, the writeup callout and the nine ticks. The spec text is unchanged.</li>
+      <li><b>Writeup:</b> the header counts match the tree (12 files, +1202 / −36, 823 lines of tests), the tour has one entry per changed file, and the line numbers I checked are right. Two statements do not match what I found. Focus area ② says the report asks for <code>$BAYMAX_HOME/transcripts</code>; the report's Storage paragraph already says “beside the database file”, so there is no deviation there. And the AC 8 row's “failure rethrown → 1 red” covers the open, not an append.</li>
+    </ul>
+    <p>My probes and mutations ran only in a scratch copy and in temporary directories. Apart from this file and the report, <code>git status</code>, the code diff and the checksums of the changed files are the same before and after the review.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed. Thank you for the real <code>SIGKILL</code>, WebSocket and OpenCode runs; none of those is in the suite.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why the finding blocks although every criterion passes.</b> The report's Approach states when the file is opened and closed, and the implementation opens it earlier. The difference is not only wording: it is what leaves a descriptor open and an unnamed file behind, and I measured both. As I understand the loop, a pass goes on to a commit and optional notes are not picked up afterwards, so I did not leave a measured defect in new code as a note. It is rare in normal use, which is why the score is not lower.</li>
+      <li><b>Why the other notes do not block.</b> The two-dot directory needs a name nobody is likely to choose. The untested lines behave correctly: I ran each case by hand, and every acceptance criterion has its own test. I marked three notes as worth taking in the same round because a rework is happening anyway.</li>
+      <li><b>The empty message line.</b> The report says to change the Claude parser in one way only. The implementation also keeps a message line that has no content blocks, as an <code>unknown</code> event; before, such a line produced no event. I accept it. Without it the line would be missing from the transcript, and it renders nothing and changes no usage or session ID. The recording has no such line.</li>
+      <li><b>AC 2 at the multiplexer.</b> The test captures frames where the coordinator hands them to the multiplexer, not on a socket. I ran the same join through a real socket, and it holds.</li>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no dependency, so I accept the run.</li>
+      <li><b>Real CLIs.</b> I ran none. Every process in my probes was a stand-in replaying the recordings, as in the Test plan. No real CLI has written a transcript yet.</li>
+      <li><b>Already covered, so not recorded again.</b> The supervisor decoding each chunk on its own is in the M8 notes and in the report's Known limit. The README's test counts (86 files, 1,178 tests) are behind; #M8.7·1 asks for the current counts. <code>docs/architecture.html</code> does not mention transcripts or the new frame fields; #M8.7·2 covers its data model and WebSocket list.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Agreed on each. The blocker is fixed as the report's Approach describes, and the notes you marked as worth taking in the same round are all taken. The empty-message-line case stays as it is.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Each transcript page reads and parses the whole file, and a transcript above about 537 MB cannot be read at all (<code>readTranscript</code> in <code>src/orchestrator/transcript.ts</code>, lines 116–145; called from <code>src/server/routes/executions.ts</code>, line 78).</b><br>The reader loads the file as one string, splits it, and parses every line up to the end of the page, on the daemon's one thread. Focus area ④ says so and calls an index the next step; these are the numbers. I measured synthetic transcripts shaped like the recorded Claude events on this machine, at the default page of 500 lines. At 3.6 MB and 2,000 lines a page takes 6–10 ms. At 26 MB and 8,000 lines it takes 30–50 ms, and all 16 pages take 0.4 s. At 126 MB and 20,000 lines it takes 105–160 ms, and all 40 pages take 4.0 s. At 492 MB and 40,000 lines it takes 0.4–2.0 s, and all 80 pages take 50 s. A request past the end costs the same as a page. Nothing else runs in the daemon during a read, including the output of the phase in progress. Above V8's longest string (536,870,888 characters) <code>fs.readFileSync(…, 'utf8')</code> throws <code>ERR_STRING_TOO_LONG</code>, and the route answers 500. I confirmed it through the route with a 542 MB file and <code>limit=1</code>. A tool result is held three times in its line (<code>output</code>, <code>raw</code> and <code>envelope.tool_use_result</code>), so a transcript grows faster than the CLI's own output. At the sizes a one-hour phase is likely to reach this is fine, and no acceptance criterion sets a size, so it does not block. It matters before #M8.2·2 loads long transcripts page by page: reading from a byte offset, or a small index of line positions, would make a page cost what the page holds. No task or note in <code>docs/tasks</code> covers it; I searched for <code>readTranscript</code> and <code>transcript.ts</code>.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change in this report, which sets no size. Recorded as a finding for the owner, with your measurements. It is the right thing to weigh when #M8.2·2 is refined, since that view is what will page through long transcripts.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: what I checked.</b> I started again from the files on disk. I read the whole diff and the three new files, checked each acceptance criterion against the code, checked each round-1 reply against the code, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree: typecheck, lint, format and build are clean, and 110 files and 1,472 tests pass, the counts the Test plan gives. I then ran <code>npm test</code> 16 more times. Fifteen runs passed and one failed; see the blocking note on <code>test/transcript-drain.test.ts</code>. A last <code>npm run ci</code>, after my edits to this file and the report, passed with the same counts.</li>
+      <li><b>AC 1 and 3:</b> I killed a real daemon process with <code>SIGKILL</code> while the stand-in CLI was held before its last event. The file was beside the database, ended in a newline, and held 13 lines, one for each of the 13 frames a real socket had received before the kill. Each frame equalled its line. The file had mode 600 and its directory 700. A new daemon on the same database reported the record as <code>interrupted</code> and <code>running: false</code>, and returned the 13 lines in pages of 5, equal to the file.</li>
+      <li><b>AC 2:</b> a real WebSocket client connected mid-phase, read 13 saved lines over HTTP, and received frame 14 from the socket. Saved lines plus later frames gave 1 to 14 once each, and equalled the whole transcript.</li>
+      <li><b>AC 4:</b> over real HTTP, <code>..%2Fbaymax.db</code>, <code>%2e%2e%2fbaymax.db</code>, <code>..%2F..%2Fbaymax.db</code>, a literal <code>../baymax.db</code> and an unknown ID all answer 404. With the lookup removed, or with the file-name check removed, tests turn red.</li>
+      <li><b>AC 5:</b> I ran the real <code>OpenCodeAdapter</code> with the stand-in binary. Only <code>stdout</code> and <code>stderr</code> lines are saved, the stdout chunks joined equal what the binary printed, every frame equals its line, and no <code>task:event</code> frame is sent. Removing <code>readsEvents</code> from either adapter now turns a test red.</li>
+      <li><b>AC 6:</b> I ran the parser from <code>HEAD</code> and the new one side by side, on the recording and on eleven lines of my own: a message as the very first line, string content, a user text block, three blocks, a tool result beside bare items, no blocks, no message object, an error result, and two lines that are not events. Rendered text, session ID, usage, last message and error text are equal. The events are equal once <code>envelope</code> is taken off, except for the one new event for a message line with no blocks. Every line rebuilds from its events.</li>
+      <li><b>AC 7:</b> paging and validation hold. A reader that ignores <code>after</code> now turns three tests red, and no longer hangs.</li>
+      <li><b>AC 8:</b> a directory inside the repository is refused, through a symlink and with a two-dot name too. It is not refused when it is spelled in another letter case; see the note on <code>transcript.ts:54</code>. A failing append and a failing open behave as the report says.</li>
+      <li><b>AC 9:</b> after 18 runs of the full suite and all my probes, <code>~/.baymax</code> holds only <code>baymax.db</code>, with the same size and time as before, and the OS temp directory holds no new <code>baymax-*</code> directory. The second half of this criterion is what the blocking note is about.</li>
+      <li><b>Round-1 notes:</b> each code fix is in the tree, and each has a test that fails without it. I also made a held-phase test fail on purpose: one test failed, the other twelve passed, no hook timed out, and nothing was left in the temp directory.</li>
+      <li><b>Mutations:</b> 36 in a scratch copy, each restored and checked by checksum. Thirty-one turn a test red for a cause. Five do not: removing either one of the two <code>output.close()</code> calls (two mutations; removing both is red), <code>disable</code> not closing the writer (the end of the phase still closes it), <code>close</code> not marking the transcript unavailable (nothing can arrive after it), and the route ignoring the directory the coordinator was given. The last is the only one that is real behaviour without a test, and only tests set that option. Optional.</li>
+      <li><b>Scope:</b> <code>git status</code> lists the nine modified and three new code files the tour names, and nothing else. In the report file the diff holds the status badge, the callouts and the nine ticks. The spec text is unchanged.</li>
+      <li><b>Writeup:</b> the header counts match the tree (12 files, +1430 / −37, 1,013 lines of tests), and the tour's line numbers are right. One count is off: <code>test/transcript.test.ts</code> has 20 tests, not 21, so the two new files have 33.</li>
+    </ul>
+    <p>My probes and mutations ran only in scratch copies and temporary directories. Apart from this file and the report, <code>git status</code>, the code diff and the checksums of the changed files are the same before and after the review.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted. The flaky test is fixed (reply on <code>transcript-drain.test.ts:589</code>); nothing else here needed a change.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why a test blocks when the code is right and my first CI run was green.</b> The report's last criterion is that <code>npm run ci</code> passes, and the Definition of done repeats it. A suite that fails 1 run in 18 with no change to the code does not meet that, and every later task's CI run would carry the same risk. The cause is known, the fix is one line, and I measured it. As I understand the loop, a pass goes on to a commit and optional notes are not picked up afterwards, so I did not leave it as a note.</li>
+      <li><b>Why the letter-case gap does not block.</b> It needs the data directory inside a managed repository, and a path spelled in another case. When it happens the run halts and names the file; nothing is lost. Round 1 judged the two-dot name the same way.</li>
+      <li><b>The failure rates.</b> They are from this machine, which was busy with other work during the review (load average 11 to 15 on 10 cores). The rates will differ elsewhere. The cause does not depend on the machine.</li>
+      <li><b>Node version.</b> CI ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no dependency, so I accept the run.</li>
+      <li><b>Real CLIs.</b> I ran none. Every process in my probes was the suite's stand-in replaying the recordings. No real CLI has written a transcript yet.</li>
+      <li><b>The daemon I killed</b> ran from <code>dist/</code>, built from this working tree by my own <code>npm run ci</code>.</li>
+      <li><b>Already covered, so not recorded again.</b> What a page read costs as a transcript grows is the round-1 <code>FINDING</code> above. The supervisor decoding each chunk on its own is in the M8 notes and in the report's Known limit. Round 1 named <code>assertRepositoryFileContained</code> as using the old two-dot test. I counted eight such tests in <code>src</code>, by searching for <code>startsWith('..')</code> on a <code>path.relative</code> result. Seven only refuse a file whose name starts with two dots. The eighth, <code>isInside</code> in <code>src/supervisor/smoke.ts</code>, allows instead, but only for a temp directory named that way. None is worth a change, so I recorded no finding.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Agreed on each, including that a suite which fails 1 run in 18 does not meet “<code>npm run ci</code> passes”. The letter-case gap is closed in this round as well. The count of tests in <code>test/transcript.test.ts</code> was wrong in the tour by one; it is 21 now that the letter-case test is added, and the tour says 21.</p>
+        </div>
+      </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: what I checked.</b> I started again from the files on disk: the report, this writeup, the whole code diff and the three new files. I checked each acceptance criterion against the code and its tests, checked each round-2 reply against the code, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree: typecheck, lint, format and build are clean, and 110 files and 1,473 tests pass. I then ran the full suite ten more times and the two new files 70 times, and every run passed; the numbers are in the note on <code>test/transcript-drain.test.ts:592</code>. A last <code>npm run ci</code>, after my edits to this file and the report, passed with the same counts.</li>
+      <li><b>AC 1 and 3:</b> I started a real daemon process from <code>dist/</code> and killed it with <code>SIGKILL</code> while the Codex stand-in was held before its last event. The file was beside the database, ended in a newline, and held 8 lines, one for each of the 8 frames a real socket had received. A new daemon on the same database reported the record as <code>interrupted</code> and <code>running: false</code>, and returned the 8 lines in pages of 5. A cut-off line that I added by hand was skipped and was counted in <code>size</code>. The run was then retried to the end, and each of its four executions has a transcript numbered from 1 with no gap.</li>
+      <li><b>AC 2:</b> a real WebSocket client connected mid-phase, read 14 saved lines over HTTP, and received frame 15 from the socket. Saved lines plus later frames gave 1 to 15 once each, and equalled the whole transcript read afterwards.</li>
+      <li><b>AC 4:</b> over real HTTP, with each path sent exactly as written, 13 hostile or unknown IDs all answer 404 and return no file content. Among them are <code>../baymax.db</code>, <code>..%2Fbaymax.db</code>, <code>%2e%2e%2fbaymax.db</code>, a doubly encoded slash, <code>&lt;id&gt;%2F..%2F..%2Fsecret</code>, <code>&lt;id&gt;.jsonl</code>, <code>&lt;id&gt;%00</code>, the ID in upper case, the name of a stray file in the directory, and an empty ID. In the audited run under AC 9, the 404 test opens no file except the transcripts of known executions.</li>
+      <li><b>AC 5:</b> through the default coordinator, the Claude and Codex stand-ins save only <code>event</code> and <code>stderr</code> lines. A stdout line that is not JSON is saved as a <code>raw_text</code> event, and a stderr chunk with multi-byte characters reads back unchanged. I also ran the real <code>OpenCodeAdapter</code> with a stand-in binary through the coordinator. It saves only <code>stdout</code> and <code>stderr</code> lines, in the order printed. The stdout chunks joined equal what the binary printed, including a line shaped like a Claude event and a last line with no newline. Every frame equals its line, and no <code>task:event</code> frame is sent.</li>
+      <li><b>AC 6:</b> I ran the parser from <code>HEAD</code> and the new one side by side, fed in 37-character chunks, on the recording and on 13 event lines of my own plus lines that are not events. Rendered text, session ID, usage, last message and error text are equal. The events are equal once <code>envelope</code> is taken off, except for the one new event for a message line with no blocks. All 11 message lines rebuild from their events. End to end, each of the 12 recorded Claude lines is whole in the transcript the real daemon served.</li>
+      <li><b>AC 7:</b> over real HTTP, a <code>limit</code> of 0, 2001, text, nothing, or given twice, and an <code>after</code> of −1, 1.5 or text, are all 400. <code>limit=2000</code> is accepted. Paging holds.</li>
+      <li><b>AC 8:</b> see the note on <code>transcript.ts:56</code>. <code>lsof</code> on the real daemon lists exactly one <code>.jsonl</code> file open while a phase runs, that phase's own, and none after the run. A failed open and a failed append are logged once and the run carries on; mutations to each part of that turn tests red.</li>
+      <li><b>AC 9:</b> I ran the full suite once in a scratch copy with <code>fs.openSync</code> and <code>fs.mkdirSync</code> recording every transcript path. 85 transcript files were opened for writing, by six test files: the two new ones and four existing ones that run the coordinator on a file database. Every one is inside its test's own directory under the OS temp directory. After all runs and probes, <code>~/.baymax</code> holds only <code>baymax.db</code>, with the same size and time as before, and the OS temp directory holds no new <code>baymax-*</code> directory.</li>
+      <li><b>Mutations:</b> 42 in a scratch copy, each restored and checked by checksum, with a no-change control that stays green. 38 turn a test red, each for its own cause. Four do not: removing either one of the two <code>output.close()</code> calls (two mutations; removing both is red), the route ignoring the directory the coordinator was given (only tests set that option), and <code>running</code> for an interrupted record (the note on <code>executions.ts:81</code>).</li>
+      <li><b>Cost of the write:</b> on the busy machine, 20,000 lines (12 MB) were appended in 0.37 s, which is 18 µs a line.</li>
+      <li><b>Security:</b> the route is a read-only <code>GET</code> behind the same loopback-only boundary as the other execution routes. The file name is checked twice, by the lookup and by <code>transcriptPath</code>. On the real daemon the file had mode 600 and its directory 700. No secret is added to a record or a frame.</li>
+      <li><b>Scope:</b> <code>git status</code> lists the nine modified and three new code files the tour names, and nothing else. In the report file the diff holds the status badge, the callouts and the nine ticks. The spec text is unchanged.</li>
+      <li><b>Writeup:</b> the header counts match the tree (12 files, +1453 / −37, 1,033 lines of tests), the tour has one entry per changed file, the line numbers I checked are right, and the two test files have 21 and 13 tests. Some mutation counts in the rows for the nine criteria date from before tests were added: frames without <code>executionId</code> turn 7 tests red in my run, not 5. Each mutation still turns a test red, so nothing needs to change.</li>
+    </ul>
+    <p>My probes and mutations ran only in scratch copies and temporary directories. Apart from this file and the report, <code>git status</code>, the code diff and the checksums of the changed files are the same before and after the review.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why this round passes.</b> Both earlier blockers are fixed, every note marked as worth taking is taken, and I found nothing new that blocks. The two notes of this round are optional. As I understand the loop, a pass goes on to a commit and optional notes are not picked up afterwards, so I left nothing in them that the commit needs.</li>
+      <li><b>What keeps the score below 100.</b> No real CLI has written a transcript in any round. The suite ran on Node 25.2.1, and <code>.nvmrc</code> pins 22, which is not installed on this machine; <code>test/transcript.test.ts</code> also passes on Node 24.11.1, the other version here. And a page read costs more as a transcript grows, which is the round-1 <code>FINDING</code> above.</li>
+      <li><b>For manual QA.</b> Run one real phase. Read its transcript through the API while it runs and again after it ends, and check that <code>~/.baymax/transcripts</code> has mode 700.</li>
+      <li><b>Real CLIs.</b> I ran none. Every process in my probes was a stand-in replaying the recordings in <code>test/fixtures/harness-events</code>. Its README says they are real runs of <code>claude</code> 2.1.291 and <code>codex-cli</code> 0.159.3, so the lines are what the CLIs print.</li>
+      <li><b>The daemon I killed</b> ran from <code>dist/</code> in a scratch copy of this working tree, built by my own <code>npm run ci</code>.</li>
+      <li><b>The run counts.</b> They are from this machine, which other work kept busy throughout. The load came from outside this repository as well as from my own runs.</li>
+      <li><b>Already covered, so not recorded again.</b> What a page read costs is the round-1 <code>FINDING</code> above. The supervisor decoding each chunk on its own is in the M8 notes and in the report's Known limit. The README's test counts are behind; #M8.7·1 asks for the current ones. <code>docs/architecture.html</code> does not mention transcripts or the new frame fields; #M8.7·2 covers its data model and WebSocket list.</li>
+      <li><b>No further instance of the letter-case gap.</b> Round 2 closed it in <code>isInsideRepository</code>. I searched <code>src</code> for <code>path.relative(</code> and found seven other containment checks. Six allow a path because it is inside a directory (<code>staticDocs.ts</code>, <code>tasks.ts</code>, <code>queue.ts</code>, <code>ui.ts</code>, <code>repository.ts</code> and <code>resolveTaskFile</code> in <code>drainCoordinator.ts</code>), so a spelling in another case can only refuse. The seventh, <code>createSmokeRepository</code> in <code>src/supervisor/smoke.ts</code>, refuses a path that is inside, and resolves both sides with <code>fs.promises.realpath</code>, which returns the spelling on disk. I recorded no new <code>FINDING</code>.</li>
+    </ul>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. No migration. The daemon creates the <code>transcripts</code>
+     directory beside its database on the first execution after it restarts. To back out, revert the
+     commits; transcript files already written are plain text and can be left or deleted.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

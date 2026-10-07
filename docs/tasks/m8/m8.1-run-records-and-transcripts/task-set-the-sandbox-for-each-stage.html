@@ -15,13 +15,40 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: each stage states what its agent may touch, and Baymax passes that to the CLI and records it.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.1·4</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-06 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b> Committed to main.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/set-the-sandbox-for-each-stage-pr-writeup.html"><code>pr-writeups/set-the-sandbox-for-each-stage-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 94 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Second review round. The round-1 blocker is fixed: on all four save paths the pipeline row and its sandbox columns are written in one transaction, and the new failed-write tests turn red when it is taken off. All ten acceptance criteria hold in the code, and <code>npm run ci</code> is green (113 files, 1,535 tests). Beyond the Test plan I ran the coordinator with the daemon's own adapter resolver and stand-in CLIs, drove the real editor against the real routes, started the built daemon on a copy of the database, and gave each of the nine values to the installed CLIs' own parsers. Of 61 mutations in a scratch copy, 56 turn a test red. Two optional notes are in the PR writeup, and no new finding. For your QA: no real agent has run with a mode yet, so set one on a stage and run one real phase.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 85</b>
+    <ul>
+      <li>A pipeline row and its sandbox columns are written by two statements, with no transaction around them on the create and update paths that do not make the pipeline the default (<code>src/db/pipelines.ts</code>, lines 248 and 473). When the second statement fails, a new pipeline stays saved without the mode it was given, or a stage is left holding a mode its harness does not list. Both were measured on the built tree. The writeup says the two writes share a transaction. Save the row and its sandbox columns together or not at all on all four branches, add a test for a failed sandbox write on create and on update, and correct the writeup's sentence.</li>
+    </ul>
+    All ten acceptance criteria hold in the code, and <code>npm run ci</code> is green (113 files, 1,528 tests); only the save has to change. It takes a failed write between two adjacent statements, so it is rare. Two further notes are worth taking in the same round and do not block. See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Baymax starts each agent with only a model and an effort, so what the agent may touch comes from each CLI's
@@ -60,22 +87,28 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A pipeline whose Codex review stage is set to <code>danger-full-access</code> issues <code>codex exec --sandbox danger-full-access …</code> for that phase, and the execution record shows the mode. A Claude stage set to <code>acceptEdits</code> issues <code>--permission-mode acceptEdits</code> and records it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A stage with no mode set issues the same command as before this task, its execution record says that none was set, and migrating an existing database leaves every stage unset.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Saving a stage with a value outside its harness list, or with any value on an OpenCode or home-lab stage, returns <code>400</code>. So does changing a stage's harness while it keeps a mode the new harness does not list.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A stage's mode can be cleared with an update, after which its command carries no flag.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when a stage sets a mode and the installed CLI does not list <code>--sandbox</code> or <code>--permission-mode</code>. A pipeline with no mode set starts on the same CLI.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A task that has started keeps the mode its pipeline had at that moment when the pipeline is edited afterwards.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A stored value that is not in the list never reaches a command line: the phase halts and the halt names the value.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The pipeline editor shows and changes each stage's mode, offers only the stage's harness values, resets the mode when the harness changes, and warns on the two modes that run without a sandbox and on <code>read-only</code> for a Codex review or rework stage.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the adapters' arguments for every listed value, the route validation, and that free-form <code>parameters</code> still reject permission keys. Each locked value is shown to fail when the adapter stops emitting its flag.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes, and the new tests pass when run repeatedly.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A pipeline whose Codex review stage is set to <code>danger-full-access</code> issues <code>codex exec --sandbox danger-full-access …</code> for that phase, and the execution record shows the mode. A Claude stage set to <code>acceptEdits</code> issues <code>--permission-mode acceptEdits</code> and records it.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A stage with no mode set issues the same command as before this task, its execution record says that none was set, and migrating an existing database leaves every stage unset.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Saving a stage with a value outside its harness list, or with any value on an OpenCode or home-lab stage, returns <code>400</code>. So does changing a stage's harness while it keeps a mode the new harness does not list.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A stage's mode can be cleared with an update, after which its command carries no flag.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when a stage sets a mode and the installed CLI does not list <code>--sandbox</code> or <code>--permission-mode</code>. A pipeline with no mode set starts on the same CLI.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A task that has started keeps the mode its pipeline had at that moment when the pipeline is edited afterwards.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A stored value that is not in the list never reaches a command line: the phase halts and the halt names the value.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The pipeline editor shows and changes each stage's mode, offers only the stage's harness values, resets the mode when the harness changes, and warns on the two modes that run without a sandbox and on <code>read-only</code> for a Codex review or rework stage.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Tests cover the adapters' arguments for every listed value, the route validation, and that free-form <code>parameters</code> still reject permission keys. Each locked value is shown to fail when the adapter stops emitting its flag.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes, and the new tests pass when run repeatedly.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>M8.1·1 — the execution record that stores the mode. Done: <code>ExecutionStore</code> and the coordinator's <code>recordingAdapter</code> are on <code>main</code>.</li>
     <li>M8.1·2 changed both adapters' argument lists and <code>stageCommand</code> (the event-stream flags). Done; this task adds to those lists.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the reviews of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/set-the-sandbox-for-each-stage-pr-writeup.html">PR writeup</a>.</p>
+  <ul>
+    <li><b>2026-10-06 · [ADJACENT] #M8.4·1 does not say that a reply turn carries the sandbox of the execution it continues.</b> This report says a reply turn is issued with the mode of the execution it continues, and stores the mode for that purpose (<code>ExecutionRecord.sandbox</code> in <code>src/db/executions.ts</code>). #M8.4·1 (<code>docs/tasks/m8/m8.4-same-session-reply/task-continue-a-halted-session-with-reply.html</code>, still Open) lists what a reply sends again as model and effort only, and its acceptance criterion names those two. Its own test found that a resumed Codex turn does not keep the session's model. If the reply is built from that report as written, a reply turn would run under the CLI's own configuration: a stage set to <code>read-only</code> could be answered in a turn that may write, and a stage set to <code>danger-full-access</code> so that it can reach Docker would lose that in the reply. Whether a resumed session keeps its sandbox has not been tested. The change is one clause in #M8.4·1's “sent again” line and one in its acceptance criterion, best made when that report is refined.</li>
   </ul>
 
   <h2>Definition of done</h2>

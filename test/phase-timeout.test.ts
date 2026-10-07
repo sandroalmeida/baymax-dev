@@ -22,7 +22,7 @@ const PASSING_REVIEW =
 const MOCK_CODEX = `#!/usr/bin/env node
 const fs = require('node:fs');
 const prompt = process.argv[process.argv.length - 1];
-const [command, reportPath] = prompt.split(' ');
+const [command, reportPath] = prompt.split('\\n')[0].split(' ');
 const next = {
   '/refine-report': 'Ready',
   '/implement-report': 'In Review',

@@ -31,7 +31,7 @@ import { runFinalizeVerification } from './phases/finalize.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
 import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
-import { DrainStateMachine } from './stateMachine.js';
+import { DrainStateMachine, readStatusBadge } from './stateMachine.js';
 import { applyClarification } from './clarification.js';
 import {
   agentHaltFields,
@@ -840,7 +840,11 @@ export class DrainCoordinator {
         }
         pipeline = queue.snapshotPipeline(item.queueId, current);
       }
-      const machine = new DrainStateMachine({ repoRoot: repositoryPath, pipeline });
+      const machine = new DrainStateMachine({
+        repoRoot: repositoryPath,
+        pipeline,
+        recordedFailedRounds: () => this.recordedFailedReviews(item.queueId),
+      });
       this.status.taskId = item.id;
       // A new task has no phase yet; the previous task's must not carry over to it.
       this.status.phase = null;
@@ -1098,6 +1102,7 @@ export class DrainCoordinator {
       stageConfig,
       reported,
       output,
+      taskFilePath,
     );
     const options = {
       taskFilePath,
@@ -1142,6 +1147,7 @@ export class DrainCoordinator {
     stageConfig: PipelineStageConfig,
     reported: ReportedUsage,
     output: ExecutionOutput,
+    taskFilePath: string,
   ): HarnessAdapter {
     const { runId, projectId } = this.status;
     return {
@@ -1166,6 +1172,9 @@ export class DrainCoordinator {
               report: options?.outputSchema ? parseOutcomeReport(result?.structuredOutput) : null,
             }),
           );
+        // Counted before the review runs, so a heading it adds can be told from an older one.
+        const headingsBefore =
+          phase === 'review' ? await this.verdictHeadingCount(taskFilePath) : null;
         try {
           const result = await adapter.execute(prompt, cwd, {
             ...options,
@@ -1203,9 +1212,11 @@ export class DrainCoordinator {
           reported.usage = result?.usage;
           reported.renderedFromEvents = result?.renderedFromEvents;
           finish(result);
+          await this.recordReviewVerdict(executionId, taskFilePath, headingsBefore);
           return result;
         } catch (error) {
           finish();
+          await this.recordReviewVerdict(executionId, taskFilePath, headingsBefore);
           throw error;
         } finally {
           output.close();
@@ -1330,6 +1341,57 @@ export class DrainCoordinator {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[baymax] execution record write failed (${context}): ${message}`);
+    }
+  }
+
+  /** The verdict headings a report holds now; null when it cannot be read. */
+  private async verdictHeadingCount(taskFilePath: string): Promise<number | null> {
+    try {
+      return extractReviewVerdictHeadings(await fs.readFile(taskFilePath, 'utf8')).length;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Writes how a review left its report onto its execution record, once its process has ended
+   * and before the runner evaluates the report again: the badge decides, whatever the heading
+   * says. `headingsBefore` is null for every other phase, which records nothing.
+   */
+  private async recordReviewVerdict(
+    executionId: string,
+    taskFilePath: string,
+    headingsBefore: number | null,
+  ): Promise<void> {
+    if (headingsBefore === null) return;
+    let content: string;
+    try {
+      content = await fs.readFile(taskFilePath, 'utf8');
+    } catch {
+      return;
+    }
+    const badge = readStatusBadge(content);
+    const verdict = badge === 'QA' ? 'promoted' : badge === 'In progress' ? 'failed' : null;
+    if (!verdict) return;
+    const headings = extractReviewVerdictHeadings(content);
+    // Only a heading this review added carries this review's score.
+    const confidence = headings.length > headingsBefore ? (headings[0]?.confidence ?? null) : null;
+    this.writeExecution(executionId, (store) =>
+      store.setReviewVerdict(executionId, verdict, confidence),
+    );
+  }
+
+  /**
+   * The failed reviews recorded for a queue item. A read that fails is logged and counts as
+   * none: the headings in the report still count.
+   */
+  private recordedFailedReviews(queueId: string): number {
+    try {
+      return new ExecutionStore(this.options.db.getDatabase()).countFailedReviews(queueId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[baymax] failed review count could not be read (${queueId}): ${message}`);
+      return 0;
     }
   }
 

@@ -15,7 +15,7 @@ import {
 } from '../src/supervisor/smoke.js';
 
 const HELP =
-  '  -m, --model <MODEL>\n  -c, --config <key=value>\n  --effort <level>\n  -p, --print\n  --output-format <format>\n  --verbose\n  --json';
+  '  -m, --model <MODEL>\n  -c, --config <key=value>\n  --effort <level>\n  -p, --print\n  --json-schema <schema>\n  --output-format <format>\n  --verbose\n  --output-schema <FILE>\n  --json';
 
 /** claude and codex are installed, opencode is not. */
 const fakeCli: HelpRunner = async (binary, args) => {

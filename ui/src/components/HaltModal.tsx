@@ -24,6 +24,10 @@ export interface HaltModalData {
   failedRounds?: number;
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** What the agent said when its run ended, on a halt that follows a run that gave a report. */
+  agentSummary?: string;
+  /** What the agent asked the owner. Shown as text: a Clarify does not answer these. */
+  agentQuestions?: string[];
   /** Heading of the report's newest review verdict, sent with halts that can be approved. */
   latestReview?: string;
   foreignFiles?: string[];
@@ -103,6 +107,16 @@ export function HaltModal({
         ? ['Answer for the report']
         : [];
   const [answers, setAnswers] = useState<string[]>([]);
+  // What the agent said is shown once: Baymax's message for the agent's own halts already ends
+  // with the summary, and an agent that asked without listing a question has it as its question.
+  const agentSummary =
+    haltData?.agentSummary && !haltData.message?.endsWith(haltData.agentSummary)
+      ? haltData.agentSummary
+      : undefined;
+  // The agent's questions are shown, never turned into answer fields.
+  const agentQuestions = (haltData?.agentQuestions ?? []).filter(
+    (question) => question !== haltData?.agentSummary,
+  );
 
   const canApprove = isApprovableHalt(haltData?.reason) && Boolean(haltData?.taskId);
   // Approving commits and pushes the work, so it takes a second, explicit click.
@@ -238,6 +252,27 @@ export function HaltModal({
             {haltData?.message ||
               'Execution was halted by the supervisor due to a failure condition.'}
           </p>
+
+          {/* The agent's own account of its run, beside Baymax's message. Read-only. */}
+          {(agentSummary || agentQuestions.length > 0) && (
+            <div className="halt-modal-section" data-testid="halt-modal-agent-report">
+              <h4 className="halt-modal-section-title">From the agent</h4>
+              {agentSummary && (
+                <p className="halt-modal-agent-summary" data-testid="halt-modal-agent-summary">
+                  {agentSummary}
+                </p>
+              )}
+              {agentQuestions.length > 0 && (
+                <ul className="halt-modal-question-list" data-testid="halt-modal-agent-questions">
+                  {agentQuestions.map((question, index) => (
+                    <li key={index} className="halt-modal-question-item">
+                      {question}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {/* Context Meta Pills */}
           <div className="halt-modal-meta-grid" data-testid="halt-modal-meta-grid">

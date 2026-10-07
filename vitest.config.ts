@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { defineConfig } from 'vitest/config';
 
@@ -15,6 +16,9 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // The suite's own Baymax data directory: a test that takes the default never writes to the
+    // real one (~/.baymax), where an installed daemon keeps its database.
+    env: { BAYMAX_HOME: path.join(os.tmpdir(), 'baymax-test-home') },
     // Only UI tests opt in to happy-dom (per-file pragma); they never load pages over the network.
     environmentOptions: {
       happyDOM: {

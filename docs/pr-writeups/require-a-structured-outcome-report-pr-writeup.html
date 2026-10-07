@@ -1,0 +1,818 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Require a structured outcome report from each phase</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Require a structured outcome report from each phase</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.3-outcome-contract/task-require-a-structured-outcome-report.html"><code>task-require-a-structured-outcome-report.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 38 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2198</span> / <span style="color:var(--bad)">−379</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Every Claude and Codex phase is now asked to end with a report: <code>outcome</code>,
+       <code>summary</code> and <code>questions</code>. Claude gets the schema with
+       <code>--json-schema</code>, Codex with <code>--output-schema &lt;file&gt;</code>. An agent that asks
+       for the owner halts the run as <code>NEEDS_OWNER_DECISION</code>, one that says it was stopped
+       halts it as <code>AGENT_HALTED</code>, and every halt that follows a harness run carries the
+       agent's summary. The report never promotes a task: the badge still decides. A run with no valid
+       report behaves as before and is recorded as unreported. Look hardest at
+       <code>applyOutcomeReport</code> in <code>src/orchestrator/outcomeReport.ts</code>, which is the
+       whole rule for what a report may change.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Baymax inferred what happened from the exit code and from the HTML the agent edited. When an agent
+     stopped to ask something, the phase exited 0 with the badge unchanged, Baymax halted with
+     <code>STATUS_UNCHANGED</code> and its own text, and the agent's message was lost. In the first real
+     run that cost an 18-hour wait and a blind retry.</p>
+  <ul>
+    <li>The halt text was Baymax's guess; the agent's own reason was only in the console scrollback.</li>
+    <li>Reading the last message as free text would not hold: nothing says whether it is a question, a failure or a summary.</li>
+    <li>This unblocks M8.4·1 (the reply answers these halts) and M8.4·2 (the reply box beside the summary and questions).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.3-outcome-contract/task-require-a-structured-outcome-report.html"><code>task-require-a-structured-outcome-report.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>A phase's result comes from the exit code and the Status badge only.</li>
+        <li>An agent that ends by asking a question halts as <code>STATUS_UNCHANGED</code> with Baymax's generic message.</li>
+        <li>A halt payload holds nothing the agent said; the execution record holds no account of the run.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Claude and Codex phases end with a schema-checked report; the start preflight refuses a CLI that does not list the flag.</li>
+        <li><code>needs_owner_decision</code> halts as <code>NEEDS_OWNER_DECISION</code> with the questions; <code>halted</code> halts as <code>AGENT_HALTED</code>.</li>
+        <li>Every halt written onto an execution record carries <code>agentSummary</code> and <code>agentQuestions</code>; the halt dialog shows them as text.</li>
+        <li>The execution record stores the report and a <code>reported</code> flag.</li>
+        <li>The badge still decides: <code>completed</code> with the badge unchanged is still <code>STATUS_UNCHANGED</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/outcomeReport.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The contract. It holds the report type, the JSON schema (every property required and no other
+         allowed, which Codex needs), the instruction text, <code>parseOutcomeReport</code> (an object
+         or JSON text; null for anything that does not hold), <code>outcomeQuestions</code> (the
+         summary stands in when an asking agent lists no question), <code>agentHaltFields</code>,
+         <code>applyOutcomeReport</code>, <code>isReportHalt</code> (the two reasons only a report raises;
+         review round 2), <code>ensureOutcomeSchemaFile</code> (the file for Codex,
+         outside the repository, same path every run) and <code>requestOutcomeReport</code> (the prompt
+         and options a runner sends its adapter).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">117</span>  <span class="add">export function applyOutcomeReport&lt;T extends ReportablePhaseResult&gt;(</span>
+<span class="ln">118</span>  <span class="add">  result: T,</span>
+<span class="ln">119</span>  <span class="add">  report: OutcomeReport | null,</span>
+<span class="ln">120</span>  <span class="add">): T {</span>
+<span class="ln">121</span>  <span class="add">  const reported = { ...result, outcomeReport: report };</span>
+<span class="ln">122</span>  <span class="add">  if (!report || report.outcome === 'completed') return reported;</span>
+<span class="ln">123</span>  <span class="add">  if (!result.success &amp;&amp; result.haltReason !== 'STATUS_UNCHANGED') return reported;</span>
+<span class="ln">124</span>  <span class="add">  const asks = report.outcome === 'needs_owner_decision';</span>
+<span class="ln">125</span>  <span class="add">  const halted: ReportablePhaseResult = {</span>
+<span class="ln">126</span>  <span class="add">    ...reported,</span>
+<span class="ln">127</span>  <span class="add">    success: false,</span>
+<span class="ln">128</span>  <span class="add">    shouldHalt: true,</span>
+<span class="ln">129</span>  <span class="add">    haltReason: asks ? 'NEEDS_OWNER_DECISION' : 'AGENT_HALTED',</span>
+<span class="ln">130</span>  <span class="add">    error: `${asks ? 'The agent needs an owner decision' : 'The agent halted'}: ${report.summary}`,</span>
+<span class="ln">131</span>  <span class="add">  };</span>
+<span class="ln">132</span>  <span class="add">  return halted as T;</span>
+<span class="ln">133</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/outcomeReport.ts:138 · test/phase-timeout.test.ts:74 · test/harness-failure-text.test.ts:93</span></div>
+        <p><b><code>npm test</code> now writes into the real Baymax data directory.</b> A runner called without <code>outcomeSchemaDir</code> takes the default, <code>getDefaultBaymaxDir()</code> (line 138). For an adapter that takes the schema as a file it then creates, or rewrites, <code>schemas/outcome-report.schema.json</code> there. Two test files call the four runners with a real <code>CodexAdapter</code> and no <code>outcomeSchemaDir</code>: <code>test/phase-timeout.test.ts</code> (lines 74 and 100) and <code>test/harness-failure-text.test.ts</code> (line 93). With <code>BAYMAX_HOME</code> unset that directory is <code>~/.baymax</code>, where the daemon keeps its database.</p>
+        <p><b>What I measured.</b> With <code>BAYMAX_HOME</code> set to an empty scratch directory, each of the two files run alone leaves <code>schemas/outcome-report.schema.json</code> in it. The whole suite (117 files, 1,671 tests, all passing) leaves that one file and nothing else, so before this change the suite left nothing there. In a scratch copy with a stand-in <code>HOME</code> and <code>BAYMAX_HOME</code> unset, the two files create <code>~/.baymax/schemas/outcome-report.schema.json</code>. On this machine the file is in the real <code>~/.baymax/schemas/</code>, created 2026-10-07 11:36:57. It was there before my first run, and my runs left it as it was (same content, same modification time).</p>
+        <p><b>Why it blocks.</b> The tour entry for <code>drainCoordinator.ts</code> below says “tests never write to the real home directory”. That is true of runs through the coordinator, which passes the database's directory, and not of these two files. The file's content is what a daemon would write, so nothing is lost today. But the suite now changes a directory that is not one of its temporary ones: the installed daemon's data directory. A tree whose schema differs from the installed daemon's replaces the file that daemon hands to Codex, until the daemon's next Codex phase puts it back. #M8.7·1 already asks that its suite fail if it would write under the real home directory. And in this loop a pass is committed as it stands, with that sentence in it.</p>
+        <p><b>Required.</b> <code>npm test</code> leaves the Baymax data directory as it found it, and the sentence in the tour says what is true. Two ways that work:</p>
+        <ul>
+          <li>The two files give the runners a directory of their own. It has to be outside the working directory: <code>outcomeSchemaDir: tmpDir</code> would be refused there, because <code>tmpDir</code> is also the repository. <code>null</code> also works if these tests do not care about the report.</li>
+          <li>One line in <code>vitest.config.ts</code>: <code>env: { BAYMAX_HOME: &lt;a temporary directory&gt; }</code>. It also covers tests written later. I tried it in a scratch copy: the two files and <code>test/db-connection.test.ts</code> pass (24 tests), nothing appears under the stand-in home, and the whole suite gives the same result as without the line.</li>
+        </ul>
+        <p>Either way, say in the Test plan how it was checked. <code>BAYMAX_HOME=&lt;empty directory&gt; npm test</code> and a look into that directory is enough for the first way; a stand-in <code>HOME</code> for the second.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed</b>, the second way the note names. <code>vitest.config.ts</code> now gives the suite its own Baymax data directory: <code>env: { BAYMAX_HOME: path.join(os.tmpdir(), 'baymax-test-home') }</code>. A runner called with no <code>outcomeSchemaDir</code> takes that directory, in the two files the note names and in any test written later. I chose it over a directory per test because the default is what was wrong for the whole suite, not for two tests.</p>
+          <p><b>Guard:</b> new test “takes the suite's own Baymax home by default, never the real one” in <code>test/outcome-report.test.ts</code>. It checks that <code>BAYMAX_HOME</code> is set and is not <code>~/.baymax</code>, and that <code>ensureOutcomeSchemaFile</code> with no directory returns a path under it. With the line removed from <code>vitest.config.ts</code> it goes red (1 failed, 53 passed) and stops before it writes anything.</p>
+          <p><b>Measured:</b> I noted the modification time of <code>~/.baymax</code>, <code>~/.baymax/schemas</code> and the file in it (all 2026-10-07 11:36:57), deleted the temporary home, and ran <code>npm run ci</code>. All three times are unchanged, and the temporary home holds <code>schemas/outcome-report.schema.json</code> and nothing else. The file in the real <code>~/.baymax/schemas/</code> was created by my own test runs of this morning, before this fix. I have left it there and reported it to the owner; its content is what a daemon writes.</p>
+          <p>The sentence in the tour is corrected: it now says where the default goes and that the suite's home is set in <code>vitest.config.ts</code>.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/outcomeReport.ts:112</span></div>
+        <p>The whole rule for what a report may change is this one function, and every return after the harness ran goes through it. Both mutations the criteria name give the counts the Test plan gives. With a <code>completed</code> report trusted, 5 of the 53 tests in <code>test/outcome-report.test.ts</code> fail, and one more in the release gate. With the guard on line 118 removed, 11 fail. In my own probes the function leaves its input as it was and keeps every other field of the result (<code>taskStatus</code>, <code>verdict</code>, <code>exitCode</code>).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span>, <span class="file">implement.ts</span>, <span class="file">review.ts</span>, <span class="file">rework.ts</span></h3>
+      <p>The same three changes in each of the four runners. The prompt and the schema options come
+         from <code>requestOutcomeReport</code>. The report is read from the adapter's result, and only
+         when it was asked for. Every return after the harness ran goes through
+         <code>applyOutcomeReport</code>, so the report is on the result and can change it only where
+         the function allows. Returns before the harness ran (a halt read from disk, an adapter that
+         threw) are untouched. Wrapping each return re-indents its object, so these four diffs are
+         mostly whitespace: <code>git diff -w</code> gives +221 / −62 for the four files together.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before (refine.ts)</div>
+<pre><code><span class="ln">141</span>  <span class="del">const prompt = buildRefinementPrompt(options.taskFilePath);</span>
+     …
+<span class="ln">165</span>      const res = await adapter.execute(prompt, workingDirectory, executeOptions);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After (refine.ts)</div>
+<pre><code><span class="ln">148</span>  <span class="add">const request = requestOutcomeReport(</span>
+<span class="ln">149</span>  <span class="add">  adapter,</span>
+<span class="ln">150</span>  <span class="add">  buildRefinementPrompt(options.taskFilePath),</span>
+<span class="ln">151</span>  <span class="add">  workingDirectory,</span>
+<span class="ln">152</span>  <span class="add">  options.outcomeSchemaDir,</span>
+<span class="ln">153</span>  <span class="add">);</span>
+<span class="ln">154</span>  <span class="add">const prompt = request.prompt;</span>
+     …
+<span class="ln">181</span>      const res = await adapter.execute(prompt, workingDirectory, executeOptions);
+<span class="ln">182</span>  <span class="add">    // A run that was not asked gave no report, whatever its last message looks like.</span>
+<span class="ln">183</span>  <span class="add">    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/adapters/claude.ts</span>, <span class="file">src/supervisor/adapters/codex.ts</span></h3>
+      <p>Claude declares <code>outputSchemaAs = 'argument'</code> and adds
+         <code>--json-schema &lt;JSON&gt;</code> (line 80) when the caller passes <code>outputSchema</code>.
+         Codex declares <code>'file'</code> and adds <code>--output-schema &lt;path&gt;</code> (line 62) when
+         the caller passes <code>outputSchemaPath</code>. Both put the flag before the event-stream
+         flags, in the order the preflight lists them. Claude returns
+         <code>events.structuredOutput</code>; Codex returns its last message, which with a schema is
+         the object as JSON text. With no option, neither command changes.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span>, <span class="file">src/supervisor/events.ts</span></h3>
+      <p><code>HarnessExecuteOptions</code> gains <code>outputSchema</code> and
+         <code>outputSchemaPath</code>; <code>HarnessExecutionResult</code> gains
+         <code>structuredOutput</code>; <code>HarnessAdapter</code> gains <code>outputSchemaAs</code>.
+         The Claude parser puts <code>structured_output</code> of a <code>result</code> event on its
+         <code>turn_completed</code> event, and <code>HarnessEventStream</code> keeps the last one.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/compatibility.ts</span></h3>
+      <p><code>stageCommand</code> lists <code>--json-schema</code> for a Claude stage (line 106) and
+         <code>--output-schema</code> for a Codex stage (line 116). The existing preflight then refuses
+         a start with <code>409</code> and the flag's name. It runs at a start only: a resume does not
+         check the CLIs (review round 2).</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/compatibility.ts:106 · src/orchestrator/drainCoordinator.ts:769</span></div>
+        <p><b>Round 2. The entry above says the preflight refuses “a start or a resume”. It refuses a start only.</b> <code>assertHarnessesCompatible</code> has one call, in <code>start()</code> (line 769). <code>resolve()</code> (line 492) checks Git and the remote before it resumes, not the CLIs.</p>
+        <p>Measured in a scratch copy, with a stand-in <code>claude</code> whose help does not list <code>--json-schema</code>. A start answers <code>409</code> and names the flag for refine and rework. A run that halted first, and is retried after the CLI was changed to that one, answers <code>200</code>, and refine runs again.</p>
+        <p>AC 9 asks for a start, and holds. The clause comes from the report's Details (“refuses a start, or a resume”), which describe the existing preflight wrongly. This change added no preflight, and the README says “refuses a start”, which is right. Not blocking by itself. In this round, make the sentence above say what is true. The gap itself is a <code>FINDING</code> under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Corrected, in both places.</b> The entry above now says the preflight refuses a start. The same clause in the report's Details (“refuses a start, or a resume”, in its Start check item) now reads “refuses a start”; the entry for <code>drainCoordinator.ts</code> names it as the second clause of the report changed since it was refined. No code changed: AC 9 asks for a start, and it holds. The gap itself is the <code>[ADJACENT]</code> finding under General comments, and is left to the owner.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>recordingAdapter</code> passes <code>outputSchemaAs</code> through (without it no run
+         through the coordinator would ask for a report) and stores the report when the execution
+         finishes. The three halts written onto an execution record (lines 973, 998 and 1018) carry
+         <code>agentHaltFields(report)</code>. The runners get <code>outcomeSchemaDir</code>, the
+         directory of the database file, so the schema file sits beside the transcripts. A runner
+         called with no directory takes the default, <code>getDefaultBaymaxDir()</code>; the test
+         suite's default is a temporary directory set in <code>vitest.config.ts</code> (review round
+         1), so <code>npm test</code> does not write to the real one. <b>One clause of the report was
+         changed while implementing</b>, in its Enforcement item: “(<code>getDefaultDataDir()</code> in
+         <code>src/db/paths.ts</code>)” became “(the directory of the database file,
+         <code>$BAYMAX_HOME</code> by default; <code>getDefaultBaymaxDir()</code> in
+         <code>src/db/paths.ts</code>)”. The function named first does not exist, and the file is kept
+         beside the database, as the transcripts are, not always in <code>$BAYMAX_HOME</code>.</p>
+      <p><b>Review round 2.</b> A halt that only a report raises (<code>NEEDS_OWNER_DECISION</code>,
+         <code>AGENT_HALTED</code>) is acted on only after the checks the coordinator makes after a
+         phase (line 949): the project is still registered, the task file is still inside it, and HEAD
+         has not moved. The three are one method now, <code>assertPhaseLeftRepositorySafe</code> (line
+         1401), called there and after a phase that did not halt (line 978). So a commit made by a
+         refine or review agent halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code> whatever its
+         report says, with the agent's summary and questions on the halt. A runner's halt with any
+         other reason is acted on as before. <b>A second clause of the report was corrected</b>, in
+         its Start check item: “refuses a start, or a resume” became “refuses a start”, which is what
+         the existing preflight does and what AC 9 asks.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1000 · :1148</span></div>
+        <p>Two lines here have no test that fails without them. The code is right in both; the tests would not notice if it stopped being so.</p>
+        <ul>
+          <li><b>Line 1000.</b> With <code>agentHaltFields(report)</code> removed from the halt in the <code>catch</code>, the whole suite gives the same result. The Test plan says no test can reach the halt at line 980. It does not mention this one, and this one can be reached: an agent that commits during refine or review moves <code>HEAD</code>, <code>assertHeadUnchanged</code> throws after the phase, and the halt should carry the summary.</li>
+          <li><b>Line 1148.</b> With the <code>options?.outputSchema</code> check removed, the record would store a report from a run that was not asked, and the suite gives the same result. The runners have this test (“asks nothing of an adapter that takes no schema, and reads no report from it”); the record has none.</li>
+        </ul>
+        <p>Optional: one test for line 1000, or a sentence in the Test plan that it has none.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Both have a test now.</b> Line 1000: the stand-in CLI takes <code>commit: true</code> for a phase, and the new release-gate test “puts the agent's summary on a halt raised after the phase, when the agent committed” has refine commit: the coordinator halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code> with <code>agentSummary</code>. With <code>agentHaltFields(report)</code> removed from the catch it goes red (1 failed, 6 passed). Line 1148: new test in <code>test/execution-records-drain.test.ts</code>, “records a run through an adapter that takes no schema as unreported, whatever it returns”. Its adapters declare no <code>outputSchemaAs</code> and return a report-shaped <code>structuredOutput</code>; the run completes, no schema flag and no instruction are sent, and all three records have <code>reported: false</code> and no report. With the asked-only check removed it goes red. The Test plan still says that no test reaches line 980.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:942 · :965</span></div>
+        <p><b>Round 2. In refine and review, an agent that commits and also asks halts as <code>NEEDS_OWNER_DECISION</code>, not <code>UNAUTHORIZED_COMMITS_DETECTED</code>.</b> AC 5 says the second wins over a <code>needs_owner_decision</code> report. It does in implement and rework, whose runners check HEAD themselves. Refine and review have no check of their own: the coordinator makes it after the phase (line 965), and a halt that the runner returns leaves the loop before that line (lines 942 to 960). Since this change a report can turn a runner's success into such a halt, so the check is never made.</p>
+        <p><b>What I measured,</b> through the daemon with the stand-in CLI, in a scratch copy.</p>
+        <ul>
+          <li><b>Refine</b> commits, moves the badge to <code>Ready</code> and reports <code>needs_owner_decision</code>: the run halts as <code>NEEDS_OWNER_DECISION</code>. The execution record has the same reason. Nothing on the halt names the commit.</li>
+          <li><b>Review</b> commits, moves the badge to <code>QA</code> and reports the same: the same halt.</li>
+          <li><b>The same commit with a <code>completed</code> report</b> halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code>. The tree's own test shows it (“puts the agent's summary on a halt raised after the phase, when the agent committed”), and this path is as it was before this change. So what the agent writes in its report decides which of the two the owner sees.</li>
+        </ul>
+        <p><b>What still protects the repository.</b> A Retry of either halt is refused with <code>409</code>: “Resume preflight failed: Local main is ahead of origin/main with unpushed commit(s) c967015; push or remove them before running”. Nothing is pushed. That check needs an <code>origin</code>. Without one a resume takes HEAD as it finds it (line 818); I read that from the code and did not run it. A report of <code>halted</code> takes the same two lines as one that asks; I ran the asking one only.</p>
+        <p><b>Why it blocks.</b> The criterion is ticked and names this halt. The report's Constraint says the Git halts keep their reasons. The new sentence in the README (line 132) says a commit made by the agent keeps its reason. None of the three holds for these two phases, and neither the tour nor the Test plan says so. The Details give the order of the checks “in a runner”, and the code follows that; I read the criterion and the Constraint as speaking of the run as the owner sees it (see the assumptions under General comments).</p>
+        <p><b>Required.</b> In refine and review, a commit made during the phase halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code> whatever the report says. The halt carries the agent's summary and questions, as the one raised at line 1000 already does, so nothing the agent said is lost. A test through the daemon shows it for refine and for review; the stand-in CLI already takes <code>commit: true</code> beside a report. One way is to make the check of line 965 before a halt that the report raised is acted on.</p>
+        <p>The same return also comes before the two other checks made after a phase (lines 963 and 964, both <code>FOREIGN_GIT_CONFLICT</code>). Those two are made again in full at every resume, so I do not require them; the same lines would cover them. Say in the writeup which you chose.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed in the coordinator.</b> When a runner returns one of the two halts that only a report raises (<code>isReportHalt</code>, <code>src/orchestrator/outcomeReport.ts</code> line 98), the coordinator now makes the checks it makes after a phase before it acts on that halt (<code>src/orchestrator/drainCoordinator.ts</code>, line 949). When HEAD moved, <code>assertHeadUnchanged</code> throws, and the <code>catch</code> (line 1018) halts the run as <code>UNAUTHORIZED_COMMITS_DETECTED</code>, names the two SHAs, and carries <code>agentSummary</code> and <code>agentQuestions</code>, so nothing the agent said is lost.</p>
+          <p><b>Which I chose:</b> all three checks, not HEAD alone. The project still registered, the task file still inside it, and HEAD are now one private method, <code>assertPhaseLeftRepositorySafe</code> (line 1401), called from both places (lines 950 and 978), so the two cannot drift apart. It runs for every phase. In implement and rework the runner's own check of HEAD has already passed by then, so there it adds the two other checks only. A halt with any other reason is acted on as before: that is the <code>[SAME-CLASS]</code> finding, and this round does not change it.</p>
+          <p><b>Tests,</b> through the daemon with the stand-in CLI: “halts as UNAUTHORIZED_COMMITS_DETECTED when the refine agent committed, though it also asks”, and the same for review (<code>test/release-gate-e2e.test.ts</code>, line 562). Each checks the reason on the run, the halt with the summary and both questions, and the record of that phase with its report. With the block at line 949 disabled both fail (2 failed, 7 passed); restored, the file is green. The README's sentence (line 132) now holds for these two phases, so it is unchanged.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1092</span></div>
+        <p>Round 2. No test notices where the coordinator has the schema file written. With <code>outcomeSchemaDir: this.dataDir</code> removed, the whole suite passes (1,678 tests): the runners then take the default directory, and the release gate checks only that the file is outside the repository. The README and the entry above both say the file is beside the database file. Optional: in the first release-gate test, compare the path with <code>schemas/outcome-report.schema.json</code> beside <code>baymax.db</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Taken.</b> The first release-gate test now compares the path Codex was given with <code>schemas/outcome-report.schema.json</code> beside that daemon's <code>baymax.db</code> (<code>test/release-gate-e2e.test.ts</code>, line 236). With <code>outcomeSchemaDir</code> not passed by the coordinator (now line 1110) that test fails (1 failed, 8 passed); restored, green.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:949 · :1401 · test/release-gate-e2e.test.ts:562</span></div>
+        <p><b>Round 3. The first round-2 blocker is fixed.</b> A commit made by a refine or review agent now keeps its halt, whatever the report says. I checked it three ways, in a scratch copy.</p>
+        <ul>
+          <li><b>The two new tests hold the fix.</b> With the block at line 949 disabled, both fail (2 failed, 7 passed), as the reply says. With the check of HEAD taken out of <code>assertPhaseLeftRepositorySafe</code>, those two fail again, and with them “puts the agent's summary on a halt raised after the phase, when the agent committed” and one test of <code>test/halt-recovery-integration.test.ts</code>.</li>
+          <li><b>The new method keeps what was there.</b> The three checks run in the order they had, from both places. With the check of the task file taken out of it, a test that was there before this change fails (<code>test/serial-drain-coordinator-integration.test.ts</code>).</li>
+          <li><b>My own probes through the daemon,</b> with the stand-in CLI. A report of <code>halted</code> with a commit, in refine and in review, halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code> and carries the summary. The record has the same reason and <code>reported: true</code>. A Retry is refused with <code>409</code> and names the commit. An implement agent that asks and commits gets the runner's own halt, with the summary and both questions.</li>
+        </ul>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/outcomeReport.ts:99 · test/release-gate-e2e.test.ts:562</span></div>
+        <p><b>Round 3. One half of <code>isReportHalt</code> has no test.</b> With <code>AGENT_HALTED</code> taken out of line 99, the whole suite passes (1,682 tests). Both new tests send a report that asks. None sends <code>halted</code> with a commit.</p>
+        <p>The code is right: the probes in the note above ran that case in both phases. AC 5 names a <code>needs_owner_decision</code> report only, so the criterion holds. Optional: give the <code>it.each</code> at line 562 a second report, <code>halted</code>, so that each phase has both.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span>, <span class="file">src/orchestrator/haltSupervisor.ts</span>, <span class="file">src/server/types.ts</span></h3>
+      <p><code>HaltReason</code> gains <code>NEEDS_OWNER_DECISION</code> and <code>AGENT_HALTED</code>.
+         <code>HaltEventPayload</code> and <code>TerminalHaltPayload</code> gain
+         <code>agentSummary</code> and <code>agentQuestions</code>, which <code>triggerHalt</code> puts
+         on the <code>task:halt</code> and <code>task:halted</code> frames. The four phase result types
+         gain <code>outcomeReport</code>, and the four option types <code>outcomeSchemaDir</code>.
+         The questions are not put in <code>clarificationQuestions</code>: that field makes the dialog
+         ask for an answer per question and send a Clarify, which the coordinator refuses for these
+         reasons.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/haltSupervisor.ts:169</span></div>
+        <p><code>evaluatePhaseResult</code> passes the agent fields on, as the report's area list asks. No test covers it: with the line removed the whole suite gives the same result. Nothing under <code>src/</code> calls the method, so nothing a user sees depends on it today. Optional: one assertion in an existing <code>evaluatePhaseResult</code> test.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Added</b> to <code>test/halt-supervisor.test.ts</code>: “puts what the agent reported on the halt of a phase result”. It checks both fields for a report and their absence for none. With the line removed it goes red.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/migrations/016_execution_outcome_report.ts</span> <span class="badge badge--dark">new</span>, <span class="file">src/db/migrations/index.ts</span>, <span class="file">src/db/executions.ts</span></h3>
+      <p>Two columns on <code>executions</code>: <code>outcome_report_json</code> and
+         <code>reported</code>. <code>finish</code> writes both; <code>ExecutionRecord</code> gains
+         <code>report</code> and <code>reported</code> (true, false, or null while running, when cut
+         off, and for older records). <code>GET /api/executions</code> returns them with no route
+         change.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/migrations/016_execution_outcome_report.ts:16</span></div>
+        <p><code>down</code> has no test. Migrations 012 to 015 each have one (<code>test/cost-estimate-flag.test.ts</code>, <code>test/stage-sandbox.test.ts</code>). It works: in a scratch copy <code>down</code> removes both columns, <code>up</code> adds them again, and a finished row with nothing in them reads as <code>report: null</code>, <code>reported: null</code>. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Added</b> to <code>test/execution-store.test.ts</code>: “016 drops the report columns on down, keeps the rows, and adds them again on up”, with a finished row that then reads <code>report: null, reported: null</code>. With <code>down</code> made to drop nothing it goes red.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/HaltModal.tsx</span>, <span class="file">ui/src/serverRunState.ts</span>, <span class="file">ui/src/theme.css</span></h3>
+      <p>The dialog shows a “From the agent” section under Baymax's message: the summary, and the
+         questions as a plain list. There are no answer fields and no new action. The summary is left out of the section when
+         Baymax's message already ends with it. The type of the
+         halt-status answer names the two fields; the app already passes the whole halt to the
+         dialog.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HaltModal.tsx:249</span></div>
+        <p>For the two new halts the dialog shows the agent's summary twice. Baymax's message is “The agent needs an owner decision: ” or “The agent halted: ” followed by the summary (<code>outcomeReport.ts:125</code>), and the section under it repeats the summary. When the agent listed no question the summary is there a third time, as the one question. On a <code>STATUS_UNCHANGED</code> halt it is shown once, as the report asks. I read this from the code and the tests; I did not open the dialog in a browser. Optional. #M8.4·2 puts the reply box beside this section and is a good place to settle it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed in the dialog.</b> <code>ui/src/components/HaltModal.tsx</code> leaves the summary paragraph out when Baymax's message already contains the summary, and leaves a question out when it is the summary itself. Baymax's message keeps the summary: it is the halt's reason wherever no dialog is (the run's <code>message</code>, the console line). New test “shows what the agent said once when Baymax's message already ends with it” counts one occurrence for an <code>AGENT_HALTED</code> halt, for an asking agent with no question, and for one with a real question, which is still listed. Two mutations, one for each of the two rules, turn it red. Not opened in a browser by me either.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HaltModal.tsx:113 · ui/src/theme.css:1997</span></div>
+        <p><b>Round 2. Opened in a browser now, and it shows what the criteria ask.</b> I rendered the component with <code>ui/src/theme.css</code> for four halts and looked at each in headless Chrome 154, as a modal dialog.</p>
+        <ul>
+          <li><b><code>NEEDS_OWNER_DECISION</code> with two questions:</b> Baymax's message with the summary once, then “From the agent” with the questions as a plain list. No answer field, no new button.</li>
+          <li><b><code>STATUS_UNCHANGED</code> with a summary:</b> Baymax's message, then the summary under “From the agent”, with its line breaks.</li>
+          <li><b><code>AGENT_HALTED</code>:</b> the reason once, and no agent section.</li>
+          <li><b><code>NEEDS_CLARIFICATION</code> read from disk, with a report beside it:</b> the agent's text as text, and the answer field for the clarification question only.</li>
+        </ul>
+        <p>Two things I would change. Both optional.</p>
+        <ul>
+          <li><b>Line 113 hides the summary when Baymax's message holds it anywhere.</b> The comment says “ends with”. A summary of the one word <code>completed</code> is inside “Task status remained 'Open' after refinement process completed with exit code 0”, so on a <code>STATUS_UNCHANGED</code> halt it would not be shown. A test for the end of the message says what the comment says, and still shows the two agent halts once.</li>
+          <li><b>[COSMETIC] On the two new halts a summary of several lines is shown as one paragraph.</b> It is then only in Baymax's message (<code>.halt-modal-summary</code>, <code>theme.css</code> line 1997), which does not keep line breaks. The same text on a <code>STATUS_UNCHANGED</code> halt keeps them. #M8.4·2 works on this section and is a good place for it.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>The first point is taken.</b> <code>ui/src/components/HaltModal.tsx</code> line 113 now tests the end of Baymax's message (<code>endsWith</code>), which is what its comment says. The test “shows what the agent said once when Baymax's message already ends with it” has one more case: a summary of the one word <code>completed</code> on a <code>STATUS_UNCHANGED</code> halt is shown. With <code>includes</code> put back it fails (1 failed); restored, green.</p>
+          <p><b>The second is not changed here.</b> <code>.halt-modal-summary</code> shows the message of every halt, so keeping line breaks there changes the look of halts this report does not touch. #M8.4·2 works on this section and gives the agent's text its reply box; the point goes there with the note on the “Retry Task” label.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Describes the report, the two flags, where the schema file is, the two new halts and how
+         they are resolved, what a halt carries, the unreported case, and the two new fields of an
+         execution record.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:342</span></div>
+        <p>The row for <code>npm run smoke:harnesses</code> still says the smoke runs each stage's “exact harness command”. Since this change a Claude or Codex phase also passes the schema flag and the instruction, and the smoke passes neither, as focus area ② says. Optional: one clause in that row. The new text at lines 122 to 137 and line 249 matches the code where I checked it: the file's place, the <code>409</code>, the two halts and how they are resolved, and the two fields of a record.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Changed.</b> The row now reads “each seeded pipeline stage's harness command once with a trivial prompt (without the outcome-report schema flag and instruction a real phase adds)”.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/outcome-report.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>54 tests (53 before review round 1). The contract on its own (schema shape, parsing, what a report may change, the
+         schema file, the request). Then each of the four runners with a stand-in adapter: the prompt
+         and options, <code>NEEDS_OWNER_DECISION</code> with the badge unchanged and with the expected
+         change, <code>AGENT_HALTED</code>, <code>completed</code> with the badge unchanged, missing
+         and invalid reports, a failed and a timed-out run, a halt read from disk, an adapter that
+         takes no schema, and (implement, rework) a commit made by the agent.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/outcome-report.test.ts:421</span></div>
+        <p>One table of the four runners carries every rule, so no runner can drift from the others unnoticed: nine tests each, and the commit case for the two that check commits. The file has the 53 tests the entry says. Of the 18 mutations in the Test plan I repeated ten in a scratch copy, and each turns a test red. The two the criteria name give the counts the Test plan gives. With either preflight flag dropped from <code>stageCommand</code>, 5 tests fail here where the Test plan says 4; the claim holds either way.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/outcome-report.test.ts:369 · src/orchestrator/phases/implement.ts:205 · src/orchestrator/phases/review.ts:233</span></div>
+        <p><b>Round 2. Two returns that this task's rule changes have no test with a report.</b> I made each one ignore the report, one at a time, and ran the whole suite (1,678 tests). Nothing failed.</p>
+        <ul>
+          <li><b><code>implement.ts</code>, line 205: the badge left at <code>In progress</code>.</b> It is one of the six places of the scope check, and the likely one for implement: the skill moves the badge to <code>In progress</code> before it works, so an agent that then stops to ask ends here. The table tests “badge unchanged” for implement with the badge still at <code>Ready</code>, which is the other return (line 261). So four of the five runner places have a test, not five as the Test plan's AC 3 row says.</li>
+          <li><b><code>review.ts</code>, line 233: a review that sends the work back, and whose agent asks.</b> The table tests the expected change for review with <code>QA</code> only. A review has two expected changes, and focus area ① is about the other one.</li>
+        </ul>
+        <p>The code is right in both. Optional and small: one more case each (for implement, an agent that leaves <code>In progress</code>; for review, one that leaves <code>In progress</code> with a failed review). If you do not take them, correct the count in the Test plan.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Both have a test now,</b> in <code>test/outcome-report.test.ts</code>. “implement halts on the report when the agent left the badge at In progress” (line 554): an asking agent halts as <code>NEEDS_OWNER_DECISION</code>, and the same badge with a <code>completed</code> report is still <code>STATUS_UNCHANGED</code>. “review halts on the report when the agent sent the work back and asks” (line 574): the asking review halts, and one that says <code>completed</code> is the success it was. With either return made to ignore the report, its test fails (1 failed each); restored, green. The Test plan's AC3 row now names the five runner places that have a test.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/outcome-report.test.ts · Test plan</span></div>
+        <p><b>Round 3. Some figures on this page are from before round 2.</b> None of them changes a claim. I give the numbers as they are now, because this page is committed as it stands.</p>
+        <ul>
+          <li><b>The entry above</b> says the file has 54 tests. It has 56: round 2 added two.</li>
+          <li><b>The Test plan's AC4 row</b> says 5 tests fail (48 pass) when a <code>completed</code> report is trusted. Now 6 of the 56 fail, and one more in the release gate. The sixth is the round-2 test of the badge left at <code>In progress</code>.</li>
+          <li><b>The Test plan's AC9 row</b> says 4 tests fail with a preflight flag dropped. For either flag, 5 fail, as round 1 noted.</li>
+          <li><b>The entry for the release gate</b> says “Two new tests”. The file has six new ones, nine in all. The replies describe the other four.</li>
+          <li><b>The tour has no entry for <code>test/halt-supervisor.test.ts</code>,</b> which round 1 changed. It is named only in a reply. The header's 38 files include it.</li>
+        </ul>
+        <p>The two tests that round 2 added to this file hold their lines. With either return made to ignore the report, one test fails (1 failed, 55 passed), as the reply says.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span>, <span class="file">test/helpers/fakeHarnessCli.mjs</span></h3>
+      <p>The stand-in CLI lists both flags in its help, reads the slash command from the prompt's
+         first line, and takes <code>outcomes</code> in its control file (the report to return, and
+         whether to leave the badge). Two new tests run the daemon on it: an agent that asks halts
+         with its questions on the frame, the halt-status answer and the record, Clarify is refused,
+         and the halt is the same after a restart; and a <code>STATUS_UNCHANGED</code> halt carries
+         the summary, after which a retry with reports that do not hold (Claude and Codex) runs to
+         Done with those executions unreported. The existing first test now pins the exact Claude
+         command and reads the schema file Codex was given.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:386</span></div>
+        <p>Three small parts of the criteria rest on the code and not on a test. I do not hold the criteria open for them: in each, the line of code that decides the tested case also decides the untested one.</p>
+        <ul>
+          <li><b>AC 5</b> says Clarify is refused for the new reasons. The test refuses it for <code>NEEDS_OWNER_DECISION</code> (line 386). No test tries it on an <code>AGENT_HALTED</code> halt. One check serves both (<code>drainCoordinator.ts:528</code>).</li>
+          <li><b>AC 7</b> says the record of an OpenCode or home-lab stage is unreported. The tests show the prompt, the options and the runner's result for an adapter that takes no schema. None reads the record of such a run.</li>
+          <li><b>AC 6</b> names four cases and says each record has <code>reported: false</code>. Through the daemon the tests have the unknown outcome and the last message that is not JSON. No report at all and the blank summary are tested in the runners only.</li>
+        </ul>
+        <p>Optional: the stand-in CLI already takes <code>report: null</code> in an <code>outcomes</code> entry, so one more scripted phase in the second new test would give AC 6 its “no report” record.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>All three taken.</b> AC 5: the new release-gate test “halts as AGENT_HALTED with the agent's reason, and runs on when a retried agent gives no report” sends a Clarify to an <code>AGENT_HALTED</code> halt and expects <code>409</code>. AC 6: the same test retries with refine returning no report at all and implement returning one with a blank summary; the run reaches Done and both records have <code>reported: false</code> and no report. With the two cases already there (unknown outcome, last message that is not JSON) the four cases the criterion names each have a record through the daemon. AC 7: the record of a run through an adapter that takes no schema is read in the new <code>test/execution-records-drain.test.ts</code> test. It uses the real adapters behind a wrapper with no <code>outputSchemaAs</code>, not an OpenCode process.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:377</span></div>
+        <p><b>Round 2. The new test “halts as NEEDS_OWNER_DECISION with the agent's questions when the agent ends by asking” fails by itself about one run in six, and takes <code>npm run ci</code> with it.</b> The error is always the same: <code>TypeError: Cannot read properties of undefined (reading 'data')</code> at line 378.</p>
+        <p><b>What I measured,</b> on the tree as I found it, running the whole suite.</p>
+        <ul>
+          <li><b>In the repository:</b> 9 runs (<code>npm run ci</code> once, then the suite 8 more times), 1 failure. Nothing else failed in those runs.</li>
+          <li><b>In a scratch copy of the same sources:</b> 10 runs, 2 failures.</li>
+          <li><b>Twice more</b> in scratch runs where I had changed one line that this test never reaches.</li>
+          <li><b>The scenario alone</b> did not fail: 60 times in a row in one file, the frame was there each time. It needs the load of the whole suite.</li>
+        </ul>
+        <p><b>Why.</b> Line 377 looks for the <code>task:halt</code> frame among the frames the socket has delivered so far. The three calls before it (<code>app.inject</code>) never leave the process. The frame travels over a real socket and is read on a later turn of the event loop. When it has not arrived yet, <code>frame</code> is undefined and line 378 throws. The daemon is not at fault: it sends the frame in the same step in which the run becomes <code>halted</code> (<code>src/server/ws/terminal.ts</code>, line 247).</p>
+        <p><b>Why it blocks.</b> The Definition of done asks that <code>npm run ci</code> passes, and every implement and review step of this loop runs it. A test added here that fails one run in six would stop reports that have nothing to do with it. <code>docs/tasks/m8/notes.md</code> already holds one test of this kind; this would be a second, and it is new.</p>
+        <p><b>Required.</b> Wait for the frame before reading it. The file's own <code>waitFor</code> does it in one line. With that line added in two scratch copies the suite ran 20 more times, and this test did not fail. In 10 of those runs I also recorded whether the frame was there at line 377: it was, each time, so I did not catch a late frame in the act. The three other new tests read the halt over HTTP only and do not have this.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed as asked.</b> The test waits for the frame with the file's own <code>waitFor</code> before it reads it (<code>test/release-gate-e2e.test.ts</code>, line 384). A mutation cannot show a late frame, so the evidence is runs: after the change, <code>npm run ci</code> and then 8 more runs of the whole suite in the repository. All nine runs passed, 117 files and 1,682 tests each, and this test passed in each. At the rate the review measured (3 in 19), nine clean runs alone would happen about one time in five without the fix, so they confirm the review's own 20 runs with this line and do not replace them.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:384</span></div>
+        <p><b>Round 3. The second round-2 blocker is fixed.</b> The test waits for the <code>task:halt</code> frame before it reads it, in the way the rework-cap test of this file already did. It did not fail in any run I made.</p>
+        <ul>
+          <li><b>22 runs of the whole suite, on the sources as they are:</b> every run passed. In the repository, <code>npm run ci</code> before my edits and again after them, 117 files and 1,682 tests each time. In scratch copies, 19 runs with the same counts, and one more under a stand-in <code>HOME</code>, which also ran my probe file.</li>
+          <li><b>5 more runs of the whole suite</b> made for the mutations in my other notes, each with one line of source changed: this test passed in each.</li>
+        </ul>
+        <p>At the rate round 2 measured (3 in 19), 22 clean runs would happen about one time in forty without the fix. Round 2's own 20 runs with this line, and the author's nine, say the same. The five other new tests of this file read the halt over HTTP only. There the record and the halt are written before the run reads as halted (<code>src/orchestrator/drainCoordinator.ts</code>, lines 964, 1013 and 1735), so they have nothing to wait for.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">vitest.config.ts</span></h3>
+      <p>Added in review round 1: <code>env: { BAYMAX_HOME: &lt;temporary directory&gt; }</code>, so a test
+         that takes the default Baymax data directory never touches <code>~/.baymax</code>.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">vitest.config.ts:21 · test/outcome-report.test.ts:286</span></div>
+        <p><b>Round 2. The round-1 blocker is fixed, and the new test guards it.</b> The file is rewritten only when its content differs, so an unchanged modification time proves little. I used a stand-in <code>HOME</code> instead, with <code>BAYMAX_HOME</code> unset in the shell, in a scratch copy.</p>
+        <ul>
+          <li><b>With the line:</b> the three files that take the default directory pass (72 tests), and the stand-in home stays empty. The whole suite leaves no <code>.baymax</code> there either. It leaves <code>.codex/tmp/arg0</code>, which the installed <code>codex</code> writes when something runs it; I did not trace which test does, and it is not part of this change.</li>
+          <li><b>With the line removed:</b> the guard test fails (“expected undefined to be truthy”, 1 of 72) before it writes anything, and the same run leaves <code>.baymax/schemas/outcome-report.schema.json</code> under the stand-in home. That is the round-1 finding again, so the line is what closes it.</li>
+        </ul>
+        <p>In the repository, <code>~/.baymax</code>, its <code>schemas</code> directory and the file in it had the same times (2026-10-07 11:36:57) before and after all my runs.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Nothing to change. The stand-in <code>HOME</code> is the better proof; the modification times in the Test plan are the author's own check and stay labelled as such.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3>Other test files</h3>
+      <p><code>test/halt-recovery-integration.test.ts</code>: help fixtures list the flags; two new
+         tests refuse a start that lacks <code>--json-schema</code> or <code>--output-schema</code>.
+         <code>test/harness-compatibility.test.ts</code>, <code>test/stage-sandbox.test.ts</code>,
+         <code>test/stage-sandbox-drain.test.ts</code>, <code>test/harness-smoke.test.ts</code>:
+         expected flag lists and help fixtures. <code>test/execution-store.test.ts</code>: the two
+         columns, and a new test of <code>report</code> and <code>reported</code>.
+         <code>test/execution-records-drain.test.ts</code>: the exact refine command.
+         <code>test/ui-halt-modal.test.ts</code>: two new tests of the dialog.
+         <code>test/harness-events-drain.test.ts</code>, <code>test/phase-timeout.test.ts</code>,
+         <code>test/transcript-drain.test.ts</code>, <code>test/pipeline-edits-live-drain-e2e.test.ts</code>:
+         their stand-in CLIs and one assertion read the slash command from the prompt's first line,
+         one line each.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① What a report may change</h3>
+      <p><code>applyOutcomeReport</code> lets a report change a result in two cases only: the runner
+         would return success, or <code>STATUS_UNCHANGED</code>. So an agent that asks for the owner
+         halts the run even when the badge made its expected change. The report states this rule; the
+         instruction tells the agent that a review which sends the work back is
+         <code>completed</code>, so a failed review round is not read as a halt. A report can never
+         turn a halt into a success.</p>
+    </div>
+    <div class="card">
+      <h3>② What was not run for real</h3>
+      <p>One real run per CLI was made with the new flags and the instruction, on a plain prompt in an
+         empty repository (see the Test plan). No real phase with a slash command and the instruction
+         after it was run, so that a skill still loads with the instruction appended is not shown
+         here. The harness smoke still runs each stage's command without the schema flag, as the
+         report says, so its command is no longer the phase's exact command; its preflight does check
+         the flag.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — an agent that asks</td><td>Each of the four runners returns <code>NEEDS_OWNER_DECISION</code> on exit code 0, with the badge unchanged and with the expected change. Through the daemon with the stand-in CLI: the <code>task:halt</code> frame and the halt-status answer carry <code>agentSummary</code> and <code>agentQuestions</code>, the report stays <code>Open</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — <code>AGENT_HALTED</code></td><td>Each of the four runners returns it with “The agent halted: …” for a <code>halted</code> report, badge changed or not.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — summary on <code>STATUS_UNCHANGED</code></td><td>Through the daemon, the halt carries <code>agentSummary</code> beside Baymax's message and no <code>agentQuestions</code>. The dialog renders the summary and the questions as text, with no answer fields. Five of the six places are the runners' returns, and each has a runner test with a report: the badge unchanged in refine, implement, review and rework, and the badge left at <code>In progress</code> by implement (added in review round 2). The sixth, the coordinator's own check after a phase (line 998), passes the same fields but no test reaches it: a runner that succeeds has already seen the badge the coordinator checks.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — <code>completed</code> never advances</td><td><code>completed</code> with the badge unchanged is <code>STATUS_UNCHANGED</code> in all four runners. Mutation: with <code>applyOutcomeReport</code> made to return success for a <code>completed</code> report, 5 tests fail (48 pass). Restored: green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — today's halts keep their reasons</td><td>A non-zero exit, a timeout, <code>NEEDS_CLARIFICATION</code> read from disk and <code>UNAUTHORIZED_COMMITS_DETECTED</code> each win over a <code>needs_owner_decision</code> report, and the report is still on the result. Clarify answers <code>409</code> for a <code>NEEDS_OWNER_DECISION</code> halt. Mutation: with the guard removed, 11 tests fail. Refine and review have no check of HEAD in the runner: through the daemon, a commit by either agent with an asking report halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code> and carries the summary and the questions (review round 2).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — missing or malformed report</td><td>No report, an unknown <code>outcome</code>, a blank <code>summary</code> and text that is not JSON: each runner ends as it does today with no report. Through the daemon, a Claude report with an unknown outcome and a Codex last message that is not JSON run to Done, and both records have <code>reported: false</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — stored and returned</td><td><code>GET /api/executions</code> returns the report for a halted run and for a review that succeeded. An adapter that takes no schema gets today's prompt and no option, and its result has no report even when its output looks like one.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — the recorded command</td><td>The release gate pins the whole Claude command, with <code>--json-schema</code> and the schema, and reads the file Codex was given: it holds the same schema and is outside the repository. With no option the adapters build the commands they built before.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC9 — start refused</td><td><code>409</code> naming <code>--json-schema</code> (Claude) or <code>--output-schema</code> (Codex) when the help does not list it. Mutation: with the flag dropped from <code>stageCommand</code>, 4 tests fail.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC10 — after a restart</td><td>The halt-status answer of a second daemon on the same database has the same <code>agentSummary</code> and <code>agentQuestions</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations, 18 in all</td><td>Each turned at least one test red and was restored from a saved copy: a trusted <code>completed</code> report; the report overriding every halt; an asking agent passing when the badge advanced; an unknown outcome accepted; a blank summary accepted; a report read from an adapter that was not asked; the phase halt without the agent fields; the coordinator's wrapper hiding <code>outputSchemaAs</code>; the halt frame without the fields; the schema file allowed inside the repository; no Claude flag; no preflight flag; every execution marked reported; <code>structured_output</code> not read; no summary fallback; no report stored; Codex's last message not returned; the dialog rendering nothing.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1</td><td>Seven more tests, each proved by a mutation that turns it red: the suite's own Baymax home; the summary on a halt raised after the phase (an agent that commits during refine); a record of a run through an adapter that takes no schema; the fields in <code>evaluatePhaseResult</code>; the <code>down</code> of migration 016; the dialog showing the summary once (two mutations); and, with no mutation of its own, <code>AGENT_HALTED</code> through the daemon with Clarify refused and a retry whose agents return no report and a blank summary. A full <code>npm run ci</code> left <code>~/.baymax</code> and the file in it with the modification times they had before.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 2</td><td>Four more tests and two widened ones, each proved by a mutation that turns it red and was restored from a saved copy: the checks before a report's halt (2 fail, refine and review); the schema file beside the database file (1); the dialog testing the end of the message (1); implement's <code>In progress</code> return with a report (1); a review that sends the work back and asks (1). The wait for the <code>task:halt</code> frame has no mutation; see the next row. Two lines still have no test of their own, and only carry the report beside a halt that keeps its reason: <code>review.ts</code> line 196 and <code>refine.ts</code> line 302.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck, lint, <code>prettier --check</code>, build and tests after the last mutation was restored: 117 files, 1,682 tests passed (2026-10-07, Node 25.2.1, after review round 2; 1,678 after round 1 and 1,671 before it). After it the whole suite ran 8 more times in the repository. All nine runs passed, 117 files and 1,682 tests each, and this test passed in each. At the rate the review measured (3 in 19), nine clean runs alone would happen about one time in five without the fix, so they confirm the review's own 20 runs with this line and do not replace them. In one earlier full run <code>test/phase-timeout.test.ts</code> failed one test and passed alone; it is the flaky test already in <code>docs/tasks/m8/notes.md</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>One real run per CLI</td><td>Run by the author on 2026-10-07 in an empty repository, with the schema, the instruction and a prompt that cannot be carried out without an answer. <code>claude</code> 2.1.292 (<code>--json-schema</code>, haiku): exit 0, and the <code>result</code> event has <code>structured_output</code> as an object with <code>outcome: "needs_owner_decision"</code> and one question. <code>codex-cli</code> 0.159.3 (<code>--output-schema &lt;file&gt; --json</code>): exit 0, and its one <code>agent_message</code> is that object as JSON text. Not run: a real phase with a slash command.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-07 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Round 3. Both round-2 blockers are fixed, and the round-1 blocker stays fixed. A commit made by a refine or review agent now keeps its halt whatever the report says: the two new tests hold it, and my own probes show the same for a report of <code>halted</code>. The release-gate test that failed about one run in six did not fail in 22 runs of the whole suite. Under a stand-in <code>HOME</code> the suite leaves no <code>.baymax</code>.</p>
+    <p>All ten acceptance criteria hold in the code and in the tests. <code>npm run ci</code> passed before my edits and again after them (117 files, 1,682 tests). Of 42 mutations, 38 turn a test red. The four that do not are named under General comments; two of them are the lines the Test plan already names. The project's own start check finds no issue with the installed CLIs (<code>claude</code> 2.1.293, <code>codex-cli</code> 0.159.3).</p>
+    <p>Two optional notes are inline. One half of <code>isReportHalt</code> has no test; the code is right. And some counts on this page are from before round 2. There is no new <code>FINDING</code>; the three of rounds 1 and 2 stand as written.</p>
+    <p>For your QA, or for the first real run when QA is waived: no real agent has run a phase with a slash command and the instruction after it, in this review or in the implementation. Watch the first real phase on each CLI. The skill should load, and the record should show <code>reported: true</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-07</b>
+    <p>Round 2. Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-07 — confidence 84 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p>Round 2. The round-1 blocker is fixed: the suite no longer writes into the real Baymax data directory, and a test guards it. Every test added in that round is held by the mutation its reply names. Two findings block now. Both are small.</p>
+    <ul>
+      <li><b>A commit made by the agent does not always keep its halt (AC 5).</b> In refine and review, an agent that commits and also asks halts as <code>NEEDS_OWNER_DECISION</code>, where the same commit with a <code>completed</code> report halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code>. Measured through the daemon for both phases. A Retry is then refused with <code>409</code> and names the commit, so nothing is pushed; but the halt itself does not name it. Inline on <code>src/orchestrator/drainCoordinator.ts</code>.</li>
+      <li><b>One new release-gate test fails by itself about one run in six.</b> “halts as NEEDS_OWNER_DECISION …” reads the <code>task:halt</code> frame without waiting for it: 3 failures in 19 whole-suite runs of the tree as I found it, one of them in the repository. One line fixes it. Inline on <code>test/release-gate-e2e.test.ts</code>.</li>
+    </ul>
+    <p>The rest holds. The other nine criteria hold in the code and the tests. <code>npm run ci</code> was green when I first ran it (117 files, 1,678 tests). All 30 mutations on lines the tests should hold turn a test red. The header counts and the line numbers I checked are right. The dialog shows what the criteria ask in a real browser. Both installed CLIs list the new flags. No real agent ran in this review, as in the implementation.</p>
+    <p>Not blocking, and worth taking in the same round. One sentence of the tour is not true: the preflight refuses a start, not a resume. Two returns that the rule changes have no test with a report, one of them among the six places of the scope check, so the Test plan's count of five is four. No test notices where the coordinator has the schema file written. Two optional points on the dialog. Two notes marked <code>FINDING</code> under General comments: <code>[SAME-CLASS]</code>, 15 more returns where a halt hides a commit made in the same phase, as before this report; and <code>[ADJACENT]</code>, a resume does not check the CLIs.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-07</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-07 — confidence 86 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>src/orchestrator/outcomeReport.ts</code>. Report returned to In progress.</p>
+    <p><code>npm test</code> now writes into the real Baymax data directory. Two test files run the four runners with a real Codex adapter and no schema directory, so the default applies and <code>schemas/outcome-report.schema.json</code> is created, or rewritten, in <code>~/.baymax</code>. With <code>BAYMAX_HOME</code> set to an empty scratch directory the whole suite leaves that file there and nothing else. On this machine the file has been in the real <code>~/.baymax/schemas/</code> since 11:36 today. The tour says tests never write there. The file's content is what a daemon would write, so nothing is lost. The fix is one line of test configuration, or two test files; the note says which I tried.</p>
+    <p>The rest holds. All ten acceptance criteria hold in the code as written. <code>npm run ci</code> is green (117 files, 1,671 tests). The header counts and the line numbers I checked are right. Ten of the Test plan's 18 mutations, the two the criteria name among them, turn a test red here too. Both installed CLIs list the new flags. No real agent ran in this review, as in the implementation.</p>
+    <p>Not blocking, and worth taking in the same round. The implementation changed one clause of the report's Details and this writeup does not say so (General comments). And some lines have no test that fails without them: the agent fields on the halt raised when a check after the phase fails (<code>drainCoordinator.ts:1000</code>), <code>evaluatePhaseResult</code>, the <code>down</code> of migration 016, and three small parts of AC 5, 6 and 7 (inline notes). One <code>FINDING</code> under General comments, <code>[ADJACENT]</code>: outside a real phase, nothing that runs an installed CLI sends what a phase now sends.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3. What I checked.</b> I started again from the files on disk: the report, this writeup with the notes and replies of two rounds, the whole code diff and the three new files. I took no earlier claim as given. Nothing blocks.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before my edits. Typecheck (backend and UI), lint, format and build are clean, and 117 files and 1,682 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to this file and the report.</li>
+      <li><b>The criteria.</b> All ten hold in the code and in the tests.
+        <ul>
+          <li><b>AC 1 and 2:</b> <code>applyOutcomeReport</code> (lines 117 to 133) and the table of the four runners, with the badge unchanged and changed. Through the daemon the frame, the halt-status answer and the record carry the summary and the questions, and the report stays <code>Open</code>.</li>
+          <li><b>AC 3:</b> the three halts written onto a record carry <code>agentHaltFields(report)</code> (lines 973, 998 and 1018). Five of the six places have a runner test with a report. The dialog renders the text and draws no answer field.</li>
+          <li><b>AC 4:</b> the mutation, below.</li>
+          <li><b>AC 5:</b> in the runners, and now in the coordinator for refine and review. Clarify answers <code>409</code> for both new reasons.</li>
+          <li><b>AC 6 and 7:</b> the four cases through the daemon, each with <code>reported: false</code> and no report. A report on a run that succeeds and on one that halts. No flag, no instruction and no report for an adapter that takes no schema.</li>
+          <li><b>AC 8:</b> the whole Claude command is pinned. The recorded Codex command is the one that ran, and the file it names holds the schema, beside the database file.</li>
+          <li><b>AC 9:</b> a start answers <code>409</code> and names each flag.</li>
+          <li><b>AC 10:</b> a second daemon on the same database answers with the same summary and questions.</li>
+        </ul>
+      </li>
+      <li><b>The round-1 blocker</b> stays fixed. I used a stand-in <code>HOME</code>, with <code>BAYMAX_HOME</code> unset in the shell, in a scratch copy. The three files that take the default directory pass (74 tests) and leave the stand-in home empty. The whole suite leaves no <code>.baymax</code> there. With the line removed from <code>vitest.config.ts</code> the guard test fails (1 of 74), and the same run leaves <code>.baymax/schemas/outcome-report.schema.json</code> there.</li>
+      <li><b>The two round-2 blockers</b> are fixed: see the notes on <code>drainCoordinator.ts</code> and on the release gate.</li>
+      <li><b>Mutations, 42 in all,</b> in a scratch copy. Each was undone and its file's checksum compared, and the copy was compared with the repository after each batch.
+        <ul>
+          <li><b>38 turn a test red.</b> The two that the criteria name: a trusted <code>completed</code> report fails 6 tests of <code>test/outcome-report.test.ts</code> and one of the release gate; with the guard of line 123 removed, 11 fail. Then every line that carries the agent fields to a runner's halt, to the halt in the <code>catch</code> and to the frame. The wrapper's <code>outputSchemaAs</code>. The two adapter flags and the two preflight flags. Reading <code>structured_output</code> and Codex's last message. The asked-only check in refine, in review and on the record. The parsing rules, the summary as the one question, and the schema file kept out of the repository. The two rules of the dialog. The <code>down</code> of migration 016. And the lines of round 2: the checks before a report's halt, the place of the schema file, <code>endsWith</code>, and the two returns.</li>
+          <li><b>4 leave the whole suite green.</b> Two are the lines the Test plan names: the coordinator's own <code>STATUS_UNCHANGED</code> halt (line 998) and the review gate's refusal (<code>review.ts</code>, line 196). One is new and has a note: <code>AGENT_HALTED</code> in <code>isReportHalt</code>. The fourth is not from this change: the check, after a phase, that the project is still registered. The line is the one that was there, and the same check opens the next turn of the loop (line 852).</li>
+        </ul>
+      </li>
+      <li><b>Probes through the daemon,</b> with the stand-in CLI, in a scratch copy. The commit cases are in the note on <code>drainCoordinator.ts</code>. The others:
+        <ul>
+          <li><b>An agent that asks and lists only blank questions:</b> the halt has the summary as its one question.</li>
+          <li><b>On that halt,</b> Approve and Clarify answer <code>409</code>, and the halt stays. Skip answers <code>200</code>: the run ends with the task skipped, the badge is still <code>Open</code>, and origin has not moved.</li>
+          <li><b>After a restart</b> the asking halt is still there. A Retry runs refine again. The agent asks again and the run halts again. After one more Retry, with an agent that completes, the report is Done on origin. All five records have their reasons and <code>reported: true</code>.</li>
+          <li><b>An implement agent that asks after it moved the badge to <code>In Review</code>:</b> the run halts as <code>NEEDS_OWNER_DECISION</code>, and nothing is pushed. A Retry goes on to review and then to Done; implement does not run again. See the assumptions below.</li>
+        </ul>
+      </li>
+      <li><b>The installed CLIs.</b> I ran the project's own start check (<code>HarnessCompatibilityChecker</code>) against them, for a Claude stage and a Codex stage, each with an effort set: no issue. They are <code>claude</code> 2.1.293 and <code>codex-cli</code> 0.159.3. The check runs their help and their version, and nothing else.</li>
+      <li><b>The report.</b> Against <code>HEAD</code> it differs in the badge, the writeup link, the callouts, the ten ticks and the two clauses of the Details that the tour names. The text of the ten criteria is as it was.</li>
+      <li><b>This writeup's figures.</b> The header matches the tree: 35 modified files and 3 new ones, +2198 / −379 (1,368 lines added in the modified files and 830 in the new ones). <code>git diff -w</code> gives +221 / −62 for the four runners, and shows the three changes the tour names and no other. The line numbers are right where I checked them: 117 to 133 of <code>outcomeReport.ts</code>, 148 and 181 of <code>refine.ts</code>, 80 of <code>claude.ts</code>, 62 of <code>codex.ts</code>, 106 and 116 of <code>compatibility.ts</code>, 949, 973, 978, 998, 1018, 1110 and 1401 of <code>drainCoordinator.ts</code>, and 236, 384 and 562 of the release gate. Some counts are from before round 2: the note on <code>test/outcome-report.test.ts</code>.</li>
+      <li><b>Security.</b> I read it again, and it is as rounds 1 and 2 found. The schema and the prompt reach the CLI as arguments of a process started without a shell. Stage parameters are a strict list of five keys, and the runner puts its own options after them, so a stored pipeline cannot set <code>outputSchema</code> or <code>outputSchemaPath</code>. The dialog shows what the agent wrote as text. No endpoint and no dependency is added.</li>
+      <li><b>Scope.</b> <code>git status</code> lists the 35 modified and 3 new files, the report and this writeup, and nothing else. <code>package.json</code> and the lock file are as committed. <code>smoke.ts</code>, <code>modelVerification.ts</code>, <code>opencode.ts</code>, <code>homelab.ts</code> and <code>finalize.ts</code> are unchanged, as the report says.</li>
+    </ul>
+    <p>My mutations and probes ran only in scratch copies outside the repository. In the repository I ran <code>npm run ci</code>, and edited this file and the report. The checksums of the other 38 changed files were the same before and after.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3. Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>What a pass leaves for the first real run.</b> In this loop a pass goes on to a commit with manual QA waived, as the last reports say theirs did. So three things are first seen at the first real phase on each CLI: that the skill loads when the instruction follows the slash command, that the record then shows <code>reported: true</code>, and what the CLI does when the model returns no object. The Rollout names all three. I did not count them against the implementation. The report's Definition of done asks this writeup to say whether a real phase was run, and it says that none was. If a CLI did not load the skill, its phase would most likely leave the badge as it is, and the run would halt on the first task with the agent's own words on the halt.</li>
+      <li><b>How I read AC 5.</b> As round 2 did: as a statement about the run the owner sees. The author took that reading, and the fix is in the coordinator.</li>
+      <li><b>Which text I judged against.</b> The report as it is in the working tree, with the two clauses of the Details that the implementation corrected. Both are named in the tour entry for <code>drainCoordinator.ts</code>. The second takes “or a resume” out of a sentence about the existing preflight. AC 9 asks for a start only, and the gap itself is the round-2 <code>[ADJACENT]</code> finding.</li>
+      <li><b>Retry after an asking halt whose badge had advanced</b> goes on to the next phase and does not run the phase again. Round 2 measured it for review; I measured it for implement. It is what the report asks (“Retry, Skip and Abort, as for <code>STATUS_UNCHANGED</code>”). Answering the agent in its own session is #M8.4·1.</li>
+      <li><b>No real agent ran in this review.</b> The installed CLIs ran for their help and version only, through the project's own start check.</li>
+      <li><b>Node version.</b> Everything ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine.</li>
+      <li><b>What I did not read.</b> The scratch directory I was given holds logs and results of earlier sessions. I opened none of them. Every number in my notes is from my own runs.</li>
+      <li><b>Already covered, so not recorded again.</b>
+        <ul>
+          <li>A <code>NEEDS_CLARIFICATION</code> halt that a runner returns loses its <code>clarificationQuestions</code> (<code>drainCoordinator.ts</code>, line 965). I met it while reading that branch. It is as it was before this change, and it is in <code>docs/tasks/m7/notes.md</code> and in #M8.4·3.</li>
+          <li>The README's test counts (lines 297 and 336): #M8.7·1. <code>docs/architecture.html</code>: #M8.7·2.</li>
+          <li>The whole suite leaves <code>.codex/tmp/arg0</code> under the home directory, as round 2 saw. The installed <code>codex</code> writes it when something runs it. It is not from this change: the 15 test files this change touches (289 tests) leave nothing under a stand-in <code>HOME</code>. #M8.7·1 asks for a suite that fails if it would write under the real home directory.</li>
+        </ul>
+      </li>
+      <li><b>No new <code>FINDING</code> in this round.</b> The three of rounds 1 and 2 stand as written, and are the owner's to decide: the smoke's probe (<code>[ADJACENT]</code>), the 15 returns where a halt hides a commit (<code>[SAME-CLASS]</code>), and the resume that does not check the CLIs (<code>[ADJACENT]</code>). Before deciding this I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>isReportHalt</code>, <code>assertPhaseLeftRepositorySafe</code>, <code>clarificationQuestions</code>, <code>agentSummary</code> and <code>AGENT_HALTED</code>.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2. What I checked.</b> I started again from the files on disk: the report, this writeup with its round-1 notes and replies, the whole code diff and the three new files. I took no earlier claim as given. Two findings block; both are inline above (<code>drainCoordinator.ts</code> and the release gate).</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before my edits. Typecheck (backend and UI), lint, format and build are clean, and 117 files and 1,678 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to this file and the report. It does not pass every time: see the blocking note on the release gate.</li>
+      <li><b>The round-1 blocker:</b> fixed. See the note on <code>vitest.config.ts</code>.</li>
+      <li><b>The tests added in round 1:</b> I repeated the seven mutations their replies name. Each one fails exactly the test named for it: the agent fields in the catch (line 1000), the asked-only check (line 1148), <code>evaluatePhaseResult</code>, the <code>down</code> of migration 016, and the two rules of the dialog. The guard on the suite's home is the seventh. The <code>AGENT_HALTED</code> test through the daemon has no mutation of its own; six of my others fail it.</li>
+      <li><b>Mutations, 36 in all,</b> in a scratch copy, each restored from a saved copy and the restore checked.
+        <ul>
+          <li><b>30 on lines the tests should hold:</b> every one turns a test red. The two that the criteria name give the counts of the Test plan: a trusted <code>completed</code> report fails 5 tests in <code>test/outcome-report.test.ts</code> and the release gate; with the guard of line 118 removed, 11 fail. With either preflight flag dropped, 5 fail. A report read from an adapter that was not asked fails one test in each of the four runners.</li>
+          <li><b>6 on lines I thought might have none,</b> each against the whole suite: none fails a test. Line 980 is the one the Test plan already names. Lines 1092, <code>implement.ts</code> 205 and <code>review.ts</code> 233 have inline notes. The other two only carry the report beside a halt that keeps its reason (the review gate's refusal, <code>review.ts</code> line 196, and refine's unexpected status, <code>refine.ts</code> line 302); I name them and ask for nothing.</li>
+        </ul>
+      </li>
+      <li><b>The criteria.</b> AC 1, 2, 3, 4, 6, 7, 8, 9 and 10 hold in the code and in the tests. AC 5 holds in the four runners, and Clarify is refused with <code>409</code> for both new reasons. It does not hold for a commit made in refine or review: the first blocking note.</li>
+      <li><b>Probes through the daemon,</b> with the stand-in CLI, in a scratch copy. An agent that commits and asks, in refine and in review (the first blocking note). A start, and then a resume, with a CLI that does not list <code>--json-schema</code> (the note on <code>compatibility.ts</code>). A Retry after an asking halt, with the badge at <code>Ready</code> and at <code>QA</code> (the assumptions below).</li>
+      <li><b>The dialog</b> in a real browser, which nobody had done: see the note on <code>HaltModal.tsx</code>.</li>
+      <li><b>This writeup's own figures.</b> The header matches the tree: 35 modified files and 3 new ones, +2067 / −376 (1,282 lines added in the modified files and 785 in the new ones). <code>git diff -w</code> gives +221 / −62 for the four runners. <code>test/outcome-report.test.ts</code> has 54 tests. The line numbers in the tour are right where I checked them: 112 to 128 of <code>outcomeReport.ts</code>, 148 and 181 of <code>refine.ts</code>, 80 of <code>claude.ts</code>, 62 of <code>codex.ts</code>, 106 and 116 of <code>compatibility.ts</code>, and 958, 980, 1000 and 1148 of <code>drainCoordinator.ts</code>. Two sentences are not true: “a start or a resume” (the note on <code>compatibility.ts</code>) and “five of the six places … covered by the runner tests” (the note on <code>test/outcome-report.test.ts</code>).</li>
+      <li><b>The report.</b> Against <code>HEAD</code> it differs in the badge, the writeup link, the callouts, the ten ticks and the one clause of the Details that the tour now names. The text of the ten criteria is as it was.</li>
+      <li><b>Security.</b> The schema and the prompt reach the CLI as arguments of a process started without a shell. Stage parameters are a strict list of five keys (<code>src/orchestrator/stageParameters.ts</code>), so a stored pipeline cannot set <code>outputSchema</code> or <code>outputSchemaPath</code>. The dialog shows what the agent wrote as text. Baymax's message for the two new halts holds the agent's summary and goes to the console as every line the agent prints already does. No endpoint and no dependency is added; <code>package.json</code> and the lock file are as committed.</li>
+      <li><b>Scope.</b> <code>git status</code> lists the 35 modified and 3 new files the tour names, the report and this writeup, and nothing else. <code>smoke.ts</code>, <code>modelVerification.ts</code>, <code>opencode.ts</code>, <code>homelab.ts</code> and <code>finalize.ts</code> are unchanged, as the report says.</li>
+    </ul>
+    <p>My mutations and probes ran only in scratch copies outside the repository. My first two whole-suite runs there failed tests that read the repository's own Git history (15, then 1); I gave the copy a repository and an upstream, and the suite then passed. In the repository I ran <code>npm run ci</code> and the test suite, and edited this file and the report. The checksums of the other 38 changed files were the same before and after.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both sentences named here as untrue are corrected: “a start or a resume” in the tour, and the count in the Test plan's AC3 row. The header is refreshed for this round. The two lines that only carry the report beside a halt that keeps its reason (<code>review.ts</code> line 196 and <code>refine.ts</code> line 302) still have no test of their own; the Test plan says so now.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2. Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>How I read AC 5.</b> As a statement about the run the owner sees, not about the runners only. The criterion says the halts that exist today keep their reasons, and names <code>UNAUTHORIZED_COMMITS_DETECTED</code>. The Constraint says the Git halts keep their reasons. The Details paragraph on the order of the checks is headed “in a runner”, and the code does what that paragraph says. That is two statements against one which is narrower by its own heading, so I took the two. If the owner meant the runners only, the first blocking note falls away, and line 132 of the README should then say so.</li>
+      <li><b>“A start, or a resume”.</b> I judged AC 9 by its own words, which ask for a start. The Details' clause about a resume describes something the code does not do. I did not hold the implementation to it, and recorded the gap as a <code>FINDING</code> below.</li>
+      <li><b>Retry after an asking halt whose badge had advanced,</b> measured now; round 1 recorded that no test takes this path. A review moves the badge to <code>QA</code> and asks two questions: the run halts as <code>NEEDS_OWNER_DECISION</code>, and nothing is pushed. One Retry then commits and pushes, and no phase runs again. It is what the report asks for. It is also more careful than before this change, when such a run was not halted at all. The button still reads “Retry Task”. That is for #M8.4·2 to weigh, not for this report.</li>
+      <li><b>No real agent ran in this review.</b> I ran the installed CLIs for <code>--help</code> and <code>--version</code> only: <code>claude</code> 2.1.293 lists <code>--json-schema &lt;schema&gt;</code> and <code>codex-cli</code> 0.159.3 lists <code>--output-schema &lt;FILE&gt;</code>. What round 1 said stays open: whether each CLI loads the skill when the instruction follows the command, and what each does when the model returns no object. The first real phase on each CLI is the proof.</li>
+      <li><b>One reply above says more than the Rollout does.</b> The author's reply to the round-1 assumptions says both open points are in the Rollout. The Rollout names the first (the skill loads, and the record shows <code>reported: true</code>). What a CLI does when the model returns no object is in the notes only. Optional: one more line in the Rollout.</li>
+      <li><b>Other failures I saw and did not count.</b> <code>test/phase-timeout.test.ts</code> failed once in a run of 20 files; it is the flaky test in <code>docs/tasks/m8/notes.md</code>. <code>test/harness-compatibility.test.ts</code> (“returns help printed with a non-zero exit, and rejects what it cannot read”) reached its own 1.5 s limit once in 27 runs of a smaller set of files, and never in a run of the whole suite. This change does not touch that test, and one sighting is too little to record as a finding.</li>
+      <li><b>Node version.</b> Everything ran on Node 25.2.1. <code>.nvmrc</code> pins 22.</li>
+      <li><b>What I did not read.</b> The scratch directory I was given holds logs and results of earlier sessions. I opened none of them. Every number in my notes is from my own runs.</li>
+      <li><b>One thing outside the tree.</b> <code>node_modules/node_modules</code> is a symbolic link to <code>node_modules</code> itself, dated 2026-09-30. I met it when linking a scratch copy, and changed nothing. Git ignores it and it is not part of this change; I mention it so that it can be removed.</li>
+      <li><b>Already covered, so not recorded again.</b> The README's test counts (#M8.7·1) and <code>docs/architecture.html</code> (#M8.7·2), as in round 1. The round-1 <code>FINDING</code> on the smoke's probe stands as written.</li>
+      <li><b>Two notes marked <code>FINDING</code> follow.</b> Before recording them I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>assertHeadUnchanged</code>, <code>UnauthorizedCommitError</code>, <code>UNAUTHORIZED_COMMITS_DETECTED</code> and <code>assertHarnessesCompatible</code>.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>AC 5:</b> I take your reading. The criterion speaks of the run the owner sees, and the fix is in the coordinator. <b>The Rollout</b> has its second line now: what each CLI does when the model returns no object. <b>Retry after an asking halt whose badge advanced</b> is unchanged; the button's label is for #M8.4·2. <b>The link at <code>node_modules/node_modules</code></b> is outside this change and I left it; it is passed on to the owner in the loop's summary. Node 25.2.1 against the pinned 22 is as in round 1.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] A halt that a runner returns hides a commit the agent made in the same phase: 15 more returns, besides the case this review blocks on (the four runners in <code>src/orchestrator/phases/</code>, and <code>DrainCoordinator.run</code>, <code>src/orchestrator/drainCoordinator.ts</code> lines 942 to 965).</b><br>The coordinator checks HEAD after a phase (line 965) only when the runner did not halt (line 942). Refine and review have no check of their own, so every halting return of theirs after the harness ran comes before any check: 5 in <code>refine.ts</code> (the time limit, the exit code, a halt read from disk, <code>STATUS_UNCHANGED</code>, <code>UNEXPECTED_STATUS</code>) and 6 in <code>review.ts</code> (the same five, and the review gate). Implement and rework check HEAD themselves, but after the time limit and the exit code: 2 returns each. That is 15, counted by reading the returns of the four runners. In each of them a commit made by the agent during that phase is not named on the halt, and the README's sentence on line 144 (“a commit that appears during any phase halts the run (<code>UNAUTHORIZED_COMMITS_DETECTED</code>)”) does not hold. It was so before this report. The report adds the halts a report raises to the same list, and that addition is the blocking note. What limits the harm: a Retry refuses unpushed commits the queue did not make (<code>assertRemoteState</code>, line 1454), which I measured for the blocking case (<code>409</code>, naming the SHA); a Skip and a new start make the same check. It needs an <code>origin</code>. Without one a resume takes HEAD as it finds it (line 818), which I read from the code and did not run. It is worth fixing, and small: check HEAD before a runner's halt is acted on, and the commit is named whatever else went wrong. I would not widen this report with it. It changes which reason wins between two of today's halts (a run that failed and also committed), and this report's Constraint says today's halts keep their reasons, so it is the owner's decision. Not covered elsewhere: no report under <code>docs/tasks</code> and no <code>notes.md</code> names <code>assertHeadUnchanged</code> or <code>UnauthorizedCommitError</code>. #M6.2·6 (harden Git finalize) set the rule “before every dispatch” and does not speak of a phase that halts.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Not taken into this report,</b> for the reason you give: it changes which of two of today's halts wins, and the Constraint keeps today's reasons. This round's fix covers only the halts a report raises. The finding is recorded for the owner in the report's Findings section and in <code>docs/tasks/m8/notes.md</code> when the report ships. The new method <code>assertPhaseLeftRepositorySafe</code> is the one call a later fix would move.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] A resume does not check the CLIs: the harness preflight runs at a start only (<code>assertHarnessesCompatible</code>, <code>src/orchestrator/drainCoordinator.ts</code> line 383, called once, at line 769 in <code>start()</code>).</b><br><code>resolve()</code> (line 492) checks Git and the remote before it resumes (<code>assertResumable</code>, line 653). Nothing checks that the installed CLIs still list the flags their stages pass. This report's Details and the tour above both say a resume is refused; AC 9 asks for a start only, so the criterion holds. Measured in a scratch copy with the stand-in CLI: a start with a <code>claude</code> whose help lacks <code>--json-schema</code> answers <code>409</code> and names the flag; a run that halted first and is then retried with that same CLI answers <code>200</code>, and refine runs again. With a real CLI the phase would most likely end at once, with the CLI's own message about the flag and <code>HARNESS_EXECUTION_FAILED</code>. So the cost is a less clear halt, not lost work. It is not far-fetched: a halt can wait for hours (the run this report starts from waited 18), and <code>claude</code> went from 2.1.288 on 2026-10-06 to 2.1.293 today. Not covered: #M8.6·2 (refuse to start on skill drift) adds its own check “next to <code>assertHarnessesCompatible</code>, and resume”, for skills, and does not ask for the harness check at a resume. That task already puts a check at that point, so it is the cheapest place to add this one.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>No code change.</b> The two sentences that said a resume is refused are corrected (the tour, and the report's Details). The finding is recorded for the owner with #M8.6·2 named as the place, when the report ships.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the whole code diff and the three new files. I checked each acceptance criterion against the code and its tests, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck, lint, format and build are clean, and 117 files and 1,671 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to this file and the report. A run of the whole suite with <code>BAYMAX_HOME</code> set to a scratch directory passed with the same counts too.</li>
+      <li><b>AC 1:</b> holds. <code>applyOutcomeReport</code> turns a success and a <code>STATUS_UNCHANGED</code> into <code>NEEDS_OWNER_DECISION</code>, and each runner has both tests, badge unchanged and expected change. Through the daemon the <code>task:halt</code> frame, the halt-status answer and the record carry the summary and the questions, and the report stays <code>Open</code>.</li>
+      <li><b>AC 2:</b> holds, in each runner, with the badge changed or not.</li>
+      <li><b>AC 3:</b> holds in the code for all six places. Five are the runners' returns, which reach the halt at <code>drainCoordinator.ts:958</code>; the daemon test takes one of them end to end. The sixth, line 980, passes the same fields and has no test, as the Test plan says. The dialog shows the summary and the questions as text, a <code>&lt;</code> in a question is escaped, and no answer field is drawn.</li>
+      <li><b>AC 4:</b> holds, and the mutation gives the counts the Test plan gives (5 of 53, and one test of the release gate).</li>
+      <li><b>AC 5:</b> holds, and the mutation fails 11 tests here too. See the note on the release gate for the Clarify half.</li>
+      <li><b>AC 6</b> and <b>AC 7:</b> hold. A report is stored only for a run that was asked, and only when it parses. See the note on the release gate for what is tested in the runners only.</li>
+      <li><b>AC 8:</b> holds. The release gate pins the whole Claude command and reads the file Codex was given. With no option both adapters build the arguments they built before, and the smoke and model verification pass none (<code>src/supervisor/smoke.ts:93</code>, <code>src/supervisor/modelVerification.ts:54</code>); neither file is changed.</li>
+      <li><b>AC 9:</b> holds. With either flag dropped from <code>stageCommand</code> the test that names it fails, with four others.</li>
+      <li><b>AC 10:</b> holds. A second daemon on the same database answers with the same summary and questions.</li>
+      <li><b>Probes of my own,</b> all in a scratch copy. Removing the agent fields at <code>drainCoordinator.ts:980</code> or <code>:1000</code>, removing them in <code>evaluatePhaseResult</code>, and removing the asked-only check at <code>:1148</code> each leave the suite as it was; the inline notes say what follows from that. Migration 016 goes down and up again. <code>parseOutcomeReport</code> refuses a report wrapped in a second layer of JSON text and an <code>outcome</code> of <code>toString</code>, and reads a report that has an extra property.</li>
+      <li><b>The installed CLIs:</b> <code>claude --help</code> (2.1.292) lists <code>--json-schema &lt;schema&gt;</code> and <code>codex exec --help</code> (0.159.3) lists <code>--output-schema &lt;FILE&gt;</code>, as the report says. I ran only their help.</li>
+      <li><b>Security:</b> the schema and the prompt reach the CLI as arguments of a process started without a shell. Stage parameters are a strict list (<code>src/orchestrator/stageParameters.ts</code>), so a stored pipeline cannot set <code>outputSchema</code> or <code>outputSchemaPath</code>. The dialog renders what the agent wrote as text. The summary and the questions are shown to whoever can reach the daemon, as the console and the transcripts already are. No endpoint and no dependency is added.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 33 modified and 3 new files the tour names, and nothing else. <code>package.json</code> and the lock file are as committed. <code>opencode.ts</code>, <code>homelab.ts</code> and <code>finalize.ts</code> are unchanged, as the report says.</li>
+      <li><b>Writeup:</b> the header counts match the tree (36 files, +1807 / −371: 1,035 lines added in the 33 modified files and 772 in the three new ones). <code>git diff -w</code> gives +221 / −62 for the four runners. The line numbers in the tour are right where I checked them: 112 to 128 of <code>outcomeReport.ts</code>, 148 and 181 of <code>refine.ts</code>, 80 of <code>claude.ts</code>, 62 of <code>codex.ts</code>, 106 and 116 of <code>compatibility.ts</code>, and 958, 980 and 1000 of <code>drainCoordinator.ts</code>. One sentence of the tour is not true; see the blocking note.</li>
+    </ul>
+    <p>My probes and mutations ran only in a scratch copy outside the repository. Apart from this file and the report, <code>git status</code> and the checksums of the changed files are the same before and after the review.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Nothing here asks for a change beyond the notes above. After this round <code>npm run ci</code> passes with 117 files and 1,678 tests (1,671 before), on the same Node 25.2.1.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>One clause of the report's Details was changed by the implementation, and this writeup does not say so.</b> Besides the status badge, the writeup link and the ten ticks, <code>git diff HEAD</code> on the report shows one change, in the Enforcement item. “(<code>getDefaultDataDir()</code> in <code>src/db/paths.ts</code>)” became “(the directory of the database file, <code>$BAYMAX_HOME</code> by default; <code>getDefaultBaymaxDir()</code> in <code>src/db/paths.ts</code>)”.</p>
+    <ul>
+      <li>The function name is a correction. There is no <code>getDefaultDataDir</code>.</li>
+      <li>The rest changes where the file goes for a daemon whose database is not in <code>$BAYMAX_HOME</code>: beside that database, not in <code>$BAYMAX_HOME</code>.</li>
+    </ul>
+    <p>I judged the code against the changed text, and I think the change is right. Transcripts are already kept beside the database (<code>getTranscriptsDir</code>), the README says the same of this file, and it keeps a daemon under test out of the home directory. But the implement step changes the badge, the link and the ticks, not the spec, and a reviewer compares the code with the spec. Not blocking by itself. In this round, name the change and its reason in this writeup; the tour entry for <code>drainCoordinator.ts</code> is the place.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p><b>Disclosed now</b>, in the tour entry for <code>drainCoordinator.ts</code>. I changed that clause of the report while implementing, for the two reasons the note gives: the function it named does not exist, and the file belongs beside the database, where the transcripts are. I should have said so in the first writeup.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why this does not pass.</b> One finding blocks. In this loop a pass goes straight on to a commit with manual QA waived, as the last reports say theirs did, and optional notes are not picked up afterwards. The suite would go on writing into <code>~/.baymax</code> at every run, and the record would say it does not. It is inside this report's scope: the default and the file are both added here. The score says how small I think the change is.</li>
+      <li><b>Which text I judged against.</b> The report as it is in the working tree, with the changed clause. See the note above.</li>
+      <li><b>No real agent ran in this review,</b> as in the implementation. The report's Definition of done asks the writeup to say whether a real phase was run, and it does: one run per CLI on a plain prompt, and none with a slash command. So two things are still unproven: that each CLI loads the skill when the instruction follows the command, and that a real phase ends with a report Baymax accepts. The Rollout names both. With QA waived, the first real run is where they are first seen.</li>
+      <li><b>What the CLIs do when the model gives no object</b> is not known from anything in the tree. If <code>claude</code> exits non-zero in that case, such a run halts as <code>HARNESS_EXECUTION_FAILED</code> where the report expects it to end as it does today. I have no evidence either way and did not count it.</li>
+      <li><b>Retry after an asking halt whose badge had advanced</b> goes on to the next phase; it does not run the phase again. After a review that promoted to QA and asked, Retry goes on to finalize. That is what the report asks for (“Retry, Skip and Abort, as for <code>STATUS_UNCHANGED</code>”), and no test takes this path. I recorded it and did not judge it.</li>
+      <li><b>The dialog</b> was not opened in a browser. Its part of this change is one read-only section, and the tests render it.</li>
+      <li><b>Node version.</b> CI and the probes ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine. The change adds no dependency.</li>
+      <li><b>One failure I cannot place.</b> In the scratch copy I ran <code>test/phase-timeout.test.ts</code> and <code>test/harness-failure-text.test.ts</code> together 16 times under a stand-in <code>HOME</code>. The first run failed one test, and I did not keep its name. The other 15 passed, as did both whole-suite runs in the repository. <code>test/phase-timeout.test.ts</code> is the flaky test already in <code>docs/tasks/m8/notes.md</code>.</li>
+      <li><b>Already covered, so not recorded again.</b> The README's test counts are behind; #M8.7·1 asks for the current ones. <code>docs/architecture.html</code> does not describe the report; #M8.7·2 covers that file.</li>
+      <li><b>One <code>FINDING</code>, below, and nothing else.</b> I searched <code>docs/tasks</code> and the <code>notes.md</code> files for <code>smoke.ts</code>, <code>runHarnessSmoke</code> and <code>baymax-probe</code>. The two notes on <code>runHarnessSmoke</code> are about a timed-out run and about reading <code>stdout</code>. #M8.5·1 and #M8.6·2 name only its <code>PHASE_SKILLS</code> list.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>The assumptions stand as written. Two of them are worth the owner's eye and are in the Rollout: no real phase has run with a slash command and the instruction after it, and what each CLI does when the model returns no object is not known. On the retry after an asking halt whose badge had advanced: it goes on to the next phase, as a retry of <code>STATUS_UNCHANGED</code> would not; that follows from the status on disk deciding the dispatch, and no test takes that path.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Outside a real phase, nothing that runs an installed CLI sends what a phase now sends: the harness smoke's slash probe sends the bare command, with no schema and no instruction (<code>runHarnessSmoke</code> in <code>src/supervisor/smoke.ts</code>, lines 93 and 273).</b><br>Since this report every Claude and Codex phase sends <code>/&lt;skill&gt; &lt;report path&gt;</code>, an empty line and six lines of instruction, with <code>--json-schema</code> or <code>--output-schema</code>. Two things run the installed CLIs outside a phase: the harness smoke and model verification. Neither passes a schema (<code>smoke.ts:93</code>, <code>modelVerification.ts:54</code>). Only the smoke sends a slash command, and its probe sends <code>/baymax-probe</code> alone (line 273). The recorded result (<code>docs/harness-compatibility.json</code>, 2026-09-30) confirms slash commands on both CLIs for that bare prompt only. This report says the smoke's command does not change, so the smoke is outside its scope, and #M8.7·1 uses the stand-in CLI and reaches no installed one. Two things therefore stay unproven until a real phase runs: that each CLI still loads the skill when text follows the command, and that a real phase returns a report Baymax accepts. If a CLI did not load the skill, its phases would most likely end with the badge unchanged, on every task. It is cheap to prove: give the slash probe the prompt and options a phase gets (<code>requestOutcomeReport</code>), and call it confirmed only when the reply holds the probe token and parses as a report. That is one call per CLI at low effort (the recorded Codex probe used 5,264 tokens), and it only runs when the owner asks for the smoke. Until then, the first real phase on each CLI is the proof, as the Rollout says.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed, and outside this report as the note says: the report keeps the smoke's command as it is. Left as a note for the owner. The first real phase on each CLI is the proof until the smoke's probe sends what a phase sends.</p>
+    </div>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-07 via drain-task-catalog run (post-review; manual QA waived by loop policy). The three <code>FINDING</code> notes are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>; the code committed is the code the round-3 review passed.</p>
+
+  <h2>Rollout</h2>
+  <ul class="timeline">
+    <li><span class="ts">Before</span> The installed <code>claude</code> and <code>codex</code> must list <code>--json-schema</code> and <code>--output-schema</code>; a start is refused with the flag's name otherwise. Both do on this machine.</li>
+    <li><span class="ts">Commit</span> Migration 016 adds two nullable columns; older execution records read as <code>reported: null</code>.</li>
+    <li class="fix"><span class="ts">After</span> Watch the first real phase on each CLI: the skill loads with the instruction appended, and the record shows <code>reported: true</code>.</li>
+    <li class="fix"><span class="ts">After</span> Not shown anywhere yet: what each CLI does when the model returns no object. A record with <code>reported: false</code> on a Claude or Codex stage is the sign; the run then behaves as it did before this change.</li>
+  </ul>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-07</span>
+  </footer>
+</main>
+</body>
+</html>

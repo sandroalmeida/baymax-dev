@@ -908,6 +908,7 @@ export function App({
           projectId={activeProjectId}
           task={runDetailsTask}
           taskIsRunning={isExecuting && serverTaskId === runDetailsTask.id}
+          socket={socket.manager}
           onBack={() => setRunDetailsTask(null)}
         />
       )}

@@ -3,6 +3,7 @@ import { cleanup, render, waitFor } from '@testing-library/react';
 import { vi } from 'vitest';
 import { App, type AppProps } from '../../ui/src/App.js';
 import type { ServerRunStatus } from '../../ui/src/serverRunState.js';
+import type { TranscriptLine } from '../../ui/src/types/websocket.js';
 
 /** A controllable WebSocket: tests open it, push frames into it, and drop it. */
 export class FakeWebSocket {
@@ -104,6 +105,13 @@ export interface FakeDaemon {
   executionsError: { status: number; message: string } | null;
   /** When set, `GET /api/executions` waits this many milliseconds before it answers. */
   executionsDelayMs: number;
+  /**
+   * Saved transcript lines by execution ID, in sequence order. `GET
+   * /api/executions/:id/transcript` pages through them as the daemon does.
+   */
+  transcripts: Record<string, TranscriptLine[]>;
+  /** When set, the transcript endpoint answers with this status and message. */
+  transcriptError: { status: number; message: string } | null;
   /** When set, `POST`/`PUT /api/pipelines…` answer 400 with this message. */
   rejectPipelineWrite: string | null;
   /** `GET /api/pipelines/:id/archive-preview` answers, keyed by pipeline id. */
@@ -155,6 +163,8 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     rejectActivation: null,
     executionsError: null,
     executionsDelayMs: 0,
+    transcripts: {},
+    transcriptError: null,
     rateCards: [],
     down: false,
     hold(prefix) {
@@ -181,7 +191,8 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         const key = `${method} ${url}`;
         daemon.bodies[key] = [...(daemon.bodies[key] ?? []), JSON.parse(String(init.body))];
       }
-      for (const [prefix, gate] of held) if (url.startsWith(prefix)) await gate.promise;
+      // Only the holds in place when the request arrived: one set later is for later requests.
+      for (const [prefix, gate] of [...held]) if (url.startsWith(prefix)) await gate.promise;
       if (daemon.down) throw new TypeError('Failed to fetch');
       if (url === '/api/projects' && method === 'GET')
         return json({
@@ -349,6 +360,36 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
               (!query.get('taskId') || execution.taskId === query.get('taskId')) &&
               (!query.get('projectId') || execution.projectId === query.get('projectId')),
           ),
+        });
+      }
+      const transcript = /^\/api\/executions\/([^/?]+)\/transcript(?:\?(.*))?$/.exec(url);
+      if (transcript && method === 'GET') {
+        if (daemon.transcriptError) {
+          return json(
+            { error: { message: daemon.transcriptError.message } },
+            daemon.transcriptError.status,
+          );
+        }
+        const id = decodeURIComponent(transcript[1]!);
+        const query = new URLSearchParams(transcript[2] ?? '');
+        const after = Number(query.get('after') ?? 0);
+        const limit = Number(query.get('limit') ?? 500);
+        const rest = (daemon.transcripts[id] ?? []).filter((line) => line.seq > after);
+        const lines = rest.slice(0, limit);
+        const running = daemon.executions.some(
+          (execution) =>
+            (execution as { id?: string }).id === id &&
+            (execution as { state?: string }).state === 'running',
+        );
+        return json({
+          data: {
+            executionId: id,
+            running,
+            lines,
+            lastSeq: lines.length ? lines[lines.length - 1]!.seq : after,
+            hasMore: rest.length > lines.length,
+            size: JSON.stringify(daemon.transcripts[id] ?? []).length,
+          },
         });
       }
       if (url === '/api/rate-cards' && method === 'GET') return json({ data: daemon.rateCards });

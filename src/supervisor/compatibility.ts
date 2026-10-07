@@ -103,14 +103,18 @@ export function stageCommand(stage: PipelineStageConfig): StageCommand | null {
     return {
       binary: 'claude',
       helpArgs: ['--help'],
-      flags: [...flags, '--output-format', '--verbose', '-p'],
+      flags: [...flags, '--json-schema', '--output-format', '--verbose', '-p'],
     };
   }
   if (harness === 'codex') {
     const flags = ['--model'];
     if (stage.effort) flags.push('-c');
     if (stage.sandbox) flags.push(sandboxFlag(harness)!);
-    return { binary: 'codex', helpArgs: ['exec', '--help'], flags: [...flags, '--json'] };
+    return {
+      binary: 'codex',
+      helpArgs: ['exec', '--help'],
+      flags: [...flags, '--output-schema', '--json'],
+    };
   }
   if (harness === 'opencode' || harness === 'homelab') {
     return { binary: 'opencode', helpArgs: ['run', '--help'], flags: ['--model'] };

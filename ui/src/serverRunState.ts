@@ -27,6 +27,9 @@ export interface ServerHalt {
   failedRounds?: number;
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** The summary the agent ended its run with, and what it asked the owner. */
+  agentSummary?: string;
+  agentQuestions?: string[];
   foreignFiles?: string[];
   timestamp?: string;
 }

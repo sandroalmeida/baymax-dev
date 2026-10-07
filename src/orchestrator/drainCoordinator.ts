@@ -34,6 +34,12 @@ import { mutatePostPushDone } from './doneMutator.js';
 import { DrainStateMachine } from './stateMachine.js';
 import { applyClarification } from './clarification.js';
 import {
+  agentHaltFields,
+  isReportHalt,
+  parseOutcomeReport,
+  type OutcomeReport,
+} from './outcomeReport.js';
+import {
   applyHumanApproval,
   applyHumanApprovalToWriteup,
   isHumanApprovableHalt,
@@ -906,6 +912,8 @@ export class DrainCoordinator {
         });
         // Set once a harness phase starts, so a halt it leads to is written onto its record.
         let executionId: string | undefined;
+        // What that execution's agent reported; every halt written onto its record carries it.
+        let report: OutcomeReport | null | undefined;
         try {
           if (phase === 'finalize') {
             // The default finalize returns the HEAD it published; the injected hook is trusted.
@@ -924,6 +932,7 @@ export class DrainCoordinator {
               executionId,
               item,
             );
+            report = result.outcomeReport;
             // Every harness execution costs something, so it is recorded whatever its outcome.
             this.recordPhaseCost(
               executionId,
@@ -935,6 +944,16 @@ export class DrainCoordinator {
               result,
             );
             if (this.shouldStop()) return;
+            // A halt the agent's report raised stands where the runner found nothing wrong, so
+            // the checks made after such a phase come first: a commit keeps its own reason.
+            if (isReportHalt(result.haltReason)) {
+              await this.assertPhaseLeftRepositorySafe(
+                repositoryPath,
+                item.href,
+                taskFilePath,
+                expectedHead,
+              );
+            }
             if (!result.success || result.shouldHalt) {
               // A runner's cap halt carries no counts; the task's machine supplies them.
               const capped =
@@ -951,13 +970,17 @@ export class DrainCoordinator {
                     }
                   : {}),
                 latestReview: await this.latestReview(taskFilePath, result.haltReason),
+                ...agentHaltFields(report),
               });
               return;
             }
           }
-          await this.assertProjectStillRegistered(repositoryPath);
-          await this.assertTaskFileStillContained(repositoryPath, item.href, taskFilePath);
-          await this.assertHeadUnchanged(repositoryPath, expectedHead);
+          await this.assertPhaseLeftRepositorySafe(
+            repositoryPath,
+            item.href,
+            taskFilePath,
+            expectedHead,
+          );
           const after = await machine.evaluateFile(taskFilePath);
           const valid =
             (phase === 'refine' && after.taskStatus === 'Ready') ||
@@ -972,6 +995,7 @@ export class DrainCoordinator {
               `Phase ${phase} did not produce its expected disk transition`,
               'STATUS_UNCHANGED',
               item.id,
+              agentHaltFields(report),
             );
             return;
           }
@@ -987,7 +1011,12 @@ export class DrainCoordinator {
               ? 'FOREIGN_GIT_CONFLICT'
               : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED');
           this.recordExecutionHalt(executionId, reason);
-          this.halt(error instanceof Error ? error.message : String(error), reason, item.id);
+          this.halt(
+            error instanceof Error ? error.message : String(error),
+            reason,
+            item.id,
+            agentHaltFields(report),
+          );
           return;
         }
       }
@@ -1078,6 +1107,7 @@ export class DrainCoordinator {
       stateMachine,
       onStdoutChunk: output.stdout,
       onStderrChunk: output.stderr,
+      outcomeSchemaDir: this.dataDir,
     };
     const runPhase = () => {
       switch (phase) {
@@ -1117,6 +1147,8 @@ export class DrainCoordinator {
     return {
       kind: adapter.kind,
       name: adapter.name,
+      // The runner asks for an outcome report only when the adapter says how it takes a schema.
+      outputSchemaAs: adapter.outputSchemaAs,
       execute: async (prompt, cwd, options) => {
         const started = Date.now();
         const finish = (result?: HarnessExecutionResult) =>
@@ -1130,6 +1162,8 @@ export class DrainCoordinator {
               signal: result?.signal ?? null,
               timedOut: result?.timedOut === true,
               durationMs: result?.durationMs ?? Date.now() - started,
+              // Only a run that was asked for a report can have given one.
+              report: options?.outputSchema ? parseOutcomeReport(result?.structuredOutput) : null,
             }),
           );
         try {
@@ -1178,6 +1212,15 @@ export class DrainCoordinator {
         }
       },
     };
+  }
+
+  /**
+   * The directory the database file is in, where the outcome schema file is kept; null for an
+   * in-memory database, which has none.
+   */
+  private get dataDir(): string | null {
+    const transcripts = this.transcriptsDir;
+    return transcripts ? path.dirname(transcripts) : null;
   }
 
   /** The directory execution transcripts are written to, or null when none are kept. */
@@ -1352,6 +1395,18 @@ export class DrainCoordinator {
         data: { executionId, phase, message },
       });
     }
+  }
+
+  /** The checks made after a phase: the project, the task file, and no commit by the agent. */
+  private async assertPhaseLeftRepositorySafe(
+    repositoryPath: string,
+    href: string,
+    taskFilePath: string,
+    expectedHead: string,
+  ): Promise<void> {
+    await this.assertProjectStillRegistered(repositoryPath);
+    await this.assertTaskFileStillContained(repositoryPath, href, taskFilePath);
+    await this.assertHeadUnchanged(repositoryPath, expectedHead);
   }
 
   private async assertHeadUnchanged(repositoryPath: string, expectedHead: string): Promise<void> {

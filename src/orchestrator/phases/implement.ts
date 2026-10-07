@@ -5,6 +5,12 @@ import {
   parseStageParameters,
   phaseTimeoutMessage,
 } from '../stageParameters.js';
+import {
+  applyOutcomeReport,
+  parseOutcomeReport,
+  requestOutcomeReport,
+  type OutcomeReport,
+} from '../outcomeReport.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -60,7 +66,14 @@ export async function runImplementationPhase(
   const adapter = options.adapter ?? resolveHarnessAdapter(options.stageConfig, workingDirectory);
 
   // Construct prompt
-  const prompt = buildImplementationPrompt(options.taskFilePath);
+  // The outcome report is asked for where the adapter's CLI can be asked.
+  const request = requestOutcomeReport(
+    adapter,
+    buildImplementationPrompt(options.taskFilePath),
+    workingDirectory,
+    options.outcomeSchemaDir,
+  );
+  const prompt = request.prompt;
 
   // Construct execute options
   const parameters = parseStageParameters(options.stageConfig?.parameters);
@@ -71,6 +84,7 @@ export async function runImplementationPhase(
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    ...request.options,
   };
 
   const startTime = Date.now();
@@ -83,8 +97,12 @@ export async function runImplementationPhase(
     failure: string;
   };
 
+  let report: OutcomeReport | null;
+
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
+    // A run that was not asked gave no report, whatever its last message looks like.
+    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -112,36 +130,42 @@ export async function runImplementationPhase(
 
   // The time limit decides before the exit code or the report does: a stopped CLI may exit 0.
   if (executionResult.timedOut) {
-    return {
-      success: false,
-      taskStatus: initialDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs: executionResult.durationMs,
-      initialCommitSha,
-      error: phaseTimeoutMessage('implement', executeOptions.timeoutMs),
-    };
+    return applyOutcomeReport<ImplementationPhaseResult>(
+      {
+        success: false,
+        taskStatus: initialDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs: executionResult.durationMs,
+        initialCommitSha,
+        error: phaseTimeoutMessage('implement', executeOptions.timeoutMs),
+      },
+      report,
+    );
   }
 
   const durationMs = executionResult.durationMs;
 
   // If the harness process exited with non-zero code
   if (executionResult.exitCode !== 0) {
-    return {
-      success: false,
-      taskStatus: initialDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      initialCommitSha,
-      error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
-    };
+    return applyOutcomeReport<ImplementationPhaseResult>(
+      {
+        success: false,
+        taskStatus: initialDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        initialCommitSha,
+        error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+      },
+      report,
+    );
   }
 
   // Inspect git commit status post-execution to enforce on-main uncommitted invariant
@@ -151,19 +175,22 @@ export async function runImplementationPhase(
       const { stdout } = await execGit(['rev-parse', 'HEAD'], { cwd: workingDirectory });
       finalCommitSha = stdout.trim();
       if (initialCommitSha && finalCommitSha !== initialCommitSha) {
-        return {
-          success: false,
-          taskStatus: 'In Review',
-          shouldHalt: true,
-          haltReason: 'UNAUTHORIZED_COMMITS_DETECTED',
-          exitCode: 0,
-          stdout: executionResult.stdout,
-          stderr: executionResult.stderr,
-          durationMs,
-          initialCommitSha,
-          finalCommitSha,
-          error: `Halted: Unauthorized git commits detected on main during implementation (HEAD moved from ${initialCommitSha} to ${finalCommitSha}). All implementation changes must remain uncommitted.`,
-        };
+        return applyOutcomeReport<ImplementationPhaseResult>(
+          {
+            success: false,
+            taskStatus: 'In Review',
+            shouldHalt: true,
+            haltReason: 'UNAUTHORIZED_COMMITS_DETECTED',
+            exitCode: 0,
+            stdout: executionResult.stdout,
+            stderr: executionResult.stderr,
+            durationMs,
+            initialCommitSha,
+            finalCommitSha,
+            error: `Halted: Unauthorized git commits detected on main during implementation (HEAD moved from ${initialCommitSha} to ${finalCommitSha}). All implementation changes must remain uncommitted.`,
+          },
+          report,
+        );
       }
     } catch {
       // Non-git directory
@@ -176,80 +203,95 @@ export async function runImplementationPhase(
   // If the state machine signaled a halt (e.g. BLOCKED_SELF_CHECK, NEEDS_CLARIFICATION)
   if (postDecision.action === 'halt') {
     if (postDecision.reason === 'INTERRUPTED_IMPLEMENTATION') {
-      return {
+      return applyOutcomeReport<ImplementationPhaseResult>(
+        {
+          success: false,
+          taskStatus: 'In progress',
+          shouldHalt: true,
+          haltReason: 'STATUS_UNCHANGED',
+          exitCode: executionResult.exitCode,
+          stdout: executionResult.stdout,
+          stderr: executionResult.stderr,
+          durationMs,
+          initialCommitSha,
+          finalCommitSha,
+          error: `Task status remained 'In progress' after implementation process completed with exit code 0`,
+        },
+        report,
+      );
+    }
+
+    return applyOutcomeReport<ImplementationPhaseResult>(
+      {
         success: false,
-        taskStatus: 'In progress',
+        taskStatus: postDecision.taskStatus,
         shouldHalt: true,
-        haltReason: 'STATUS_UNCHANGED',
+        haltReason: postDecision.reason,
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,
         durationMs,
         initialCommitSha,
         finalCommitSha,
-        error: `Task status remained 'In progress' after implementation process completed with exit code 0`,
-      };
-    }
-
-    return {
-      success: false,
-      taskStatus: postDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: postDecision.reason,
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      initialCommitSha,
-      finalCommitSha,
-      error: postDecision.message,
-    };
+        error: postDecision.message,
+      },
+      report,
+    );
   }
 
   // If task successfully transitioned to In Review
   if (postDecision.taskStatus === 'In Review') {
-    return {
-      success: true,
-      taskStatus: 'In Review',
-      shouldHalt: false,
-      exitCode: 0,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      initialCommitSha,
-      finalCommitSha,
-    };
+    return applyOutcomeReport<ImplementationPhaseResult>(
+      {
+        success: true,
+        taskStatus: 'In Review',
+        shouldHalt: false,
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        initialCommitSha,
+        finalCommitSha,
+      },
+      report,
+    );
   }
 
   // If status is still Ready or In progress without transitioning to In Review
   if (postDecision.taskStatus === 'Ready' || postDecision.taskStatus === 'In progress') {
-    return {
+    return applyOutcomeReport<ImplementationPhaseResult>(
+      {
+        success: false,
+        taskStatus: postDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'STATUS_UNCHANGED',
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        initialCommitSha,
+        finalCommitSha,
+        error: `Task status remained '${postDecision.taskStatus}' after implementation process completed with exit code 0`,
+      },
+      report,
+    );
+  }
+
+  // Any other status
+  return applyOutcomeReport<ImplementationPhaseResult>(
+    {
       success: false,
       taskStatus: postDecision.taskStatus,
       shouldHalt: true,
-      haltReason: 'STATUS_UNCHANGED',
+      haltReason: 'UNEXPECTED_STATUS',
       exitCode: 0,
       stdout: executionResult.stdout,
       stderr: executionResult.stderr,
       durationMs,
       initialCommitSha,
       finalCommitSha,
-      error: `Task status remained '${postDecision.taskStatus}' after implementation process completed with exit code 0`,
-    };
-  }
-
-  // Any other status
-  return {
-    success: false,
-    taskStatus: postDecision.taskStatus,
-    shouldHalt: true,
-    haltReason: 'UNEXPECTED_STATUS',
-    exitCode: 0,
-    stdout: executionResult.stdout,
-    stderr: executionResult.stderr,
-    durationMs,
-    initialCommitSha,
-    finalCommitSha,
-    error: `Unexpected task status '${postDecision.taskStatus}' after implementation phase`,
-  };
+      error: `Unexpected task status '${postDecision.taskStatus}' after implementation phase`,
+    },
+    report,
+  );
 }

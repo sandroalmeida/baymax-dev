@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: each stage states what its agent may touch, and Baymax passes that to the CLI and records it.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.1·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -34,31 +34,48 @@
      0.159.3 on 2026-10-06. Which Codex mode reaches the Docker socket was not tested; only
      <code>danger-full-access</code> is certain to.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/db/types.ts</code> (<code>PipelineStageConfig</code>), <code>src/db/pipelines.ts</code> and a new migration, <code>src/server/routes/pipelines.ts</code> (<code>stageConfigSchema</code>, <code>updateStageConfigSchema</code>), <code>src/orchestrator/stageParameters.ts</code> (its comment on permissions), <code>src/supervisor/adapters/claude.ts</code> and <code>src/supervisor/adapters/codex.ts</code> (<code>buildArgs</code>), <code>src/supervisor/compatibility.ts</code> (<code>stageCommand</code>), <code>src/orchestrator/phases/refine.ts</code> (<code>resolveHarnessAdapter</code>), the execution store from M8.1·1, and <code>ui/src/components/PipelineEditor.tsx</code>.</li>
-    <li><b>Stage setting</b> — a new optional stage field next to <code>effort</code>, with a fixed set of values for each harness. Codex: <code>read-only</code>, <code>workspace-write</code>, <code>danger-full-access</code>, passed as <code>--sandbox</code>. Claude: the choices of <code>--permission-mode</code> (<code>acceptEdits</code>, <code>auto</code>, <code>bypassPermissions</code>, <code>manual</code>, <code>dontAsk</code>, <code>plan</code>).</li>
-    <li><b>Unset is the default</b> — a stage with no value passes no flag, so the CLI's own configuration applies and existing pipelines issue the same commands as today.</li>
-    <li><b>Validation</b> — a value that is not in the stage's harness list is refused with <code>400</code>. So is any value on an OpenCode or home-lab stage, which have no verified flag.</li>
-    <li><b>This reverses a deliberate rule</b> — <code>stageParameters.ts</code> rejects anything that changes permissions, because pipelines are editable over HTTP. Keep that rule for the free-form <code>parameters</code>: the sandbox is a separate field that accepts only the listed values, never arguments.</li>
-    <li><b>Record</b> — the execution record stores the mode each run was issued with, or that none was set. The pipeline copy a task takes when it starts carries the setting.</li>
-    <li><b>Same-session reply</b> — a reply turn (M8.4·1) is issued with the mode of the execution it continues.</li>
-    <li><b>Preflight</b> — add <code>--sandbox</code> and <code>--permission-mode</code> to <code>stageCommand</code> for stages that set a mode.</li>
-    <li><b>Editor</b> — the stage row shows the setting. Choosing <code>danger-full-access</code> or <code>bypassPermissions</code> shows a warning that the agent runs without a sandbox on the daemon host.</li>
-    <li><b>Constraint</b> — no built-in pipeline gets a mode from this task. Review and rework stages write the report and the writeup, so the editor warns when a Codex stage for those phases is set to <code>read-only</code>.</li>
+    <li><b>Area touched</b> — <code>src/db/types.ts</code> (<code>PipelineStageConfig</code> and the pipeline row and input types), <code>src/db/pipelines.ts</code> (row mapping, create, update, clone, <code>validateStageConfig</code>) and a new migration for the four stage columns; <code>src/db/executions.ts</code> and a second new migration for the execution record's column; a new module for the list of modes, beside <code>src/orchestrator/stageParameters.ts</code> (whose comment on permissions is updated); <code>src/server/routes/pipelines.ts</code> (<code>stageConfigSchema</code>, <code>updateStageConfigSchema</code>); <code>src/supervisor/adapters/claude.ts</code> and <code>src/supervisor/adapters/codex.ts</code> (<code>buildArgs</code>) with their option types in <code>src/supervisor/types.ts</code>; <code>src/supervisor/compatibility.ts</code> (<code>stageCommand</code>); <code>src/orchestrator/phases/refine.ts</code> (<code>resolveHarnessAdapter</code>); <code>src/orchestrator/drainCoordinator.ts</code> (<code>recordingAdapter</code>, where the record is started); <code>ui/src/components/PipelineEditor.tsx</code> with the pipeline types it uses under <code>ui/src/</code>; and <code>README.md</code>.</li>
+    <li><b>Stage setting</b> — a new optional stage field next to <code>effort</code>, named <code>sandbox</code>, with a fixed set of values for each harness. Codex: <code>read-only</code>, <code>workspace-write</code>, <code>danger-full-access</code>, passed as <code>--sandbox</code>. Claude (<code>claude</code> and its alias <code>claude-code</code>): the choices of <code>--permission-mode</code> (<code>acceptEdits</code>, <code>auto</code>, <code>bypassPermissions</code>, <code>manual</code>, <code>dontAsk</code>, <code>plan</code>). Both lists are as the installed CLIs print them (<code>codex exec --help</code>, <code>claude --help</code>; checked again on <code>claude</code> 2.1.292). The lists live in one place, which the routes, the store, the adapters, the preflight and the editor's API all read.</li>
+    <li><b>Unset is the default</b> — a stage with no value passes no flag, so the CLI's own configuration applies and existing pipelines issue the same commands as today. The stage columns are nullable and the migration fills nothing in.</li>
+    <li><b>Clearing</b> — a stage that has a mode can be set back to none: an update with <code>sandbox: null</code> clears it. An edit must not be unable to clear it, as an effort is today (M7 finding on <code>updateStageConfigSchema</code>); that limit is not copied to the new field.</li>
+    <li><b>Validation</b> — a value that is not in the stage's harness list is refused with <code>400</code>. So is any value on an OpenCode or home-lab stage, which have no verified flag. The check is on the stage as it will be saved, so changing a stage's harness while it holds a mode of the old harness is refused unless the same request clears the mode or sets one of the new harness's. The store applies the same check, so a clone or a direct store call cannot save what the route refuses.</li>
+    <li><b>This reverses a deliberate rule</b> — <code>stageParameters.ts</code> rejects anything that changes permissions, because pipelines are editable over HTTP. Keep that rule for the free-form <code>parameters</code>: the sandbox is a separate field that accepts only the listed values, never arguments. The value is checked once more when the adapter is built, so a stored value that is not in the list halts the phase instead of reaching the command line.</li>
+    <li><b>Record</b> — the execution record stores the mode each run was issued with, or that none was set: a nullable <code>sandbox</code> column on <code>executions</code>, returned by <code>GET /api/executions</code>. The pipeline copy a task takes when it starts carries the setting, because the copy is the whole pipeline record; a test pins it.</li>
+    <li><b>Same-session reply</b> — a reply turn (M8.4·1) is issued with the mode of the execution it continues. This task only stores the mode where that task can read it.</li>
+    <li><b>Preflight</b> — add <code>--sandbox</code> and <code>--permission-mode</code> to <code>stageCommand</code> for stages that set a mode. A stage with no mode is checked for the same flags as today.</li>
+    <li><b>Editor</b> — the stage row shows the setting, with “CLI default” for none, and offers only the selected harness's values; an OpenCode or home-lab stage offers none. Changing a stage's harness resets the setting. Choosing <code>danger-full-access</code> or <code>bypassPermissions</code> shows a warning that the agent runs without a sandbox on the daemon host.</li>
+    <li><b>Approach</b>
+      <ol>
+        <li>Add the list of modes per harness, with one function that says whether a value is valid for a harness and one that names the flag.</li>
+        <li>Add the migrations: four nullable stage columns on <code>pipelines</code>, and one nullable column on <code>executions</code>, each in its own migration so that a test which builds one table by hand needs only that table's migration.</li>
+        <li>Carry <code>sandbox</code> through <code>PipelineStageConfig</code>, the store (map, create, update with clearing, clone, validate) and the route schemas.</li>
+        <li>Pass it from <code>resolveHarnessAdapter</code> to the Claude and Codex adapters, which emit <code>--permission-mode &lt;value&gt;</code> and <code>--sandbox &lt;value&gt;</code> before the prompt; keep the order of flags the same as <code>stageCommand</code>'s, which an existing test compares as lists.</li>
+        <li>Add the flags to <code>stageCommand</code> when the stage sets a mode.</li>
+        <li>Store the stage's mode when <code>recordingAdapter</code> starts the execution record.</li>
+        <li>Add the selector and the two warnings to <code>PipelineEditor.tsx</code>.</li>
+      </ol>
+    </li>
+    <li><b>Constraint</b> — no built-in pipeline gets a mode from this task. Review and rework stages write the report and the writeup, so the editor warns when a Codex stage for those phases is set to <code>read-only</code>. The warnings inform and never block a save. The free-form <code>parameters</code> allow-list is unchanged. OpenCode and home-lab commands are unchanged. Nothing reads the mode to decide what to dispatch.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A pipeline whose Codex review stage is set to <code>danger-full-access</code> issues <code>codex exec --sandbox danger-full-access …</code> for that phase, and the execution record shows the mode.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A stage with no mode set issues the same command as before this task, and migrating an existing database leaves every stage unset.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Saving a stage with a value outside its harness list, or with any value on an OpenCode or home-lab stage, returns <code>400</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when a stage sets a mode and the installed CLI does not list <code>--sandbox</code> or <code>--permission-mode</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The pipeline editor shows and changes each stage's mode, and warns on the two modes that run without a sandbox.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the adapters' arguments for every listed value, the route validation, and that free-form <code>parameters</code> still reject permission keys.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A pipeline whose Codex review stage is set to <code>danger-full-access</code> issues <code>codex exec --sandbox danger-full-access …</code> for that phase, and the execution record shows the mode. A Claude stage set to <code>acceptEdits</code> issues <code>--permission-mode acceptEdits</code> and records it.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A stage with no mode set issues the same command as before this task, its execution record says that none was set, and migrating an existing database leaves every stage unset.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Saving a stage with a value outside its harness list, or with any value on an OpenCode or home-lab stage, returns <code>400</code>. So does changing a stage's harness while it keeps a mode the new harness does not list.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A stage's mode can be cleared with an update, after which its command carries no flag.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A start is refused with <code>409</code>, naming the flag, when a stage sets a mode and the installed CLI does not list <code>--sandbox</code> or <code>--permission-mode</code>. A pipeline with no mode set starts on the same CLI.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A task that has started keeps the mode its pipeline had at that moment when the pipeline is edited afterwards.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A stored value that is not in the list never reaches a command line: the phase halts and the halt names the value.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The pipeline editor shows and changes each stage's mode, offers only the stage's harness values, resets the mode when the harness changes, and warns on the two modes that run without a sandbox and on <code>read-only</code> for a Codex review or rework stage.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the adapters' arguments for every listed value, the route validation, and that free-form <code>parameters</code> still reject permission keys. Each locked value is shown to fail when the adapter stops emitting its flag.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes, and the new tests pass when run repeatedly.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.1·1 — the execution record that stores the mode.</li>
+    <li>M8.1·1 — the execution record that stores the mode. Done: <code>ExecutionStore</code> and the coordinator's <code>recordingAdapter</code> are on <code>main</code>.</li>
+    <li>M8.1·2 changed both adapters' argument lists and <code>stageCommand</code> (the event-stream flags). Done; this task adds to those lists.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -66,7 +83,8 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code> describes the stage setting, its values per harness, that unset means the CLI's own configuration, and the two modes that run without a sandbox.</li>
+      <li><code>npm run ci</code> passes.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

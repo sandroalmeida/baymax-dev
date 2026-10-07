@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Show run history with the exact command</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Show run history with the exact command</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.2-run-details-ui/task-show-run-history-with-exact-command.html"><code>task-show-run-history-with-exact-command.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 11 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1474</span> / <span style="color:var(--bad)">−11</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A <b>Runs</b> button on each queue row and beside the cockpit's active task opens a run
+       details page for that task: every execution, newest first, with how it ended, its session ID
+       and its token counts, and for each one the exact call Baymax made, as a command line that can
+       be copied and pasted into a shell. The page is read-only and refreshes only while something
+       can change. On the daemon side the execution endpoints now return each record's token counts
+       from its cost row. Look hardest at the shell quoting and at the refresh rule. Of the +1474
+       lines, 916 are two new test files.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The cockpit showed the active phase and nothing about earlier runs. M8.1 stored a record of
+     every harness run, with its exact command; nothing showed it.</p>
+  <ul>
+    <li>After an unattended run halts, the owner needs to see what ran, in which order, how each run ended, and what exactly was issued.</li>
+    <li>The list asks for token counts, which live on the cost ledger row, not on the execution record; the two share an ID, so the endpoints return them together.</li>
+    <li>M8.2·2 adds the transcript view inside this page.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.2-run-details-ui/task-show-run-history-with-exact-command.html"><code>task-show-run-history-with-exact-command.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No view of a task's earlier executions.</li>
+        <li>The stored command could be read only through <code>GET /api/executions</code>, as a JSON argument list.</li>
+        <li>An execution record said nothing about its tokens.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A run details page per task, opened from the queue or the cockpit, with loading, empty, unreachable and running states.</li>
+        <li>Each run's command as one line quoted for a POSIX shell, with a Copy button, its working directory and the variables Baymax added.</li>
+        <li><code>tokens</code> on every execution record, with estimates marked on the page.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/components/RunDetailsView.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>The page. It reads <code>GET /api/executions?taskId=…&amp;limit=500&amp;projectId=…</code>, shows the four states (loading, never run, daemon unreachable, a list), and renders one row per execution with an expandable command. <code>shellQuote</code> and <code>commandLine</code> are exported so the quoting can be tested on its own: a word of safe characters is left alone, anything else is single-quoted with an inner quote written as <code>'\''</code>. The second excerpt is the fetch and the refresh rule. Since the rework: an answer is shown when it is newer than the one on screen and dropped when it is older; a failed request sets the error and leaves the rows; the timer runs only while an execution is running or the queue is on this task; and the page reads once more when that stops.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">32</span>  <span class="add">/**</span>
+<span class="ln">33</span>  <span class="add"> * A word a shell passes through unchanged when it is not quoted. `=` is safe inside a word but</span>
+<span class="ln">34</span>  <span class="add"> * not at its start, where zsh (the default shell on macOS) expands `=name` to a command&#x27;s path.</span>
+<span class="ln">35</span>  <span class="add"> */</span>
+<span class="ln">36</span>  <span class="add">const SHELL_SAFE = /^[A-Za-z0-9_\-./:@%+,][A-Za-z0-9_\-./:=@%+,]*$/;</span>
+<span class="ln">37</span>  <span class="add"></span>
+<span class="ln">38</span>  <span class="add">/**</span>
+<span class="ln">39</span>  <span class="add"> * Quotes one argument for a POSIX shell. A word of safe characters is left as it is; anything else</span>
+<span class="ln">40</span>  <span class="add"> * is wrapped in single quotes, where the shell takes every character literally, and a single quote</span>
+<span class="ln">41</span>  <span class="add"> * inside it is written as `&#x27;\&#x27;&#x27;`.</span>
+<span class="ln">42</span>  <span class="add"> */</span>
+<span class="ln">43</span>  <span class="add">export function shellQuote(argument: string): string {</span>
+<span class="ln">44</span>  <span class="add">  if (SHELL_SAFE.test(argument)) return argument;</span>
+<span class="ln">45</span>  <span class="add">  return `&#x27;${argument.replaceAll(&quot;&#x27;&quot;, `&#x27;\\&#x27;&#x27;`)}&#x27;`;</span>
+<span class="ln">46</span>  <span class="add">}</span>
+<span class="ln">47</span>  <span class="add"></span>
+<span class="ln">48</span>  <span class="add">/** The binary and its arguments as one line that a POSIX shell reads back as exactly those words. */</span>
+<span class="ln">49</span>  <span class="add">export function commandLine(command: string, args: string[]): string {</span>
+<span class="ln">50</span>  <span class="add">  return [command, ...args].map(shellQuote).join(&#x27; &#x27;);</span>
+<span class="ln">51</span>  <span class="add">}</span>
+<span class="com">…</span>
+<span class="ln">124</span>  <span class="add">  /** Counts requests, so an answer can be told from a newer one. */</span>
+<span class="ln">125</span>  <span class="add">  const requestRef = useRef(0);</span>
+<span class="ln">126</span>  <span class="add">  /** The request whose answer is on the page; 0 until one is, and Infinity once the page is left. */</span>
+<span class="ln">127</span>  <span class="add">  const shownRef = useRef(0);</span>
+<span class="ln">128</span>  <span class="add"></span>
+<span class="ln">129</span>  <span class="add">  const load = useCallback(async () =&gt; {</span>
+<span class="ln">130</span>  <span class="add">    const request = ++requestRef.current;</span>
+<span class="ln">131</span>  <span class="add">    try {</span>
+<span class="ln">132</span>  <span class="add">      const query = new URLSearchParams({ taskId: task.id, limit: &#x27;500&#x27; });</span>
+<span class="ln">133</span>  <span class="add">      if (projectId) query.set(&#x27;projectId&#x27;, projectId);</span>
+<span class="ln">134</span>  <span class="add">      const response = await fetch(`/api/executions?${query.toString()}`);</span>
+<span class="ln">135</span>  <span class="add">      if (!response.ok) throw await daemonAnswer(response);</span>
+<span class="ln">136</span>  <span class="add">      const body = (await response.json()) as { data: ExecutionView[] };</span>
+<span class="ln">137</span>  <span class="add">      // An answer older than the one shown must not replace it. Any newer one may: while the page</span>
+<span class="ln">138</span>  <span class="add">      // polls, waiting for the newest request alone would never show a slow daemon&#x27;s answers.</span>
+<span class="ln">139</span>  <span class="add">      if (request &lt;= shownRef.current) return;</span>
+<span class="ln">140</span>  <span class="add">      shownRef.current = request;</span>
+<span class="ln">141</span>  <span class="add">      setExecutions(body.data);</span>
+<span class="ln">142</span>  <span class="add">      setError(null);</span>
+<span class="ln">143</span>  <span class="add">    } catch (err) {</span>
+<span class="ln">144</span>  <span class="add">      if (request &lt;= shownRef.current) return;</span>
+<span class="ln">145</span>  <span class="add">      const message = err instanceof Error ? err.message : String(err);</span>
+<span class="ln">146</span>  <span class="add">      // No answer at all is a different thing from an answer that says no.</span>
+<span class="ln">147</span>  <span class="add">      setError(</span>
+<span class="ln">148</span>  <span class="add">        err instanceof DaemonAnswerError</span>
+<span class="ln">149</span>  <span class="add">          ? `The daemon answered with an error: ${message}`</span>
+<span class="ln">150</span>  <span class="add">          : `The daemon is unreachable: ${message}`,</span>
+<span class="ln">151</span>  <span class="add">      );</span>
+<span class="ln">152</span>  <span class="add">    }</span>
+<span class="ln">153</span>  <span class="add">  }, [projectId, task.id]);</span>
+<span class="ln">154</span>  <span class="add"></span>
+<span class="ln">155</span>  <span class="add">  useEffect(() =&gt; {</span>
+<span class="ln">156</span>  <span class="add">    // Whatever was asked for another task or project is older than this page.</span>
+<span class="ln">157</span>  <span class="add">    shownRef.current = requestRef.current;</span>
+<span class="ln">158</span>  <span class="add">    setExecutions(null);</span>
+<span class="ln">159</span>  <span class="add">    setError(null);</span>
+<span class="ln">160</span>  <span class="add">    setExpanded(new Set());</span>
+<span class="ln">161</span>  <span class="add">    setCopied(null);</span>
+<span class="ln">162</span>  <span class="add">    void load();</span>
+<span class="ln">163</span>  <span class="add">    // Leaving the page drops every answer still on its way.</span>
+<span class="ln">164</span>  <span class="add">    return () =&gt; {</span>
+<span class="ln">165</span>  <span class="add">      shownRef.current = Number.POSITIVE_INFINITY;</span>
+<span class="ln">166</span>  <span class="add">    };</span>
+<span class="ln">167</span>  <span class="add">  }, [load]);</span>
+<span class="ln">168</span>  <span class="add"></span>
+<span class="ln">169</span>  <span class="add">  // Read again only while something can change: a run still going, or the queue on this task.</span>
+<span class="ln">170</span>  <span class="add">  const hasRunning = executions?.some((execution) =&gt; execution.state === &#x27;running&#x27;) ?? false;</span>
+<span class="ln">171</span>  <span class="add">  const live = hasRunning || taskIsRunning;</span>
+<span class="ln">172</span>  <span class="add">  const wasLive = useRef(false);</span>
+<span class="ln">173</span>  <span class="add">  useEffect(() =&gt; {</span>
+<span class="ln">174</span>  <span class="add">    if (!live) {</span>
+<span class="ln">175</span>  <span class="add">      // The daemon writes a run&#x27;s end in steps: its exit first, its cost row and halt reason a</span>
+<span class="ln">176</span>  <span class="add">      // moment later. One more read after the last change picks up what the final poll missed.</span>
+<span class="ln">177</span>  <span class="add">      if (wasLive.current) void load();</span>
+<span class="ln">178</span>  <span class="add">      wasLive.current = false;</span>
+<span class="ln">179</span>  <span class="add">      return;</span>
+<span class="ln">180</span>  <span class="add">    }</span>
+<span class="ln">181</span>  <span class="add">    wasLive.current = true;</span>
+<span class="ln">182</span>  <span class="add">    const timer = setInterval(() =&gt; void load(), pollIntervalMs);</span>
+<span class="ln">183</span>  <span class="add">    return () =&gt; clearInterval(timer);</span>
+<span class="ln">184</span>  <span class="add">  }, [live, load, pollIntervalMs]);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:40</span></div>
+        <p><b>The line is right for <code>sh</code> and <code>bash</code> when it is run as a command, not only when it is read as words.</b> In a scratch copy I gave the line to each shell as the command itself, with a stand-in binary that prints the arguments it receives. I used 51 arguments: the 17 of the test, and bare words for the characters a shell treats specially (<code>~</code>, <code>*</code>, <code>?</code>, <code>$</code>, <code>;</code>, <code>&amp;</code>, <code>|</code>, <code>&lt;</code>, <code>&gt;</code>, parentheses, brackets, both quotes, a backslash, a backtick, a carriage return). In both shells every argument arrived as stored and nothing was left in the working directory. A binary whose path has a space runs too.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed. Thank you for running the lines as commands in <code>sh</code> and <code>bash</code>, which the suite does not do.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:141</span></div>
+        <p><b>Not blocking; worth taking in this round. The page can stop asking one read too early.</b> The daemon writes the end of a run in steps. The exit is written when the process ends (<code>recordingAdapter</code> in <code>drainCoordinator.ts</code>). The cost row and the halt reason follow after the runner's own checks (<code>recordPhaseCost</code>, <code>recordExecutionHalt</code>). A read that lands between them shows the run as ended, with no tokens and no halt. If the run then halts before the next tick, the cockpit hears <code>task:halt</code> over the socket, <code>taskIsRunning</code> turns false, and the timer is cleared.</p>
+        <p>I reproduced it on the component with those three steps: the row kept <code>—</code> for tokens and for halt, and the page sent 0 requests in the next second while the daemon held both. I did not measure the window on a real run. From the code it is the time of the runner's checks: file reads and, for implement, one <code>git rev-parse</code>. That is short next to the 2 seconds between reads, so this is rare, and opening the page again shows the full row. One more read when <code>live</code> turns false closes it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. When the page stops being live (no running execution, and the queue no longer on the task) it reads once more, so what the daemon wrote after the last poll is shown. Test: “reads once more when the queue leaves the task, for what was written last”, with an interval too long for any timer to fire: the row gains its halt reason and tokens from exactly one extra request, and then the page is quiet. Mutation: final read removed → 2 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:119</span></div>
+        <p><b>Optional. While the page polls, an answer slower than the interval is never shown.</b> Each tick starts a new request and makes it the only one whose answer counts, so an answer that takes longer than one interval is always dropped as old. With a 25 ms interval and a daemon that takes 80 ms, the page still said “Loading runs…” after 1 second and 38 requests. The same daemon with nothing running showed its rows after one request. At 2 seconds a local daemon is not that slow for long, and the page recovers as soon as one answer is fast again. Taking any answer newer than the one shown, instead of only the newest one asked for, removes it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. The page now shows any answer newer than the one on screen, not only the answer to the newest request, so a daemon slower than the interval is still shown. An answer older than the one shown is still dropped. Tests: “shows a daemon's answers even when each takes longer than the interval” and “never replaces what it shows with an older answer”. Mutations: only the newest request may answer → 1 red; older answer allowed to replace → 1 red. The second of those survived my first version of the test, because a later poll put the newer list back; the test now triggers its second request on purpose and has no poll afterwards.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:33</span></div>
+        <p><b>Optional. In zsh, a word that begins with <code>=</code> is left unquoted and is expanded.</b> The report asks for a POSIX shell and focus area ① says so; the default shell on macOS is zsh. Of the 51 words in the note above, zsh reads 50 as stored. The one it does not is <code>=equals-first</code>: zsh takes <code>=word</code> as the path of the command <code>word</code> and stops with <code>equals-first not found</code>, so the whole line fails. None of the arguments the adapters build begins with <code>=</code>. Quoting a word that begins with <code>=</code> changes nothing in the other shells.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. A word that begins with <code>=</code> is quoted; an <code>=</code> inside a word is still left alone, as in <code>--flag=value</code>. Mutation: leading <code>=</code> unquoted → 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:156</span></div>
+        <p><b>Optional. Three small things on the page.</b> After a copy the button keeps saying “Copied” until another row is copied, also after its row is closed and opened again. When there is no clipboard the click changes nothing on the page; the line stays selectable, which is what the report asks.</p>
+        <p>When the daemon answers with an error status, the page says “The daemon is unreachable: HTTP 503.” and drops the daemon's own message. The other views show that message (<code>responseError</code> in <code>App.tsx</code>).</p>
+        <p>The row buttons are named “Show”, “Hide” and “Copy”, with no run in the name. The queue's buttons name their task in an <code>aria-label</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>All three taken. “Copied” is cleared when a row is opened or closed. An error status now reads “The daemon answered with an error: …” with the daemon's own message, and “The daemon is unreachable: …” is kept for a request that got no answer. The row buttons carry an <code>aria-label</code> that names the run by its phase and start time. Tests: “says what the daemon answered when it answers with an error” and “names the run on its buttons, and forgets ‘Copied’ when the row is closed”. Mutations: error status read as a list → 1 red; “Copied” surviving → 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:36</span></div>
+        <p><b>Round 2. The line reads back as stored in every shell on this machine.</b> I ran the shown line as a real command in <code>sh</code>, <code>bash</code>, <code>dash</code>, <code>ksh</code> and <code>zsh</code>, and again in <code>bash --posix</code> and in <code>zsh</code> with <code>extendedglob</code>, <code>braceccl</code>, <code>magicequalsubst</code>, <code>rcquotes</code>, <code>globsubst</code> and <code>shwordsplit</code> on. The binary was a stand-in that prints the words it receives, at a path with a space and a quote in it. Each time I used 145 chosen words, every ASCII character alone and at the start, middle and end of a word (508 words), and 1,500 random words of special characters. Every word arrived as stored, and nothing was left in the working directory.</p>
+        <p>The words left unquoted are made of letters, digits and <code>_ - . / : @ % + , =</code>, the set Python's <code>shlex.quote</code> leaves alone, and a word that begins with <code>=</code> is quoted. One limit, which I do not count as a defect: a binary whose own name has the form <code>NAME=value</code> would be read as an assignment. The stored binary is <code>claude</code>, <code>codex</code>, <code>opencode</code> or a configured path.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:177</span></div>
+        <p><b>Round 2, optional. The last read has two rare cases it does not cover.</b> The round-1 case is closed. When the queue leaves the task the page reads once more, and by then the daemon has written the cost row and the halt reason: <code>recordPhaseCost</code> and <code>recordExecutionHalt</code> run before the halt is announced. With the last read removed, two tests turn red.</p>
+        <p><b>1. A paused queue.</b> While the queue is paused the app does not count it as being on the task, because <code>taskIsRunning</code> needs the run state <code>running</code>, and the phase that was already running goes on to its end. The page is then live only through its running row. When a read shows the exit, the page stops being live and the last read follows a few milliseconds later. If the cost row is not written yet, the tokens stay <code>—</code> until the page is opened again. On the component: the exit shown, the cost row written 60 ms later, the tokens cell still <code>—</code> 400 ms after that, and no request in between. On a real run the gap is the runner's checks after the process exits, a few file reads. So it takes a pause, an open page and a read that lands in those milliseconds. Making the last read one interval later would cover it.</p>
+        <p><b>2. A failure followed by an older answer.</b> A failed request does not move <code>shownRef</code>, so an older answer that arrives after it clears its message. On the component: “The daemon is unreachable” shown, then gone 600 ms later with the older rows, and no request after. It needs the daemon to stop between two requests a few milliseconds apart. The check on the failure path (line 144) has no test: with it removed, all 31 tests pass.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>get</code> and <code>list</code> now read through one query that left-joins the cost ledger row with the same ID, and each record gains <code>tokens</code>: the row's input, output and cache counts and its estimate flag, or null when there is no row. No table or column is added. The route needed no change: it returns the record.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">205</span>  <span class="del">    const row = this.db.prepare(&#x27;SELECT * FROM executions WHERE id = ?&#x27;).get(id) as</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">124</span>  <span class="add">/** Every execution with its cost ledger row&#x27;s token counts beside it. */</span>
+<span class="ln">125</span>  <span class="add">const SELECT_EXECUTIONS = `</span>
+<span class="ln">126</span>  <span class="add">  SELECT e.*, c.id AS cost_id, c.input_tokens AS cost_input_tokens,</span>
+<span class="ln">127</span>  <span class="add">    c.output_tokens AS cost_output_tokens, c.cache_tokens AS cost_cache_tokens,</span>
+<span class="ln">128</span>  <span class="add">    c.is_estimated AS cost_is_estimated</span>
+<span class="ln">129</span>  <span class="add">  FROM executions e LEFT JOIN cost_ledger c ON c.id = e.id`;</span>
+<span class="com">…</span>
+<span class="ln">157</span>  <span class="add">    tokens: row.cost_id</span>
+<span class="ln">158</span>  <span class="add">      ? {</span>
+<span class="ln">159</span>  <span class="add">          inputTokens: row.cost_input_tokens ?? 0,</span>
+<span class="ln">160</span>  <span class="add">          outputTokens: row.cost_output_tokens ?? 0,</span>
+<span class="ln">161</span>  <span class="add">          cacheTokens: row.cost_cache_tokens ?? 0,</span>
+<span class="ln">162</span>  <span class="add">          isEstimated: row.cost_is_estimated === null ? null : row.cost_is_estimated === 1,</span>
+<span class="ln">163</span>  <span class="add">        }</span>
+<span class="ln">164</span>  <span class="add">      : null,</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/executions.ts:125</span></div>
+        <p><b>One join on the cost row's primary key, and nothing else added to the record.</b> Through the real routes a record has the 24 keys it had, plus <code>tokens</code>. SQLite's plan finds the task's rows through <code>idx_executions_task</code> and each cost row through its primary key. With 5,000 executions in the table, the page's own request for a task that has 500 of them was answered in 6 ms.</p>
+        <p>The page's exact query string, with the <code>·</code> of a task ID encoded, is answered 200 and scoped to the task and the project. <code>limit=501</code> is answered 400, so 500 is the most the page can ask for. Of eleven mutations to this file, ten turn one of the four new tests red. The eleventh drops the task filter, and the M8.1 tests catch it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>The app holds which task's runs are open and shows the page in place of the current tab's content; choosing a tab, Back, or (since the rework) selecting another project leaves it. The excerpt shows the three places <code>activateProject</code> closes the page, then the view switch. The two entry points pass the task to that state. <code>taskIsRunning</code> is true while the server's run is on this task, so a new execution appears without a reload.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">891</span>  <span class="del">      onTabChange={setActiveTab}</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">632</span>  <span class="add">  const activateProject = async (projectId: string): Promise&lt;void&gt; =&gt; {</span>
+<span class="ln">633</span>  <span class="add">    if (!projectId || projectId === activeProjectId) return;</span>
+<span class="ln">634</span>  <span class="add">    if (queueState === &#x27;running&#x27; || queueState === &#x27;paused&#x27;) {</span>
+<span class="ln">635</span>  <span class="add">      setProjectError(&#x27;Stop the current queue before switching repositories.&#x27;);</span>
+<span class="ln">636</span>  <span class="add">      // The refusal is shown on Settings; a run details page must not stay in front of it.</span>
+<span class="ln">637</span>  <span class="add">      setRunDetailsTask(null);</span>
+<span class="ln">638</span>  <span class="add">      setActiveTab(&#x27;settings&#x27;);</span>
+<span class="ln">639</span>  <span class="add">      return;</span>
+<span class="ln">640</span>  <span class="add">    }</span>
+<span class="com">…</span>
+<span class="ln">654</span>  <span class="add">      setActiveTaskIndex(0);</span>
+<span class="ln">655</span>  <span class="add">      setIsDrawerOpen(false);</span>
+<span class="ln">656</span>  <span class="add">      // The open page belongs to a task of the project being left.</span>
+<span class="ln">657</span>  <span class="add">      setRunDetailsTask(null);</span>
+<span class="ln">658</span>  <span class="add">    } catch (error) {</span>
+<span class="ln">659</span>  <span class="add">      setProjectError(error instanceof Error ? error.message : String(error));</span>
+<span class="ln">660</span>  <span class="add">      setRunDetailsTask(null);</span>
+<span class="ln">661</span>  <span class="add">      setActiveTab(&#x27;settings&#x27;);</span>
+<span class="ln">662</span>  <span class="add">    } finally {</span>
+<span class="com">…</span>
+<span class="ln">899</span>  <span class="add">      onTabChange={(tab) =&gt; {</span>
+<span class="ln">900</span>  <span class="add">        // Choosing a tab leaves the run details page.</span>
+<span class="ln">901</span>  <span class="add">        setRunDetailsTask(null);</span>
+<span class="ln">902</span>  <span class="add">        setActiveTab(tab);</span>
+<span class="ln">903</span>  <span class="add">      }}</span>
+<span class="ln">904</span>  <span class="add">      isExecuting={isExecuting}</span>
+<span class="ln">905</span>  <span class="add">    &gt;</span>
+<span class="ln">906</span>  <span class="add">      {runDetailsTask &amp;&amp; (</span>
+<span class="ln">907</span>  <span class="add">        &lt;RunDetailsView</span>
+<span class="ln">908</span>  <span class="add">          projectId={activeProjectId}</span>
+<span class="ln">909</span>  <span class="add">          task={runDetailsTask}</span>
+<span class="ln">910</span>  <span class="add">          taskIsRunning={isExecuting &amp;&amp; serverTaskId === runDetailsTask.id}</span>
+<span class="ln">911</span>  <span class="add">          onBack={() =&gt; setRunDetailsTask(null)}</span>
+<span class="ln">912</span>  <span class="add">        /&gt;</span>
+<span class="ln">913</span>  <span class="add">      )}</span>
+<span class="ln">914</span>  <span class="add">      {!runDetailsTask &amp;&amp; activeTab === &#x27;cockpit&#x27; &amp;&amp; (</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:634</span></div>
+        <p><b>Blocking. The project selector does not close the page. The page can then show another project's runs under this task's title, and a refused switch shows no message.</b> The selector is in the header, on every view. Only a tab click (line 894) and Back (line 906) clear <code>runDetailsTask</code>. <code>activateProject</code> clears the other state that belongs to a project (line 651) but not this, and its two jumps to Settings (lines 636 and 656) no longer show Settings while the page is open. I measured three things through the app with the fake daemon, in a scratch copy.</p>
+        <p><b>1. The switch succeeds</b> (queue idle). The page stays open with “Runs of M4.2·1 — Staged Task 1”, asks again with <code>projectId=p2</code>, and lists project two's executions of its own M4.2·1. Task IDs are per repository, so two repositories can both have an M4.2·1. When project two has no such task, the page says “This task has never run.”, which is false for the task in its title.</p>
+        <p><b>2. The switch is refused.</b> I measured it with the queue running, the usual state when the page was opened from the cockpit's active task; a paused queue takes the same branch. Settings becomes the selected tab, the page stays in front, and “Stop the current queue before switching repositories.” is nowhere in the document. Without the page open, the same click shows Settings with that message, as it did before this change. The same happens when the daemon refuses the activation.</p>
+        <p><b>3. After a refused switch, Back opens Settings</b>, not the tab the page was opened from, which the first acceptance criterion asks for.</p>
+        <p><b>Required:</b> leave the page whenever the selected project changes, and whenever the app itself moves to another tab. In the scratch copy, <code>setRunDetailsTask(null)</code> at three places in <code>activateProject</code> (before lines 636 and 656, and beside line 651) was enough. After a switch the queue of project two shows and no second request for executions is sent. After a refusal Settings shows with its message. The 18 tests of this report still passed and the UI typecheck was clean.</p>
+        <p>Add a test for the switch and one for the refusal. <code>test/helpers/fakeDaemon.tsx</code> does not answer <code>POST /api/projects/:id/activate</code> yet, so the first needs that route. The README says “Back, or any tab, leaves it”; add the project switch there.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed as required. <code>activateProject</code> closes the page in all three places: when the switch is refused because the queue is running or paused, when the daemon rejects it, and when it succeeds. Tests in “leaving the page when the project changes”: after a successful switch the page is gone, the queue shows, and no executions request was ever sent for the other project; with the queue running, Settings shows with “Stop the current queue before switching repositories.” and no activation request is sent; with the daemon rejecting, Settings shows the daemon's message. <code>test/helpers/fakeDaemon.tsx</code> now answers <code>POST /api/projects/:id/activate</code>. Each of the three lines removed on its own turns one test red. The README says that selecting another project leaves the page.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:634</span></div>
+        <p><b>Round 2. The round-1 blocker is fixed.</b> With the page open I used the header's selector, through the app with the fake daemon, in a scratch copy.</p>
+        <ul>
+          <li>The switch succeeds: the page closes, the other project's queue shows, and no request for executions names the other project.</li>
+          <li>The queue is running, or paused: Settings shows with “Stop the current queue before switching repositories.”, no activation request is sent, and the selector is back on the first project.</li>
+          <li>The daemon rejects the switch: Settings shows the daemon's message.</li>
+          <li>A switch still on its way when the page is opened closes the page when it lands.</li>
+          <li>After a switch, the Runs button of the same task ID lists the other project's runs.</li>
+        </ul>
+        <p>Each of the three <code>setRunDetailsTask(null)</code> lines, removed on its own, turns one test red. Back can no longer open Settings, because a refused switch closes the page.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:684</span></div>
+        <p><b>Round 2, optional. Adding a repository can still change the project under an open page.</b> <code>addProject</code> selects the new project (lines 684 and 696) and does not close the page. Its form is on Settings, which is not shown while the page is open, so the request must still be on its way when the page is opened. I held <code>POST /api/projects</code> in a scratch copy, went to the Queue tab, opened the page and let the request finish. The page stayed open under “Runs of M4.2·1 — Staged Task 1”, asked again with <code>projectId=p2</code>, and listed project two's run. That is the state round 1 found for the selector.</p>
+        <p>On the daemon the request is one <code>git rev-parse</code> and one <code>stat</code>, so by hand it takes a repository on a slow volume. Closing the page inside <code>selectActiveProject</code> (line 178), which every project change goes through, would cover this path and the three in <code>activateProject</code> with one line.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/QueueTable.tsx</span></h3>
+      <p>An optional <code>onOpenRunDetails</code> prop and a <b>Runs</b> button at the start of each row's actions (<code>open-runs-btn-&lt;id&gt;</code>), rendered only when the prop is given. The existing buttons and test IDs are unchanged.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/CockpitHeader.tsx</span></h3>
+      <p>The same optional prop and a <b>Runs</b> button beside the active task's ID (<code>cockpit-open-runs-btn</code>).</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span></h3>
+      <p>Exports the new component.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Styles for the page: the heading row, the table, and the command block, appended at the end of the file.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/theme.css:3776</span></div>
+        <p><b>Round 2, optional; look at this first in your QA. The table needs about 1,156 px, and the page's content column is at most 1,152 px wide.</b> I opened the built page in headless Chrome against the built daemon, on a throwaway database with five runs of realistic content: UUID session IDs, <code>HARNESS_EXECUTION_FAILED</code>, six-digit token counts.</p>
+        <p>The column is capped by <code>.baymax-main</code> (line 373), so the table is the same 1,156 px in every window from 1,180 px up; I measured up to 1,920 px. Everything is visible there, with every column at its narrowest: a model name takes three lines, a session ID four, the token counts up to five, and the start time breaks inside the date. In a window narrower than 1,180 px the whole page scrolls sideways. The document stays 1,180 px wide, so at 760 px the Show and Copy buttons are off the screen until you scroll.</p>
+        <p>Nothing is lost, and no acceptance criterion names the layout, so this does not block. The queue table sits in a wrapper with <code>overflow-x: auto</code> (<code>.queue-table-wrapper</code>, line 782); this table has none. The same wrapper would keep the scroll inside the table.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The run details page in the cockpit section, and <code>tokens</code> on the execution records.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-run-details.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>31 tests. The quoting is checked by handing the shown line to <code>sh</code>, in an empty throwaway directory, and comparing the words it reads with the stored binary and arguments, for arguments with spaces, both kinds of quote, <code>$( )</code>, backticks, redirects, globs, newlines and an empty string; the directory must still be empty afterwards. The rest drives the page through the app and directly: both entry points, order and scoping, every row field, the expanded command, Copy with and without a clipboard, the four states, a running execution that ends, polling that stops, a failed refresh that keeps its rows, and GET-only traffic.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-details.test.tsx:104</span></div>
+        <p><b>The <code>sh</code> test contains what it runs, and the Test plan's mutation counts are real.</b> With every word left unquoted the test turned red. After 32 quoting mutations nothing was left in the scratch copy or in the system temp directory. Where I repeated the Test plan's mutations I got its counts, with two that depend on how the mutation is written; see “What I checked” under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted, no change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-details.test.tsx:134</span></div>
+        <p><b>Not blocking; worth taking in this round. The <code>sh</code> test does not pin which characters need quotes.</b> For most shell characters, the only arguments in the list that hold one also hold a space, and the space alone gets the argument quoted. I added 26 characters to the safe set (line 33 of the component), one at a time. Four turn a test red: the space, both quotes and <code>#</code>. The other 22 leave all 22 new tests green: <code>~</code> <code>*</code> <code>?</code> <code>$</code> <code>;</code> <code>&amp;</code> <code>|</code> <code>&lt;</code> <code>&gt;</code> <code>(</code> <code>)</code> <code>[</code> <code>]</code> <code>{</code> <code>}</code> <code>^</code>, a backslash, a backtick, a newline, a tab, <code>!</code> and non-ASCII letters. The one with <code>;</code> also stays green against the whole suite.</p>
+        <p>Most of them change what a pasted line does: <code>a;b</code> becomes two commands, <code>$HOME</code> and <code>~</code> are expanded, and <code>&gt;x</code> writes a file. The quoting itself is right today; see the note on <code>RunDetailsView.tsx:40</code>. Add bare words to the list, one per character and with no space, for example <code>~</code>, <code>~/x</code>, <code>*</code>, <code>$HOME</code>, <code>a;b</code>, <code>a\b</code>, <code>a&amp;b</code>, <code>a|b</code>, <code>&gt;x</code>, <code>(x)</code> and <code>`x`</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. A new test quotes 24 bare words, one per character and with no space: <code>~</code>, <code>~/x</code>, <code>*</code>, <code>a?</code>, <code>$HOME</code>, <code>a;b</code>, <code>a\b</code>, <code>a&amp;b</code>, <code>a|b</code>, <code>&gt;x</code>, <code>&lt;x</code>, <code>(x)</code>, <code>[x]</code>, <code>{a,b}</code>, <code>^x</code>, a backtick word, a newline, a tab, <code>!x</code>, both quotes, <code>#x</code>, a non-ASCII word and <code>=equals-first</code>. Each must come back single-quoted, and the line must read back through <code>sh</code> as those words with nothing created in the sandbox. Mutations: <code>;</code> added to the safe set → 1 red; <code>$</code>, <code>~</code> and <code>*</code> added → 1 red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-details.test.tsx:211</span></div>
+        <p><b>Not blocking; worth taking in this round. No test pins which task a button opens, or how the app tells the page that the queue is on its task.</b> Each of these changes leaves the 22 new tests green, and no other test file opens the page. The row button passes the first row's task whatever row is clicked (<code>QueueTable.tsx:427</code>, or the same in <code>App.tsx:1095</code>). The cockpit button opens the first staged task instead of the active one (<code>App.tsx:929</code>). The app passes <code>taskIsRunning={false}</code>, or <code>taskIsRunning={isExecuting}</code> for any task (<code>App.tsx:905</code>). The default interval is 20 seconds (<code>RunDetailsView.tsx:102</code>). I ran the first and the third against the whole suite too, and both stay green.</p>
+        <p>The code is right in all of them; I checked each through the app. The gap is in the tests: the queue test clicks the first of two rows, the cockpit test stages one task, and every polling test renders the component alone with its own 25 ms interval.</p>
+        <p>Three tests close it. Click the second row and read the title and the request. Stage two tasks, put the run on the second, and open from the cockpit. Through the app with fake timers, expect no request 1.9 seconds after opening and one at 2.1 while the queue is on the task, and one request in all while the queue is on another task. Two guards in <code>load</code> are untested as well: removing the check of the answer's status (line 116), or the check that drops an older answer (line 119, which the tour names), leaves every new test green.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken, with the three tests you describe and the two guards. Clicking the second of three rows opens the second task (title and request). With the run on the second staged task, the cockpit button opens that task. Through the app, with the real 2-second interval: while the queue is on the page's task a second request arrives and not before 1.9 s; while the queue is on another task there is one request in 2.6 s. Mutations: row button opening the first row → 1 red; cockpit opening the first staged task → 1 red; <code>taskIsRunning</code> always false → 1 red; true for any task → 1 red; default interval 20 s → 1 red. The status check and the older-answer check are pinned by the tests named in the notes above.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-details.test.tsx:164</span></div>
+        <p><b>Round 2. The tests added in the rework pin what they say.</b> I made 65 changes to the code in a scratch copy, one at a time, each restored and checked by checksum, with two no-change controls that stay green. 61 turn a test red. Where I repeated the mutations of the Test plan's rework rows, the counts came out the same.</p>
+        <p>Four stay green. Two are in the optional notes: the run state in <code>taskIsRunning</code> (next note), and the check on the failure path of <code>load</code> (note on <code>RunDetailsView.tsx:177</code>). The other two change nothing the app can show: the line that drops answers still on their way when the page is left, where React ignores the update anyway, and the line that marks earlier answers as older when the same page is given another task, which the app never does.</p>
+        <p>The <code>sh</code> tests also pass with <code>dash</code>, the <code>sh</code> of the GitHub runner, and with <code>ksh</code>, <code>zsh</code> and <code>bash</code>. With every word left unquoted they turn red and leave nothing behind. The two new files passed 18 runs of 18 in a scratch copy: 12 in a row and 6 at once.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-details.test.tsx:641</span></div>
+        <p><b>Round 2, optional. No test pins that a halted or paused run does not keep the page asking.</b> With <code>taskIsRunning={serverTaskId === runDetailsTask.id}</code>, that is without <code>isExecuting &amp;&amp;</code> (<code>App.tsx:910</code>), all 31 tests pass. A halted run still names its task, and the page of a halted task is the main use of this page. With that change it would ask every 2 seconds for as long as it is open.</p>
+        <p>The code is right. Through the app, with the run halted on the page's task and with it paused there, the page asked once in 2.6 seconds. Paused with the phase still running, it kept asking and stopped after the run ended. The test at this line, “asks once when the queue is on another task”, repeated with <code>state: 'halted'</code> and the page's own task, would pin it.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-tokens.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>4 tests on the store and both endpoints: counts and flag from the cost row with the same ID, null with no row, unknown flag for a row older than the flag, and another execution's cost row not picked up.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>The fake daemon answers <code>GET /api/executions?…</code> from an <code>executions</code> list, filtered by task and project as the real endpoint filters. Since the rework it also answers <code>POST /api/projects/:id/activate</code>, and can make the executions endpoint slow or answer with an error.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The command line is what ran</h3>
+      <p>“Matches the stored record exactly” is checked by execution, not by reading: the test gives
+         the shown line to <code>sh</code> and compares the words the shell reads with the stored
+         binary and arguments. Single quotes are the only quoting used, because inside them a POSIX
+         shell interprets nothing. The line is for a POSIX shell; it is not quoted for
+         <code>cmd.exe</code> or PowerShell.</p>
+    </div>
+    <div class="card">
+      <h3>② When the page asks again</h3>
+      <p>It reads once when it opens, then every 2 seconds only while one of its executions is
+         running or the queue run is on this task, and stops by itself when neither holds. A failed
+         refresh keeps the rows and shows the error; the next successful one clears it. The interval
+         is the cockpit's existing <code>RUN_POLL_INTERVAL_MS</code>.</p>
+    </div>
+    <div class="card">
+      <h3>③ A page without a router</h3>
+      <p>The app has no router, so the page is a view held in state and shown in place of the tab
+         content. Back returns to the tab that was showing; choosing any tab also leaves the page.
+         Nothing is added to the URL, so the page cannot be linked to or reloaded into.</p>
+    </div>
+    <div class="card">
+      <h3>④ One addition outside the UI</h3>
+      <p>The report's first draft named only UI files. The list needs token counts, so the refined
+         report added <code>src/db/executions.ts</code>: the two endpoints return each record's cost
+         row counts through a left join on the shared ID. The list asks for at most 500 records,
+         the endpoint's cap, and shows them in the order the daemon returns them.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1 — opens from the queue row and the cockpit; newest first; Back</td><td>Through the app with the fake daemon: only this task's runs in this project, in the daemon's order; Back returns to the queue tab; a tab click leaves the page. Mutations: list not scoped to the project → 1 red; Back doing nothing → 1 red; tab click not leaving → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2 — every field on the row, estimates marked</td><td>The ten cells of a row compared as a list; halt, missing session and estimated tokens on another. Mutations: estimate not marked → 2 red; timed-out run shown as a clean exit → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3 — the command matches the record and copies in one action</td><td>The shown line read back through <code>sh</code> equals the stored binary and arguments for 17 hard arguments and for two recorded commands; Copy calls the clipboard once with that line. Mutations: quote not escaped → 3 red; unsafe words unquoted → 2 red; empty argument dropped → 2 red; clipboard given something else → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4 — working directory and added variables</td><td>Expanded row shows both as stored, <code>[redacted]</code> included, and “none” for a run that added none. Mutation: values dropped → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5 — a running execution updates; an idle page stops asking</td><td>A running row becomes <code>exit 0</code> with its duration and tokens without a reload; request counts stop growing once nothing runs; a new execution appears while the queue is on the task. Mutations: never refreshing → 3 red; always refreshing → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 6 — loading, empty, error; a failed refresh keeps its rows</td><td>One test each, plus retry and self-recovery. Mutation: failed refresh clearing the rows → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 7 — token counts on both endpoints</td><td><code>execution-tokens.test.ts</code>. Mutations: tokens not returned → 4 red; joined on the wrong key → 4 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 8 — GET only; local CI; stability</td><td>Every request the page causes starts with <code>GET</code>. <code>npm run ci</code>: 115 files, 1557 tests passed. The two new files together: 20 runs, 20 passed. A no-op control mutation gave 0 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>A flaw found and fixed in my own test</td><td>The first version of the quoting test ran <code>sh</code> in the repository and used a payload that touched a file under <code>/tmp</code>. Under a quoting mutation that left two empty files behind (<code>out</code> in the repository, one in <code>/tmp</code>). Both are removed; the test now runs its shell in an empty temporary directory, uses payloads that stay inside it, and asserts the directory is still empty. The three quoting mutations were run again on the fixed test: still red, and nothing is left behind.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — the project selector leaves the page</td><td>Switch succeeds: page gone, queue shown, no request for the other project. Queue running: Settings with the refusal, no activation request. Daemon rejects: Settings with its message. Mutations: each of the three closes removed → 1 red each.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — which task opens, and polling through the app</td><td>Second row opens the second task; the cockpit opens the task the queue is on; a second request after 2 s while the queue is on the task; one request in 2.6 s while it is on another. Mutations: first row opened → 1 red; first staged task opened → 1 red; never live → 1 red; live for any task → 1 red; interval 20 s → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — late, wrong and last answers</td><td>An error status shows the daemon's message; an older answer never replaces a newer one; a slow daemon is still shown; one more read when the task stops being live. Mutations: status unchecked → 1 red; older answer allowed → 1 red; newest-only → 1 red; no final read → 2 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — quoting, one character at a time</td><td>24 bare words each come back quoted and read back through <code>sh</code>. Mutations: leading <code>=</code> unquoted → 1 red; <code>;</code> safe → 1 red; <code>$ ~ *</code> safe → 1 red.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework — local CI and stability</td><td><code>npm run ci</code>: 115 files, 1570 tests passed. The UI test file: 10 runs in a row and 6 at once, all passed. A no-op control mutation gave 0 red; nothing was left in the repository or in <code>/tmp</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>In a real browser</td><td>Not opened in a browser against a running daemon; the tests render in happy-dom against a fake daemon.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-06 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Second review round. The round-1 blocker is fixed: with the page open, the header's project selector now closes it in every case I tried (the switch succeeds, the queue is running or paused, the daemon rejects it, the switch is still on its way when the page is opened), and a refusal shows its message on Settings. Every round-1 note is taken; I checked each reply against the code.</p>
+    <p>The eight acceptance criteria hold in the code. <code>npm run ci</code> passed on this working tree before my edits and again after them (115 files, 1,570 tests). One run in between failed on a single test that this report does not touch; see the <code>FINDING</code> below. Beyond the Test plan I ran the shown line as a real command in five shells, rendered the page against the daemon's own routes and stores, and opened the built page in headless Chrome against the built daemon. There the list, the expanded command, Copy to the real clipboard, the 2-second refresh and its stop all behave as the report says. Of 65 mutations in a scratch copy, 61 turn a test red.</p>
+    <p>Four optional notes, inline above: the table's width (<code>ui/src/theme.css:3776</code>), a repository added while the page is open (<code>ui/src/App.tsx:684</code>), an untested part of the refresh rule (<code>test/ui-run-details.test.tsx:641</code>), and two rare cases of the last read (<code>RunDetailsView.tsx:177</code>). For your QA, look at the table first: it is always at its narrowest, so cells wrap to as many as five lines, and in a window narrower than 1,180 px the whole page scrolls sideways.</p>
+    <p>One new <code>FINDING</code> under General comments, <code>[ADJACENT]</code>: a test from #M8.1·1, <code>test/phase-timeout.test.ts</code>, fails some of the time on a busy machine and takes <code>npm run ci</code> with it. It is not part of this report and does not block it, but it can turn any run of this loop red.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-06 — confidence 84 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>ui/src/App.tsx</code>. Report returned to In progress.</p>
+    <p>The project selector in the header does not close the run details page. After a switch the page lists the other project's runs of a task with the same ID under this task's title, or says the task has never run. A switch that the app refuses while the queue runs selects the Settings tab behind the page and shows no message, and Back then opens Settings. I measured each through the app. Three lines in <code>activateProject</code> fix it; I tried them in a scratch copy.</p>
+    <p>The rest holds. The eight acceptance criteria hold in the code on the paths the report describes, and <code>npm run ci</code> is green (115 files, 1,557 tests). The command line is right in <code>sh</code> and <code>bash</code> for 51 arguments run as a real command. The token join is one lookup by primary key. Rendered against the daemon's own routes and stores, the page reads the same as against the fake daemon. The Test plan's mutation counts came out the same where I repeated them.</p>
+    <p>Not blocking, and worth taking in the same round: the <code>sh</code> test pins only the space, both quotes, <code>#</code> and the empty word, so any other shell character can join the safe set with every test green (<code>test/ui-run-details.test.tsx:134</code>); no test pins which task a button opens or how the app tells the page that the queue is on its task (<code>test/ui-run-details.test.tsx:211</code>); and the page can stop asking one read before a halted run's tokens and halt reason are written (<code>RunDetailsView.tsx:141</code>). Optional: the notes on <code>RunDetailsView.tsx:119</code>, <code>:33</code> and <code>:156</code>. One <code>FINDING</code> under General comments, <code>[ADJACENT]</code>: the cockpit's Runtime counter starts again from 00:00 whenever the cockpit is shown again.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-06</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. The blocking
+       finding is fixed, every note is taken, including the optional ones, and the
+       <code>FINDING</code> note is answered without a code change.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the whole code diff and the three new files. I checked each acceptance criterion against the code and its tests, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree: typecheck, lint, format and build are clean, and 115 files and 1,557 tests pass, the counts the Test plan gives. A last <code>npm run ci</code>, after my edits to this file and the report, passed with the same counts.</li>
+      <li><b>AC 1:</b> holds from both entry points, except once the project selector is used; see the blocking note on <code>ui/src/App.tsx:634</code>. Through the app, the second of two queue rows opens the second task, and the cockpit button opens the task the run is on when that is the second of two. No committed test pins either; see the note on <code>test/ui-run-details.test.tsx:211</code>.</li>
+      <li><b>AC 2 and AC 4:</b> hold. I rendered the page against the daemon's own routes and stores on an in-memory database, with no fake daemon. A running row, a row that timed out with its halt, a row with estimated tokens and a row cut off by a restart each read as the criterion says. The expanded row shows the working directory and the variables as stored, <code>[redacted]</code> included.</li>
+      <li><b>AC 3:</b> holds; see the notes on <code>RunDetailsView.tsx:40</code> and <code>test/ui-run-details.test.tsx:134</code>. Copy gives the clipboard the shown line in one call.</li>
+      <li><b>AC 5:</b> holds. Against the real stores, a running review became <code>exit 0</code> with its duration and tokens, and the page then sent nothing more. Through the app with fake timers there is no request 1.9 seconds after opening and one at 2.1. A page for a task the queue is not on asks once in 10 seconds, and so does a page whose queue is paused. Two edges are in the notes on <code>RunDetailsView.tsx:141</code> and <code>:119</code>.</li>
+      <li><b>AC 6:</b> the four tests exist, and each turns red when its state is broken: loading shown beside the error, never-run shown while loading, a failed refresh clearing the rows, and Try again doing nothing.</li>
+      <li><b>AC 7:</b> holds on both endpoints; see the note on <code>src/db/executions.ts:125</code>.</li>
+      <li><b>AC 8:</b> the page's only request is the one <code>fetch</code> in <code>load</code>, a GET. The two new files passed 69 runs of 69 in a scratch copy: 25 in a row, and 44 while the whole suite ran twice beside them.</li>
+      <li><b>Mutations:</b> 103 in a scratch copy, each restored and checked by checksum, with a no-change control that stays green. 66 turn a test red. Of the 37 that do not, 20 add one character to the safe set, 8 are the app's wiring of the page, 6 are in <code>load</code> and its effects, and 3 change nothing a shell or a user would see. Where I repeated the Test plan's mutations the counts came out the same, with two that depend on how the mutation is written: “unsafe words unquoted” gave 3, and “empty argument dropped” gave 1 or 2.</li>
+      <li><b>Security:</b> the page renders stored strings as text, never as HTML, and sends only GET requests. The variables it shows were redacted by name when they were stored (<code>describeInvocation</code>). The copied line carries neither the variables nor the working directory.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 8 modified and 3 new files the tour names, and nothing else. No dependency was added. In the report the diff holds the status badge, the writeup link and the eight ticks; the spec text is unchanged. <code>src/server/routes/executions.ts</code> is in the report's Area touched and is unchanged, as the tour says: the route returns the record.</li>
+      <li><b>Writeup:</b> the header counts match the tree (11 files, +1087 / −11, 609 lines in the two new test files), the two files have 18 and 4 tests, the tour has one entry per changed file, and the line numbers I checked are right.</li>
+    </ul>
+    <p>My probes and mutations ran only in a scratch copy outside the repository. Apart from this file and the report, <code>git status</code> and the checksums of the changed files are the same before and after the review.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted. After the rework: 115 files, 1570 tests; the header counts are refreshed.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why this does not pass.</b> One finding blocks. As I read the earlier writeups in this repository, a pass in this loop goes on to a commit and optional notes are not picked up afterwards, so I did not leave it as a note. It is inside this report's scope: <code>runDetailsTask</code> is state this report adds to <code>App.tsx</code>, and the refused switch showed its message before this change.</li>
+      <li><b>What the page should do when the project changes.</b> The report does not say. I took the answer from the code beside it: <code>activateProject</code> already clears the selected task, the staged tasks and the drawer, so the page closes too. Staying open and reading the new project's runs is what happens now, and the title is then wrong.</li>
+      <li><b>“The queue run is on this task”.</b> I read it as a run in the running state whose task is this one, which is what <code>App.tsx:905</code> passes. While the queue is paused on the task the page does not ask again. Nothing starts during a pause, and the cockpit refreshes when the next phase starts (<code>task:stage_start</code> over the socket).</li>
+      <li><b>“Newest first”.</b> The page shows the daemon's order and does not sort. The daemon sorts by start time, newest first, and the M8.1 tests pin that.</li>
+      <li><b>Node version.</b> The suite ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine, and I did not rebuild the native SQLite module for another version.</li>
+      <li><b>No browser.</b> Like the Test plan, I rendered in happy-dom and did not see the layout. The table has eleven columns and no scrolling wrapper like the queue table's, so look at it in a narrow window during QA.</li>
+      <li><b>The scratch copy</b> is the working tree without <code>.git</code>, <code>dist</code> and <code>node_modules</code>, which it links to. It is not a Git repository and has no built UI, so 16 tests in 4 files fail there in every run, mutated or not. They pass in the working tree. My comparisons against the whole suite count failures beyond those 16.</li>
+      <li><b>Already covered, so not recorded again.</b> A CLI that never started is stored with exit code 1: second entry of <code>docs/tasks/m8/notes.md</code>, from the M8.1·1 review, which asks for a fix before this page shows the code. It is not fixed (<code>src/supervisor/supervisor.ts</code>, lines 188 and 285), so this page shows such a run as <code>exit 1</code>. The README's test counts are behind; #M8.7·1 asks for the current ones. <code>docs/architecture.html</code> does not describe the page; #M8.7·2 does.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Agreed that it blocks: the page could show another project's runs under this task's title, and the refusal message had nowhere to appear. On the note already in the M8 index: this page does show a CLI that never started as <code>exit 1</code>; that finding is unchanged and still open for the owner.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The cockpit's Runtime counter starts again from 00:00 every time the cockpit is shown again (<code>CockpitHeader</code>, <code>ui/src/components/CockpitHeader.tsx</code>, lines 156–177).</b><br>The counter is state inside the header that adds one each second since the header was mounted, and <code>App.tsx</code> mounts the cockpit only while its tab is showing. Measured through the app with the fake daemon and a run in progress: 01:05 after 65 seconds, then 00:00 right after Queue tab → Cockpit tab, and 00:00 right after Runs → Back. A browser reload mounts the header again, so it must do the same. The number is therefore the time since the cockpit was last opened, not how long the task or the phase has run. This report did not cause it: a tab change did it before, and the Runs button adds one more way to leave the cockpit during a run. Low severity: it is a display, and nothing reads it. The fix is to compute it from a start time the daemon holds: the running execution's <code>startedAt</code>, which <code>GET /api/executions</code> returns since M8.1, or a start time on the run snapshot. Not covered elsewhere: no task or note under <code>docs/tasks</code> names <code>internalElapsed</code>, <code>elapsedSeconds</code> or the timer's test IDs.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change in this report. Recorded as a finding for the owner. It is a display only, and the fix you describe (compute it from the running execution's <code>startedAt</code>) is now possible because of M8.1.</p>
+        </div>
+      </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: what I checked.</b> I started again from the files on disk: the report, this writeup, the whole code diff and the three new files. I checked each acceptance criterion against the code and its tests, checked each round-1 reply against the code, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck, lint, format and build are clean, and 115 files and 1,570 tests pass, the counts the rework row gives. It passed twice more, with the same counts, after my edits to this file and the report. One run in between failed on one test, in <code>test/phase-timeout.test.ts</code>, which is not in this diff; see the <code>FINDING</code> below. The 35 tests of this report passed in all four runs.</li>
+      <li><b>The round-1 blocker and replies:</b> see the two notes on <code>ui/src/App.tsx</code>. Each reply names a test. Each of those tests is in <code>test/ui-run-details.test.tsx</code> and fails when the line it guards is changed; see the note on <code>test/ui-run-details.test.tsx:164</code>.</li>
+      <li><b>AC 1:</b> holds from both entry points, through the app and in Chrome. Tests now pin that the second of three rows opens the second task and that the cockpit's button opens the task the run is on. Back returns to the tab the page was opened from.</li>
+      <li><b>AC 2 and AC 4:</b> hold. I rendered the page against the daemon's own routes and stores on an in-memory database. A running row, a row cut off by a restart, a row a signal ended, a row that timed out with its halt and estimated tokens, and a row with <code>exit 0</code>, its session ID and its tokens each read as the criterion says. The expanded row shows the working directory and the variables as stored, <code>[redacted]</code> included.</li>
+      <li><b>AC 3:</b> holds; see the note on <code>RunDetailsView.tsx:36</code>. In Chrome, after one click on Copy the clipboard held exactly the shown line, for a command with a newline, both quotes, <code>$HOME</code>, backticks, <code>&amp;</code> and <code>&gt;</code>. Selecting the line by hand gives the same text.</li>
+      <li><b>AC 5:</b> holds. In Chrome, with one running execution, the page sent 2 requests in 4.3 seconds. I then ended the run in the database. The row showed its duration, <code>exit 0</code> and its tokens without a reload, and after that the page sent nothing in 4.5 seconds. Through the app with the fake daemon: with the run halted on the page's task, or paused there, the page asks once. When a run halts while the page is open, the row shows the halt at the next read, the page stays open, and Back shows the cockpit with the halt dialog open.</li>
+      <li><b>AC 6:</b> the four tests exist, and each turns red when its state is broken: loading shown beside the error, never-run shown while loading, a failed refresh clearing the rows, and Try again doing nothing.</li>
+      <li><b>AC 7:</b> holds on both endpoints. Eleven mutations of <code>src/db/executions.ts</code> all turn a test red; one of them, dropping the task filter, only through the M8.1 tests. The real route answers the page's own request and scopes it to the task and the project, also for a task ID made of <code>&amp;</code>, <code>=</code>, <code>#</code>, <code>+</code>, <code>%20</code>, <code>?</code>, <code>/</code> and non-ASCII letters. With 620 records for one task and 5,000 others in the table, the route returned the newest 500 in 7 ms.</li>
+      <li><b>AC 8:</b> every request the page sent in Chrome was a GET, and the browser console stayed empty. The two new files passed 18 runs of 18.</li>
+      <li><b>Development build:</b> <code>ui/src/main.tsx</code> renders the app in <code>React.StrictMode</code>, which runs effects twice in development. Under it the page asks twice when it opens and then behaves the same. The built bundle asks once.</li>
+      <li><b>Security:</b> as in round 1. The page renders stored strings as text and sends only GET requests, and the variables it shows were redacted by name when they were stored. The rework added no request and no field.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the same 8 modified and 3 new files as in round 1, and nothing else. No dependency was added. In the report the diff holds the status badge, the callouts and the eight ticks; the spec text is unchanged.</li>
+      <li><b>Writeup:</b> the header counts match the tree (11 files, +1474 / −11, 916 lines in the two new test files), the two files have 31 and 4 tests, and the line numbers in the excerpts are right. The mutation counts in the first six rows of the Test plan are from before the rework. The same mutations now turn as many tests red, or more.</li>
+    </ul>
+    <p>My probes and mutations ran only in a scratch copy outside the repository. The browser check ran the daemon from this tree's own build output, with its database and a throwaway repository in the scratch directory, on a random loopback port; <code>~/.baymax</code> was not touched. Apart from this file and the report, <code>git status</code>, the code diff and the checksums of the changed files are the same before and after the review.</p>
+    <p>One side effect on this machine: while looking for the cause of the failed CI run I kept every core busy with 24 CPU-bound processes for about eleven minutes, from 22:18 to 22:30. I meant it to last one minute. Anything else that ran on this machine in that time ran slower, and a test with a tight time limit may have failed because of it.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why the four notes do not block.</b> None breaks an acceptance criterion or loses data. The table's width is layout, which the report does not specify. The add-repository path needs a request still on its way while two controls are clicked. The untested part of the refresh rule works today. The two cases of the last read each need a coincidence of a few milliseconds. In this loop a pass can go on to a commit, so nothing takes these up unless you ask for it.</li>
+      <li><b>The last read.</b> The report says the list “is read once when the page opens” when nothing is running. Since the rework the page also reads once when it stops being live. I took that as inside AC 5, “does not keep requesting”: it is one request and then none, and the README says so.</li>
+      <li><b>The error wording.</b> For an error status the page says “The daemon answered with an error: …” where the report says it “says the daemon is unreachable”. Round 1 asked for this, and “unreachable” is kept for a request that got no answer.</li>
+      <li><b>A word that begins with <code>=</code>.</b> The report says a word of safe characters is left as it is; this one is quoted. Quoting more never changes what a shell reads, and zsh needs it.</li>
+      <li><b>A refused switch closes the page.</b> The report does not say what the selector does while the page is open. Round 1 took the answer from <code>activateProject</code>, which already moves to Settings to show the refusal, and I agree with it.</li>
+      <li><b>“Every execution”</b> is the newest 500, the endpoint's cap. With more, the page shows 500 rows and does not say that there are more. A task has a few executions per review round, so I did not count this as a gap.</li>
+      <li><b>The start time</b> is shown as stored, a UTC timestamp such as <code>2026-10-06T10:45:00.000Z</code>, not as local time. The report says “start time” and no more.</li>
+      <li><b>Node version.</b> The suite ran on Node 25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this machine.</li>
+      <li><b>The browser check</b> was headless Chrome only, with records written straight into a throwaway database and an idle queue. I did not see the page during a real queue run, or in Safari or Firefox.</li>
+      <li><b>Already covered, so not recorded again.</b> The cockpit's Runtime counter is the round-1 <code>FINDING</code> above. A CLI that never started is stored with exit code 1: second entry of <code>docs/tasks/m8/notes.md</code>; this page shows such a run as <code>exit 1</code>. The README's test counts are behind; #M8.7·1 asks for the current ones. <code>docs/architecture.html</code> does not describe the page; #M8.7·2 does.</li>
+      <li><b>Why the failed CI run does not block.</b> The test that failed, and the code it runs, are not in this diff, and it fails the same way with nothing else running but copies of itself. I recorded it as the <code>FINDING</code> below and judged this report on its own scope, as the loop asks.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] A phase-timeout test fails some of the time on a busy machine, and <code>npm run ci</code> fails with it (<code>test/phase-timeout.test.ts</code>, line 70, “halts a run the supervisor stopped, though the CLI exited 0 and the report advanced”).</b><br>The test gives each phase a 400 ms limit (line 78). It expects the stand-in CLI, a Node script, to have rewritten the report and installed its SIGTERM handler (line 38) before the limit. When the script starts late, the supervisor's SIGTERM reaches it before the handler is installed and kills it, and the test fails in one of two ways: the report has not advanced (line 84), or the exit code is 124 instead of 0 (line 85). It failed in 1 of my 4 full <code>npm run ci</code> runs, at line 85 in the implement case, while other work kept the machine busy. Alone, the file passed 15 runs of 15. With 12 copies of the file started at once it failed in 6 of 36 runs, each time at line 84 in the refine case. With every core kept busy by other processes it still passed 15 of 15, so the delay seems to come from many processes starting together, as they do in a full suite run. This report did not cause it: the test is from #M8.1·1, and neither it nor the code it runs (<code>src/orchestrator/phases</code>, <code>src/supervisor</code>) is in this diff. It matters to the drain loop, because a red CI run costs a round. The fix is in the test: a longer limit, which is all each of the four cases waits for, or a stand-in that starts faster than Node, such as a shell script. Not covered elsewhere: no task or note under <code>docs/tasks</code> names <code>phase-timeout.test</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. No migration. The page appears after the UI is rebuilt
+     (<code>npm run build</code>) and the daemon restarted.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-06</span>
+  </footer>
+</main>
+</body>
+</html>

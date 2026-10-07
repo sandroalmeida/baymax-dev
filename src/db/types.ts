@@ -24,8 +24,18 @@ export interface PipelineStageConfig {
   harness: string;
   model: string;
   effort?: string;
+  /**
+   * The sandbox the stage sets for its harness: one of the harness's listed modes
+   * (`src/types/sandbox.ts`). Unset means no flag is passed and the CLI's own configuration applies.
+   */
+  sandbox?: string;
   parameters?: Record<string, unknown>;
 }
+
+/** A stage edit: only the given fields change, and `sandbox: null` clears the stage's sandbox. */
+export type PipelineStageUpdate = Partial<Omit<PipelineStageConfig, 'sandbox'>> & {
+  sandbox?: string | null;
+};
 
 export interface PipelineRecord {
   id: string;
@@ -64,6 +74,11 @@ export interface PipelineRow {
   rework_harness: string;
   rework_model: string;
   rework_effort: string | null;
+  /** Absent on a database older than migration 014; read as unset. */
+  refine_sandbox?: string | null;
+  implement_sandbox?: string | null;
+  review_sandbox?: string | null;
+  rework_sandbox?: string | null;
   stage_overrides: string | null;
   is_default: number;
   is_builtin: number;
@@ -92,10 +107,10 @@ export interface CreatePipelineInput {
 export interface UpdatePipelineInput {
   name?: string;
   description?: string;
-  refine?: Partial<PipelineStageConfig>;
-  implement?: Partial<PipelineStageConfig>;
-  review?: Partial<PipelineStageConfig>;
-  rework?: Partial<PipelineStageConfig>;
+  refine?: PipelineStageUpdate;
+  implement?: PipelineStageUpdate;
+  review?: PipelineStageUpdate;
+  rework?: PipelineStageUpdate;
   stageOverrides?: Record<string, Record<string, unknown>>;
   maxReviewRounds?: number;
   isDefault?: boolean;

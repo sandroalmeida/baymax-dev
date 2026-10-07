@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import { ProcessSupervisor } from '../supervisor.js';
 import { describeInvocation, toHarnessResult } from '../invocation.js';
+import { sandboxArgs } from '../../types/sandbox.js';
 import { HarnessEventStream, createClaudeEventParser } from '../events.js';
 
 /**
@@ -58,6 +59,9 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     if (reasoningEffort) {
       args.push('--effort', reasoningEffort);
     }
+
+    // Only a listed mode is ever passed; anything else throws before a process is started.
+    args.push(...sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox));
 
     const dangerouslySkipPermissions =
       options?.dangerouslySkipPermissions ?? this.options.dangerouslySkipPermissions;

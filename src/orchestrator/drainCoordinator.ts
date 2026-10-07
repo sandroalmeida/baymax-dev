@@ -7,10 +7,17 @@ import { PipelineStore } from '../db/pipelines.js';
 import { QueueStore, type QueueItemRecord } from '../db/queue.js';
 import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
 import { ExecutionStore } from '../db/executions.js';
+import { getTranscriptsDir } from '../db/paths.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
 import type { HarnessAdapter, HarnessExecutionResult } from '../supervisor/types.js';
-import type { HarnessUsage } from '../supervisor/events.js';
+import type { HarnessEvent, HarnessUsage } from '../supervisor/events.js';
+import {
+  TranscriptWriter,
+  isInsideRepository,
+  type TranscriptPayload,
+  type TranscriptStream,
+} from './transcript.js';
 import type { HarnessKind } from '../types/index.js';
 import { recordExecutionCost } from '../cost/ledger.js';
 import { estimateTokenUsage, parseTokenUsage, tokenUsageFromEvents } from '../cost/tokenParser.js';
@@ -45,6 +52,17 @@ import type { HaltSupervisor } from './haltSupervisor.js';
 import type { TerminalMultiplexer } from '../server/ws/terminal.js';
 
 type HarnessPhase = Exclude<DrainPhase, 'finalize'>;
+
+/**
+ * One execution's output: each line is saved to the transcript, then sent as a frame carrying the
+ * execution ID and the line's sequence number.
+ */
+interface ExecutionOutput {
+  stdout(chunk: string): void;
+  stderr(chunk: string): void;
+  event(event: HarnessEvent): void;
+  close(): void;
+}
 
 /** What an adapter said about a run's token usage; the phase runners do not carry it. */
 interface ReportedUsage {
@@ -83,6 +101,11 @@ export interface DrainCoordinatorOptions {
    * to none when `adapterFactory` supplies the harnesses (tests).
    */
   compatibility?: HarnessCompatibilityChecker | null;
+  /**
+   * Where execution transcripts are written. Defaults to `transcripts/` beside the database
+   * file; with an in-memory database nothing is written unless a directory is given here.
+   */
+  transcriptsDir?: string;
 }
 
 export class DrainStartError extends Error {
@@ -1028,39 +1051,33 @@ export class DrainCoordinator {
     await this.assertProjectStillRegistered(repositoryPath);
     // The usage the CLI reported, if its adapter reads events; the runners do not carry it.
     const reported: ReportedUsage = {};
-    const adapter = this.recordingAdapter(
+    const harnessAdapter =
       this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??
-        resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor),
+      resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor);
+    const output = this.executionOutput(
+      executionId,
+      item.id,
+      repositoryPath,
+      harnessAdapter.readsEvents === true,
+    );
+    const adapter = this.recordingAdapter(
+      harnessAdapter,
       executionId,
       item,
       path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/'),
       phase,
       stageConfig,
       reported,
+      output,
     );
-    const taskId = this.status.taskId ?? undefined;
     const options = {
       taskFilePath,
       workingDirectory: repositoryPath,
       stageConfig,
       adapter,
       stateMachine,
-      onStdoutChunk: (chunk: string) =>
-        this.options.multiplexer?.broadcast({
-          type: 'task:stdout',
-          timestamp: new Date().toISOString(),
-          taskId,
-          chunk,
-          data: { chunk },
-        }),
-      onStderrChunk: (chunk: string) =>
-        this.options.multiplexer?.broadcast({
-          type: 'task:stderr',
-          timestamp: new Date().toISOString(),
-          taskId,
-          chunk,
-          data: { chunk },
-        }),
+      onStdoutChunk: output.stdout,
+      onStderrChunk: output.stderr,
     };
     const runPhase = () => {
       switch (phase) {
@@ -1074,7 +1091,12 @@ export class DrainCoordinator {
           return runReworkPhase(options);
       }
     };
-    return { ...(await runPhase()), ...reported };
+    try {
+      return { ...(await runPhase()), ...reported };
+    } finally {
+      // Whatever the runner did, including returning before it reached the adapter.
+      output.close();
+    }
   }
 
   /**
@@ -1089,6 +1111,7 @@ export class DrainCoordinator {
     phase: HarnessPhase,
     stageConfig: PipelineStageConfig,
     reported: ReportedUsage,
+    output: ExecutionOutput,
   ): HarnessAdapter {
     const { runId, projectId } = this.status;
     return {
@@ -1138,12 +1161,7 @@ export class DrainCoordinator {
                   store.setSessionId(executionId, event.sessionId),
                 );
               }
-              this.options.multiplexer?.broadcast({
-                type: 'task:event',
-                timestamp: new Date().toISOString(),
-                taskId: item.id,
-                data: { event },
-              });
+              output.event(event);
               options?.onEvent?.(event);
             },
           });
@@ -1154,7 +1172,106 @@ export class DrainCoordinator {
         } catch (error) {
           finish();
           throw error;
+        } finally {
+          output.close();
         }
+      },
+    };
+  }
+
+  /** The directory execution transcripts are written to, or null when none are kept. */
+  get transcriptsDir(): string | null {
+    return this.options.transcriptsDir ?? getTranscriptsDir(this.options.db.dbPath);
+  }
+
+  /**
+   * Returns how an execution's output is saved and sent. The transcript is opened by the first
+   * line saved, and a line is written before its frame goes out, so anything a socket delivered
+   * can already be read back.
+   * The transcript is an audit trail: when it cannot be written, the reason is logged once and
+   * the frames are still sent, without a sequence number.
+   */
+  private executionOutput(
+    executionId: string,
+    taskId: string,
+    repositoryPath: string,
+    readsEvents: boolean,
+  ): ExecutionOutput {
+    // The transcript is opened by its first line, so a phase that prints nothing (a runner that
+    // stops in its own pre-check) leaves no file and holds nothing open.
+    let writer: TranscriptWriter | null = null;
+    let unavailable = false;
+    const disable = (reason: string) => {
+      console.error(`[baymax] transcript not saved for execution ${executionId}: ${reason}`);
+      unavailable = true;
+      try {
+        writer?.close();
+      } catch {
+        // Already unusable.
+      }
+      writer = null;
+    };
+    const save = (stream: TranscriptStream, payload: TranscriptPayload, ts: string) => {
+      if (unavailable) return undefined;
+      try {
+        if (!writer) {
+          const directory = this.transcriptsDir;
+          if (!directory) {
+            unavailable = true;
+            return undefined;
+          }
+          if (isInsideRepository(directory, repositoryPath)) {
+            // A file there would be a foreign change and trip the bundle check.
+            disable(`${directory} is inside the repository ${repositoryPath}`);
+            return undefined;
+          }
+          writer = new TranscriptWriter(directory, executionId);
+        }
+        return writer.append(stream, payload, ts).seq;
+      } catch (error) {
+        disable(error instanceof Error ? error.message : String(error));
+        return undefined;
+      }
+    };
+    const chunkFrame = (type: 'task:stdout' | 'task:stderr', chunk: string, saved: boolean) => {
+      const timestamp = new Date().toISOString();
+      const stream = type === 'task:stdout' ? 'stdout' : 'stderr';
+      const seq = saved ? save(stream, { chunk }, timestamp) : undefined;
+      this.options.multiplexer?.broadcast({
+        type,
+        timestamp,
+        taskId,
+        executionId,
+        ...(seq === undefined ? {} : { seq }),
+        chunk,
+        data: { chunk },
+      });
+    };
+    return {
+      // An event-mode adapter's stdout is text rendered from its events: sent, never saved twice.
+      stdout: (chunk) => chunkFrame('task:stdout', chunk, !readsEvents),
+      stderr: (chunk) => chunkFrame('task:stderr', chunk, true),
+      event: (event) => {
+        const timestamp = new Date().toISOString();
+        const seq = save('event', { event }, timestamp);
+        this.options.multiplexer?.broadcast({
+          type: 'task:event',
+          timestamp,
+          taskId,
+          executionId,
+          ...(seq === undefined ? {} : { seq }),
+          data: { event },
+        });
+      },
+      close: () => {
+        // Nothing is saved after the phase has ended; closing twice is harmless.
+        unavailable = true;
+        try {
+          writer?.close();
+        } catch {
+          // Nothing more can be written either way.
+        }
+        writer = null;
       },
     };
   }

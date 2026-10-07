@@ -5,6 +5,7 @@ import {
   ExecutionStore,
   MAX_EXECUTION_LIMIT,
   migration011,
+  migration016,
   MigrationRunner,
   type StartExecutionInput,
 } from '../src/db/index.js';
@@ -78,6 +79,8 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'halt_reason',
       'session_id',
       'sandbox',
+      'outcome_report_json',
+      'reported',
     ]);
 
     migration011.down(db);
@@ -165,6 +168,57 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     store.setHaltReason('e1', 'HARNESS_EXECUTION_FAILED');
 
     expect(store.get('e1')?.haltReason).toBe('HARNESS_EXECUTION_FAILED');
+  });
+
+  it('stores the outcome report an execution ended with, and whether it gave one (M8.3·1)', () => {
+    const report = {
+      outcome: 'needs_owner_decision',
+      summary: 'Two tables fit.',
+      questions: ['Which table?'],
+    };
+    store.start(input('reported'));
+    store.start(input('unreported'));
+    store.start(input('running'));
+    store.start(input('cut-off'));
+    // While it runs, nothing is known yet.
+    expect(store.get('reported')).toMatchObject({ report: null, reported: null });
+
+    const ended = { exitCode: 0, signal: null, timedOut: false, durationMs: 5 };
+    store.finish('reported', { ...ended, report });
+    store.finish('unreported', { ...ended, report: null });
+    store.markInterrupted();
+
+    expect(store.get('reported')).toMatchObject({ report, reported: true });
+    expect(store.get('unreported')).toMatchObject({ report: null, reported: false });
+    // A run that was cut off never said either way.
+    expect(store.get('cut-off')).toMatchObject({ report: null, reported: null });
+    expect(store.list().find((record) => record.id === 'reported')!.report).toEqual(report);
+  });
+
+  it('016 drops the report columns on down, keeps the rows, and adds them again on up', () => {
+    const db = dbManager.getDatabase();
+    const columns = () =>
+      (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+        (column) => column.name,
+      );
+    store.start(input('e1'));
+    store.finish('e1', {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      durationMs: 5,
+      report: { outcome: 'completed', summary: 'Done.', questions: [] },
+    });
+
+    migration016.down(db);
+    expect(columns()).not.toContain('outcome_report_json');
+    expect(columns()).not.toContain('reported');
+    expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(1);
+
+    migration016.up(db);
+    expect(columns().slice(-2)).toEqual(['outcome_report_json', 'reported']);
+    // A record from before the columns existed reads as one that never said either way.
+    expect(store.get('e1')).toMatchObject({ state: 'finished', report: null, reported: null });
   });
 
   it('marks only unfinished records interrupted', () => {

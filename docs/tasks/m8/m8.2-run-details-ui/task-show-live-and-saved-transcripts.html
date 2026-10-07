@@ -15,13 +15,44 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the run details page shows everything the agent output, live while it runs and afterwards.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.2·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-07 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b> Committed to main. One review finding is open; see Findings below.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/show-live-and-saved-transcripts-pr-writeup.html"><code>pr-writeups/show-live-and-saved-transcripts-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-07 — confidence 90 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Second review round. The round-1 blocker is fixed, and I saw the fix in headless Chrome against the daemon built from this tree: at the end of a live run a reader who opens a tool result stays where they are when the next line arrives, and <b>Jump to end</b> shows. All eight acceptance criteria hold in the code. <code>npm run ci</code> passed before my edits and again after them (116 files, 1,611 tests). In every browser run the <b>Raw</b> view equalled the saved transcript file line for line (1,256 to 6,113 lines), also after a socket cut, a reload mid-run and a daemon restart, and the page sent only <code>GET</code> requests.</p>
+    <p>Two optional notes are in the PR writeup. A reader who opens a tool result at the end and closes it again can be left behind by the next line when that line is the end of a turn or a tool result with no output. The page does not move, <b>Jump to end</b> is on screen, and no line is lost; one line in <code>checkFollowing</code> (<code>ui/src/components/TranscriptView.tsx</code>, line 327) changes it. And four rules of the view have no test that fails without them. For your QA: watch one real Claude or Codex phase from the page, open and close a tool result at its end, and resize the window while it runs.</p>
+    <p>One <code>FINDING</code> is under General comments in the writeup, tagged <code>[SAME-CLASS]</code>: the first of those two notes, recorded so that it is not lost when this ships. It is worth fixing; #M8.4·2, which builds on this view, is the cheapest place for it.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-07</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-07 — confidence 86</b>
+    <ul>
+      <li>On a live run, a reader who opens a tool result is pulled to the end by the next line, and no <b>Jump to end</b> shows in between (<code>followingRef</code> in <code>ui/src/components/TranscriptView.tsx</code>, lines 317 and 424). Opening a result makes the content longer without a scroll event, so the view still counts the reader as following. In headless Chrome the opened result moved up 448 px in a view 538 px tall and left it. The Details say the view follows “while its scroll position is at the end”.</li>
+    </ul>
+    <p>Not blocking, and worth taking in the same round: no test has a frame arrive while a catch-up of several pages is under way, so removing the check that keeps such a frame held leaves all 34 tests green and drops 500 lines from the page; and three more rules have no test that fails without them (held frames shown without their gap, an ended run not followed, and a failed read forgotten at the next try). No FINDING outside this report's scope.</p>
+    <p>All eight acceptance criteria hold in the code as written, and <code>npm run ci</code> is green (116 files, 1,604 tests).</p>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>The owner wants to watch everything an agent outputs for a task from one page, both while it
@@ -76,20 +107,26 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">During a live phase, the view of the running execution shows each transcript frame as it arrives, without a further request. A test pushes frames through the app's socket and reads the entries.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Opening the transcript of a running execution, for the first time or again after a browser reload, shows lines 1 to n once each and in order, then goes on with the socket. Tests cover a frame that arrives while a page is still loading, a frame that repeats a shown line, and a frame that skips ahead; each is verified by a mutation that turns it red.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The transcript of a phase that ended before the last daemon restart can be opened and read in full: with no frame from the socket, the view reads every line from the API. (That the daemon serves the file after a restart is pinned by <code>test/transcript-drain.test.ts</code>.)</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A transcript longer than one page loads further pages on demand: an ended run shows its first page and <b>Load more</b>; each click adds the next page, and the button goes when the last page is in.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Assistant text, tool calls with their input, tool results and errors are distinct entries; a tool result is collapsed until opened; the <b>Raw</b> toggle shows the saved lines, and switching back restores the readable entries.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The view follows new output until the user scrolls up, then stops, and <b>Jump to end</b> starts it again.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A transcript of more than 1,000 lines is shown whole: the socket hook's 1,000-frame cap does not apply to it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The view sends only <code>GET</code> requests and nothing over the socket, and text that looks like HTML is shown as text.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">During a live phase, the view of the running execution shows each transcript frame as it arrives, without a further request. A test pushes frames through the app's socket and reads the entries.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Opening the transcript of a running execution, for the first time or again after a browser reload, shows lines 1 to n once each and in order, then goes on with the socket. Tests cover a frame that arrives while a page is still loading, a frame that repeats a shown line, and a frame that skips ahead; each is verified by a mutation that turns it red.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The transcript of a phase that ended before the last daemon restart can be opened and read in full: with no frame from the socket, the view reads every line from the API. (That the daemon serves the file after a restart is pinned by <code>test/transcript-drain.test.ts</code>.)</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A transcript longer than one page loads further pages on demand: an ended run shows its first page and <b>Load more</b>; each click adds the next page, and the button goes when the last page is in.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Assistant text, tool calls with their input, tool results and errors are distinct entries; a tool result is collapsed until opened; the <b>Raw</b> toggle shows the saved lines, and switching back restores the readable entries.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The view follows new output until the user scrolls up, then stops, and <b>Jump to end</b> starts it again.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A transcript of more than 1,000 lines is shown whole: the socket hook's 1,000-frame cap does not apply to it.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The view sends only <code>GET</code> requests and nothing over the socket, and text that looks like HTML is shown as text.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>M8.1·3 — the transcript API and sequence numbers. Done.</li>
     <li>M8.2·1 — the run details page. Done.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the reviews of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/show-live-and-saved-transcripts-pr-writeup.html">PR writeup</a>.</p>
+  <ul>
+    <li><b>2026-10-07 · [SAME-CLASS] The transcript view can stay behind a reader who is at the end again after closing a tool result.</b> <code>checkFollowing</code> in <code>ui/src/components/TranscriptView.tsx</code> (lines 325–328) looks at the reader's position before each new line, and it can only turn the following off, never on. Closing a tool result makes the content shorter with no scroll event and no draw of the view, so the reader is at the end while the flag still says they are not, until the next draw (2 s at most on a live run). A line that arrives first is added without following. Measured by the round-2 review in headless Chrome against the daemon built from this tree: the reader was left 28 to 33 px from the end, with <b>Jump to end</b> showing, in 17 of 17 tries when the next line was the end of a turn or a tool result with no output, and in 1 of 69 tries when it began with assistant text. The page does not move, no line is hidden, and one click on <b>Jump to end</b> starts the following again, so the review did not hold the report for it. It is the round-1 blocker from the other side (the same flag, out of date in the other direction) and the only further place that sets the flag one way (5 places set it; 4 take a known state or the position both ways). The review says it is worth fixing with one line, <code>if (element) followingRef.current = isAtEnd(element);</code>, which it tried in a scratch copy: all 41 tests, a test of this case and 52 Chrome checks pass, and the reader is followed in 25 of 25 tries. It names #M8.4·2 (the reply box under this view) as the cheapest place to take it, with a test that opens a result, draws the view, closes the result and pushes a frame. Shipped without the line: the code committed is the code the review passed.</li>
   </ul>
 
   <h2>Definition of done</h2>

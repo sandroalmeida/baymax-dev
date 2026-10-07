@@ -14,6 +14,10 @@ export interface EditorCatalogModel {
 export interface EditorCatalogHarness {
   harness: string;
   efforts?: string[];
+  /** The sandbox modes a stage on this harness may set; none when it accepts no setting. */
+  sandboxModes?: string[];
+  /** Those of `sandboxModes` that run the agent without a sandbox on the daemon host. */
+  unsandboxedModes?: string[];
   models: EditorCatalogModel[];
 }
 
@@ -26,6 +30,8 @@ export interface StageForm {
   harness: string;
   model: string;
   effort: string;
+  /** Empty or absent means none: no flag is passed and the CLI's own configuration applies. */
+  sandbox?: string;
 }
 
 export interface PipelineForm {
@@ -55,11 +61,45 @@ export function effortOptions(
   return entry?.efforts ?? [];
 }
 
+/** The sandbox modes a stage on this harness may set, as the daemon lists them. */
+export function sandboxOptions(catalog: EditorCatalogHarness[], harness: string): string[] {
+  return catalog.find((entry) => entry.harness === harness)?.sandboxModes ?? [];
+}
+
+/** What the user should know about a stage's sandbox before saving. Warnings never block a save. */
+export function sandboxWarnings(
+  name: PipelineStageName,
+  stage: StageForm,
+  catalog: EditorCatalogHarness[],
+): string[] {
+  if (!stage.sandbox) return [];
+  const warnings: string[] = [];
+  const entry = catalog.find((candidate) => candidate.harness === stage.harness);
+  if (entry?.unsandboxedModes?.includes(stage.sandbox)) {
+    warnings.push(
+      `${stage.sandbox}: the ${name} agent runs without a sandbox on the daemon host, with your account's full access`,
+    );
+  }
+  // Review and rework write the report and the writeup; a read-only Codex sandbox refuses both.
+  if (
+    // A harness name can be saved in another letter case; it is still Codex.
+    stage.harness.toLowerCase() === 'codex' &&
+    stage.sandbox === 'read-only' &&
+    (name === 'review' || name === 'rework')
+  ) {
+    warnings.push(
+      `read-only: the ${name} phase must write the report and the writeup, which a read-only sandbox refuses`,
+    );
+  }
+  return warnings;
+}
+
 export function formFromPipeline(pipeline?: PipelineView): PipelineForm {
   const stage = (name: PipelineStageName): StageForm => ({
     harness: pipeline?.[name]?.harness ?? 'claude',
     model: pipeline?.[name]?.model ?? '',
     effort: pipeline?.[name]?.effort ?? '',
+    sandbox: pipeline?.[name]?.sandbox ?? '',
   });
   return {
     name: pipeline?.name ?? '',
@@ -78,6 +118,7 @@ const stageBody = (stage: StageForm) => ({
   harness: stage.harness,
   model: stage.model.trim(),
   ...(stage.effort ? { effort: stage.effort } : {}),
+  ...(stage.sandbox ? { sandbox: stage.sandbox } : {}),
 });
 
 /**
@@ -106,11 +147,15 @@ export function buildPipelineRequest(
     const now = form.stages[name];
     const was = before.stages[name];
     if (now.harness !== was.harness || now.model !== was.model) {
-      body[name] = stageBody(now);
-    } else if (now.effort !== was.effort && now.effort) {
-      // Effort only: harness and model stay out, so the server's model rule doesn't re-check
-      // a stage whose model is retired (it checks only stages that set harness or model).
-      body[name] = { effort: now.effort };
+      // A saved sandbox the stage no longer sets is cleared explicitly: the server merges fields.
+      body[name] = { ...stageBody(now), ...(was.sandbox && !now.sandbox ? { sandbox: null } : {}) };
+    } else {
+      // Effort or sandbox only: harness and model stay out, so the server's model rule doesn't
+      // re-check a stage whose model is retired (it checks only stages that set harness or model).
+      const patch: Record<string, unknown> = {};
+      if (now.effort !== was.effort && now.effort) patch.effort = now.effort;
+      if ((now.sandbox ?? '') !== (was.sandbox ?? '')) patch.sandbox = now.sandbox || null;
+      if (Object.keys(patch).length > 0) body[name] = patch;
     }
   }
   return body;
@@ -192,7 +237,7 @@ export interface PipelineEditorProps {
   onCatalogEntry?: (harness: string, entry: EditorCatalogModel) => void;
 }
 
-/** Create or edit a pipeline: each stage is harness → model → effort, plus the review rounds. */
+/** Create or edit a pipeline: each stage is harness → model → effort → sandbox, plus the review rounds. */
 export function PipelineEditor({
   pipeline,
   catalog,
@@ -216,7 +261,8 @@ export function PipelineEditor({
     }));
 
   const changeHarness = (name: PipelineStageName, harness: string) =>
-    setStage(name, { harness, model: '', effort: '' });
+    // The sandbox modes belong to the harness, so a saved one cannot carry over.
+    setStage(name, { harness, model: '', effort: '', sandbox: '' });
 
   const changeModel = (name: PipelineStageName, model: string) => {
     const allowed = effortOptions(catalog, form.stages[name].harness, model);
@@ -336,6 +382,7 @@ export function PipelineEditor({
         const stage = form.stages[name];
         const models = modelOptions(catalog, stage.harness);
         const efforts = effortOptions(catalog, stage.harness, stage.model);
+        const sandboxes = sandboxOptions(catalog, stage.harness);
         const known = models.some((entry) => entry.model === stage.model);
         const keptRetired =
           !known && stage.model !== '' && stage.model === original.stages[name].model;
@@ -408,6 +455,31 @@ export function PipelineEditor({
                 {stageStaleEffort(name, form, pipeline, catalog)}
               </p>
             )}
+            {(sandboxes.length > 0 || stage.sandbox) && (
+              <label>
+                Sandbox{' '}
+                <select
+                  data-testid={`stage-${name}-sandbox`}
+                  value={stage.sandbox ?? ''}
+                  onChange={(event) => setStage(name, { sandbox: event.target.value })}
+                >
+                  <option value="">CLI default</option>
+                  {stage.sandbox && !sandboxes.includes(stage.sandbox) && (
+                    <option value={stage.sandbox}>{stage.sandbox}</option>
+                  )}
+                  {sandboxes.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {sandboxWarnings(name, stage, catalog).map((warning) => (
+              <p key={warning} role="alert" data-testid={`stage-${name}-sandbox-warning`}>
+                {warning}
+              </p>
+            ))}
             <div className="pipeline-editor-add-model">
               <input
                 aria-label={`Add a ${stage.harness} model for ${name}`}

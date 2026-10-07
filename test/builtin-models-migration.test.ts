@@ -101,8 +101,9 @@ describe('migration 010: built-ins move to current models (M7.2·3)', () => {
 
     new MigrationRunner(dbManager.getDatabase(), DEFAULT_MIGRATIONS).runPendingMigrations();
 
-    expect(row('high')).toEqual(before.high);
-    expect(row('mine')).toEqual(before.mine);
+    // Later migrations add columns; every value the rows held is still what it was.
+    expect(row('high')).toMatchObject(before.high);
+    expect(row('mine')).toMatchObject(before.mine);
   });
 
   it('keeps an edited description while moving unedited stages', () => {

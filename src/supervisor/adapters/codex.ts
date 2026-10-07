@@ -13,6 +13,7 @@ import { HarnessEventStream, createCodexEventParser } from '../events.js';
 export class CodexAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'codex';
   readonly name = 'Codex';
+  readonly readsEvents = true;
   private supervisor: ProcessSupervisor;
   private options: CodexAdapterOptions;
 

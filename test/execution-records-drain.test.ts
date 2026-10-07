@@ -26,7 +26,8 @@ function report(id: string, status: string): string {
 /**
  * A stand-in for both CLIs, run through the real adapters and the real supervisor. It logs what
  * it was spawned with to `calls.log`, then plays the phase named by the prompt. `control.json`
- * scripts one phase: `fail` exits 3, `stall` exits 0 without touching the report, and `hang` does
+ * scripts one phase: `fail` exits 3, `stall` exits 0 without touching the report, `inProgress`
+ * leaves the badge at In progress, and `hang` does
  * the phase's work, then waits and exits 0 on SIGTERM, as codex does at its time limit.
  */
 const FAKE_CLI = `#!/usr/bin/env node
@@ -52,7 +53,10 @@ if (control.fail === phase) {
   process.exit(3);
 }
 if (control.stall === phase) process.exit(0);
-const next = { refine: 'Ready', implement: 'In Review', review: 'QA', rework: 'In Review' }[phase];
+const next =
+  control.inProgress === phase
+    ? 'In progress'
+    : { refine: 'Ready', implement: 'In Review', review: 'QA', rework: 'In Review' }[phase];
 let report = fs.readFileSync(reportPath, 'utf8');
 report = report.replace(/(<b>Status<\\/b> <span class="badge">)[^<]*/, '$1' + next);
 if (next === 'QA') report = report.replace('<!--verdict-->', ${JSON.stringify(PASSING_REVIEW)});
@@ -98,7 +102,7 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
 
   /** One registered repository with task A1 queued, and both CLIs replaced by the fake. */
   async function setup(
-    control: { fail?: string; stall?: string; hang?: string } = {},
+    control: { fail?: string; stall?: string; hang?: string; inProgress?: string } = {},
     // Changes each adapter before the coordinator gets it.
     wrap: (adapter: HarnessAdapter) => HarnessAdapter = (adapter) => adapter,
   ) {
@@ -312,6 +316,79 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     expect(await records()).toHaveLength(2);
   }, 20_000);
 
+  it('stores a review’s verdict from the badge it left, and none for other phases (M8.3·2)', async () => {
+    const { records, run } = await setup();
+    const { final } = await run();
+    expect(final.state).toBe('completed');
+
+    const [review, implement, refine] = await records();
+    // The stand-in review moves the badge to QA under a heading the parser reads.
+    expect(review).toMatchObject({
+      phase: 'review',
+      reviewVerdict: 'promoted',
+      reviewConfidence: 95,
+    });
+    expect(implement).toMatchObject({
+      phase: 'implement',
+      reviewVerdict: null,
+      reviewConfidence: null,
+    });
+    expect(refine).toMatchObject({ phase: 'refine', reviewVerdict: null, reviewConfidence: null });
+  }, 20_000);
+
+  it('stores no verdict for a review that ended before it touched the badge (M8.3·2)', async () => {
+    const { records, run } = await setup({ fail: 'review' });
+    const { final } = await run();
+    expect(final).toMatchObject({ state: 'halted', haltReason: 'HARNESS_EXECUTION_FAILED' });
+
+    const [review] = await records();
+    expect(review).toMatchObject({
+      phase: 'review',
+      exitCode: 3,
+      reviewVerdict: null,
+      reviewConfidence: null,
+    });
+  }, 20_000);
+
+  it('stores no verdict for another phase that left the badge at In progress (M8.3·2)', async () => {
+    const { records, run } = await setup({ inProgress: 'implement' });
+    const { final } = await run();
+    expect(final).toMatchObject({ state: 'halted', haltReason: 'STATUS_UNCHANGED' });
+
+    const [implement] = await records();
+    // In progress is a failed round only when a review left it there.
+    expect(implement).toMatchObject({
+      phase: 'implement',
+      haltReason: 'STATUS_UNCHANGED',
+      reviewVerdict: null,
+      reviewConfidence: null,
+    });
+  }, 20_000);
+
+  it('stores the verdict of a review whose adapter failed after the badge moved (M8.3·2)', async () => {
+    const { records, run } = await setup({}, (adapter) => ({
+      kind: adapter.kind,
+      name: adapter.name,
+      outputSchemaAs: adapter.outputSchemaAs,
+      readsEvents: adapter.readsEvents,
+      execute: async (prompt, cwd, options) => {
+        const result = await adapter.execute(prompt, cwd, options);
+        // The review did its work on disk; then the adapter loses the CLI.
+        if (prompt.startsWith('/review-report')) throw new Error('lost the CLI');
+        return result;
+      },
+    }));
+    const { final } = await run();
+    expect(final).toMatchObject({ state: 'halted', haltReason: 'HARNESS_EXECUTION_FAILED' });
+
+    const [review] = await records();
+    expect(review).toMatchObject({
+      phase: 'review',
+      reviewVerdict: 'promoted',
+      reviewConfidence: 95,
+    });
+  }, 20_000);
+
   it('writes the halt reason onto the record of a failed phase only', async () => {
     const { records, run } = await setup({ fail: 'implement' });
 
@@ -435,8 +512,8 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       '<span class="badge">Done',
     );
     const logged = errors.mock.calls.map((call) => String(call[0]));
-    // A start and an end write failed for each of the three phases.
-    expect(logged.filter((line) => line.includes('execution record write failed'))).toHaveLength(6);
+    // A start and an end write failed for each of the three phases, and the review's verdict.
+    expect(logged.filter((line) => line.includes('execution record write failed'))).toHaveLength(7);
     // The cost ledger is untouched by the failure.
     expect(
       (db.getDatabase().prepare('SELECT COUNT(*) AS n FROM cost_ledger').get() as { n: number }).n,

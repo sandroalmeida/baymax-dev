@@ -38,6 +38,20 @@ export interface ExecutionRecord {
   sessionId: string | null;
   /** The sandbox the run was issued with; null when its stage set none. */
   sandbox: string | null;
+  /**
+   * The token counts from the execution's cost ledger row; null when no cost row was written (a
+   * run still going, or one stopped before any harness output).
+   */
+  tokens: ExecutionTokens | null;
+}
+
+/** The token counts of an execution's cost ledger row, which has the same ID. */
+export interface ExecutionTokens {
+  inputTokens: number;
+  outputTokens: number;
+  cacheTokens: number;
+  /** True when the counts are a character-count estimate; null for a row older than the flag. */
+  isEstimated: boolean | null;
 }
 
 export interface StartExecutionInput {
@@ -99,7 +113,20 @@ interface ExecutionRow {
   halt_reason: string | null;
   session_id: string | null;
   sandbox: string | null;
+  /** From the cost ledger row with the same ID, when there is one. */
+  cost_id: string | null;
+  cost_input_tokens: number | null;
+  cost_output_tokens: number | null;
+  cost_cache_tokens: number | null;
+  cost_is_estimated: number | null;
 }
+
+/** Every execution with its cost ledger row's token counts beside it. */
+const SELECT_EXECUTIONS = `
+  SELECT e.*, c.id AS cost_id, c.input_tokens AS cost_input_tokens,
+    c.output_tokens AS cost_output_tokens, c.cache_tokens AS cost_cache_tokens,
+    c.is_estimated AS cost_is_estimated
+  FROM executions e LEFT JOIN cost_ledger c ON c.id = e.id`;
 
 function mapRow(row: ExecutionRow): ExecutionRecord {
   return {
@@ -127,6 +154,14 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     haltReason: row.halt_reason,
     sessionId: row.session_id,
     sandbox: row.sandbox ?? null,
+    tokens: row.cost_id
+      ? {
+          inputTokens: row.cost_input_tokens ?? 0,
+          outputTokens: row.cost_output_tokens ?? 0,
+          cacheTokens: row.cost_cache_tokens ?? 0,
+          isEstimated: row.cost_is_estimated === null ? null : row.cost_is_estimated === 1,
+        }
+      : null,
   };
 }
 
@@ -202,7 +237,7 @@ export class ExecutionStore {
   }
 
   get(id: string): ExecutionRecord | null {
-    const row = this.db.prepare('SELECT * FROM executions WHERE id = ?').get(id) as
+    const row = this.db.prepare(`${SELECT_EXECUTIONS} WHERE e.id = ?`).get(id) as
       ExecutionRow | undefined;
     return row ? mapRow(row) : null;
   }
@@ -214,17 +249,17 @@ export class ExecutionStore {
       limit: Math.min(Math.max(filter.limit ?? DEFAULT_EXECUTION_LIMIT, 1), MAX_EXECUTION_LIMIT),
     };
     if (filter.projectId) {
-      conditions.push('project_id = @projectId');
+      conditions.push('e.project_id = @projectId');
       params.projectId = filter.projectId;
     }
     if (filter.taskId) {
-      conditions.push('task_id = @taskId');
+      conditions.push('e.task_id = @taskId');
       params.taskId = filter.taskId;
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const rows = this.db
       .prepare(
-        `SELECT * FROM executions ${where} ORDER BY started_at DESC, rowid DESC LIMIT @limit`,
+        `${SELECT_EXECUTIONS} ${where} ORDER BY e.started_at DESC, e.rowid DESC LIMIT @limit`,
       )
       .all(params) as ExecutionRow[];
     return rows.map(mapRow);

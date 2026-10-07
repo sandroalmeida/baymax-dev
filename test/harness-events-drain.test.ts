@@ -47,7 +47,7 @@ const path = require('node:path');
 const control = JSON.parse(fs.readFileSync(path.join(__dirname, 'control.json'), 'utf8'));
 const args = process.argv.slice(2);
 const prompt = args[args.length - 1];
-const [command, reportPath] = prompt.split(' ');
+const [command, reportPath] = prompt.split('\\n')[0].split(' ');
 const phase = {
   '/refine-report': 'refine',
   '/implement-report': 'implement',

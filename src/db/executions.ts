@@ -43,6 +43,20 @@ export interface ExecutionRecord {
    * run still going, or one stopped before any harness output).
    */
   tokens: ExecutionTokens | null;
+  /** The report the agent ended with; null when it gave none that holds. */
+  report: ExecutionOutcomeReport | null;
+  /**
+   * True when the execution ended with a valid report and false when it ended without one. Null
+   * while it runs, when it was cut off, and for executions from before reports were stored.
+   */
+  reported: boolean | null;
+}
+
+/** An agent's own account of its run (`OutcomeReport` in `src/orchestrator/outcomeReport.ts`). */
+export interface ExecutionOutcomeReport {
+  outcome: string;
+  summary: string;
+  questions: string[];
 }
 
 /** The token counts of an execution's cost ledger row, which has the same ID. */
@@ -77,6 +91,8 @@ export interface FinishExecutionInput {
   signal: string | null;
   timedOut: boolean;
   durationMs: number | null;
+  /** The valid report the run ended with; without one the execution is recorded as unreported. */
+  report?: ExecutionOutcomeReport | null;
 }
 
 export interface ExecutionFilter {
@@ -113,6 +129,8 @@ interface ExecutionRow {
   halt_reason: string | null;
   session_id: string | null;
   sandbox: string | null;
+  outcome_report_json: string | null;
+  reported: number | null;
   /** From the cost ledger row with the same ID, when there is one. */
   cost_id: string | null;
   cost_input_tokens: number | null;
@@ -154,6 +172,10 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     haltReason: row.halt_reason,
     sessionId: row.session_id,
     sandbox: row.sandbox ?? null,
+    report: row.outcome_report_json
+      ? (JSON.parse(row.outcome_report_json) as ExecutionOutcomeReport)
+      : null,
+    reported: row.reported === null || row.reported === undefined ? null : row.reported === 1,
     tokens: row.cost_id
       ? {
           inputTokens: row.cost_input_tokens ?? 0,
@@ -204,7 +226,8 @@ export class ExecutionStore {
     this.db
       .prepare(
         `UPDATE executions SET state = 'finished', ended_at = @endedAt, duration_ms = @durationMs,
-           exit_code = @exitCode, signal = @signal, timed_out = @timedOut
+           exit_code = @exitCode, signal = @signal, timed_out = @timedOut,
+           outcome_report_json = @report, reported = @reported
          WHERE id = @id AND state = 'running'`,
       )
       .run({
@@ -214,6 +237,8 @@ export class ExecutionStore {
         exitCode: input.exitCode,
         signal: input.signal,
         timedOut: input.timedOut ? 1 : 0,
+        report: input.report ? JSON.stringify(input.report) : null,
+        reported: input.report ? 1 : 0,
       });
   }
 

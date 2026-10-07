@@ -64,6 +64,7 @@ describe('release gate: a disposable end-to-end drain', () => {
   /** A repository with one Open report, a bare origin, fake CLIs and a scripted harness. */
   async function world(control: {
     reviews: number[];
+    failedHeading?: string | string[];
     block?: string;
     outcomes?: Record<string, { report?: unknown; keepBadge?: boolean; commit?: boolean }>;
   }) {
@@ -264,6 +265,15 @@ describe('release gate: a disposable end-to-end drain', () => {
       'implemented by codex\nreworked by claude',
     );
     expect(git(remote, ['show', 'main:docs/tasks/index.html'])).toContain('Done');
+
+    // Each review's record says how it left the badge, and the score of the heading it added.
+    const reviews = (await recordsOf(instance, projectId)).filter(
+      (record) => record.phase === 'review',
+    );
+    expect(reviews.map((record) => [record.reviewVerdict, record.reviewConfidence])).toEqual([
+      ['promoted', 95],
+      ['failed', 70],
+    ]);
   }, 60_000);
 
   it('recovers a run cut off by a daemon stop: halted after restart, then retried to Done', async () => {
@@ -360,6 +370,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       haltReason: string | null;
       reported: boolean | null;
       report: Record<string, unknown> | null;
+      reviewVerdict: string | null;
+      reviewConfidence: number | null;
     }[];
 
   it('halts as NEEDS_OWNER_DECISION with the agent’s questions when the agent ends by asking', async () => {
@@ -585,6 +597,70 @@ describe('release gate: a disposable end-to-end drain', () => {
         reported: true,
         report: ASKS,
       });
+    },
+    60_000,
+  );
+
+  const UNREADABLE = 'Round scored {n}: not good enough';
+  it.each<[string, string | string[], (number | null)[]]>([
+    ['headed Re-review', 'Re-review {date} — confidence {n}', [50, 60, 70]],
+    ['under headings the parser cannot read', UNREADABLE, [null, null, null]],
+    // The report shows one round and the records three; an older score is not the newer round's.
+    [
+      'when only the first heading can be read',
+      ['Review {date} — confidence {n}', UNREADABLE, UNREADABLE],
+      [null, null, 70],
+    ],
+  ])(
+    'halts at the review limit after three failed reviews %s, and again after a restart (M8.3·2)',
+    async (_name, failedHeading, confidences) => {
+      const { root, controlDir, dbPath } = await world({ reviews: [70, 60, 50], failedHeading });
+      const first = await daemon(dbPath);
+      const projectId = await stage(first, root);
+      expect((await start(first, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(first)).state === 'halted');
+
+      const limit = { reason: 'REWORK_CAP_EXCEEDED', failedRounds: 3, maxReworkRounds: 3 };
+      expect(await haltOf(first)).toMatchObject(limit);
+      // Three reviews ran, each followed by rework until the third reached the limit.
+      const records = await recordsOf(first, projectId);
+      expect(records.map((record) => record.phase)).toEqual([
+        'review',
+        'rework',
+        'review',
+        'rework',
+        'review',
+        'implement',
+        'refine',
+      ]);
+      const reviews = records.filter((record) => record.phase === 'review');
+      // The badge decides the verdict; the score is stored only when a heading could be read.
+      expect(reviews.map((record) => [record.reviewVerdict, record.reviewConfidence])).toEqual(
+        confidences.map((confidence) => ['failed', confidence]),
+      );
+      expect(reviews[0]!.haltReason).toBe('REWORK_CAP_EXCEEDED');
+      for (const record of records.filter((candidate) => candidate.phase !== 'review')) {
+        expect(record).toMatchObject({ reviewVerdict: null, reviewConfidence: null });
+      }
+
+      // A second daemon on the same database: a retry meets the same count and runs nothing.
+      const spawned = (await calls(controlDir)).length;
+      await first.stop();
+      daemons.splice(daemons.indexOf(first), 1);
+      const second = await daemon(dbPath);
+      const retried = await second.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'retry', taskId: 'E2E·1' },
+      });
+      expect(retried.statusCode).toBe(200);
+      expect(await second.drainCoordinator!.waitForCompletion()).toMatchObject({
+        state: 'halted',
+        haltReason: 'REWORK_CAP_EXCEEDED',
+      });
+      expect(await haltOf(second)).toMatchObject(limit);
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('In progress');
     },
     60_000,
   );

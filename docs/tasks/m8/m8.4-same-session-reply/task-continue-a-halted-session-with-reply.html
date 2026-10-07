@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a halted agent can be answered in its own session, with its full context.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.4·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -32,32 +32,69 @@
   <h2>Details</h2>
   <p>Checked on 2026-10-06 with <code>claude</code> 2.1.288 and <code>codex-cli</code> 0.159.3. A two-turn test on each CLI gave the agent a word, let the process exit, resumed by
      session ID and got the word back.</p>
+  <p>Checked again on 2026-10-07 with <code>claude</code> 2.1.293 and <code>codex-cli</code> 0.159.3, in an empty repository, while this report was refined:</p>
   <ul>
-    <li><b>Area touched</b> — the adapters in <code>src/supervisor/adapters/</code> (a resume call), <code>src/supervisor/types.ts</code> (<code>HarnessAdapter</code>), <code>src/orchestrator/drainCoordinator.ts</code> (<code>resolve</code>), <code>src/orchestrator/types.ts</code> (<code>HaltResolutionAction</code>, <code>HaltReason</code>), <code>src/server/routes/haltResolution.ts</code>, the execution store, and <code>src/supervisor/compatibility.ts</code>.</li>
-    <li><b>Commands</b> — Claude: <code>claude -p --resume &lt;session-id&gt; &lt;message&gt;</code>. Codex: <code>codex exec resume &lt;session-id&gt; &lt;message&gt;</code>. Both keep the event-stream and outcome-report flags.</li>
-    <li><b>Model and effort are sent again</b> — in the test, a resumed Codex turn ran on the CLI's default model (<code>gpt-6-astra</code>), not the session's <code>gpt-6.1-sol</code>. Every reply passes the model and effort stored on the execution record.</li>
-    <li><b>No session, no reply</b> — a reply is refused with <code>409</code> when the halted execution has no stored session ID.</li>
-    <li><b>Check the session that answers</b> — the resumed turn reports its session ID first. If it differs from the stored one, Baymax kills the process and halts as <code>SESSION_LOST</code>. In the test, <code>codex exec resume</code> with an empty ID started a new session and exited 0.</li>
-    <li><b>Where reply is valid</b> — <code>NEEDS_OWNER_DECISION</code>, <code>AGENT_HALTED</code>, <code>STATUS_UNCHANGED</code>, <code>HARNESS_EXECUTION_FAILED</code>, <code>BLOCKED_SELF_CHECK</code>, <code>INTERRUPTED_IMPLEMENTATION</code> and <code>UNEXPECTED_STATUS</code>. It is refused for the git and finalize halts and for the review halts, which keep their own actions.</li>
-    <li><b>After the turn</b> — the checks that follow a phase run again: HEAD unchanged, the bundle check, the expected badge change and the outcome report. The run then continues or halts again, and a further reply is possible.</li>
-    <li><b>Records</b> — each reply turn is its own execution linked to the one it continues, with its own transcript, cost row and time limit. The reply text is stored with the run's other resolutions.</li>
-    <li><b>Constraint</b> — reply is unavailable for OpenCode and home-lab stages until their resume is verified. A reply never bypasses the review gate, and Baymax never falls back to a new session.</li>
+    <li><b>Both CLIs report the same session first.</b> <code>claude -p --resume &lt;id&gt;</code> puts the ID on its <code>init</code> event and on <code>result</code>. <code>codex exec resume &lt;id&gt;</code> prints <code>thread.started</code> with the ID as its first line.</li>
+    <li><b>An unknown ID fails; it does not start a new session.</b> Claude exits 1 with a <code>result</code> error (“No conversation found with session ID”) that repeats the ID it was given. Codex exits 1 with “no rollout found for thread id” and prints no event.</li>
+    <li><b><code>codex exec resume</code> has no <code>--sandbox</code> flag.</b> Its help lists <code>-m</code>, <code>-c</code>, <code>--output-schema</code> and <code>--json</code>. The sandbox goes as a config override, and it binds: with <code>-c sandbox_mode="read-only"</code> the resumed agent could not write a file, and with <code>-c sandbox_mode="workspace-write"</code> it wrote one.</li>
+    <li><b>Token counts differ between the CLIs.</b> Claude's <code>result</code> on a resumed turn holds that turn's tokens (313 output tokens on the first turn, 72 on the second). Codex's <code>turn.completed</code> holds the whole session's (input 19,284, then 64,413, 109,826 and 132,838 over four turns). <code>docs/tasks/m8/notes.md</code> says the opposite of Claude; that note was not measured on a session resumed in a new process.</li>
+  </ul>
+  <ul>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/supervisor/types.ts</code> — <code>HarnessExecuteOptions</code> gains the session to resume, <code>HarnessExecutionResult</code> says when the session that answered was another one, and <code>HarnessAdapter</code> says whether it can resume.</li>
+        <li><code>src/supervisor/adapters/claude.ts</code> and <code>src/supervisor/adapters/codex.ts</code> — <code>buildArgs</code> and <code>execute</code>.</li>
+        <li><code>src/supervisor/compatibility.ts</code> — the flags of the resume command, checked when a reply is sent.</li>
+        <li><code>src/orchestrator/drainCoordinator.ts</code> — <code>resolve</code>, <code>run</code>, <code>recordingAdapter</code>, <code>recordPhaseCost</code> and <code>recordReviewVerdict</code>.</li>
+        <li><code>src/orchestrator/types.ts</code> — <code>HaltResolutionAction</code> and <code>HaltReason</code>; <code>src/orchestrator/haltSupervisor.ts</code> — the message of the new action.</li>
+        <li><code>src/server/routes/haltResolution.ts</code> — the action and its text.</li>
+        <li><code>src/db/executions.ts</code>, a new <code>src/db/migrations/018_execution_continues.ts</code> and <code>src/db/migrations/index.ts</code>; <code>src/db/drainRuns.ts</code> (<code>DrainRunResolution</code>).</li>
+        <li><code>ui/src/components/HaltModal.tsx</code> — the label of the new halt reason only (<code>formatHaltReasonLabel</code>). The reply box is #M8.4·2.</li>
+        <li><code>README.md</code>.</li>
+        <li>Tests: <code>test/release-gate-e2e.test.ts</code> with <code>test/helpers/fakeHarnessCli.mjs</code> (the stand-in CLI learns both resume commands), the adapter tests, <code>test/harness-compatibility.test.ts</code>, <code>test/execution-store.test.ts</code>, <code>test/halt-recovery-integration.test.ts</code>.</li>
+      </ul>
+    </li>
+    <li><b>Scope check</b> — the gap is a harness adapter that cannot continue a session. <code>ls src/supervisor/adapters/</code> gives four: <code>claude.ts</code>, <code>codex.ts</code>, <code>opencode.ts</code> and <code>homelab.ts</code>. Claude and Codex are in this task. OpenCode and home-lab are left out on purpose: their resume has not been verified, and a reply to one of their executions is refused (see Constraint).</li>
+    <li><b>The request</b> — <code>POST /api/queue/resolve</code> with <code>{ "action": "reply", "reply": "&lt;text&gt;", "taskId"? }</code>. The text is required and must not be blank (<code>400</code>). It is stored on the run's resolution entry as <code>reply</code>, with the halt it answered.</li>
+    <li><b>Which execution is continued</b> — the newest execution record of the halted task's queue item. Its phase is the phase of the reply turn.</li>
+    <li><b>Commands</b> — Claude: <code>claude … --resume &lt;session-id&gt; -p &lt;message&gt;</code>. Codex: <code>codex exec resume &lt;session-id&gt; … &lt;message&gt;</code>. Both keep the event-stream and outcome-report flags, and the message is followed by the outcome instruction, as a phase prompt is.</li>
+    <li><b>Model, effort and sandbox are sent again</b> — in the first test, a resumed Codex turn ran on the CLI's default model (<code>gpt-6-astra</code>), not the session's <code>gpt-6.1-sol</code>. Every reply passes the model, effort and sandbox stored on the execution record it continues, not the pipeline's current ones. For Codex the sandbox goes as <code>-c sandbox_mode="&lt;mode&gt;"</code>; for Claude as <code>--permission-mode</code>, as today. A record with no sandbox sends none.</li>
+    <li><b>No session, no reply</b> — a reply is refused with <code>409</code>, and the halt stays, when the task has no execution record, when that record has no stored session ID, or when it is still <code>running</code>.</li>
+    <li><b>The CLI must be able to</b> — a reply is refused with <code>409</code> naming the flag when the installed CLI's resume command does not list a flag the reply passes (<code>claude --help</code> for <code>--resume</code>; <code>codex exec resume --help</code> for <code>--model</code>, <code>-c</code>, <code>--output-schema</code> and <code>--json</code>). This is checked when the reply is sent, not at a start: a run that never needs a reply must not be refused for it.</li>
+    <li><b>Check the session that answers</b> — the adapter compares the first session ID the resumed process reports with the one it was given. If they differ it stops the process at once, and Baymax halts as <code>SESSION_LOST</code>. A resumed process that exits 0 without reporting any session ID is also <code>SESSION_LOST</code>: it cannot be shown to be the same session. In the first test, <code>codex exec resume</code> with an empty ID started a new session and exited 0.</li>
+    <li><b>Where reply is valid</b> — <code>NEEDS_OWNER_DECISION</code>, <code>AGENT_HALTED</code>, <code>STATUS_UNCHANGED</code>, <code>HARNESS_EXECUTION_FAILED</code>, <code>BLOCKED_SELF_CHECK</code>, <code>INTERRUPTED_IMPLEMENTATION</code> and <code>UNEXPECTED_STATUS</code>. It is refused with <code>409</code> for every other halt: the git and finalize halts and the review halts, which keep their own actions; <code>NEEDS_CLARIFICATION</code>, which has <code>clarify</code>; and <code>SESSION_LOST</code>, whose session is gone. <code>SESSION_LOST</code> is resolved with <code>retry</code>, <code>skip</code> or <code>abort</code>.</li>
+    <li><b>Before the turn</b> — the checks a <code>retry</code> makes (<code>assertResumable</code>): the project, Git, the task's bundle and the remote.</li>
+    <li><b>After the turn</b> — the checks that follow a phase run again, in this order: the time limit and the exit code (<code>HARNESS_EXECUTION_FAILED</code>); the session (<code>SESSION_LOST</code>); the project, the task file and HEAD unchanged; a halt read from the report (<code>NEEDS_CLARIFICATION</code>, <code>BLOCKED_SELF_CHECK</code>, the review limit); the badge the phase must leave (<code>STATUS_UNCHANGED</code>); and the outcome report, by the rule of #M8.3·1. The run then continues with the next phase or halts again, and a further reply is possible. The halted phase is not started again from its slash command.</li>
+    <li><b>Records</b> — each reply turn is its own execution, with the phase of the one it continues and that one's ID in <code>continuesExecutionId</code> (a nullable column, <code>continues_execution_id</code>). It has its own transcript, cost row and time limit (the limit of that phase's stage). <code>GET /api/executions</code> returns the field.</li>
+    <li><b>Cost</b> — a reply turn's cost row holds that turn's tokens, not the session's. For Codex, which reports the session total, the row is the total minus what the earlier turns of the chain were recorded with, never below zero. For Claude the row is what the <code>result</code> event reports.</li>
+    <li><b>Review rounds</b> — #M8.3·2 counts a review execution that leaves the badge at <code>In progress</code> as a failed round. A reply turn of a review counts only when it moved the badge. Otherwise a review that failed a round and also asked would count that round twice.</li>
+    <li><b>Constraint</b> — reply is unavailable for OpenCode and home-lab stages until their resume is verified: a reply to one of their executions is refused with <code>409</code>. A reply never bypasses the review gate: finalize still judges the newest verdict. Baymax never falls back to a new session: there is no code path that sends a reply without a session ID.</li>
+    <li><b>Not in this task</b> — the reply box and the “Retry Task” label (#M8.4·2); notes and clarifications carried into a session (#M8.4·3).</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">After a <code>NEEDS_OWNER_DECISION</code> halt, a reply resumes the stored session ID, and the task moves to its next phase once the badge changes.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A reply to an execution with no stored session ID returns <code>409</code>, and the halt stays in place.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A resumed turn that reports a different session ID is stopped and halts as <code>SESSION_LOST</code>; no later phase runs.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A Codex reply is issued with the model and effort from the execution record.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A reply to a git, finalize or review halt returns <code>409</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After a <code>NEEDS_OWNER_DECISION</code> halt, a reply resumes the stored session ID with the reply text, and the task moves to its next phase once the badge changes. The halted phase's slash command is not run again. Shown through the daemon for a Claude stage and for a Codex stage.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply turn that ends without the badge change halts again (<code>STATUS_UNCHANGED</code>, or the agent's own halt), and a second reply continues the same session.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply to an execution with no stored session ID returns <code>409</code>, and the halt stays in place. So does a reply with no text (<code>400</code>), and a reply to an OpenCode or home-lab execution (<code>409</code>).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A resumed turn that reports a different session ID is stopped and halts as <code>SESSION_LOST</code>; no later phase runs, and a further reply is refused with <code>409</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply is issued with the model, effort and sandbox from the execution record, also after the pipeline was edited. The exact Claude and Codex command lines are pinned by tests.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply to a git, finalize or review halt, to <code>NEEDS_CLARIFICATION</code> and to <code>SESSION_LOST</code> returns <code>409</code>.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A reply sent after a daemon restart resumes the same session.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The reply turn's execution record names the execution it continues, and has its own transcript and cost row. A Codex reply's cost row holds the turn's tokens, not the session total.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">An agent that commits during a reply turn halts the run as <code>UNAUTHORIZED_COMMITS_DETECTED</code>, whatever its report says.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A reply is refused with <code>409</code> naming the flag when the installed CLI's resume command does not list it.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tests are shown to hold the change. Each of these mutations turns at least one test red, and the suite is green again once it is restored: the session check removed; the model, the effort or the sandbox taken from the pipeline, not the record; a reply accepted without a session ID; a reply accepted for a review halt; the Codex total stored as the turn's cost.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">One real two-turn run per CLI, through the adapters, shows that the built command lines resume a session: the second turn reports the first turn's session ID and knows what the first was told. The writeup records the CLI versions.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>README.md</code> describes the <code>reply</code> action, and <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.3·1 — the halts that a reply answers.</li>
-    <li>M8.1·3 — each reply turn has a transcript.</li>
+    <li>M8.3·1 — the halts that a reply answers. Done.</li>
+    <li>M8.1·3 — each reply turn has a transcript. Done.</li>
+    <li>M8.1·4 — the sandbox stored on each execution record. Done.</li>
+    <li>M8.3·2 — the review rounds counted from execution records. Done.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -65,7 +102,8 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code>.</li>
+      <li><code>npm run ci</code> passes.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

@@ -20,6 +20,16 @@ export function getDefaultDbPath(): string {
 }
 
 /**
+ * Returns the directory for execution transcripts: `transcripts/` beside the database file, which
+ * is `$BAYMAX_HOME/transcripts` by default. A transcript stays with the execution records that
+ * name it. An in-memory database has no directory, so nothing is written for it.
+ */
+export function getTranscriptsDir(dbPath: string): string | null {
+  if (dbPath === ':memory:') return null;
+  return path.join(path.dirname(dbPath), 'transcripts');
+}
+
+/**
  * Resolves a database path, expanding '~' and handling ':memory:'.
  */
 export function resolveDbPath(customPath?: string): string {

@@ -13,6 +13,12 @@ import {
   parseStageParameters,
   phaseTimeoutMessage,
 } from '../stageParameters.js';
+import {
+  applyOutcomeReport,
+  parseOutcomeReport,
+  requestOutcomeReport,
+  type OutcomeReport,
+} from '../outcomeReport.js';
 import type {
   PipelineStageConfig,
   RefinementPhaseOptions,
@@ -138,7 +144,14 @@ export async function runRefinementPhase(
   const adapter = options.adapter ?? resolveHarnessAdapter(options.stageConfig, workingDirectory);
 
   // Construct prompt
-  const prompt = buildRefinementPrompt(options.taskFilePath);
+  // The outcome report is asked for where the adapter's CLI can be asked.
+  const request = requestOutcomeReport(
+    adapter,
+    buildRefinementPrompt(options.taskFilePath),
+    workingDirectory,
+    options.outcomeSchemaDir,
+  );
+  const prompt = request.prompt;
 
   // Construct execute options
   const parameters = parseStageParameters(options.stageConfig?.parameters);
@@ -149,6 +162,7 @@ export async function runRefinementPhase(
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    ...request.options,
   };
 
   const startTime = Date.now();
@@ -161,8 +175,12 @@ export async function runRefinementPhase(
     failure: string;
   };
 
+  let report: OutcomeReport | null;
+
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
+    // A run that was not asked gave no report, whatever its last message looks like.
+    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -189,17 +207,20 @@ export async function runRefinementPhase(
 
   // The time limit decides before the exit code or the report does: a stopped CLI may exit 0.
   if (executionResult.timedOut) {
-    return {
-      success: false,
-      taskStatus: initialDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs: executionResult.durationMs,
-      error: phaseTimeoutMessage('refine', executeOptions.timeoutMs),
-    };
+    return applyOutcomeReport<RefinementPhaseResult>(
+      {
+        success: false,
+        taskStatus: initialDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs: executionResult.durationMs,
+        error: phaseTimeoutMessage('refine', executeOptions.timeoutMs),
+      },
+      report,
+    );
   }
 
   // Pure on-disk post-evaluation via state machine
@@ -208,73 +229,88 @@ export async function runRefinementPhase(
 
   // If the harness process exited with non-zero code
   if (executionResult.exitCode !== 0) {
-    return {
-      success: false,
-      taskStatus: postDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: 'HARNESS_EXECUTION_FAILED',
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
-    };
+    return applyOutcomeReport<RefinementPhaseResult>(
+      {
+        success: false,
+        taskStatus: postDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'HARNESS_EXECUTION_FAILED',
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+      },
+      report,
+    );
   }
 
   // If the state machine signaled a halt (e.g. NEEDS_CLARIFICATION, UNEXPECTED_STATUS, MISSING_TASK_FILE)
   if (postDecision.action === 'halt') {
-    return {
-      success: false,
-      taskStatus: postDecision.taskStatus,
-      shouldHalt: true,
-      haltReason: postDecision.reason,
-      clarificationQuestions: postDecision.clarificationQuestions,
-      exitCode: executionResult.exitCode,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-      error: postDecision.message,
-    };
+    return applyOutcomeReport<RefinementPhaseResult>(
+      {
+        success: false,
+        taskStatus: postDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: postDecision.reason,
+        clarificationQuestions: postDecision.clarificationQuestions,
+        exitCode: executionResult.exitCode,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        error: postDecision.message,
+      },
+      report,
+    );
   }
 
   // If task transitioned to Ready
   if (postDecision.taskStatus === 'Ready') {
-    return {
-      success: true,
-      taskStatus: 'Ready',
-      shouldHalt: false,
-      exitCode: 0,
-      stdout: executionResult.stdout,
-      stderr: executionResult.stderr,
-      durationMs,
-    };
+    return applyOutcomeReport<RefinementPhaseResult>(
+      {
+        success: true,
+        taskStatus: 'Ready',
+        shouldHalt: false,
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+      },
+      report,
+    );
   }
 
   // If status is still Open or Proposed
   if (postDecision.taskStatus === 'Open' || postDecision.taskStatus === 'Proposed') {
-    return {
+    return applyOutcomeReport<RefinementPhaseResult>(
+      {
+        success: false,
+        taskStatus: postDecision.taskStatus,
+        shouldHalt: true,
+        haltReason: 'STATUS_UNCHANGED',
+        exitCode: 0,
+        stdout: executionResult.stdout,
+        stderr: executionResult.stderr,
+        durationMs,
+        error: `Task status remained '${postDecision.taskStatus}' after refinement process completed with exit code 0`,
+      },
+      report,
+    );
+  }
+
+  // Any other status
+  return applyOutcomeReport<RefinementPhaseResult>(
+    {
       success: false,
       taskStatus: postDecision.taskStatus,
       shouldHalt: true,
-      haltReason: 'STATUS_UNCHANGED',
+      haltReason: 'UNEXPECTED_STATUS',
       exitCode: 0,
       stdout: executionResult.stdout,
       stderr: executionResult.stderr,
       durationMs,
-      error: `Task status remained '${postDecision.taskStatus}' after refinement process completed with exit code 0`,
-    };
-  }
-
-  // Any other status
-  return {
-    success: false,
-    taskStatus: postDecision.taskStatus,
-    shouldHalt: true,
-    haltReason: 'UNEXPECTED_STATUS',
-    exitCode: 0,
-    stdout: executionResult.stdout,
-    stderr: executionResult.stderr,
-    durationMs,
-    error: `Unexpected task status '${postDecision.taskStatus}' after refinement phase`,
-  };
+      error: `Unexpected task status '${postDecision.taskStatus}' after refinement phase`,
+    },
+    report,
+  );
 }

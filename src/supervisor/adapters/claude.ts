@@ -26,6 +26,7 @@ export const CLAUDE_HEADLESS_ENV: Readonly<Record<string, string>> = {
 export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'claude';
   readonly name = 'Claude Code';
+  readonly readsEvents = true;
   private supervisor: ProcessSupervisor;
   private options: ClaudeAdapterOptions;
 

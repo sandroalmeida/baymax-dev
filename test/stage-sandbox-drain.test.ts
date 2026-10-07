@@ -35,7 +35,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const control = JSON.parse(fs.readFileSync(path.join(__dirname, 'control.json'), 'utf8'));
 const args = process.argv.slice(2);
-const [command, reportPath] = args[args.length - 1].split(' ');
+const [command, reportPath] = args[args.length - 1].split('\\n')[0].split(' ');
 const phase = {
   '/refine-report': 'refine',
   '/implement-report': 'implement',
@@ -83,6 +83,8 @@ const help =
           '  --output-format <format>',
           '  --verbose',
           '  --json',
+          '  --json-schema <schema>',
+          '  --output-schema <FILE>',
           ...flags,
         ].join('\n');
 
@@ -259,6 +261,8 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
       'gpt-6.1-sol',
       '-c',
       'model_reasoning_effort="high"',
+      '--output-schema',
+      expect.any(String),
       '--json',
       byPhase.implement![byPhase.implement!.length - 1],
     ]);

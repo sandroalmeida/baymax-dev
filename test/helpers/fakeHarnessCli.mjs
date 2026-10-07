@@ -7,9 +7,14 @@
 // status badge, the PR writeup, a code change and review verdicts. Like the real CLIs under
 // `--output-format stream-json` and `--json`, it prints one JSON event per line: the session, its
 // messages, and the usage. BAYMAX_E2E_CONTROL names a JSON file that scripts its behaviour:
-//   { "reviews": [70, 95], "block": "implement" }
+//   { "reviews": [70, 95], "block": "implement", "outcomes": { "refine": { ... } } }
 // `reviews` gives each successive review's confidence (>= 90 promotes to QA). `block` makes that
 // phase touch `<control dir>/blocked-<phase>` and wait until `<control dir>/release` exists.
+// `outcomes` scripts how a phase ends: `report` is the outcome report it returns (null for none,
+// any other value as it is, valid or not), `keepBadge` leaves the report file untouched, and
+// `commit` commits whatever the phase changed, which no agent is allowed to do. A
+// phase with no entry does its disk effects and, when it was given a schema, reports `completed`.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -19,11 +24,17 @@ const HELP = {
   claude: [
     '  --model <model>',
     '  --effort <level>',
+    '  --json-schema <schema>',
     '  --output-format <format>',
     '  --verbose',
     '  -p, --print',
   ],
-  codex: ['  -m, --model <MODEL>', '  -c, --config <key=value>', '      --json'],
+  codex: [
+    '  -m, --model <MODEL>',
+    '  -c, --config <key=value>',
+    '      --output-schema <FILE>',
+    '      --json',
+  ],
 };
 
 if (args.includes('--version')) {
@@ -48,7 +59,8 @@ const state = fs.existsSync(statePath)
   : { reviews: 0 };
 
 const prompt = args[args.length - 1];
-const [command, reportPath] = prompt.split(' ');
+// The slash command is the first line; an instruction may follow it.
+const [command, reportPath] = prompt.split('\n')[0].split(' ');
 const phase = {
   '/refine-report': 'refine',
   '/implement-report': 'implement',
@@ -103,7 +115,17 @@ const addVerdict = (html) => {
   report = report.replace('</div>', `</div>${html}`);
 };
 
-switch (phase) {
+const scripted = control.outcomes?.[phase] ?? {};
+const askedForReport = args.includes(cli === 'codex' ? '--output-schema' : '--json-schema');
+// What the run returns for the schema: scripted, or `completed` when a schema was given.
+const outcomeReport =
+  'report' in scripted
+    ? scripted.report
+    : askedForReport
+      ? { outcome: 'completed', summary: `[fake ${cli}] ${phase} done`, questions: [] }
+      : null;
+
+switch (scripted.keepBadge ? 'none' : phase) {
   case 'refine':
     setStatus('Ready');
     break;
@@ -141,9 +163,18 @@ switch (phase) {
 }
 fs.writeFileSync(reportPath, report);
 fs.writeFileSync(statePath, JSON.stringify(state));
+if (scripted.commit) {
+  const git = (...gitArgs) => execFileSync('git', ['-C', repo, ...gitArgs], { stdio: 'ignore' });
+  git('add', '-A');
+  git('-c', 'user.name=Fake', '-c', 'user.email=fake@example.com', 'commit', '-m', 'by the agent');
+}
 
 // The usage event, in each CLI's own format: Codex 1200 input and 300 output, Claude 1000 and 500.
 if (cli === 'codex') {
+  // With a schema, Codex's last message is the report as JSON text.
+  if (outcomeReport !== null) {
+    say(typeof outcomeReport === 'string' ? outcomeReport : JSON.stringify(outcomeReport));
+  }
   emit({
     type: 'turn.completed',
     usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 300 },
@@ -155,6 +186,7 @@ if (cli === 'codex') {
     is_error: false,
     result: 'done',
     session_id: SESSION,
+    ...(outcomeReport === null ? {} : { structured_output: outcomeReport }),
     usage: {
       input_tokens: 1000,
       cache_creation_input_tokens: 0,

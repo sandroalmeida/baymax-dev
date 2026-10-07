@@ -128,6 +128,22 @@ describe('pipeline list with manage actions (M7.3·1)', () => {
     );
   });
 
+  it('shows a stage’s sandbox on its card, and nothing for a stage that sets none', async () => {
+    const daemon = installFakeDaemon({ modelCatalog: CATALOG });
+    daemon.pipelines.push({
+      ...FAST,
+      review: { ...FAST.review, sandbox: 'danger-full-access' },
+    });
+    await renderLiveApp(daemon, { initialTab: 'pipelines' });
+    const card = await screen.findByTestId('pipeline-preset-card-fast');
+    expect(within(card).getByTestId('pipeline-stage-fast-review').textContent).toContain(
+      'review: codex · gpt-5-codex · high · sandbox: danger-full-access',
+    );
+    expect(within(card).getByTestId('pipeline-stage-fast-implement').textContent).toBe(
+      'implement: codex · gpt-6.1-sol · medium',
+    );
+  });
+
   it('lists archived pipelines only in the Archived section, never in the queue', async () => {
     const daemon = installFakeDaemon({ items: stagedItems(1) });
     daemon.pipelines.push(OLD);

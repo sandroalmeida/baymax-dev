@@ -15,6 +15,7 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'codex';
   readonly name = 'Codex';
   readonly readsEvents = true;
+  readonly outputSchemaAs = 'file' as const;
   private supervisor: ProcessSupervisor;
   private options: CodexAdapterOptions;
 
@@ -54,6 +55,11 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
     const extraArgs = options?.extraArgs ?? this.options.extraArgs;
     if (extraArgs && extraArgs.length > 0) {
       args.push(...extraArgs);
+    }
+
+    // The last message of the run is then JSON text of this schema.
+    if (options?.outputSchemaPath) {
+      args.push('--output-schema', options.outputSchemaPath);
     }
 
     // The event stream: one JSON object per line, for every step of the run.
@@ -112,6 +118,8 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
       usage: events.usage,
       errorText: events.errorText,
       lastMessage: events.lastMessage,
+      // With a schema, Codex's last message is the object as JSON text.
+      structuredOutput: options?.outputSchemaPath ? events.lastMessage : undefined,
       renderedFromEvents: true,
     };
   }

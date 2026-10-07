@@ -1,3 +1,4 @@
+import { OUTCOME_INSTRUCTION, OUTCOME_REPORT_SCHEMA } from '../src/orchestrator/outcomeReport.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -34,7 +35,7 @@ const path = require('node:path');
 const control = JSON.parse(fs.readFileSync(path.join(__dirname, 'control.json'), 'utf8'));
 const args = process.argv.slice(2);
 const prompt = args[args.length - 1];
-const [command, reportPath] = prompt.split(' ');
+const [command, reportPath] = prompt.split('\\n')[0].split(' ');
 const phase = {
   '/refine-report': 'refine',
   '/implement-report': 'implement',
@@ -96,7 +97,11 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     });
 
   /** One registered repository with task A1 queued, and both CLIs replaced by the fake. */
-  async function setup(control: { fail?: string; stall?: string; hang?: string } = {}) {
+  async function setup(
+    control: { fail?: string; stall?: string; hang?: string } = {},
+    // Changes each adapter before the coordinator gets it.
+    wrap: (adapter: HarnessAdapter) => HarnessAdapter = (adapter) => adapter,
+  ) {
     directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-executions-')));
     process.env[INHERITED] = 'from-the-daemon';
     const bin = path.join(directory, 'bin');
@@ -132,9 +137,9 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
           reasoningEffort: stage.effort,
           supervisor,
         };
-        return stage.harness === 'claude'
-          ? new ClaudeCodeAdapter(options)
-          : new CodexAdapter(options);
+        return wrap(
+          stage.harness === 'claude' ? new ClaudeCodeAdapter(options) : new CodexAdapter(options),
+        );
       },
       async finalize(taskFile) {
         await fs.writeFile(taskFile, report('A1', 'Done'));
@@ -252,11 +257,13 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       'claude-opus-5-5',
       '--effort',
       'high',
+      '--json-schema',
+      JSON.stringify(OUTCOME_REPORT_SCHEMA),
       '--output-format',
       'stream-json',
       '--verbose',
       '-p',
-      `/refine-report ${path.join(root, 'docs', 'tasks', 'A1.html')}`,
+      `/refine-report ${path.join(root, 'docs', 'tasks', 'A1.html')}\n\n${OUTCOME_INSTRUCTION}`,
     ]);
     const review = recorded.find((record) => record.phase === 'review')!;
     expect(review).toMatchObject({ harness: 'codex', model: 'gpt-6.1-sol', effort: 'high' });
@@ -339,6 +346,35 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       haltReason: 'STATUS_UNCHANGED',
     });
   }, 20_000);
+
+  it('records a run through an adapter that takes no schema as unreported, whatever it returns', async () => {
+    const report = { outcome: 'needs_owner_decision', summary: 'Two fit.', questions: ['Which?'] };
+    const { calls, records, run } = await setup({}, (adapter) => ({
+      // No `outputSchemaAs`, as with OpenCode and home-lab: nothing is asked of this adapter.
+      kind: adapter.kind,
+      name: adapter.name,
+      execute: async (prompt, cwd, options) => ({
+        ...(await adapter.execute(prompt, cwd, options)),
+        structuredOutput: report,
+      }),
+    }));
+
+    const { final } = await run();
+    // What the run printed is not read as a report, so nothing halts it.
+    expect(final.state).toBe('completed');
+    for (const call of await calls()) {
+      expect(call.args).not.toContain('--json-schema');
+      expect(call.args).not.toContain('--output-schema');
+      expect(call.args.at(-1)).toMatch(/^\/[a-z-]+ \S+$/);
+    }
+    expect(
+      (await records()).map((record) => [record.phase, record.reported, record.report]),
+    ).toEqual([
+      ['review', false, null],
+      ['implement', false, null],
+      ['refine', false, null],
+    ]);
+  }, 30_000);
 
   it('reports a record left unfinished by a killed daemon as interrupted after the restart', async () => {
     const { db, dbPath } = await setup();

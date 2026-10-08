@@ -74,6 +74,8 @@ export interface RefinementPhaseOptions {
   taskFilePath: string;
   /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
   operatorNote?: string;
+  /** The key of the stage's skill, which the prompt names; unset runs the phase's built-in. */
+  skill?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
@@ -128,6 +130,8 @@ export interface ImplementationPhaseOptions {
   taskFilePath: string;
   /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
   operatorNote?: string;
+  /** The key of the stage's skill, which the prompt names; unset runs the phase's built-in. */
+  skill?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
@@ -166,6 +170,8 @@ export interface ReviewPhaseOptions {
   taskFilePath: string;
   /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
   operatorNote?: string;
+  /** The key of the stage's skill, which the prompt names; unset runs the phase's built-in. */
+  skill?: string;
   writeupFilePath?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
@@ -204,6 +210,8 @@ export interface ReworkPhaseOptions {
   taskFilePath: string;
   /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
   operatorNote?: string;
+  /** The key of the stage's skill, which the prompt names; unset runs the phase's built-in. */
+  skill?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;

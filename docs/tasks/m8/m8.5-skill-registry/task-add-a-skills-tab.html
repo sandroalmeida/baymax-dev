@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the owner reads, edits and versions each skill from the cockpit.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.5·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -26,31 +26,54 @@
   <h2>Summary</h2>
   <p>The owner needs to check and update the skill behind each phase. This task adds a Skills tab
      that lists the stored skills and lets the owner read and edit them.</p>
+  <p>The tab stands between Pipelines and Costs. It lists every stored skill with its current version and the pipeline stages that name it, opens a skill to read and edit its name, description and body, shows the skill's versions and compares any two of them, and creates a new skill. It only uses the API that M8.5·1 and M8.5·2 shipped: the daemon does not change.</p>
 
   <h2>Details</h2>
   <p>Like Pipelines, skills are global: the tab is the same whichever project is selected.</p>
   <ul>
-    <li><b>Area touched</b> — <code>ui/src/App.tsx</code> (a new tab next to Pipelines), <code>ui/src/components/Layout.tsx</code> and <code>ui/src/components/Header.tsx</code> (navigation), and new components in <code>ui/src/components/</code>.</li>
-    <li><b>List</b> — name, description, current version, last change, and the pipelines and phases that use the skill.</li>
-    <li><b>Read and edit</b> — the body is shown and edited as plain text. Saving creates a new version. A change of name or description is saved the same way.</li>
-    <li><b>Versions</b> — the history lists every version, and any two can be compared.</li>
-    <li><b>New skill</b> — the tab can create one. No delete.</li>
-    <li><b>Constraint</b> — no new dependency: no Markdown renderer or editor library is added without the owner's consent. Leaving a changed form asks before discarding it.</li>
+    <li><b>Area touched</b> — <code>ui/src/App.tsx</code> (a new tab next to Pipelines), <code>ui/src/components/Layout.tsx</code> and <code>ui/src/components/Header.tsx</code> (navigation), and new components in <code>ui/src/components/</code>.
+      <ul>
+        <li><code>ui/src/components/Header.tsx</code>: <code>NavigationTab</code> gains <code>'skills'</code>, and <code>NAV_TABS</code> gains <code>{ id: 'skills', label: 'Skills' }</code> after <code>pipelines</code>. <code>Layout.tsx</code> only passes the tab through and changes only if its types need it.</li>
+        <li><code>ui/src/App.tsx</code>: the tab's view (<code>id="view-skills"</code>, <code>data-testid="view-skills"</code>, as the Pipelines view is built), and the question before a tab change discards a changed form (below).</li>
+        <li>New components in <code>ui/src/components/</code>, exported from <code>index.ts</code>: the list, the skill's page with its form and its history, and the comparison. The names are the implementer's; <code>PipelineListView.tsx</code> and <code>PipelineEditor.tsx</code> are the model for their shape.</li>
+        <li>A line comparison of two texts as a function of its own, with no React in it (for example <code>ui/src/skillDiff.ts</code>), so it is tested on its own.</li>
+        <li><code>ui/src/theme.css</code> for the new views, with the classes the other tabs use where they fit.</li>
+        <li><code>test/helpers/fakeDaemon.tsx</code>: the stand-in daemon answers the rest of the skills API (one skill with its versions, one version, create, update), with the refusals the daemon gives. A new UI test file. <code>README.md</code>.</li>
+        <li>Checked 2026-10-08: <code>grep -rn "NAV_TABS\|NavigationTab" ui/src test</code> finds the type and the list in <code>Header.tsx</code>, their use in <code>App.tsx</code>, and one test, <code>test/ui-header-layout.test.ts</code>, which goes through <code>NAV_TABS</code> and so needs no edit for a sixth tab. No file under <code>src/</code> is touched.</li>
+      </ul>
+    </li>
+    <li><b>What the daemon already gives</b> — <code>GET /api/skills</code> (every skill at its current version, with <code>key</code>, <code>name</code>, <code>description</code>, <code>version</code>, <code>isBuiltin</code>, <code>updatedAt</code>; no body), <code>GET /api/skills/:key</code> (the current version with its body, and <code>versions</code>, oldest first), <code>GET /api/skills/:key/versions/:version</code>, <code>POST /api/skills</code> and <code>PUT /api/skills/:key</code> (<code>src/server/routes/skills.ts</code>). Where a skill is used is worked out in the browser from <code>GET /api/pipelines?includeArchived=true</code>: each stage has its <code>skill</code> since M8.5·2.</li>
+    <li><b>List</b> — name, description, current version, last change, and the pipelines and phases that use the skill. Also the key, and a mark on a built-in skill. “Last change” is <code>updatedAt</code>. The use is one entry for each stage that names the skill: the pipeline's name and the phase; an archived pipeline is listed and marked as archived. A skill that no stage names says so. When the pipelines cannot be read, the list of skills is still shown and says that the use could not be read.</li>
+    <li><b>Read and edit</b> — the body is shown and edited as plain text. Saving creates a new version. A change of name or description is saved the same way. The key is shown and cannot be changed. The name and the description are single-line fields; the body is a <code>textarea</code> in a fixed-width font. Save is offered only when something differs from the saved version, and the request (<code>PUT</code>) holds only the fields that differ. After a save the page shows the version the daemon answered with, and the list and the history show it too.</li>
+    <li><b>Versions</b> — the history lists every version, and any two can be compared. The history is newest first: the number, when it was saved, and its name. Opening an older version shows its name, description and body, read only. A comparison takes two versions of the same skill and shows the body of the newer against the older line by line: a line only in the older is marked as removed, a line only in the newer as added, and the lines both have are shown unmarked, in order. A name or a description that differs is shown above the body, old and new. The comparison is computed in the browser by the function named above (the longest common run of lines is enough); no library is added for it.</li>
+    <li><b>New skill</b> — the tab can create one. No delete. The form has the key, the name, the description and the body, and sends <code>POST /api/skills</code>. The daemon checks the key (kebab-case, at most 64 characters, not taken) and the tab shows what it answers. A created skill opens at version 1.</li>
+    <li><b>Errors</b> — a save or a create that fails shows the daemon's own message when the daemon answered (<code>400</code>, <code>404</code>, <code>409</code>, <code>500</code>), and says the daemon is unreachable when it did not (<code>daemonAnswer</code> and <code>describeReadFailure</code> in <code>ui/src/daemonAnswer.ts</code> already tell the two apart). The form keeps every field as the owner left it, and can be saved again. A list or a skill that cannot be read says so, with a way to try again.</li>
+    <li><b>Constraint</b> — no new dependency: no Markdown renderer or editor library is added without the owner's consent. Leaving a changed form asks before discarding it.
+      <ul>
+        <li><code>package.json</code> and the lockfile do not change.</li>
+        <li>“Leaving” is each of: the form's Cancel, opening another skill or another version, starting a new skill, choosing another tab of the cockpit, and closing or reloading the page. Inside the cockpit the question is a dialog of the page itself, as the archive confirmation of the Pipelines tab is (<code>PipelineListView.tsx</code>); <code>window.confirm</code> is not used. It offers to keep editing, which changes nothing, or to discard. For closing or reloading the page the browser's own question is used (<code>beforeunload</code>). A form with no change is left without a question.</li>
+      </ul>
+    </li>
+    <li><b>Left out</b> — rendering the body as Markdown; deleting a skill; putting an older version back with one action (its text can be read and copied); writing skills into the agents' folders and any sign of drift (M8.6·1, M8.6·2); and telling two browser windows that edit the same skill apart: <code>PUT</code> takes no expected version, so the later save wins and both stay in the history. The review finding of M8.5·1 (a name or a description can hold a line break) stays where it is recorded; the single-line fields here cannot send one, and the route is not changed by this task.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The Skills tab lists every stored skill with its version and where it is used.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Editing a skill's body and saving shows the new version, and the previous version stays in the history.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Two versions of a skill can be compared and the changed lines are marked.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A failed save shows the daemon's error and keeps the edited text.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the list, edit, save-error and empty states.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The Skills tab lists every stored skill with its version and where it is used. The tab stands between Pipelines and Costs and is the same whichever project is selected. Each skill shows its name, key, description, current version and last change, a mark when it is built-in, and one entry for each pipeline stage that names it (pipeline and phase, an archived pipeline marked); a skill no stage names says so.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Editing a skill's body and saving shows the new version, and the previous version stays in the history. The request holds only the fields that changed. The previous version can be opened and shows its old text, read only. A change of the name or of the description alone is saved the same way and also gives a new version.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Two versions of a skill can be compared and the changed lines are marked. Shown on two bodies where one line was changed, one added and one removed: the removed and the added lines are marked as such, the lines both versions have are not marked, and the order of the lines is kept. A name or a description that differs is shown as well.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A new skill can be created from the tab and then stands in the list at version 1. A key the daemon refuses (not kebab-case, or taken) shows the daemon's message and keeps the form. Nothing in the tab deletes a skill.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A failed save shows the daemon's error and keeps the edited text. Shown for an answer of <code>400</code>, for an answer of <code>500</code>, and for a request that gets no answer; after each the form can be saved again.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Leaving a changed form asks first, in each of the ways named under Constraint; keeping on leaves every field as it was, and discarding drops the change. A form with no change is left without a question.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the list, edit, save-error and empty states. Also: a list that cannot be read, a skill that cannot be read, and pipelines that cannot be read (the skills are still listed). The comparison function has tests of its own, with two equal texts, an empty text, and a change at the first and at the last line among them.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tests bite. Each of these changes turns at least one new test red, and is then put back: the comparison no longer marks removed lines; a save sends every field instead of the changed ones; the use of a skill leaves out one of the four phases; a tab change no longer asks before discarding; a failed save clears the form. The results are in the PR writeup.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">No dependency is added (<code>package.json</code> and the lockfile are unchanged) and no file under <code>src/</code> changes. No existing test is changed, or, if the sixth tab makes one fail, only what names the tabs is changed and the writeup lists it. <code>README.md</code> describes the tab. <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.5·1 — the skills API.</li>
-    <li>M8.5·2 — the usage shown per skill.</li>
+    <li>M8.5·1 — the skills API. Done.</li>
+    <li>M8.5·2 — the usage shown per skill. Done: each stage of a pipeline names its skill.</li>
   </ul>
 
   <h2>Definition of done</h2>

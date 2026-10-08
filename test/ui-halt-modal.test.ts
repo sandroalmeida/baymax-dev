@@ -284,9 +284,9 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
     it('renders optional resolution note input with placeholder', () => {
       const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
       expect(html).toContain('data-testid="halt-modal-note-input"');
-      expect(html).toContain('Resolution Note or Instruction (Optional):');
+      expect(html).toContain('Note (Optional). A retry sends it to the agent');
       expect(html).toContain(
-        'placeholder="e.g. Fixed syntax error in spec, rerun with higher retry cap..."',
+        'placeholder="e.g. The spec is fixed now; read its Details section again"',
       );
     });
 
@@ -978,5 +978,55 @@ describe('Reply to the agent from the halt modal (#M8.4·2)', () => {
       // The reply can be written there too.
       expect(await view.findByTestId('run-reply-input')).toBeTruthy();
     });
+  });
+});
+
+describe('The retry note and the clarification answers (#M8.4·3)', () => {
+  const labelOf = (haltData: HaltModalData) => {
+    const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+    return html.match(/<label for="halt-resolution-note"[^>]*>([^<]*)<\/label>/)![1];
+  };
+
+  it('says that a retry sends the note to the agent, and that a skip or an abort only records it', () => {
+    const label = labelOf({ taskId: 'A1', reason: 'HARNESS_EXECUTION_FAILED', message: 'boom' });
+    expect(label).toBe(
+      'Note (Optional). A retry sends it to the agent; a skip or an abort only records it:',
+    );
+  });
+
+  it('says the same on a halt that can be approved, where the note is required to approve', () => {
+    const label = labelOf({ taskId: 'A1', reason: 'REWORK_CAP_EXCEEDED', message: 'm' });
+    expect(label).toBe('Note (required to approve as is). A retry sends it to the agent:');
+  });
+
+  it('takes one answer for each question of a clarification halt, and sends them in order', async () => {
+    const { fireEvent, render } = await import('@testing-library/react');
+    const onResolve = vi.fn().mockResolvedValue(true);
+    const view = render(
+      React.createElement(HaltModal, {
+        isOpen: true,
+        onResolve,
+        haltData: {
+          taskId: 'A1',
+          reason: 'NEEDS_CLARIFICATION',
+          message: 'Halted: Task requires clarification (2 question(s) pending).',
+          clarificationQuestions: ['Which table holds the run records?', 'May I add a column?'],
+        },
+      }),
+    );
+    const submit = view.getByTestId('halt-resolve-clarify-btn') as HTMLButtonElement;
+    expect(view.queryByTestId('halt-modal-answer-2')).toBeNull();
+    // One answer is not an answer to both questions.
+    fireEvent.change(view.getByTestId('halt-modal-answer-0'), {
+      target: { value: ' The executions table. ' },
+    });
+    expect(submit.disabled).toBe(true);
+    fireEvent.change(view.getByTestId('halt-modal-answer-1'), { target: { value: 'Yes.' } });
+    expect(submit.disabled).toBe(false);
+
+    fireEvent.click(submit);
+    await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+    expect(onResolve).toHaveBeenCalledWith('clarify', undefined, ['The executions table.', 'Yes.']);
+    view.unmount();
   });
 });

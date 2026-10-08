@@ -8,6 +8,7 @@ import {
   HarnessModelStore,
   MigrationRunner,
   seedDefaultPipelines,
+  seedDefaultSkills,
   type DatabaseManager,
 } from '../src/db/index.js';
 import { buildApp, createDaemonServer } from '../src/server/index.js';
@@ -51,6 +52,7 @@ describe('register and verify models (M7.2·2)', () => {
     directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-verify-test-'));
     dbManager = createDatabaseManager({ dbPath: path.join(directory, 'test.db') });
     new MigrationRunner(dbManager.getDatabase(), DEFAULT_MIGRATIONS).runPendingMigrations();
+    seedDefaultSkills(dbManager.getDatabase());
     cwds = [];
   });
 
@@ -290,7 +292,7 @@ exit 1
   });
 
   describe('pipeline rule', () => {
-    const stage = (model: string) => ({ harness: 'codex', model });
+    const stage = (model: string) => ({ harness: 'codex', model, skill: 'refine-report' });
     const body = (name: string, model: string) => ({
       name,
       refine: stage('base'),
@@ -328,7 +330,10 @@ exit 1
         const noAdapter = await app.inject({
           method: 'POST',
           url: '/api/pipelines',
-          payload: { ...body('No adapter', 'base'), review: { harness: 'agy', model: 'gemini-3' } },
+          payload: {
+            ...body('No adapter', 'base'),
+            review: { skill: 'review-report', harness: 'agy', model: 'gemini-3' },
+          },
         });
         expect(noAdapter.statusCode).toBe(400);
         expect(noAdapter.json().error.message).toBe(

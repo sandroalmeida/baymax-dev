@@ -9,6 +9,7 @@ interface ResolveRequestBody {
   note?: unknown;
   force?: unknown;
   answers?: unknown;
+  reply?: unknown;
 }
 
 export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
@@ -60,9 +61,16 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
-      const { action, taskId, note, force, answers } = body;
+      const { action, taskId, note, force, answers, reply: replyText } = body;
 
-      const validActions: HaltResolutionAction[] = ['retry', 'skip', 'abort', 'clarify', 'approve'];
+      const validActions: HaltResolutionAction[] = [
+        'retry',
+        'skip',
+        'abort',
+        'clarify',
+        'approve',
+        'reply',
+      ];
       if (
         !action ||
         typeof action !== 'string' ||
@@ -72,7 +80,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
           error: {
             code: 'BAD_REQUEST',
             message:
-              "Invalid resolution action. Must be 'retry', 'skip', 'abort', 'clarify', or 'approve'.",
+              "Invalid resolution action. Must be 'retry', 'skip', 'abort', 'clarify', 'approve', or 'reply'.",
             statusCode: 400,
           },
         });
@@ -111,6 +119,16 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
+      if (replyText !== undefined && typeof replyText !== 'string') {
+        return reply.status(400).send({
+          error: {
+            code: 'BAD_REQUEST',
+            message: 'Field "reply" must be a string if provided.',
+            statusCode: 400,
+          },
+        });
+      }
+
       const resolutionAction = action as HaltResolutionAction;
       const isForce = Boolean(force);
 
@@ -123,6 +141,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
             taskId: typeof taskId === 'string' ? taskId.trim() || undefined : undefined,
             note: typeof note === 'string' ? note.trim() || undefined : undefined,
             answers: answers as string[] | undefined,
+            reply: typeof replyText === 'string' ? replyText : undefined,
           });
           return reply.status(200).send({
             data: {
@@ -155,14 +174,20 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         }
       }
 
-      if (resolutionAction === 'clarify' || resolutionAction === 'approve') {
+      if (
+        resolutionAction === 'clarify' ||
+        resolutionAction === 'approve' ||
+        resolutionAction === 'reply'
+      ) {
         return reply.status(409).send({
           error: {
             code: 'CONFLICT',
             message:
               resolutionAction === 'approve'
                 ? 'Approval needs a queue run to record it and a report to write it to.'
-                : 'Clarification needs a queue run to write the answers to.',
+                : resolutionAction === 'reply'
+                  ? 'A reply needs a queue run whose session it continues.'
+                  : 'Clarification needs a queue run to write the answers to.',
             statusCode: 409,
           },
         });

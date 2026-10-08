@@ -11,6 +11,7 @@ import {
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
+import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
@@ -22,8 +23,13 @@ import type { ReworkPhaseOptions, ReworkPhaseResult } from '../types.js';
  * Builds the canonical rework prompt for the target task document.
  * `operatorNote` is the note of the retry that started the phase, when it had one.
  */
-export function buildReworkPrompt(taskFilePath: string, operatorNote?: string): string {
-  return withOperatorNote(`/address-report-review ${taskFilePath}`, operatorNote);
+export function buildReworkPrompt(
+  taskFilePath: string,
+  operatorNote?: string,
+  /** The key of the stage's skill; the phase's built-in when the stage names none. */
+  skill: string = PHASE_BUILTIN_SKILL.rework,
+): string {
+  return withOperatorNote(`/${skill} ${taskFilePath}`, operatorNote);
 }
 
 /**
@@ -73,7 +79,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildReworkPrompt(options.taskFilePath, options.operatorNote),
+    buildReworkPrompt(options.taskFilePath, options.operatorNote, options.skill),
     workingDirectory,
     options.outcomeSchemaDir,
   );

@@ -7,6 +7,7 @@ import { PipelineStore } from '../db/pipelines.js';
 import { QueueStore, type QueueItemRecord } from '../db/queue.js';
 import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
 import { ExecutionStore, type ExecutionRecord } from '../db/executions.js';
+import { SkillStore } from '../db/skills.js';
 import { getTranscriptsDir } from '../db/paths.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
@@ -19,6 +20,7 @@ import {
   type TranscriptStream,
 } from './transcript.js';
 import type { HarnessKind } from '../types/index.js';
+import { stageSkill } from '../types/phaseSkills.js';
 import { recordExecutionCost } from '../cost/ledger.js';
 import { estimateTokenUsage, parseTokenUsage, tokenUsageFromEvents } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
@@ -1483,7 +1485,7 @@ export class DrainCoordinator {
           sessionId: reply.continued.sessionId,
         });
       }
-      const started = { ...options, operatorNote };
+      const started = { ...options, operatorNote, skill: stageSkill(phase, stageConfig) };
       switch (phase) {
         case 'refine':
           return runRefinementPhase(started);
@@ -1564,6 +1566,7 @@ export class DrainCoordinator {
                   model: stageConfig.model,
                   effort: stageConfig.effort,
                   sandbox: stageConfig.sandbox,
+                  ...this.skillStarted(store, phase, stageConfig, continuesExecutionId),
                   continuesExecutionId,
                   command: invocation.command,
                   args: invocation.args,
@@ -1711,6 +1714,26 @@ export class DrainCoordinator {
         writer = null;
       },
     };
+  }
+
+  /**
+   * The skill an execution is recorded with: the stage's skill and that skill's current version
+   * in the registry. A reply turn names no skill, so it repeats what the execution it continues
+   * was started with.
+   */
+  private skillStarted(
+    store: ExecutionStore,
+    phase: HarnessPhase,
+    stageConfig: PipelineStageConfig,
+    continuesExecutionId?: string,
+  ): { skillKey: string; skillVersion: number | null } {
+    const continued = continuesExecutionId ? store.get(continuesExecutionId) : null;
+    if (continued?.skillKey) {
+      return { skillKey: continued.skillKey, skillVersion: continued.skillVersion };
+    }
+    const skillKey = stageSkill(phase, stageConfig);
+    const stored = new SkillStore(this.options.db.getDatabase()).getSkill(skillKey);
+    return { skillKey, skillVersion: stored?.version ?? null };
   }
 
   /**

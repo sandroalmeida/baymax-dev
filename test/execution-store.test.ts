@@ -338,7 +338,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     migration018.up(db);
     expect(columns().at(-1)).toBe('continues_execution_id');
     expect(store.get('reply-1')).toMatchObject({ continuesExecutionId: null });
-    expect(DEFAULT_MIGRATIONS.at(-1)).toBe(migration018);
+    expect(DEFAULT_MIGRATIONS[17]).toBe(migration018);
   });
 
   it('marks only unfinished records interrupted', () => {

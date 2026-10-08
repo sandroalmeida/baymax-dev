@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Add a reply box to agent halts</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Add a reply box to agent halts</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.4-same-session-reply/task-add-a-reply-box-to-halts.html"><code>task-add-a-reply-box-to-halts.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 12 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1671</span> / <span style="color:var(--bad)">−37</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The owner can now answer a halted agent from the UI. The halt modal has a reply field and
+       <b>Send reply</b>, and the run details page has the same box under the output of the task's
+       newest execution. Both post <code>{ action: "reply", taskId, reply }</code>, the daemon action
+       that #M8.4·1 shipped. Reply turns are shown under the execution they continued: the message
+       sent, then that turn's output, live while it runs. Only the UI changed; nothing under
+       <code>src/</code> did. Look hardest at <code>replyAvailability</code>
+       (<code>ui/src/replyAvailability.ts</code>), which repeats the daemon's rules in the UI, and at
+       where the operator entry's text comes from (the reply turn's stored command).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>#M8.4·1 let a reply continue a halted agent's own session, but only through
+     <code>POST /api/queue/resolve</code>. The cockpit had no place to type the answer.</p>
+  <ul>
+    <li>A halt that asks the owner a question should be answered where it is shown.</li>
+    <li>When a reply cannot be sent, the owner should learn why before typing, and should know that a retry starts a new session without the conversation.</li>
+    <li>The run details page already shows what the agent output. The owner's reply and the agent's next turn belong under it.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.4-same-session-reply/task-add-a-reply-box-to-halts.html"><code>task-add-a-reply-box-to-halts.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The halt modal shows the agent's summary and questions as text. Its actions are Retry, Skip, Abort, Clarify and Approve. None of them sends the owner's words to the agent's session.</li>
+        <li>The run details page lists executions and their output and sends nothing.</li>
+        <li>A reply turn is one more row in the list. Nothing shows which execution it continued, or what was sent.</li>
+        <li>A <code>SESSION_LOST</code> halt shows its label and Baymax's message only.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>On a halt a reply answers, the modal shows a reply field and <b>Send reply</b>, and a button that opens the task's run details on the halted run's output.</li>
+        <li>The run details page shows the same box under the task's newest execution while the run is halted on that task.</li>
+        <li>Under an execution's output, each turn that continued it is shown in order: the message sent, then that turn's output.</li>
+        <li>When a reply is not possible the field is absent, the reason is shown, and the retry button reads <b>Retry in a new session</b>. A <code>SESSION_LOST</code> halt says the session could not be continued and that nothing further ran.</li>
+        <li>A send that is refused, or that gets no answer, shows the error and keeps the text.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/replyAvailability.ts</span> (new)</h3>
+      <p>One function decides, for both surfaces, whether a reply is offered.
+         <code>replyAvailability(halt, newest)</code> returns <code>null</code> for a halt a reply does
+         not answer, <code>{ available: true, executionId }</code>, or
+         <code>{ available: false, why }</code>. It repeats the daemon's checks that need no CLI, in
+         the daemon's order (<code>prepareReply</code>, <code>src/orchestrator/drainCoordinator.ts</code>).
+         <code>REPLY_HALT_REASONS</code> and <code>harnessContinuesSessions</code> are the UI's copies
+         of <code>REPLYABLE_HALT_REASONS</code> and of which harnesses <code>replyCommand</code> gives a
+         command for. <code>checkReply</code> reads the task's newest execution
+         (<code>GET /api/executions?taskId=…&amp;limit=1</code>) and judges it; a read that fails gives
+         <code>unchecked: true</code> with the daemon's message, and no field. The file also holds the
+         words both surfaces show: <code>replyUnavailableText</code>, <code>SESSION_LOST_TEXT</code>
+         and the retry label.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">57</span>  <span class="add">export function replyAvailability(</span>
+<span class="ln">58</span>  <span class="add">  halt: ReplyHalt,</span>
+<span class="ln">59</span>  <span class="add">  newest: ReplyTarget | null,</span>
+<span class="ln">60</span>  <span class="add">): ReplyAvailability | null {</span>
+<span class="ln">61</span>  <span class="add">  if (!isReplyHalt(halt.reason)) return null;</span>
+<span class="ln">62</span>  <span class="add">  const no = (why: string): ReplyAvailability =&gt; ({ available: false, why });</span>
+<span class="ln">63</span>  <span class="add">  if (!newest) return no('this task has no run to reply to');</span>
+<span class="ln">64</span>  <span class="add">  if (newest.state === 'running') return no("the task's newest run is still going");</span>
+<span class="ln">65</span>  <span class="add">  if (newest.haltReason === 'SESSION_LOST') {</span>
+<span class="ln">66</span>  <span class="add">    return no(</span>
+<span class="ln">67</span>  <span class="add">      "the last turn was answered by another session, so the agent's session cannot be continued from it",</span>
+<span class="ln">68</span>  <span class="add">    );</span>
+<span class="ln">69</span>  <span class="add">  }</span>
+<span class="ln">70</span>  <span class="add">  if (halt.executionId !== newest.id &amp;&amp; halt.readFromReport !== true) {</span>
+<span class="ln">71</span>  <span class="add">    return no("this halt did not follow an agent's run");</span>
+<span class="ln">72</span>  <span class="add">  }</span>
+<span class="ln">73</span>  <span class="add">  if (!newest.sessionId) return no('the halted run stored no session ID');</span>
+<span class="ln">74</span>  <span class="add">  if (!harnessContinuesSessions(newest.harness)) {</span>
+<span class="ln">75</span>  <span class="add">    return no(`${newest.harness} sessions cannot be continued`);</span>
+<span class="ln">76</span>  <span class="add">  }</span>
+<span class="ln">77</span>  <span class="add">  return { available: true, executionId: newest.id };</span>
+<span class="ln">78</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/replyAvailability.ts:57–78 · 84–100</span></div>
+        <p>One function decides for both surfaces, in the daemon's order, and its two lists are compared with the daemon's own exports. I went one step further and compared its answers with the daemon's, on real records. In a copy of this working tree outside the repository, every reply that the daemon's end-to-end tests of #M8.4·1 send (<code>test/release-gate-e2e.test.ts</code>) was first put to <code>checkReply</code>, with the halt as <code>GET /api/queue/halt-status</code> gives it and the record as <code>GET /api/executions?taskId=…&amp;limit=1&amp;projectId=…</code> gives it. Of 34 replies in 20 tests, 26 were judged alike: 16 were offered and accepted, and 10 were refused by both for the same reason (two harnesses, a missing session ID, a turn another session answered, two halts that followed no execution, and four halts whose reason is not on the list). Three were offered and then refused by the daemon, each for one of the two checks the report leaves to it: a task ahead in the queue, and twice a CLI that lost a resume flag. The other five do not apply: four had no text, or a number in its place, which the UI cannot send, and one was sent while the run was not halted. No answer differed in any other way.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/HaltModal.tsx</span></h3>
+      <p><code>HaltResolutionAction</code> gains <code>reply</code>, and <code>HaltModalData</code>
+         gains <code>executionId</code> and <code>readFromReport</code>. Three props are new:
+         <code>reply</code> (the check's answer; null until it is made and for other halts),
+         <code>onOpenRunDetails</code>, and a fourth argument of <code>onResolve</code> that carries the
+         reply text. With <code>reply.available</code> the modal shows the reply field and
+         <b>Send reply</b>, disabled until the field holds more than spaces. With
+         <code>available: false</code> it shows <code>replyUnavailableText</code> and no field. A
+         <code>SESSION_LOST</code> halt shows <code>SESSION_LOST_TEXT</code>. In those two cases the
+         retry button reads <b>Retry in a new session</b>; in every other case it reads
+         <b>Retry Task</b>, as before. The other actions call <code>onResolve</code> with the three
+         arguments they always passed. A refused send keeps the reply and the note; a new halt starts
+         with an empty field.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">519</span>  <span class="del">Retry Task</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">628</span>  <span class="add">{retryStartsNewSession ? NEW_SESSION_RETRY_LABEL : 'Retry Task'}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HaltModal.tsx:338–346 · ui/src/theme.css</span></div>
+        <p>The modal's reply field has no style of its own. Its two classes, <code>baymax-input</code> and <code>halt-modal-answer-input</code>, have no rule in <code>ui/src/theme.css</code>, so it is the browser's default textarea. In Chrome it is 598 by 36 px, two rows in a monospace font, above a note input of 598 by 34 px that is styled. The box on the run details page got <code>min-height: 96px</code>. The field works and can be dragged larger. Optional: give it the note input's look and room for a few lines. The clarification answers carry the same class and look the same; they are older than this change.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/HaltModal.tsx:354–367 · ui/src/App.tsx:1025–1041</span></div>
+        <p>A reply typed in the modal is lost when the owner clicks <b>Open run details</b>. The modal is unmounted with the cockpit, so the text is not in the box on the run details page and not in the modal on the way back. Through the app against the fake daemon: I typed half a sentence, opened the run details (the box was empty), went back and opened the modal again (the field was empty). The words beside the button invite this step: “to read what the agent did, or to reply from there”. Optional: hold the text in <code>App.tsx</code> and give it to both fields.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/RunDetailsView.tsx</span></h3>
+      <p><code>ExecutionView</code> gains <code>continuesExecutionId</code>.
+         <code>continuedTurns(execution, all)</code> follows that link from an execution to the turn
+         that continued it, and on to the next; it never orders by time. When an execution's output
+         is open, each of those turns is shown below it: an entry headed “Reply sent to the agent”
+         with the last argument of the turn's stored command, then the turn's own
+         <code>TranscriptView</code>. Three props are new: <code>halt</code>, <code>onReply</code>
+         and <code>openOutputOf</code>. The reply box (<code>ReplyBox</code>, in the same file) is
+         shown under the last turn when that turn is the task's newest execution, the halt is on this
+         task, and the check allows it. Where the box would be, an unavailable reply shows its
+         reason, and a lost session its explanation. The page still reads with GET only; the reply
+         is sent by the handler the app gives it.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— not present —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">258</span>  <span class="add">const newest = executions?.[0] ?? null;</span>
+<span class="ln">259</span>  <span class="add">const haltedHere = halt &amp;&amp; halt.taskId === task.id ? halt : null;</span>
+<span class="ln">260</span>  <span class="add">const sessionLost = haltedHere?.reason === 'SESSION_LOST';</span>
+<span class="ln">261</span>  <span class="add">const replyCheck = haltedHere &amp;&amp; !sessionLost ? replyAvailability(haltedHere, newest) : null;</span>
+<span class="com">…</span>
+<span class="ln">363</span>  <span class="add">const turns = outputOpen ? continuedTurns(execution, executions) : [];</span>
+<span class="ln">364</span>  <span class="add">const lastTurn = turns[turns.length - 1] ?? execution;</span>
+<span class="ln">365</span>  <span class="add">const endsAtNewest = outputOpen &amp;&amp; lastTurn.id === newest?.id;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:101–112 · 459–497</span></div>
+        <p><code>continuedTurns</code> follows the records' own links and ends on records that name each other; with the turns chosen by time, three to five tests fail. I drove this page in headless Chrome against the daemon, with the stand-in CLIs and the UI built from this working tree. A reply sent from the box appeared under the halted run's output as the entry the report describes: the reply, a blank line, the outcome instruction. The turn's output below it was marked live and showed the turn's first line while the stand-in CLI was held. When the turn ended without moving the badge, the run halted as <code>STATUS_UNCHANGED</code> and the box came back under that turn. A second reply from there let the run go on through implement and review to its end. The page then showed both turns in order under the first run's output, each with a row of its own, and no box. The daemon recorded two <code>reply</code> resolutions with the texts as typed.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:258–261 · 490–494</span></div>
+        <p>The page judges the halt with its own list of executions, and that list can be one poll older than the halt. For about a second after a halt arrives the page shows the notice for a run that is “still going”, and only then the box. The measurements, the reason it does not block and the fix are in the first <code>FINDING</code> under General comments. I recommend taking it before the commit.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p><code>currentHalt</code> is the modal's halt data while the run is halted, and null
+         otherwise (the modal keeps the last halt's data after the run moves on). An effect makes the
+         check for it with <code>checkReply</code> and clears the answer first, so one halt's answer
+         is never shown for the next. <code>handleResolveHalt</code> is split: <code>resolveHalt</code>
+         posts the resolution and follows the run, and returns the outcome; the modal's handler and
+         the run details page's <code>handleReplyFromRunDetails</code> both use it. The request body
+         gains <code>reply</code>. The modal's button opens the run details with
+         <code>outputOf</code> set to the execution a reply would continue, or the one the halt
+         followed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">856</span>  <span class="del">{ action, taskId: haltModalData?.taskId, note, answers },</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">879</span>  <span class="add">{ action, taskId: haltModalData?.taskId, note, answers, reply },</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:374 · 379 · 384 · 888–893 · 1037 · ui/src/components/RunDetailsView.tsx:485 · 490</span></div>
+        <p>Seven of my 47 mutations leave every test green. The code is right in all seven; these are the lines that no test holds.</p>
+        <ul>
+          <li><b>Line 374</b>, <code>setReplyCheck(null)</code>. Without it the first halt's answer stays on the modal until the second halt's check is back. The tour above gives this line as the reason that “one halt's answer is never shown for the next”.</li>
+          <li><b>Line 379</b>, <code>if (current)</code>: an answer that comes back after the halt has changed.</li>
+          <li><b>Line 384</b>, the effect's dependency on the halt. With the halt's task ID in its place nothing fails. In every flow I could build the run leaves <code>halted</code> between two halts, so the check is made again either way.</li>
+          <li><b>Line 1037</b>, <code>setIsHaltModalOpen(false)</code> in the link's handler. The report says the link closes the modal.</li>
+          <li><b><code>RunDetailsView.tsx</code> lines 485 and 490</b>, <code>endsAtNewest</code> on the two notices (two mutations). With <code>outputOpen</code> in its place a notice is shown under an older run's output too. The same condition on the box is held.</li>
+          <li><b>Lines 888 to 893</b>, the console line “Reply sent”.</li>
+        </ul>
+        <p>Two tests would hold the first and the fourth, and both pass on this code in my copy. One: a second halt on the same task, while <code>GET /api/executions</code> is held, shows neither the field nor a notice, and the retry reads “Retry Task”, until the read is let go. Two: the link, then <b>Back</b>, and the dialog is closed.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:373–384</span></div>
+        <p>A check that failed is not made again while the halt stands. Through the app against the fake daemon: <code>GET /api/executions</code> answered <code>503</code> when the halt arrived and was readable a moment later. After 2.5 s the modal still said “Whether a reply is possible could not be checked” with <b>Retry in a new session</b>, while the run details page, opened from the modal's own button, read for itself and offered the reply box. The report asks for the notice and nothing more, so this is as specified. Optional: make the check again when the modal is opened, or let the notice carry a “Check again” button.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/haltResolution.ts</span>, <span class="file">ui/src/serverRunState.ts</span></h3>
+      <p>Types only. <code>HaltResolutionRequest</code> gains <code>reply</code>.
+         <code>ServerHalt</code> gains <code>executionId</code> and <code>readFromReport</code>, which
+         the daemon has sent on <code>GET /api/queue/halt-status</code> since #M8.4·1.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>Styles for the modal's two notices and for the reply turn, the operator entry and the reply
+         box on the run details page. The modal's reply field uses the class the clarification
+         answers use.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The Run details paragraph no longer says the page is read-only without exception, and a new
+         paragraph, “Reply to a halted agent”, describes the box in both places, the checks, the
+         notices and the reply turns.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-reply-availability.test.ts</span> (new, 17 tests)</h3>
+      <p>The UI's list of reasons against the daemon's <code>REPLYABLE_HALT_REASONS</code>;
+         <code>harnessContinuesSessions</code> against <code>replyCommand</code> for eight harness
+         names, with both answers shown to occur; every outcome of <code>replyAvailability</code> and
+         the order of its checks; <code>checkReply</code>'s request, what it judges, when it asks
+         nothing, and a failed read; the words of the two notices.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-halt-modal.test.ts</span> (22 tests added)</h3>
+      <p>The modal on its own: the field and the button, the trimmed text and the note, a refused
+         send, a new halt, the unavailable notice, the state before the check, a lost session, and
+         the link. Through the app against the fake daemon: the whole send with the exact request
+         body, a refusal, a request with no answer, one case for each failing check, a failed check,
+         three halts that are not reply halts, a <code>SESSION_LOST</code> halt, and the link into
+         the run details. The existing tests are unchanged.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-reply-availability.test.ts · test/ui-halt-modal.test.ts:555–982 · test/ui-run-details.test.tsx:785–1218</span></div>
+        <p>The tests hold the change. In a copy of this working tree outside the repository I ran the seven mutations the ninth criterion names, in ten variants. Each turned tests red, and the counts are the Test plan's: a reason removed 1; no check that the halt followed the execution 4; no check for a session ID 4; the text cleared on a refusal 3 in the modal and 4 on the run details page; the reply posted as <code>note</code> 2; the turns chosen by time 5 (3 when only reply turns are taken); the box shown for another task's halt 1, and when the run is not halted 1. The six further ones the Test plan lists gave its counts too (4, 9, 1, 1, 1 and 2). Of 47 mutations in all, 40 turn a test red; the note on <code>App.tsx</code> names the other seven. Each file was put back from a saved copy after its run and its checksum compared. The three test files passed six more times in a row, in 9.4 to 9.5 s each.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-run-details.test.tsx</span> (16 tests added)</h3>
+      <p><code>continuedTurns</code> on records out of time order and on records that name each
+         other; where the box is and is not; sending, a refusal and a thrown error; two reply turns
+         under one execution with an unrelated run between them; and through the app, a reply
+         followed by the new turn's record and a line that arrives on the socket.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>The fake daemon's <code>GET /api/executions</code> now honours <code>limit</code>, as the
+         daemon does, and <code>POST /api/queue/resolve</code> can be told to accept a retry or a
+         reply, or to refuse with a message. Without that setting it answers as before.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The UI repeats daemon rules</h3>
+      <p>The seven reasons, the three harness names and five checks of <code>prepareReply</code>
+         are written a second time in the UI. Two tests compare the copies with the daemon's own
+         code, so a change on one side fails CI. The daemon still decides: the UI never sends
+         anything the daemon would not check again. One difference is known. The UI reads the newest
+         execution of the task in the project; the daemon reads the newest of the queue item
+         (<code>latestForQueueItem</code>). They differ only when the same task was queued before and
+         the current queue item has no execution yet. The UI may then offer the box, the daemon
+         answers <code>409</code>, and its message is shown with the text kept.</p>
+    </div>
+    <div class="card">
+      <h3>② What the operator entry shows</h3>
+      <p>The entry shows the last argument of the reply turn's stored command. That is the whole
+         message Baymax sent: the owner's reply, a blank line, then the outcome instruction Baymax
+         adds to every prompt. The entry says so. Showing the reply alone would need the daemon to
+         store it per execution, and this task does not change the daemon. Both resume commands put
+         the message last (<code>claude … -p -- &lt;message&gt;</code>,
+         <code>codex exec resume … -- &lt;id&gt; &lt;message&gt;</code>). Also to weigh: the retry
+         label changes only when a reply is unavailable or the session is lost, as the report says,
+         though a retry of any agent halt starts a new session.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — answer from the cockpit</td><td>Through the app: a <code>NEEDS_OWNER_DECISION</code> halt shows the summary, the question, the reply field and Send reply; the check asked <code>GET /api/executions?taskId=…&amp;limit=1&amp;projectId=p1</code> once; the body posted to <code>/api/queue/resolve</code> equals <code>{ action: "reply", taskId, reply: "Drop it." }</code>; the modal closes and the cockpit is still the view shown.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — the continued turn under the reply</td><td>Through the app on the run details page: after the send, the reply turn's record appears under the halted execution's output as an entry holding the message sent, with its own transcript marked live; a <code>task:event</code> frame for that execution appears in it; the halted run's own output is still above.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — where the box is</td><td>Under the newest execution's output and not under an older one; absent with no halt, with a halt on another task, and for <code>REVIEW_GATE_FAILED</code>; the request it sends equals the modal's.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — reply not possible</td><td>Six cases through the app (no execution, still running, answered by another session, halt did not follow the newest execution, no session ID, OpenCode): no field, the reason shown, retry reads “Retry in a new session”. The same notice on the run details page. A failed check says it could not be made, with the daemon's message.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — <code>SESSION_LOST</code></td><td>The explanation is shown in the modal and on the run details page, there is no field, the retry reads “Retry in a new session”, and no execution is read for the check.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — other halts unchanged</td><td><code>REVIEW_GATE_FAILED</code>, <code>FOREIGN_GIT_CONFLICT</code> and <code>NEEDS_CLARIFICATION</code>: no field, no notice, no link, no request to <code>/api/executions</code>, retry reads “Retry Task”. The 33 tests that were in <code>test/ui-halt-modal.test.ts</code> pass with no line of them changed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — refused or failed send</td><td>Modal: a <code>409</code> shows the daemon's message, the dialog stays open, the text is kept; the same with the daemon unreachable (“Resolve request failed: Failed to fetch”). Run details: the same two cases, with the error under the box.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — the copies cannot drift unseen</td><td>The UI's list equals <code>REPLYABLE_HALT_REASONS</code>. For <code>claude</code>, <code>claude-code</code>, <code>codex</code>, <code>opencode</code>, <code>homelab</code>, <code>Claude</code>, <code>CODEX</code> and an unknown name, the UI's answer equals whether <code>replyCommand</code> gives a command.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC9 — mutations, 14 in all</td><td>Each turned at least one test red and was restored from a saved copy, the file's checksum checked. The seven the criterion names: a reason removed (1 test fails); no check that the halt followed the execution (4); no check for a session ID (4); the text cleared on a refusal, in the modal (3) and on the run details page (4); the reply posted as <code>note</code> (2); turns chosen by time (5); the box shown when the run is not halted on this task (1). Seven more: OpenCode said to continue sessions (4); the retry label never changing (9); the box under any open output (1); the check judging the oldest record (1); Send enabled on spaces alone (1); no explanation for a lost session (2).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC10 — docs, CI, daemon untouched</td><td><code>npm run ci</code> after the last mutation was restored: typecheck, lint, <code>prettier --check</code>, build and tests; 120 files, 1,818 tests passed (2026-10-07, Node 25.2.1; 119 files and 1,763 tests before). <code>git diff --stat HEAD -- src</code> prints nothing. <code>README.md</code> has the new paragraph.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run</td><td>The change was not opened in a browser, and no real daemon run was halted and answered through it. Every case above is a rendered component or the app against the fake daemon in happy-dom. The layout of the new field and notices has not been looked at by eye.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-07 — confidence 91 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>All ten acceptance criteria hold in the code and in the tests. <code>npm run ci</code> passed on the working tree before my edits and again after them (120 files, 1,818 tests). The seven mutations the ninth criterion names turn tests red with the counts the Test plan gives, and so do the six further ones it lists. Of 47 mutations in all, 40 turn a test red. The seven that stay green are named in the note on <code>App.tsx</code>; the code is right in all seven.</p>
+    <p>The Test plan names two things that were not run. I ran both, in a copy outside the repository. First, the UI's check beside the daemon's own answer, for each of the 34 replies that the daemon's end-to-end tests send: 26 were judged alike, three differed in the way the report allows, and none differed otherwise. Second, the built UI in headless Chrome against the daemon with the stand-in CLIs: a reply from the modal that runs on to <code>Done</code>; a refusal that keeps the reply and the note; and two replies in a row from the run details page, with the first turn's output seen arriving live under the reply.</p>
+    <p>One defect of low severity goes out with this change if it is committed as it is. When a halt arrives while the run details page is open, the page says “A reply is not possible: the task's newest run is still going” for about a second, and only then shows the reply box (1.1 to 1.3 s in the browser; at most about 2 s, the time between two reads). Nothing wrong can be done while it shows, and no clause of the report says when the page must read again, so it does not block. It is about three lines and one test, and I recommend taking it before the commit. It is the first <code>FINDING</code> under General comments.</p>
+    <p>Two more <code>FINDING</code> notes are there. The run details page offers the reply box without showing what the agent asked (<code>[ADJACENT]</code>). A halt that followed no agent's run is told about a session and a conversation (<code>[COSMETIC]</code>). Five optional notes are inline: the modal's reply field has no style of its own; a reply typed in the modal is lost when the run details are opened from it; seven lines that no test holds; a failed check that is never made again; and a pointer from <code>RunDetailsView.tsx</code> to the first <code>FINDING</code>. Three praise notes hold the evidence.</p>
+    <p>For your QA, or for the first real run when QA is waived: no real agent was halted and answered through this UI, in this review or in the implementation, because that spends tokens. Watch the first real reply. Look at the reply field in the modal, which is two rows in the browser's default look. Look at what the run details page shows in the second after a turn ends in a halt. And see whether a real Claude turn writes its question as text: if it does not, the question is in the modal and not on the run details page.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the diff of the ten modified code files and the two new ones. I took no claim as given. Nothing blocks.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck (backend and UI), lint, format and build are clean, and 120 files and 1,818 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to the report and to this file. The twelve code files have the same checksums now as when I began.</li>
+      <li><b>The criteria.</b> All ten hold.
+        <ul>
+          <li><b>1:</b> through the app against the fake daemon, with the request body compared whole. In the browser against the daemon: the modal showed the daemon's message and both questions, <b>Send reply</b> was disabled until text was typed, the reply was recorded as the run's resolution with its outer spaces gone and no note, the dialog closed, and the report reached <code>Done</code>.</li>
+          <li><b>2:</b> through the app, and in the browser: the entry held the reply, a blank line and the outcome instruction, and the turn's output was marked live with its first line while the stand-in CLI was held.</li>
+          <li><b>3:</b> the box is under the newest execution only, and only while the run is halted on this task; both surfaces post the same body. A mutation of each of these turns a test red.</li>
+          <li><b>4:</b> six cases through the app, one for each of checks 2 to 6 and two for check 2, each with its reason, no field and the new label; and the notice on the run details page for a run with no session ID.</li>
+          <li><b>5:</b> in the modal and on the run details page, and no execution is read for it.</li>
+          <li><b>6:</b> the three reasons it names show no field, no notice and no link, read nothing, and keep “Retry Task”. The diff of <code>test/ui-halt-modal.test.ts</code> is 429 added lines in one block at the end and no line removed, so the 33 older tests are as they were. The other actions still call <code>onResolve</code> with three arguments, and their request body has no <code>reply</code> key, because an undefined value is left out of the JSON.</li>
+          <li><b>7:</b> a <code>409</code> and a request with no answer, in both places. In the browser the daemon's own refusal (“Reply preflight failed: refine: claude 9.9.9 (Claude Code) does not accept --resume”) was shown in the modal, which stayed open with the reply and the note still in their fields.</li>
+          <li><b>8:</b> the two comparisons are with the daemon's own exports, and a mutation of either copy turns them red: a reason removed or added, OpenCode allowed, the lower-casing dropped. The note on <code>replyAvailability.ts</code> compares the answers themselves.</li>
+          <li><b>9:</b> the seven mutations it names, each red (note on the tests).</li>
+          <li><b>10:</b> the README's new paragraph says nothing that the code does not do, CI passes, and <code>git diff --stat HEAD -- src</code> prints nothing.</li>
+        </ul>
+      </li>
+      <li><b>The browser.</b> Chrome 154 in headless mode, driven over its debugging port, against <code>createDaemonServer</code> with the default coordinator and adapters, the release gate's stand-in CLIs, a disposable repository with a local bare remote, and the UI built from this working tree (the build gave the same asset names as the one CI made). Three flows, all in a copy outside the repository: a reply from the modal; a reply the daemon refuses; and two replies in a row from the run details page, the first with the turn held so that its live output could be seen. The page logged no error in any of them. The findings below come from these runs.</li>
+      <li><b>Through the app against the fake daemon,</b> in the same copy, eight cases that the suite does not have: a second halt on the same task (the check is made again, and nothing of the first answer is shown meanwhile); the link and the way back (the dialog is closed); a second halt seen from the run details page (an empty box under the reply turn); the second after a halt on that page (the first <code>FINDING</code>); a halt with a reply reason and no task; a failed fetch in finalize under <code>HARNESS_EXECUTION_FAILED</code>; a reply typed in the modal before the run details are opened; and a check whose read fails.</li>
+      <li><b>The numbers in this writeup.</b> 12 files, +1,671 / −37, the line numbers in the tour and the test counts (17, 22 and 16) are right. One slip: the ninth row of the Test plan says “Seven more” and lists six. With the eight runs for the seven named mutations, that is the 14 it counts.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Node.</b> <code>.nvmrc</code> pins 22 and this machine runs 25.2.1, as the Test plan's own run did. I saw nothing in the change that needs a newer Node than 22.</li>
+      <li><b>A halt with a reply reason and no task.</b> A run that fails outside any task halts as <code>UNEXPECTED_STATUS</code> with no task ID. The UI then shows no field, no notice and no link, reads nothing, and keeps “Retry Task”. The report's checks start from a task, and the daemon has a refusal of its own for this halt (“not tied to a task”). I take the UI's silence as right: no agent ran, so there is no conversation to warn about.</li>
+      <li><b>Which execution is the newest.</b> The UI reads the newest execution of the task in the project; the daemon reads the newest of the queue item. Focus area ① says so. The report's second check names the task's list, so the code follows the report. The cost is one <code>409</code> with the text kept, for a task that was queued before and has not yet run in its new place.</li>
+      <li><b>What the retry reads when the check could not be made.</b> The report gives the label for a failed check 2 to 6 and for a halt that is not a reply halt. It does not give one for a read that failed. The UI shows “Retry in a new session” there. That is true of every retry of an agent's halt, as focus area ② says, so I accept it.</li>
+      <li><b>The notice that comes a second too early</b> (first <code>FINDING</code>) is judged against the report as written. The report says when the modal reads and what it shows until the answer is there. For the run details page it says neither. So I did not count the notice against a criterion.</li>
+      <li><b>No real agent.</b> A real halt and reply spend tokens, and the project leaves such runs to the owner. The resume commands were run on the real CLIs in #M8.4·1, through the adapters, and this change adds no command of its own.</li>
+      <li><b>The open note on <code>checkFollowing</code></b> (<code>docs/tasks/m8/notes.md</code>, from #M8.2·2) names this task as the cheapest place to take it. The report leaves it out in so many words, and <code>TranscriptView.tsx</code> is not in the diff. Accepted; the note stands as it is.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Low-severity defect that goes live with this change: when a halt arrives while the run details page is open, the page says a reply is not possible for about a second before it shows the reply box (<code>RunDetailsView</code>, <code>ui/src/components/RunDetailsView.tsx</code> lines 258 to 261 and 490 to 494).</b><br>The page judges the halt with its own list of executions, which it reads every 2 s while the task runs. The halt comes from the app's run state, which a <code>task:halt</code> frame refreshes at once. So until the page's next read, its list still shows the turn as running, and <code>replyAvailability</code> answers with check 2. The page shows “A reply is not possible: the task's newest run is still going. A retry starts the phase again in a new session, without this conversation.” The next read puts the box in its place. I measured it in headless Chrome against the daemon with the stand-in CLIs, for the halt that ends a reply turn. In three runs the notice was on the page from 41 to 129 ms after the turn ended until 1,237 to 1,310 ms after it. Through the app against the fake daemon it stayed for the full 2.0 s to the next read. By the same path it shows for the first halt of a task whose run the owner is watching on this page. Nothing wrong can be done while it shows: the page has no retry button, and the modal makes its own read when the halt arrives, so the modal is right. It does not block, because no criterion and no clause of the report says when the page reads again; the report gives that rule for the modal only (“until the answer is there, the modal shows neither the field nor a notice”). It is worth fixing, and the cheapest place is this report, before the commit: about three lines and one test. Either read the list again when the halt changes and show neither the box nor a notice until that read is back, as the modal does. Or, while the newest execution still reads <code>running</code> under a halt, show nothing and read again. The test: through the app, a running turn's record on the page, then the turn's end, the halt and a <code>task:halt</code> frame; no <code>run-reply-unavailable</code> may be on the page before the box is. One instance: the modal's check (<code>ui/src/App.tsx</code>, lines 373 to 384) does not have it. Not recorded elsewhere: the two reports that name <code>RunDetailsView</code> (#M8.2·1, #M8.2·2) do not speak of a halt, and <code>docs/tasks/m8/notes.md</code> has no entry on it.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The run details page offers the reply box without showing what the agent asked (<code>RunDetailsView</code>, <code>ui/src/components/RunDetailsView.tsx</code>; <code>ReadableEntry</code>, <code>ui/src/components/TranscriptView.tsx</code> lines 194 to 207).</b><br>The halt's summary and questions are shown in the modal only. On the run details page the box sits under the transcript, and the transcript shows a turn's end as “Turn completed” with its token counts; the outcome report that came with that event is visible only under <b>Raw</b>. A Claude run returns its report as structured output. So unless the agent also wrote its question as text, the page that takes the answer does not show the question. In the browser runs above, with the stand-in Claude CLI, the page showed the box under a transcript of three lines: the session's ID, “[fake claude] refine task-e2e-gate.html”, and “Turn completed” with its token counts. Neither of the two questions that the modal listed was on the page. The second halt of that run is the plainer case. The owner is on the run details page, where the modal is not shown, and the agent's new summary (“I looked, and did not write the file.”) is nowhere on the page. A Codex run ends with its report as JSON text, so its transcript does show it. The report did not ask for this: its Run details clause names the box, the entry and the turns. So it does not block. What is needed is already in the page's records: <code>GET /api/executions</code> returns each execution's <code>report</code> (<code>outcome</code>, <code>summary</code>, <code>questions</code>), which <code>ExecutionView</code> does not read yet. The choice for a human: show the halted turn's summary and questions above the box, or leave them to the modal. #M8.7·1, which takes a real halt and reply to <code>Done</code>, will show how often a real agent leaves its question out of its text. Not recorded elsewhere: no report and no note under <code>docs/tasks</code> names <code>agentQuestions</code> or an execution's <code>report</code> for the run details page.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[COSMETIC] On a halt that followed no agent's run, the notice and the retry button speak of a session and a conversation that do not exist (<code>replyUnavailableText</code> and <code>NEW_SESSION_RETRY_LABEL</code>, <code>ui/src/replyAvailability.ts</code> lines 103 to 114; <code>ui/src/components/HaltModal.tsx</code> lines 159 and 622 to 628).</b><br>A halt with one of the seven reasons that names no execution, and was not read from the report, fails check 4. The modal then shows “A reply is not possible: this halt did not follow an agent's run. A retry starts the phase again in a new session, without this conversation.” and the button <b>Retry in a new session</b>. That is what the report specifies for check 4, so the code is right. For a failure in finalize the words are wrong: no agent ran, there is no conversation, and a retry runs finalize again. Through the app against the fake daemon I saw this text for a <code>HARNESS_EXECUTION_FAILED</code> halt whose message was a failed <code>git fetch</code>. The same holds for <code>STATUS_UNCHANGED</code> after finalize, and for <code>UNEXPECTED_STATUS</code> on an unknown pipeline. Nothing behaves differently: the retry is the same request. The commonest case has its root recorded already: a failed fetch in finalize halts under a harness reason (<code>docs/tasks/m8/notes.md</code>, 2026-10-07, from #M8.4·1). A reason of its own for that failure takes it off the reply list, and these words go with it. What is left is a choice of words for a human: for check 4, keep <b>Retry Task</b> and end the notice after its first sentence. #M8.4·3 changes the labels in <code>HaltModal.tsx</code> and is the cheapest place to take it.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-07 via drain-task-catalog run (post-review; manual QA waived by loop policy). The three <code>FINDING</code> notes are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>. The code committed is the code the review passed, so the first finding's fix and the five optional notes are not acted on: for about a second after a halt arrives the run details page still says a reply is not possible, the modal's reply field has no style of its own, a reply typed in the modal is lost when the run details are opened from it, seven lines are held by no test, and a check that failed is not made again until the halt changes.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The UI is served by the daemon's own build, and the daemon's API is unchanged.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-07</span>
+  </footer>
+</main>
+</body>
+</html>

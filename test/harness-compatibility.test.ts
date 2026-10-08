@@ -6,6 +6,7 @@ import {
   HarnessCompatibilityChecker,
   createHelpRunner,
   defaultFingerprint,
+  replyCommand,
   stageCommand,
   type BinaryFingerprint,
   type HelpRunner,
@@ -94,6 +95,93 @@ describe('stageCommand', () => {
     expect(flagsOf(new OpenCodeAdapter().buildArgs('p', { model: 'm' }))).toEqual(
       stageCommand(stage('opencode'))!.flags,
     );
+  });
+});
+
+describe('the command that continues a session with a reply (M8.4·1)', () => {
+  it('names the resume command and the flags a reply passes', () => {
+    expect(replyCommand(stage('claude', 'high'))).toEqual({
+      binary: 'claude',
+      helpArgs: ['--help'],
+      flags: [
+        '--model',
+        '--effort',
+        '--json-schema',
+        '--output-format',
+        '--verbose',
+        '--resume',
+        '-p',
+      ],
+    });
+    expect(replyCommand(stage('codex'))).toEqual({
+      binary: 'codex',
+      helpArgs: ['exec', 'resume', '--help'],
+      flags: ['--model', '--output-schema', '--json'],
+    });
+    // The effort and the sandbox both go as -c on `exec resume`, which has no --sandbox.
+    expect(replyCommand(stage('codex', 'high'))!.flags).toContain('-c');
+    const sandboxed = replyCommand({ ...stage('codex'), sandbox: 'workspace-write' })!.flags;
+    expect(sandboxed).toEqual(['--model', '-c', '--output-schema', '--json']);
+    expect(replyCommand({ ...stage('claude'), sandbox: 'acceptEdits' })!.flags).toContain(
+      '--permission-mode',
+    );
+    // No adapter of these can continue a session.
+    for (const harness of ['opencode', 'homelab', 'agy']) {
+      expect(replyCommand(stage(harness))).toBeNull();
+    }
+  });
+
+  it('lists exactly the flags the adapters emit for a reply', () => {
+    // `--` ends the options before the message; it is not a flag a CLI lists.
+    const flagsOf = (args: string[]) => args.filter((arg) => /^-/.test(arg) && arg !== '--');
+    const reply = { ...REPORT, resumeSessionId: 'session-1' };
+    expect([
+      ...new Set(
+        flagsOf(
+          new CodexAdapter({ model: 'm', reasoningEffort: 'high', sandbox: 'read-only' }).buildArgs(
+            'Go on',
+            reply,
+          ),
+        ),
+      ),
+    ]).toEqual(replyCommand({ ...stage('codex', 'high'), sandbox: 'read-only' })!.flags);
+    expect(
+      flagsOf(
+        new ClaudeCodeAdapter({ model: 'm', reasoningEffort: 'high' }).buildArgs('Go on', reply),
+      ),
+    ).toEqual(replyCommand(stage('claude', 'high'))!.flags);
+  });
+
+  it('reads the resume command’s own help, and names the flag it lacks', async () => {
+    const run = runner({
+      'codex exec --help': CODEX_HELP,
+      // `exec resume` lists its own flags; here it has lost --output-schema.
+      'codex exec resume --help':
+        'Usage: codex exec resume\n  -m, --model <MODEL>\n  -c, --config\n  --json',
+      'codex --version': 'codex-cli 0.159.3',
+      'claude --help':
+        '  --model <model>\n  --json-schema <schema>\n  --output-format\n  --verbose\n  -p, --print',
+      'claude --version': '2.1.293 (Claude Code)',
+    });
+    const check = checker(run);
+    expect(await check.checkStage('implement', stage('codex'))).toEqual([]);
+    expect(await check.checkReply('implement', stage('codex'))).toEqual([
+      expect.objectContaining({
+        kind: 'unsupported-flag',
+        flag: '--output-schema',
+        message:
+          'implement: codex codex-cli 0.159.3 does not accept --output-schema (harness codex)',
+      }),
+    ]);
+    expect(run.calls).toContain('codex exec resume --help');
+    // Claude starts a phase without --resume, and cannot send a reply without it.
+    expect(await check.checkStage('refine', stage('claude'))).toEqual([]);
+    expect((await check.checkReply('refine', stage('claude'))).map((issue) => issue.flag)).toEqual([
+      '--resume',
+    ]);
+    expect(await check.checkReply('refine', stage('opencode'))).toEqual([
+      expect.objectContaining({ kind: 'no-adapter' }),
+    ]);
   });
 });
 

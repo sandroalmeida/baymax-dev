@@ -10,6 +10,7 @@ import { HarnessModelStore } from '../db/harnessModels.js';
 import {
   seedDefaultPipelines,
   seedDefaultRateCards,
+  seedDefaultSkills,
   seedDefaultSubscriptions,
 } from '../db/seeds/index.js';
 import { resolveDbPath } from '../db/paths.js';
@@ -29,6 +30,7 @@ export * from './routes/staticDocs.js';
 export * from './routes/catalogs.js';
 export * from './routes/tasks.js';
 export * from './routes/pipelines.js';
+export * from './routes/skills.js';
 export * from './routes/rateCards.js';
 export * from './routes/haltResolution.js';
 export * from './routes/ui.js';
@@ -97,6 +99,7 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
           new HarnessModelStore(connection).registerPipelineModels();
           seedDefaultRateCards(connection);
           seedDefaultSubscriptions(connection);
+          seedDefaultSkills(connection);
         })();
         // A run halted (or cut off) before the last stop comes back halted, with its reason.
         app.drainCoordinator?.restore();

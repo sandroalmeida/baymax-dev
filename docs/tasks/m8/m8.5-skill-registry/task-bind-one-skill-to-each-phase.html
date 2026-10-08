@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: every agent phase of a pipeline names exactly one skill, and the phase prompt comes from it.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.5·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -26,33 +26,71 @@
   <h2>Summary</h2>
   <p>The phase prompts are hardcoded (<code>/refine-report &lt;path&gt;</code> and its three siblings in
      <code>src/orchestrator/phases/</code>). This task gives each pipeline stage one mandatory skill and builds
-     the prompt from it.</p>
+     the prompt from it. A stage's skill is a key of the registry from M8.5·1. The prompt becomes
+     <code>/&lt;that key&gt; &lt;path&gt;</code>, and each execution record says which skill and which version
+     of it the phase was started with.</p>
 
   <h2>Details</h2>
   <p>The four phases stay fixed: refine, implement, review and rework. Finalize is Baymax's own
      commit-and-push code, runs no agent and has no skill.</p>
   <ul>
-    <li><b>Area touched</b> — a new migration (the <code>pipelines</code> stage columns), <code>src/db/pipelines.ts</code>, <code>src/db/types.ts</code> (<code>PipelineStageConfig</code>), <code>src/db/seeds/pipelines.ts</code>, <code>src/server/routes/pipelines.ts</code>, the prompt builders in <code>src/orchestrator/phases/</code>, <code>ui/src/components/PipelineEditor.tsx</code> and <code>ui/src/components/PipelineListView.tsx</code>.</li>
-    <li><b>One skill per stage</b> — each of the four stages stores one skill key. The migration gives every existing stage the built-in skill for its phase.</li>
-    <li><b>Validation</b> — creating or updating a pipeline is refused with <code>400</code> when a stage has no skill or names one that does not exist.</li>
-    <li><b>Prompt</b> — built from the stage's skill key and the report path, in the form the stage's agent accepts. The harness smoke run confirmed <code>/name</code> prompts on both Claude and Codex.</li>
-    <li><b>Pipeline copy</b> — the copy a task takes when it starts carries each stage's skill key. The execution record stores the skill key and version that ran.</li>
-    <li><b>Editor</b> — a stage becomes harness → model → effort → skill.</li>
-    <li><b>Constraint</b> — existing pipelines and queued tasks run the same skills as before the migration. The stage <code>parameters</code> allow-list is unchanged.</li>
+    <li><b>Area touched</b> — a new migration (the <code>pipelines</code> stage columns), <code>src/db/pipelines.ts</code>, <code>src/db/types.ts</code> (<code>PipelineStageConfig</code>), <code>src/db/seeds/pipelines.ts</code>, <code>src/server/routes/pipelines.ts</code>, the prompt builders in <code>src/orchestrator/phases/</code>, <code>ui/src/components/PipelineEditor.tsx</code> and <code>ui/src/components/PipelineListView.tsx</code>. By path, with what the research added:
+      <ul>
+        <li><code>src/db/migrations/020_stage_skills.ts</code> (new; 019 is the newest) and <code>src/db/migrations/index.ts</code>: four columns on <code>pipelines</code> (<code>refine_skill</code>, <code>implement_skill</code>, <code>review_skill</code>, <code>rework_skill</code>) and two on <code>executions</code> (<code>skill_key</code>, <code>skill_version</code>).</li>
+        <li><code>src/db/types.ts</code> (<code>PipelineStageConfig</code>, <code>PipelineRow</code>), <code>src/db/pipelines.ts</code> (read, create, update, clone), <code>src/db/seeds/pipelines.ts</code>, and <code>src/db/executions.ts</code> (the record and its start).</li>
+        <li><code>src/server/routes/pipelines.ts</code> — the stage schemas and the check that a named skill exists. <code>src/server/index.ts</code> seeds the skills before the pipelines.</li>
+        <li>The four builders (<code>buildRefinementPrompt</code>, <code>buildImplementationPrompt</code>, <code>buildReviewPrompt</code>, <code>buildReworkPrompt</code>) and their runners in <code>src/orchestrator/phases/refine.ts</code>, <code>implement.ts</code>, <code>review.ts</code> and <code>rework.ts</code>; the runners' option types in <code>src/orchestrator/types.ts</code>; and <code>src/orchestrator/drainCoordinator.ts</code> (<code>executePhase</code> gives the runner the stage's skill; the execution's start records the key and the version).</li>
+        <li><code>ui/src/components/PipelineEditor.tsx</code> and <code>ui/src/components/PipelineListView.tsx</code>.</li>
+        <li><code>README.md</code> — the pipelines API and the Pipelines tab.</li>
+        <li>Tests: <code>test/pipeline-store.test.ts</code>, <code>test/pipelines-routes.test.ts</code>, <code>test/pipeline-seeds.test.ts</code>, the four <code>test/*-phase-runner.test.ts</code> files, <code>test/operator-note-prompt.test.ts</code>, <code>test/release-gate-e2e.test.ts</code> with <code>test/helpers/fakeHarnessCli.mjs</code>, <code>test/ui-pipeline-editor.test.tsx</code> and <code>test/ui-pipeline-list.test.tsx</code>, and a new test of the migration.</li>
+      </ul>
+    </li>
+    <li><b>Scope check</b>
+      <ul>
+        <li><code>grep -n "export function build[A-Za-z]*Prompt" src/orchestrator/phases/*.ts</code> gives four builders, each with its command written in it: <code>/refine-report</code>, <code>/implement-report</code>, <code>/review-report</code>, <code>/address-report-review</code>. All four take the stage's skill. A reply turn (<code>phases/reply.ts</code>) sends no command and is not changed.</li>
+        <li>A stage field already travels the whole way: the sandbox (<code>grep -rc "sandbox" src ui/src</code>; migrations 014 and 015). The skill follows the same path: the <code>pipelines</code> columns, the stage in <code>PipelineRecord</code>, the copy a task takes (<code>QueueStore.snapshotPipeline</code>, <code>src/db/queue.ts</code>, which stores the record as JSON), and the execution's start in <code>drainCoordinator.ts</code>.</li>
+        <li><code>PHASE_SKILLS</code> in <code>src/supervisor/smoke.ts</code> stays as it is: the smoke check looks for the four built-in files, and M8.6·2 replaces it.</li>
+      </ul>
+    </li>
+    <li><b>One skill per stage</b> — each of the four stages stores one skill key. The migration gives every existing stage the built-in skill for its phase: <code>refine-report</code>, <code>implement-report</code>, <code>review-report</code>, and <code>address-report-review</code> for rework. The columns are <code>NOT NULL</code> with that default, so no pipeline row is without one. A stage read from the database always has its <code>skill</code>.</li>
+    <li><b>Validation</b> — creating or updating a pipeline is refused with <code>400</code> when a stage has no skill or names one that does not exist.
+      <ul>
+        <li><code>POST /api/pipelines</code>: each of the four stages must name a skill that is in the registry. A stage without <code>skill</code>, with an empty one, or with an unknown key is <code>400</code>, and the message names the stage and the key.</li>
+        <li><code>PUT /api/pipelines/:id</code>: a stage edit that leaves <code>skill</code> out keeps the saved one; an empty, <code>null</code> or unknown one is <code>400</code>.</li>
+        <li>A clone copies each stage's skill.</li>
+        <li>The existing tests that create a pipeline through the API post stages without a skill. Each gets its phase's built-in skill added to its stages; nothing else in those tests changes.</li>
+        <li>The store keeps one default for callers inside the daemon: <code>PipelineStore.createPipeline</code> with a stage that has no skill stores the built-in skill for that stage's phase. The route never relies on it.</li>
+      </ul>
+    </li>
+    <li><b>Prompt</b> — built from the stage's skill key and the report path, in the form the stage's agent accepts. The harness smoke run confirmed <code>/name</code> prompts on both Claude and Codex. So the prompt is <code>/&lt;key&gt; &lt;path&gt;</code> for every harness, as today; the retry note and the outcome instruction follow it as before. Each builder takes the key and falls back to its phase's built-in, so a call without one gives today's string.</li>
+    <li><b>Pipeline copy</b> — the copy a task takes when it starts carries each stage's skill key. The execution record stores the skill key and version that ran.
+      <ul>
+        <li>A copy taken before this change has no skill in its stages. Such a stage runs the built-in skill for its phase, so a queued task that already started runs what it ran before.</li>
+        <li>The version is the skill's current version in the registry when the phase starts. <b>What the agent executes is still the copy installed in its own folder</b>; the record says which stored version the stage pointed at. M8.6·2 is what makes the two the same.</li>
+        <li>A reply turn's record repeats the key and the version of the execution it continues. An execution whose skill is not in the registry stores the key with no version. <code>GET /api/executions</code> returns both as <code>skillKey</code> and <code>skillVersion</code>.</li>
+      </ul>
+    </li>
+    <li><b>Editor</b> — a stage becomes harness → model → effort → skill. The skill is a select filled from <code>GET /api/skills</code>, showing each skill's name and key. A new pipeline starts with each phase's built-in skill. If the list cannot be read, the stage shows its saved key as the only choice and the editor says the list failed. <code>PipelineListView</code> shows each stage's skill beside its model and effort.</li>
+    <li><b>Constraint</b> — existing pipelines and queued tasks run the same skills as before the migration. The stage <code>parameters</code> allow-list is unchanged. No skill can be deleted (M8.5·1), so a saved key cannot stop existing; the route still checks on every save.</li>
+    <li><b>Left out</b> — showing the skill on the run details page; any check that the installed copy matches the stored version (M8.6·2); rendering a skill's text for an agent (M8.6·1); the line-break finding on a skill's name and description (M8.5·1 Findings).</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">After migrating an existing database, every pipeline stage names the built-in skill for its phase, and a queue run issues the same prompts as before.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A pipeline whose review stage names another skill runs that skill in the review phase, and the execution record shows its key and version.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Saving a pipeline with a stage that has no skill, or an unknown one, returns <code>400</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The pipeline editor shows and changes each stage's skill.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After migrating an existing database, every pipeline stage names the built-in skill for its phase, and a queue run issues the same prompts as before. A test migrates a database at migration 019 that holds pipelines, and the existing end-to-end tests pass with their prompt assertions unedited.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A pipeline whose review stage names another skill runs that skill in the review phase, and the execution record shows its key and version. Through the daemon: the review command is <code>/&lt;that key&gt; &lt;path&gt;</code>, the three other phases run their built-ins, and <code>GET /api/executions</code> gives each execution its <code>skillKey</code> and <code>skillVersion</code>. After the skill is saved again, the next execution records the new version.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Saving a pipeline with a stage that has no skill, or an unknown one, returns <code>400</code>, on create and on update, and nothing is saved. An update that leaves a stage's skill out keeps it, and a clone copies it.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A task whose pipeline copy was taken before this change, with no skill in its stages, runs each phase's built-in skill.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A retry note and the outcome instruction still follow the command, and a reply turn's record repeats the skill of the execution it continues.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The pipeline editor shows and changes each stage's skill: the select lists the stored skills, a saved pipeline shows its own, a change is sent in the save, and the list view shows each stage's skill.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tests that hold a value are proved by mutation, each turned red and restored: a builder that ignores the stage's skill, the execution recorded without its skill, the unknown-skill check removed from the route, and the migration's default changed. The writeup records each result.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The existing tests of pipelines change only by a <code>skill</code> added to the stages they post, and <code>README.md</code> describes the stage's skill. <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.5·1 — the skill records.</li>
-    <li>M8.1·1 — the execution record that stores the skill version.</li>
+    <li>M8.5·1 — the skill records. Done (<code>SkillStore</code>, <code>src/db/skills.ts</code>).</li>
+    <li>M8.1·1 — the execution record that stores the skill version. Done (<code>ExecutionStore</code>, <code>src/db/executions.ts</code>).</li>
   </ul>
 
   <h2>Definition of done</h2>

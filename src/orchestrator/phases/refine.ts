@@ -19,6 +19,7 @@ import {
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
+import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
 import type {
   PipelineStageConfig,
@@ -109,8 +110,13 @@ export function resolveHarnessAdapter(
  * Builds the canonical refinement prompt for the target task document.
  * `operatorNote` is the note of the retry that started the phase, when it had one.
  */
-export function buildRefinementPrompt(taskFilePath: string, operatorNote?: string): string {
-  return withOperatorNote(`/refine-report ${taskFilePath}`, operatorNote);
+export function buildRefinementPrompt(
+  taskFilePath: string,
+  operatorNote?: string,
+  /** The key of the stage's skill; the phase's built-in when the stage names none. */
+  skill: string = PHASE_BUILTIN_SKILL.refine,
+): string {
+  return withOperatorNote(`/${skill} ${taskFilePath}`, operatorNote);
 }
 
 /**
@@ -149,7 +155,7 @@ export async function runRefinementPhase(
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildRefinementPrompt(options.taskFilePath, options.operatorNote),
+    buildRefinementPrompt(options.taskFilePath, options.operatorNote, options.skill),
     workingDirectory,
     options.outcomeSchemaDir,
   );

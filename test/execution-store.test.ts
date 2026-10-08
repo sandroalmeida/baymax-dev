@@ -7,6 +7,7 @@ import {
   migration011,
   migration016,
   migration017,
+  migration018,
   MigrationRunner,
   type StartExecutionInput,
 } from '../src/db/index.js';
@@ -84,6 +85,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'reported',
       'review_verdict',
       'review_confidence',
+      'continues_execution_id',
     ]);
 
     migration011.down(db);
@@ -274,7 +276,69 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     // A record from before the columns existed holds no verdict, and is not a counted round.
     expect(store.get('r1')).toMatchObject({ reviewVerdict: null, reviewConfidence: null });
     expect(store.countFailedReviews('q1')).toBe(0);
-    expect(DEFAULT_MIGRATIONS.at(-1)).toBe(migration017);
+    expect(DEFAULT_MIGRATIONS.indexOf(migration017)).toBe(
+      DEFAULT_MIGRATIONS.indexOf(migration016) + 1,
+    );
+  });
+
+  it('links a reply turn to the execution it continues, and finds a session’s turns (M8.4·1)', () => {
+    store.start(input('first'));
+    store.setSessionId('first', 'session-1');
+    // An execution that started its own session continues nothing.
+    expect(store.get('first')).toMatchObject({ continuesExecutionId: null });
+    // An ID names one execution: a repeat keeps the first row, and gives it no link.
+    store.start(input('first', { continuesExecutionId: 'someone-else' }));
+    expect(store.get('first')).toMatchObject({ continuesExecutionId: null });
+    expect(store.latestForQueueItem('q1')!.id).toBe('first');
+
+    store.start(input('reply-1', { continuesExecutionId: 'first' }));
+    store.start(input('reply-2', { continuesExecutionId: 'reply-1' }));
+    store.start(input('other-task', { queueId: 'q2' }));
+    expect(store.get('reply-1')).toMatchObject({ continuesExecutionId: 'first' });
+    expect(store.list().find((record) => record.id === 'reply-2')!.continuesExecutionId).toBe(
+      'reply-1',
+    );
+
+    // The newest execution of the queue item is the one a reply continues.
+    expect(store.latestForQueueItem('q1')!.id).toBe('reply-2');
+    expect(store.latestForQueueItem('q2')!.id).toBe('other-task');
+    expect(store.latestForQueueItem('unknown')).toBeNull();
+
+    // A session's executions, oldest first, back to the one that started it.
+    expect(store.sessionChain('reply-2').map((record) => record.id)).toEqual([
+      'first',
+      'reply-1',
+      'reply-2',
+    ]);
+    expect(store.sessionChain('first').map((record) => record.id)).toEqual(['first']);
+    expect(store.sessionChain('unknown')).toEqual([]);
+    // A link to a record that is gone ends the chain; a loop does not go round.
+    store.start(input('orphan', { continuesExecutionId: 'gone' }));
+    expect(store.sessionChain('orphan').map((record) => record.id)).toEqual(['orphan']);
+    dbManager
+      .getDatabase()
+      .prepare("UPDATE executions SET continues_execution_id = 'reply-2' WHERE id = 'first'")
+      .run();
+    expect(store.sessionChain('reply-2')).toHaveLength(3);
+  });
+
+  it('018 drops the link column on down, keeps the rows, and adds it again on up', () => {
+    const db = dbManager.getDatabase();
+    const columns = () =>
+      (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+        (column) => column.name,
+      );
+    store.start(input('first'));
+    store.start(input('reply-1', { continuesExecutionId: 'first' }));
+
+    migration018.down(db);
+    expect(columns()).not.toContain('continues_execution_id');
+    expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(2);
+
+    migration018.up(db);
+    expect(columns().at(-1)).toBe('continues_execution_id');
+    expect(store.get('reply-1')).toMatchObject({ continuesExecutionId: null });
+    expect(DEFAULT_MIGRATIONS.at(-1)).toBe(migration018);
   });
 
   it('marks only unfinished records interrupted', () => {

@@ -286,7 +286,7 @@ export class HaltSupervisor extends EventEmitter {
         frameType = 'queue:aborted';
         break;
       case 'clarify':
-        message = `Clarification recorded${taskId ? ` for task ${taskId}` : ''}; execution resuming.${options.note ? ` Note: ${options.note}` : ''}`;
+        message = `Clarification recorded${taskId ? ` for task ${taskId}` : ''}; ${options.detail ?? 'execution resuming.'}${options.note ? ` Note: ${options.note}` : ''}`;
         frameType = 'task:resumed';
         break;
       case 'reply':

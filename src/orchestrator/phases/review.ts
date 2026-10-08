@@ -13,6 +13,7 @@ import {
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
+import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
@@ -24,8 +25,13 @@ import type { ReviewPhaseOptions, ReviewPhaseResult } from '../types.js';
  * Builds the canonical review prompt for the target task document.
  * `operatorNote` is the note of the retry that started the phase, when it had one.
  */
-export function buildReviewPrompt(taskFilePath: string, operatorNote?: string): string {
-  return withOperatorNote(`/review-report ${taskFilePath}`, operatorNote);
+export function buildReviewPrompt(
+  taskFilePath: string,
+  operatorNote?: string,
+  /** The key of the stage's skill; the phase's built-in when the stage names none. */
+  skill: string = PHASE_BUILTIN_SKILL.review,
+): string {
+  return withOperatorNote(`/${skill} ${taskFilePath}`, operatorNote);
 }
 
 /**
@@ -60,7 +66,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildReviewPrompt(options.taskFilePath, options.operatorNote),
+    buildReviewPrompt(options.taskFilePath, options.operatorNote, options.skill),
     workingDirectory,
     options.outcomeSchemaDir,
   );

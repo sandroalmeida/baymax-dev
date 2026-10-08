@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
+import { PHASE_BUILTIN_SKILL, SKILL_PHASES } from '../types/phaseSkills.js';
 import { sandboxProblem } from '../types/sandbox.js';
 import type {
   CreatePipelineInput,
@@ -32,6 +33,9 @@ export function validateStageConfig(stageName: string, config: PipelineStageConf
   // Checked on the stage as it will be saved, so a harness change cannot keep the old harness's mode.
   const problem = sandboxProblem(config.harness, config.sandbox);
   if (problem) throw new Error(`Pipeline stage "${stageName}": ${problem}`);
+  if (config.skill !== undefined && (typeof config.skill !== 'string' || !config.skill.trim())) {
+    throw new Error(`Pipeline stage "${stageName}" requires a skill`);
+  }
 }
 
 const STAGE_NAMES = ['refine', 'implement', 'review', 'rework'] as const;
@@ -69,6 +73,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     model: row.refine_model,
     ...(row.refine_effort ? { effort: row.refine_effort } : {}),
     ...(row.refine_sandbox ? { sandbox: row.refine_sandbox } : {}),
+    skill: row.refine_skill || PHASE_BUILTIN_SKILL.refine,
     ...(overrides?.refine ? { parameters: overrides.refine } : {}),
   };
 
@@ -77,6 +82,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     model: row.implement_model,
     ...(row.implement_effort ? { effort: row.implement_effort } : {}),
     ...(row.implement_sandbox ? { sandbox: row.implement_sandbox } : {}),
+    skill: row.implement_skill || PHASE_BUILTIN_SKILL.implement,
     ...(overrides?.implement ? { parameters: overrides.implement } : {}),
   };
 
@@ -85,6 +91,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     model: row.review_model,
     ...(row.review_effort ? { effort: row.review_effort } : {}),
     ...(row.review_sandbox ? { sandbox: row.review_sandbox } : {}),
+    skill: row.review_skill || PHASE_BUILTIN_SKILL.review,
     ...(overrides?.review ? { parameters: overrides.review } : {}),
   };
 
@@ -93,6 +100,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     model: row.rework_model,
     ...(row.rework_effort ? { effort: row.rework_effort } : {}),
     ...(row.rework_sandbox ? { sandbox: row.rework_sandbox } : {}),
+    skill: row.rework_skill || PHASE_BUILTIN_SKILL.rework,
     ...(overrides?.rework ? { parameters: overrides.rework } : {}),
   };
 
@@ -220,6 +228,7 @@ export class PipelineStore {
           seedKey,
         );
         this.writeStageSandboxes(id, input);
+        this.writeStageSkills(id, input);
       });
       transaction();
     } else {
@@ -248,6 +257,7 @@ export class PipelineStore {
           seedKey,
         );
         this.writeStageSandboxes(id, input);
+        this.writeStageSkills(id, input);
       })();
     }
 
@@ -450,6 +460,7 @@ export class PipelineStore {
           id,
         );
         this.writeStageSandboxes(id, merged, existing);
+        this.writeStageSkills(id, merged, existing);
       });
       transaction();
     } else {
@@ -476,6 +487,7 @@ export class PipelineStore {
           id,
         );
         this.writeStageSandboxes(id, merged, existing);
+        this.writeStageSkills(id, merged, existing);
       })();
     }
 
@@ -544,6 +556,32 @@ export class PipelineStore {
            rework_sandbox = ? WHERE id = ?`,
       )
       .run(...STAGE_NAMES.map((name) => stages[name].sandbox ?? null), id);
+  }
+
+  /**
+   * Writes each stage's skill. A stage that names none runs its phase's built-in, which is the
+   * column's default, so nothing is written when every stage runs its built-in (on create) or no
+   * skill changed (on update).
+   */
+  private writeStageSkills(
+    id: string,
+    stages: Record<(typeof STAGE_NAMES)[number], PipelineStageConfig>,
+    previous?: Record<(typeof STAGE_NAMES)[number], PipelineStageConfig>,
+  ): void {
+    const skill = (name: (typeof STAGE_NAMES)[number], stage: PipelineStageConfig) =>
+      stage.skill?.trim() || PHASE_BUILTIN_SKILL[name];
+    const changed = SKILL_PHASES.some(
+      (name) =>
+        skill(name, stages[name]) !==
+        (previous ? skill(name, previous[name]) : PHASE_BUILTIN_SKILL[name]),
+    );
+    if (!changed) return;
+    this.db
+      .prepare(
+        `UPDATE pipelines SET refine_skill = ?, implement_skill = ?, review_skill = ?,
+           rework_skill = ? WHERE id = ?`,
+      )
+      .run(...SKILL_PHASES.map((name) => skill(name, stages[name])), id);
   }
 
   clonePipeline(id: string, newName?: string): PipelineRecord {

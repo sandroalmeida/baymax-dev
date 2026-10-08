@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { CostLedgerStore } from '../src/db/costLedger.js';
+import { DrainRunStore } from '../src/db/drainRuns.js';
 import {
   OUTCOME_INSTRUCTION,
   OUTCOME_REPORT_SCHEMA,
@@ -66,7 +67,18 @@ describe('release gate: a disposable end-to-end drain', () => {
     reviews: number[];
     failedHeading?: string | string[];
     block?: string;
-    outcomes?: Record<string, { report?: unknown; keepBadge?: boolean; commit?: boolean }>;
+    replies?: Record<string, unknown>[];
+    resumeHelpWithout?: string;
+    outcomes?: Record<
+      string,
+      {
+        report?: unknown;
+        keepBadge?: boolean;
+        commit?: boolean;
+        badge?: string;
+        exitAfter?: number;
+      }
+    >;
   }) {
     directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-gate-')));
     const root = path.join(directory, 'repo');
@@ -372,6 +384,12 @@ describe('release gate: a disposable end-to-end drain', () => {
       report: Record<string, unknown> | null;
       reviewVerdict: string | null;
       reviewConfidence: number | null;
+      id: string;
+      args: string[];
+      model: string;
+      sessionId: string | null;
+      continuesExecutionId: string | null;
+      tokens: { inputTokens: number; outputTokens: number } | null;
     }[];
 
   it('halts as NEEDS_OWNER_DECISION with the agent’s questions when the agent ends by asking', async () => {
@@ -664,4 +682,664 @@ describe('release gate: a disposable end-to-end drain', () => {
     },
     60_000,
   );
+
+  describe('a reply continues the halted agent’s own session (M8.4·1)', () => {
+    const COMPLETED = (summary: string) => ({ outcome: 'completed', summary, questions: [] });
+    const reply = (instance: DaemonServerInstance, text?: unknown) =>
+      instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: {
+          action: 'reply',
+          taskId: 'E2E·1',
+          ...(text === undefined ? {} : { reply: text }),
+        },
+      });
+    const sql = (instance: DaemonServerInstance, statement: string, ...values: unknown[]) =>
+      instance.app
+        .db!.getDatabase()
+        .prepare(statement)
+        .run(...values);
+    /** A run halted because the agent of `phase` ended by asking, with the badge left alone. */
+    const haltedAsking = async (
+      phase: 'refine' | 'implement',
+      control: Partial<Parameters<typeof world>[0]> = {},
+    ) => {
+      const made = await world({
+        reviews: [95],
+        outcomes: { [phase]: { report: ASKS, keepBadge: true } },
+        ...control,
+      });
+      const instance = await daemon(made.dbPath);
+      const projectId = await stage(instance, made.root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect((await execution(instance)).haltReason).toBe('NEEDS_OWNER_DECISION');
+      const [asked] = await recordsOf(instance, projectId);
+      expect(asked).toMatchObject({ phase, haltReason: 'NEEDS_OWNER_DECISION' });
+      return { ...made, instance, projectId, asked: asked! };
+    };
+    const slashCalls = async (controlDir: string, command: string) =>
+      (await calls(controlDir)).filter((call) => call.at(-1)!.startsWith(command)).length;
+
+    it('resumes a Claude session with the reply, and the task goes on to Done', async () => {
+      const { root, remote, controlDir, instance, projectId, asked } = await haltedAsking('refine');
+      const answered = await reply(instance, '  Use the executions table.  ');
+      expect(answered.statusCode).toBe(200);
+      expect(answered.json().data.message).toContain('Reply sent');
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+
+      // The exact command: the stage's own flags, the stored session, and the reply as the prompt.
+      const invoked = await calls(controlDir);
+      expect(invoked[1]).toEqual([
+        'claude',
+        '--model',
+        'claude-opus-5-5',
+        '--effort',
+        'high',
+        '--json-schema',
+        JSON.stringify(OUTCOME_REPORT_SCHEMA),
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--resume',
+        asked.sessionId,
+        '-p',
+        '--',
+        `Use the executions table.\n\n${OUTCOME_INSTRUCTION}`,
+      ]);
+      // The halted phase was not started again from its slash command.
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
+
+      const records = await recordsOf(instance, projectId);
+      const turn = records.find((record) => record.continuesExecutionId === asked.id)!;
+      expect(turn).toMatchObject({
+        phase: 'refine',
+        sessionId: asked.sessionId,
+        haltReason: null,
+        reported: true,
+        tokens: { inputTokens: 1000, outputTokens: 500 },
+      });
+      expect(turn.id).not.toBe(asked.id);
+      expect(records.filter((record) => record.continuesExecutionId !== null)).toHaveLength(1);
+      // Its own transcript, under its own execution ID.
+      const transcript = await instance.app.inject({
+        method: 'GET',
+        url: `/api/executions/${turn.id}/transcript`,
+      });
+      expect(JSON.stringify(transcript.json().data)).toContain('reply to refine');
+      // The reply is on the run's record of what the operator did.
+      const resolutions = new DrainRunStore(instance.app.db!.getDatabase()).latest()!.resolutions;
+      expect(resolutions).toEqual([
+        expect.objectContaining({
+          action: 'reply',
+          reply: 'Use the executions table.',
+          haltReason: 'NEEDS_OWNER_DECISION',
+        }),
+      ]);
+      expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).toMatch(/">Done</);
+      expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Done');
+    }, 60_000);
+
+    it('resumes a Codex session with what its record holds, and records the turn’s own tokens', async () => {
+      const { controlDir, instance, projectId, asked } = await haltedAsking('implement');
+      const first = (await calls(controlDir)).find((call) =>
+        call.at(-1)!.startsWith('/implement-report'),
+      )!;
+      const schemaFile = first[first.indexOf('--output-schema') + 1];
+      expect(asked.tokens).toMatchObject({ inputTokens: 1200, outputTokens: 300 });
+      // What the session ran with is on its record. It is made unlike the pipeline here, so the
+      // command below can only have come from the record.
+      sql(
+        instance,
+        'UPDATE executions SET model = ?, effort = ?, sandbox = ? WHERE id = ?',
+        'gpt-recorded',
+        'low',
+        'workspace-write',
+        asked.id,
+      );
+
+      expect((await reply(instance, 'Yes, add the column.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+
+      const turnCall = (await calls(controlDir)).find((call) => call[2] === 'resume')!;
+      expect(turnCall).toEqual([
+        'codex',
+        'exec',
+        'resume',
+        '--model',
+        'gpt-recorded',
+        '-c',
+        'model_reasoning_effort="low"',
+        '-c',
+        'sandbox_mode="workspace-write"',
+        '--output-schema',
+        schemaFile,
+        '--json',
+        '--',
+        asked.sessionId,
+        `Yes, add the column.\n\n${OUTCOME_INSTRUCTION}`,
+      ]);
+      expect(await slashCalls(controlDir, '/implement-report')).toBe(1);
+      const turn = (await recordsOf(instance, projectId)).find(
+        (record) => record.continuesExecutionId === asked.id,
+      )!;
+      // Codex reported the session's total (2,400 and 600); the row holds this turn's part.
+      expect(turn).toMatchObject({
+        phase: 'implement',
+        model: 'gpt-recorded',
+        sessionId: asked.sessionId,
+        tokens: { inputTokens: 1200, outputTokens: 300 },
+      });
+    }, 60_000);
+
+    it('halts again when the turn leaves the badge alone, and a second reply continues the same session', async () => {
+      const { controlDir, instance, projectId, asked } = await haltedAsking('refine', {
+        replies: [
+          { keepBadge: true, report: COMPLETED('I looked, and did not write the file.') },
+          {},
+        ],
+      });
+      expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect(await haltOf(instance)).toMatchObject({
+        reason: 'STATUS_UNCHANGED',
+        agentSummary: 'I looked, and did not write the file.',
+      });
+      const [firstTurn] = await recordsOf(instance, projectId);
+      expect(firstTurn).toMatchObject({
+        continuesExecutionId: asked.id,
+        haltReason: 'STATUS_UNCHANGED',
+      });
+
+      expect((await reply(instance, 'Write it now.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      const records = await recordsOf(instance, projectId);
+      const secondTurn = records.find((record) => record.continuesExecutionId === firstTurn!.id)!;
+      expect(secondTurn).toMatchObject({ phase: 'refine', sessionId: asked.sessionId });
+      const resumes = (await calls(controlDir)).filter((call) => call.includes('--resume'));
+      expect(resumes.map((call) => call[call.indexOf('--resume') + 1])).toEqual([
+        asked.sessionId,
+        asked.sessionId,
+      ]);
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
+    }, 60_000);
+
+    it('refuses a reply that has no text, no session, or a harness that cannot continue one', async () => {
+      const { root, controlDir, instance, asked } = await haltedAsking('refine');
+      const spawned = (await calls(controlDir)).length;
+
+      for (const text of [undefined, '', '   ']) {
+        const refused = await reply(instance, text);
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().error.message).toContain('needs its text');
+      }
+      expect((await reply(instance, 7)).statusCode).toBe(400);
+
+      // A harness with no verified resume.
+      sql(instance, "UPDATE executions SET harness = 'opencode' WHERE id = ?", asked.id);
+      const noResume = await reply(instance, 'Go on.');
+      expect(noResume.statusCode).toBe(409);
+      expect(noResume.json().error.message).toContain('Reply is not available for opencode stages');
+      // Home-lab the same, decided from the harness before any adapter is built for it.
+      sql(instance, "UPDATE executions SET harness = 'homelab' WHERE id = ?", asked.id);
+      const homeLab = await reply(instance, 'Go on.');
+      expect(homeLab.statusCode).toBe(409);
+      expect(homeLab.json().error.message).toContain('Reply is not available for homelab stages');
+      sql(instance, "UPDATE executions SET harness = 'claude' WHERE id = ?", asked.id);
+
+      // No stored session: there is nothing to continue, and a new session is never started.
+      sql(instance, 'UPDATE executions SET session_id = NULL WHERE id = ?', asked.id);
+      const noSession = await reply(instance, 'Go on.');
+      expect(noSession.statusCode).toBe(409);
+      expect(noSession.json().error.message).toContain('stored no session ID');
+
+      // Nothing ran, nothing was recorded, and the halt is where it was.
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(await execution(instance)).toMatchObject({
+        state: 'halted',
+        haltReason: 'NEEDS_OWNER_DECISION',
+      });
+      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      expect(new DrainRunStore(instance.app.db!.getDatabase()).latest()!.resolutions).toEqual([]);
+      expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
+    }, 60_000);
+
+    it.each([
+      ['another session answers', { session: 'someone-elses-session' }, 'someone-elses-session'],
+      ['the turn names no session', { noSession: true }, 'without naming its session'],
+    ])(
+      'halts as SESSION_LOST when %s, and runs nothing after it',
+      async (_name, scripted, inMessage) => {
+        const { root, controlDir, instance, projectId, asked } = await haltedAsking('refine', {
+          replies: [scripted],
+        });
+        const sent = Date.now();
+        expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
+        await waitFor(async () => (await execution(instance)).state === 'halted');
+        // The stand-in waits 20 s after another session answers: it was stopped, not waited for.
+        expect(Date.now() - sent).toBeLessThan(15_000);
+
+        const run = await execution(instance);
+        expect(run.haltReason).toBe('SESSION_LOST');
+        expect(run.message).toContain(inMessage);
+        expect(run.message).toContain(asked.sessionId);
+        const [turn] = await recordsOf(instance, projectId);
+        // The turn stores no session: not the other one, which nothing may ever continue.
+        expect(turn).toMatchObject({
+          continuesExecutionId: asked.id,
+          haltReason: 'SESSION_LOST',
+          sessionId: null,
+        });
+        const spawned = (await calls(controlDir)).length;
+        expect(spawned).toBe(2);
+
+        // The session is gone: a reply has nothing to go to. A retry starts the phase again.
+        const again = await reply(instance, 'Hello?');
+        expect(again.statusCode).toBe(409);
+        expect(again.json().error.message).toContain('SESSION_LOST halt cannot be answered');
+        expect((await calls(controlDir)).length).toBe(spawned);
+        if ('session' in scripted) {
+          // Stopped before it did anything: the report is as the halt left it.
+          expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
+        }
+      },
+      60_000,
+    );
+
+    it('never replies to the session that answered in place of the agent’s, also after a retry', async () => {
+      // Implement moves the badge to In progress, as its skill does first, and then asks.
+      const { controlDir, instance, projectId, asked } = await haltedAsking('implement', {
+        outcomes: { implement: { report: ASKS, badge: 'In progress' } },
+        replies: [{ session: 'someone-elses-session' }],
+      });
+      expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).haltReason === 'SESSION_LOST');
+      const [lost] = await recordsOf(instance, projectId);
+      expect(lost).toMatchObject({ continuesExecutionId: asked.id, sessionId: null });
+
+      // A retry cannot dispatch from In progress with no review round: it halts on the badge,
+      // and that halt is one a reply may answer.
+      const retried = await instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'retry', taskId: 'E2E·1' },
+      });
+      expect(retried.statusCode).toBe(200);
+      await waitFor(
+        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+      );
+      const spawned = (await calls(controlDir)).length;
+
+      const refused = await reply(instance, 'Are you there?');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toContain('was answered by another session');
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(JSON.stringify(await calls(controlDir))).not.toContain('someone-elses-session');
+      expect((await execution(instance)).haltReason).toBe('INTERRUPTED_IMPLEMENTATION');
+    }, 60_000);
+
+    it('answers a halt read from the report in the session of the last agent that worked on the task', async () => {
+      const { controlDir, instance, asked } = await haltedAsking('implement', {
+        outcomes: { implement: { report: ASKS, badge: 'In progress' } },
+      });
+      // A retry cannot dispatch from In progress with no review round: the run halts on the badge
+      // before it starts anything, so this halt is on no execution's record.
+      const retried = await instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'retry', taskId: 'E2E·1' },
+      });
+      expect(retried.statusCode).toBe(200);
+      await waitFor(
+        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+      );
+
+      expect((await reply(instance, 'Yes, add the column.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      const turn = (await calls(controlDir)).find((call) => call[2] === 'resume')!;
+      expect(turn.at(-2)).toBe(asked.sessionId);
+      expect(await slashCalls(controlDir, '/implement-report')).toBe(1);
+    }, 60_000);
+
+    it('keeps an accepted reply when a later request is refused', async () => {
+      const { controlDir, instance } = await haltedAsking('refine');
+      expect((await reply(instance, 'Use the executions table.')).statusCode).toBe(200);
+      // Held at the next step of the run, so the reply waits to be taken.
+      expect(
+        (await instance.app.inject({ method: 'POST', url: '/api/queue/pause' })).statusCode,
+      ).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'paused');
+      // The run is not halted: both are refused, and neither may drop the reply.
+      expect((await reply(instance, 'A second answer.')).statusCode).toBe(409);
+      const retry = await instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'retry', taskId: 'E2E·1' },
+      });
+      expect(retry.statusCode).toBe(409);
+      expect(
+        (await instance.app.inject({ method: 'POST', url: '/api/queue/resume' })).statusCode,
+      ).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+
+      const invoked = await calls(controlDir);
+      const resumes = invoked.filter((call) => call.includes('--resume'));
+      expect(resumes).toHaveLength(1);
+      expect(resumes[0]!.at(-1)).toContain('Use the executions table.');
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
+    }, 60_000);
+
+    it.each(['refine', 'implement'] as const)(
+      'sends a reply that begins with a hyphen as the message, not as an option (%s)',
+      async (phase) => {
+        const { controlDir, instance } = await haltedAsking(phase);
+        const text = '- Use the executions table.\n-- And yes, add the column.';
+        expect((await reply(instance, text)).statusCode).toBe(200);
+        await waitFor(async () => (await execution(instance)).state === 'completed');
+        const turn = (await calls(controlDir)).find(
+          (call) => call.includes('--resume') || call[2] === 'resume',
+        )!;
+        expect(turn.at(-1)).toBe(`${text}\n\n${OUTCOME_INSTRUCTION}`);
+        // The options end before the positional arguments.
+        expect(turn.at(phase === 'refine' ? -2 : -3)).toBe('--');
+      },
+      60_000,
+    );
+
+    it('refuses a reply to a halt raised in finalize, whatever its reason', async () => {
+      const { root, remote, controlDir, dbPath } = await world({ reviews: [95], block: 'review' });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      // The remote goes away while the review runs, so finalize cannot fetch.
+      await waitFor(() => existsSync(path.join(controlDir, 'blocked-review')));
+      await fs.rename(remote, `${remote}.away`);
+      await fs.writeFile(path.join(controlDir, 'release'), '');
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      const halted = await execution(instance);
+      // No harness failed: the reason is the fallback of a failure outside the Git classes.
+      expect(halted.haltReason).toBe('HARNESS_EXECUTION_FAILED');
+      expect(halted.message).toContain('git fetch');
+      await fs.rename(`${remote}.away`, remote);
+      const spawned = (await calls(controlDir)).length;
+
+      const refused = await reply(instance, 'Please try the push again.');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toContain("did not follow an agent's execution");
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect((await execution(instance)).haltReason).toBe('HARNESS_EXECUTION_FAILED');
+      expect(
+        (await recordsOf(instance, projectId)).every((r) => r.continuesExecutionId === null),
+      ).toBe(true);
+
+      // The halt is still there to be retried, and the retry finishes the task.
+      const retried = await instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'retry', taskId: 'E2E·1' },
+      });
+      expect(retried.statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await calls(controlDir)).length).toBe(spawned);
+    }, 60_000);
+
+    it('refuses a reply when the newest execution halted earlier for the same reason as this halt', async () => {
+      // Refine does its work, then exits 1: its record holds HARNESS_EXECUTION_FAILED.
+      const { root, controlDir, dbPath } = await world({
+        reviews: [95],
+        outcomes: { refine: { exitAfter: 1 } },
+      });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      const [refine] = await recordsOf(instance, projectId);
+      expect(refine).toMatchObject({ phase: 'refine', haltReason: 'HARNESS_EXECUTION_FAILED' });
+      const first = await haltOf(instance);
+      expect(first).toMatchObject({ reason: 'HARNESS_EXECUTION_FAILED', executionId: refine!.id });
+
+      // The task's pipeline copy is given a sandbox Codex does not list, so implement cannot be
+      // started: the next halt has the same reason, and no agent ran for it.
+      const row = instance.app
+        .db!.getDatabase()
+        .prepare('SELECT id, pipeline_snapshot FROM queue_items')
+        .get() as { id: string; pipeline_snapshot: string };
+      const snapshot = JSON.parse(row.pipeline_snapshot);
+      snapshot.implement.sandbox = 'not-a-mode';
+      sql(
+        instance,
+        'UPDATE queue_items SET pipeline_snapshot = ? WHERE id = ?',
+        JSON.stringify(snapshot),
+        row.id,
+      );
+      const retried = await instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'retry', taskId: 'E2E·1' },
+      });
+      expect(retried.statusCode).toBe(200);
+      await waitFor(
+        async () =>
+          (await execution(instance)).state === 'halted' &&
+          (await haltOf(instance)).timestamp !== first.timestamp,
+      );
+      const second = await haltOf(instance);
+      expect(second.reason).toBe('HARNESS_EXECUTION_FAILED');
+      expect(String(second.message)).toContain('sandbox');
+      // The halt names an execution that never started; the newest record is still refine's.
+      expect(second.executionId).not.toBe(refine!.id);
+      expect((await recordsOf(instance, projectId))[0]!.id).toBe(refine!.id);
+      const spawned = (await calls(controlDir)).length;
+
+      const refused = await reply(instance, 'Please go on.');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toContain("did not follow an agent's execution");
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(JSON.stringify(await calls(controlDir))).not.toContain('--resume');
+    }, 60_000);
+
+    it('refuses a reply while another unfinished task is ahead in the queue', async () => {
+      const { root, controlDir, dbPath } = await world({
+        reviews: [95],
+        outcomes: { refine: { report: ASKS, keepBadge: true } },
+      });
+      // A second report, queued behind the first.
+      const other = 'task-e2e-other.html';
+      await fs.writeFile(
+        path.join(root, 'docs', 'tasks', other),
+        '<html><body><div class="eyebrow">Issue · Task</div><h1>Another report</h1>' +
+          '<div class="meta-row"><span><b>ID</b> — #E2E·2</span><span><b>Status</b> <span class="badge">Open</span></span></div>' +
+          '</body></html>',
+      );
+      git(root, ['add', '.']);
+      git(root, ['commit', '-q', '-m', 'second report']);
+      git(root, ['push', '-q', 'origin', 'main']);
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      const staged = await instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/stage',
+        payload: {
+          projectId,
+          tasks: [{ id: 'E2E·2', href: other, milestoneId: 'e2e', milestoneTitle: 'E2E' }],
+        },
+      });
+      expect(staged.statusCode).toBe(201);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      const spawned = (await calls(controlDir)).length;
+
+      // The queue can be reordered while the run is halted. The run takes it from the top.
+      const queueIds = (
+        (
+          await instance.app.inject({ method: 'GET', url: `/api/queue?projectId=${projectId}` })
+        ).json().data.items as { id: string; queueId: string }[]
+      ).map((item) => item.queueId);
+      const reorder = (ids: string[]) =>
+        instance.app.inject({
+          method: 'PUT',
+          url: '/api/queue/reorder',
+          payload: { projectId, queueIds: ids },
+        });
+      expect((await reorder([...queueIds].reverse())).statusCode).toBe(200);
+
+      const refused = await reply(instance, 'Use the executions table.');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toContain('Task E2E·2 is ahead of E2E·1 in the queue');
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(await haltOf(instance)).toMatchObject({
+        taskId: 'E2E·1',
+        reason: 'NEEDS_OWNER_DECISION',
+      });
+      expect(new DrainRunStore(instance.app.db!.getDatabase()).latest()!.resolutions).toEqual([]);
+
+      // With the halted task first again, the same reply is the next thing the run does.
+      expect((await reorder(queueIds)).statusCode).toBe(200);
+      expect((await reply(instance, 'Use the executions table.')).statusCode).toBe(200);
+      await waitFor(async () =>
+        (await calls(controlDir)).some((call) => call.includes('--resume')),
+      );
+      await waitFor(async () => (await execution(instance)).state !== 'running');
+      // The first task's refine was not started again; its session was continued once.
+      const invoked = await calls(controlDir);
+      expect(
+        invoked.filter(
+          (call) => call.at(-1)!.startsWith(`/refine-report`) && call.at(-1)!.includes(REPORT),
+        ),
+      ).toHaveLength(1);
+      expect(invoked.filter((call) => call.includes('--resume'))).toHaveLength(1);
+    }, 60_000);
+
+    it('keeps a failed turn’s reason, and a commit made in a turn', async () => {
+      const { instance, projectId, asked } = await haltedAsking('refine', {
+        replies: [
+          { exit: 3 },
+          { commit: true, keepBadge: true, report: COMPLETED('Committed my notes.') },
+        ],
+      });
+      expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      const failed = await execution(instance);
+      expect(failed.haltReason).toBe('HARNESS_EXECUTION_FAILED');
+      expect(failed.message).toContain('exit code 3');
+
+      // A failed turn can be answered again. This one commits, and leaves the badge alone.
+      expect((await reply(instance, 'Try again.')).statusCode).toBe(200);
+      await waitFor(
+        async () =>
+          (await execution(instance)).state === 'halted' &&
+          (await execution(instance)).haltReason !== 'HARNESS_EXECUTION_FAILED',
+      );
+      expect(await haltOf(instance)).toMatchObject({
+        reason: 'UNAUTHORIZED_COMMITS_DETECTED',
+        agentSummary: 'Committed my notes.',
+      });
+      const records = await recordsOf(instance, projectId);
+      expect(records.map((record) => record.haltReason)).toEqual([
+        'UNAUTHORIZED_COMMITS_DETECTED',
+        'HARNESS_EXECUTION_FAILED',
+        'NEEDS_OWNER_DECISION',
+      ]);
+      expect(records[0]!.continuesExecutionId).toBe(records[1]!.id);
+      expect(records[1]!.continuesExecutionId).toBe(asked.id);
+    }, 60_000);
+
+    it('refuses a reply to a review halt and to a git halt', async () => {
+      const capped = await world({ reviews: [70, 60, 50] });
+      const first = await daemon(capped.dbPath);
+      expect((await start(first, await stage(first, capped.root))).statusCode).toBe(202);
+      await waitFor(async () => (await execution(first)).state === 'halted');
+      expect((await execution(first)).haltReason).toBe('REWORK_CAP_EXCEEDED');
+      const review = await reply(first, 'Pass it.');
+      expect(review.statusCode).toBe(409);
+      expect(review.json().error.message).toContain(
+        'REWORK_CAP_EXCEEDED halt cannot be answered with a reply',
+      );
+      expect((await execution(first)).haltReason).toBe('REWORK_CAP_EXCEEDED');
+      await first.stop();
+      daemons.splice(daemons.indexOf(first), 1);
+
+      const committed = await world({
+        reviews: [95],
+        outcomes: { refine: { report: COMPLETED('Done.'), commit: true } },
+      });
+      const second = await daemon(committed.dbPath);
+      expect((await start(second, await stage(second, committed.root))).statusCode).toBe(202);
+      await waitFor(async () => (await execution(second)).state === 'halted');
+      const refused = await reply(second, 'Keep the commit.');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toContain(
+        'UNAUTHORIZED_COMMITS_DETECTED halt cannot be answered with a reply',
+      );
+    }, 90_000);
+
+    it('resumes the same session after a daemon restart', async () => {
+      const { controlDir, dbPath, instance, asked } = await haltedAsking('refine');
+      await instance.stop();
+      daemons.splice(daemons.indexOf(instance), 1);
+
+      const second = await daemon(dbPath);
+      expect(await haltOf(second)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      expect((await reply(second, 'Use the executions table.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(second)).state === 'completed');
+      const resume = (await calls(controlDir)).find((call) => call.includes('--resume'))!;
+      expect(resume[resume.indexOf('--resume') + 1]).toBe(asked.sessionId);
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
+    }, 60_000);
+
+    it.each([
+      ['refine', '--resume', 'claude'],
+      ['implement', '--output-schema', 'codex'],
+    ] as const)(
+      'refuses a reply to %s when the installed CLI’s resume command lacks %s',
+      async (phase, flag, binary) => {
+        const { controlDir, instance } = await haltedAsking(phase, { resumeHelpWithout: flag });
+        const spawned = (await calls(controlDir)).length;
+        const refused = await reply(instance, 'Go on.');
+        expect(refused.statusCode).toBe(409);
+        expect(refused.json().error.message).toContain('Reply preflight failed');
+        expect(refused.json().error.message).toMatch(new RegExp(`${binary} .*9\\.9\\.9`));
+        expect(refused.json().error.message).toContain(`does not accept ${flag}`);
+        expect((await calls(controlDir)).length).toBe(spawned);
+        expect((await execution(instance)).haltReason).toBe('NEEDS_OWNER_DECISION');
+      },
+      60_000,
+    );
+
+    it('counts a review’s reply turn as a round only when it moved the badge', async () => {
+      // The first review fails the round (70) and also asks; the reply turn fails it again (60).
+      const { root, dbPath } = await world({
+        reviews: [70, 60, 95],
+        outcomes: { review: { report: ASKS } },
+        replies: [{}],
+      });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      const [asked] = await recordsOf(instance, projectId);
+      expect(asked).toMatchObject({
+        phase: 'review',
+        haltReason: 'NEEDS_OWNER_DECISION',
+        reviewVerdict: 'failed',
+      });
+
+      expect((await reply(instance, 'Send it back as it is.')).statusCode).toBe(200);
+      // Rework runs, and the next review asks again: the run halts on it.
+      await waitFor(
+        async () =>
+          (await execution(instance)).state === 'halted' &&
+          (await recordsOf(instance, projectId)).length > 4,
+      );
+      const records = await recordsOf(instance, projectId);
+      const turn = records.find((record) => record.continuesExecutionId === asked!.id)!;
+      // The badge was at In progress before the turn and after it: one round, not two.
+      expect(turn).toMatchObject({ phase: 'review', reviewVerdict: null, reviewConfidence: null });
+      expect(
+        records.filter((record) => record.phase === 'review').map((r) => r.reviewVerdict),
+      ).toEqual(['promoted', null, 'failed']);
+    }, 60_000);
+  });
 });

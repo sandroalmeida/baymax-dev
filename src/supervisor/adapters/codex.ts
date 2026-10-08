@@ -10,12 +10,15 @@ import { ProcessSupervisor } from '../supervisor.js';
 import { describeInvocation, toHarnessResult } from '../invocation.js';
 import { sandboxArgs } from '../../types/sandbox.js';
 import { HarnessEventStream, createCodexEventParser } from '../events.js';
+import { ResumedSessionGuard } from '../sessionGuard.js';
 
 export class CodexAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'codex';
   readonly name = 'Codex';
   readonly readsEvents = true;
   readonly outputSchemaAs = 'file' as const;
+  readonly resumesSessions = true;
+  readonly reportsSessionUsage = true;
   private supervisor: ProcessSupervisor;
   private options: CodexAdapterOptions;
 
@@ -36,7 +39,9 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
   }
 
   buildArgs(prompt: string, options?: CodexExecuteOptions): string[] {
-    const args: string[] = ['exec'];
+    // `exec resume` continues a session: the prompt is its next message.
+    const resume = options?.resumeSessionId;
+    const args: string[] = resume ? ['exec', 'resume'] : ['exec'];
 
     const model = options?.model ?? this.options.model;
     if (model) {
@@ -50,7 +55,13 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
     }
 
     // Only a listed mode is ever passed; anything else throws before a process is started.
-    args.push(...sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox));
+    const sandbox = sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox);
+    if (resume && sandbox.length > 0) {
+      // `exec resume` has no --sandbox flag; the same mode is a config override there.
+      args.push('-c', `sandbox_mode="${sandbox[1]}"`);
+    } else {
+      args.push(...sandbox);
+    }
 
     const extraArgs = options?.extraArgs ?? this.options.extraArgs;
     if (extraArgs && extraArgs.length > 0) {
@@ -64,6 +75,8 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
 
     // The event stream: one JSON object per line, for every step of the run.
     args.push('--json');
+    // The message is free text, so the options end before the session ID and the message.
+    if (resume) args.push('--', resume);
     args.push(prompt);
     return args;
   }
@@ -86,9 +99,13 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
     const env = options?.env;
     options?.onInvocation?.(describeInvocation(binary, args, cwd, env));
 
+    const session = new ResumedSessionGuard(options?.resumeSessionId);
     // Listeners get readable text rendered from the events, never the raw JSON lines.
     const events = new HarnessEventStream(createCodexEventParser(), {
-      onEvent: options?.onEvent,
+      onEvent: (event) => {
+        session.observe(event);
+        options?.onEvent?.(event);
+      },
       onText: (text) => {
         this.emit('stdout', text);
         this.emit('data:stdout', text);
@@ -102,6 +119,7 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
       cwd,
       env,
       timeoutMs,
+      onSpawn: (process) => session.attach(process),
       onStdout: (chunk: string) => events.push(chunk),
       onStderr: (chunk: string) => {
         this.emit('stderr', chunk);
@@ -111,8 +129,10 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
     });
 
     events.flush();
+    const harnessResult = toHarnessResult(result);
     return {
-      ...toHarnessResult(result),
+      ...harnessResult,
+      sessionLost: session.result(harnessResult.exitCode),
       stdout: events.text,
       sessionId: events.sessionId,
       usage: events.usage,

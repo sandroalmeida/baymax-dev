@@ -27,7 +27,8 @@ export type HaltReason =
   | 'ENVIRONMENT_INTEGRITY_COMPROMISED'
   | 'REVIEW_GATE_FAILED'
   | 'NEEDS_OWNER_DECISION'
-  | 'AGENT_HALTED';
+  | 'AGENT_HALTED'
+  | 'SESSION_LOST';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';
@@ -99,6 +100,27 @@ export interface RefinementPhaseResult {
   /** The report the agent ended with; null when it gave none that holds, unset when no harness ran. */
   outcomeReport?: import('./outcomeReport.js').OutcomeReport | null;
 }
+
+export interface ReplyPhaseOptions {
+  /** The phase of the execution the reply continues; the turn must leave that phase's badge. */
+  phase: Exclude<DrainPhase, 'finalize'>;
+  taskFilePath: string;
+  /** The model, effort and sandbox the continued execution ran with, and its stage's parameters. */
+  stageConfig?: PipelineStageConfig;
+  workingDirectory: string;
+  adapter: import('../supervisor/types.js').HarnessAdapter;
+  /** The operator's reply: the session's next message. */
+  message: string;
+  /** The session the reply continues. There is no reply without one. */
+  sessionId: string;
+  timeoutMs?: number;
+  onStdoutChunk?: (chunk: string) => void;
+  onStderrChunk?: (chunk: string) => void;
+  stateMachine?: import('./stateMachine.js').DrainStateMachine;
+  outcomeSchemaDir?: string | null;
+}
+
+export type ReplyPhaseResult = RefinementPhaseResult;
 
 export interface ImplementationPhaseOptions {
   taskFilePath: string;
@@ -269,6 +291,13 @@ export interface HaltEventPayload {
   agentQuestions?: string[];
   /** Heading of the report's newest review verdict, on halts an operator may approve past. */
   latestReview?: string;
+  /**
+   * The harness execution this halt followed. Unset when no agent ran for it: a halt read from
+   * the report, one raised in finalize, or a phase that failed before its process started.
+   */
+  executionId?: string;
+  /** True when the run raised the halt from what the report shows, before any dispatch. */
+  readFromReport?: boolean;
   foreignFiles?: string[];
   metadata?: Record<string, unknown>;
   /** Set only when re-raising a recorded halt; a new halt is stamped with the current time. */
@@ -287,7 +316,7 @@ export interface HaltSupervisorOptions {
   };
 }
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve';
+export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply';
 
 export interface HaltResolutionOptions {
   action: HaltResolutionAction;

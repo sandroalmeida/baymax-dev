@@ -215,6 +215,7 @@ export class ProcessSupervisor extends EventEmitter {
       };
       this.activeProcesses.set(processId, entry);
       this.emit('spawn', activeInfo);
+      options.onSpawn?.(activeInfo);
 
       // Harness CLIs read piped stdin; without input they must see end-of-file, not wait on it.
       if (options.stdin && child.stdin) {

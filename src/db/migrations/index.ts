@@ -17,6 +17,7 @@ import { migration016 } from './016_execution_outcome_report.js';
 import { migration017 } from './017_execution_review_verdict.js';
 import { migration018 } from './018_execution_continues.js';
 import { migration019 } from './019_skills.js';
+import { migration020 } from './020_stage_skills.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -39,6 +40,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration017,
   migration018,
   migration019,
+  migration020,
 ];
 
 export {
@@ -61,4 +63,5 @@ export {
   migration017,
   migration018,
   migration019,
+  migration020,
 };

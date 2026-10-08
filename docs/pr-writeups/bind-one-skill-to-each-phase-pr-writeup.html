@@ -1,0 +1,749 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Bind one skill to each pipeline phase</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Bind one skill to each pipeline phase</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.5-skill-registry/task-bind-one-skill-to-each-phase.html"><code>task-bind-one-skill-to-each-phase.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 31 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1597</span> / <span style="color:var(--bad)">−80</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Each of a pipeline's four stages now names one skill, by its key in the registry, and the phase's prompt is <code>/&lt;that key&gt; &lt;path&gt;</code>. Every pipeline that exists gets the built-in skill of each phase, so it sends the prompts it sent before, and so does a queued task whose pipeline copy was taken earlier. A new pipeline must name a stored skill in every stage. Each execution record says which skill its stage named and which version of it the registry held when the phase started. The pipeline editor has a skill select in each stage. Look hardest at <code>stageSkill</code> (the fallback) and at <code>skillStarted</code> in <code>src/orchestrator/drainCoordinator.ts</code>.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The four phase prompts were written into the code: <code>/refine-report &lt;path&gt;</code> and its three siblings. With the skills stored (M8.5·1), a pipeline can say which one a stage runs.</p>
+  <ul>
+    <li>No pipeline could run another review skill without a change to the code.</li>
+    <li>An execution record said which harness, model, effort and sandbox ran, and not which skill.</li>
+  </ul>
+  <p>Implements: <a href="../tasks/m8/m8.5-skill-registry/task-bind-one-skill-to-each-phase.html">#M8.5·2 — Bind one skill to each pipeline phase</a>.</p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The review phase of every pipeline sends <code>/review-report &lt;path&gt;</code>.</li>
+        <li>A stage is harness, model, effort and sandbox.</li>
+        <li>An execution record has no skill.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A pipeline whose review stage names <code>strict-review</code> sends <code>/strict-review &lt;path&gt;</code>; the other stages send their own.</li>
+        <li>A stage also has a skill. <code>POST /api/pipelines</code> returns <code>400</code> for a stage without one or with a key that is not stored.</li>
+        <li>An execution record has <code>skillKey</code> and <code>skillVersion</code>. <b>The agent still runs the copy installed in its own folder</b>: the version says which stored version the stage pointed at.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. The panes are cut by a script from <code>git show HEAD:&lt;path&gt;</code> (before) and the working tree (after), with their line numbers.</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/types/phaseSkills.ts</span> (new)</h3>
+      <p>The built-in skill of each phase, and <code>stageSkill</code>: the key a stage runs, which is its own, or its phase's built-in when it names none. That fallback is what keeps a pipeline copy taken before this change running what it ran.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1</span>  <span class="add">/** The four phases that run an agent, in pipeline order. Finalize runs none and has no skill. */</span>
+<span class="ln">2</span>  <span class="add">export const SKILL_PHASES = [&#x27;refine&#x27;, &#x27;implement&#x27;, &#x27;review&#x27;, &#x27;rework&#x27;] as const;</span>
+<span class="ln">3</span>  <span class="add">export type SkillPhase = (typeof SKILL_PHASES)[number];</span>
+<span class="ln">4</span>  <span class="add"></span>
+<span class="ln">5</span>  <span class="add">/** The built-in skill of each phase: what a stage runs when it names no other. */</span>
+<span class="ln">6</span>  <span class="add">export const PHASE_BUILTIN_SKILL: Record&lt;SkillPhase, string&gt; = {</span>
+<span class="ln">7</span>  <span class="add">  refine: &#x27;refine-report&#x27;,</span>
+<span class="ln">8</span>  <span class="add">  implement: &#x27;implement-report&#x27;,</span>
+<span class="ln">9</span>  <span class="add">  review: &#x27;review-report&#x27;,</span>
+<span class="ln">10</span>  <span class="add">  rework: &#x27;address-report-review&#x27;,</span>
+<span class="ln">11</span>  <span class="add">};</span>
+<span class="ln">12</span>  <span class="add"></span>
+<span class="ln">13</span>  <span class="add">/**</span>
+<span class="ln">14</span>  <span class="add"> * The key of the skill a stage runs. A stage saved before stages had a skill (a pipeline copy a</span>
+<span class="ln">15</span>  <span class="add"> * task took earlier) names none, and runs its phase&#x27;s built-in, as it did then.</span>
+<span class="ln">16</span>  <span class="add"> */</span>
+<span class="ln">17</span>  <span class="add">export function stageSkill(phase: SkillPhase, stage?: { skill?: string }): string {</span>
+<span class="ln">18</span>  <span class="add">  return stage?.skill?.trim() || PHASE_BUILTIN_SKILL[phase];</span>
+<span class="ln">19</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/020_stage_skills.ts</span> (new)</h3>
+      <p>Four columns on <code>pipelines</code>, each <code>NOT NULL</code> with its phase's built-in as the default, so every existing row has one from the moment the column exists. Two nullable columns on <code>executions</code>. <code>down</code> drops the six.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers and exports <code>migration020</code>.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/db/types.ts</span></h3>
+      <p><code>skill?: string</code> on <code>PipelineStageConfig</code>, and the four columns on <code>PipelineRow</code>. The field is optional in the type because a stored pipeline copy from before has none; a stage read from the table always has it.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/db/pipelines.ts</span></h3>
+      <p><code>mapRowToPipeline</code> gives every stage its skill. <code>writeStageSkills</code> writes the four columns after a create or an update, and only when a stage names something other than what the row holds, as <code>writeStageSandboxes</code> does. <code>validateStageConfig</code> refuses an empty skill. A clone copies the stages, so it copies their skills.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/pipelines.ts:76, 85, 231, 463, 576</span></div>
+        <p>Five of the eight changes in the blocking note on <code>test/release-gate-e2e.test.ts</code> are in this file: the readers of the refine and the implement column (lines 76 and 85), the two saves that also make the pipeline the default (lines 231 and 463), and the comparison with what was saved (line 576). The code on each line is right. I read all four stages back with another skill, saved through all four paths, and set a stage back to its built-in. Only the tests are missing; the other two readers and the other two saves are held (lines 94, 103, 260 and 490: 4, 1, 4 and 2 tests turn red).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, in the tests. <code>test/stage-skills.test.ts</code> now reads each of the four stages back with a skill of its own (line 200, once for each phase), saves four own skills through all four paths (line 210: create, create as the default, update, update that makes the pipeline the default), and sets a stage back to its built-in (line 250); the route does the last two as well (lines 457 and 475). With the reader of the refine or the implement column changed, 3 tests fail each; with <code>writeStageSkills</code> left out of either default save, 2 each; with the comparison made against the built-in, 2. No line of this file changed.</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">src/db/seeds/pipelines.ts</span></h3>
+      <p>Each stage of the three built-in pipelines names its phase's built-in skill.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>skillKey</code> and <code>skillVersion</code> on the record. <code>start</code> writes them in the transaction of the row, in a statement of their own when a key is given, as a reply turn's link is written; a start without a key issues the statement it always did.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/pipelines.ts</span></h3>
+      <p>A <code>skill</code> is required in each stage of a new pipeline and optional in a stage edit (where <code>null</code> and an empty string are refused by the schema). <code>stageSkillProblem</code> then refuses a key the registry does not hold, on create and on update, before anything is saved.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— not there —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After · stageSkillProblem</div>
+<pre><code><span class="ln">116</span>  <span class="add">/**</span>
+<span class="ln">117</span>  <span class="add"> * A stage may only name a skill the registry holds. Only the stages a request sets a skill for</span>
+<span class="ln">118</span>  <span class="add"> * are checked: no skill can be deleted, so a saved key is one that exists.</span>
+<span class="ln">119</span>  <span class="add"> */</span>
+<span class="ln">120</span>  <span class="add">export function stageSkillProblem(</span>
+<span class="ln">121</span>  <span class="add">  skills: SkillStore,</span>
+<span class="ln">122</span>  <span class="add">  requested: Partial&lt;Record&lt;StageName, { skill?: string } | undefined&gt;&gt;,</span>
+<span class="ln">123</span>  <span class="add">): string | null {</span>
+<span class="ln">124</span>  <span class="add">  for (const stage of STAGES) {</span>
+<span class="ln">125</span>  <span class="add">    const key = requested[stage]?.skill;</span>
+<span class="ln">126</span>  <span class="add">    if (key !== undefined &amp;&amp; !skills.getSkill(key)) {</span>
+<span class="ln">127</span>  <span class="add">      return `Stage &quot;${stage}&quot;: no skill with key &quot;${key}&quot;`;</span>
+<span class="ln">128</span>  <span class="add">    }</span>
+<span class="ln">129</span>  <span class="add">  }</span>
+<span class="ln">130</span>  <span class="add">  return null;</span>
+<span class="ln">131</span>  <span class="add">}</span>
+<span class="ln">132</span>  <span class="add"></span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/index.ts</span></h3>
+      <p>The skills are seeded before the pipelines, since each seeded stage names one.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span></h3>
+      <p><code>buildRefinementPrompt</code> takes the skill key as a third argument, with <code>refine-report</code> as its default, and the runner passes <code>options.skill</code>.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/refine.ts:158</span></div>
+        <p>This line, and the same line in <code>implement.ts</code> (80) and <code>rework.ts</code> (82), are three of the eight changes in the blocking note on <code>test/release-gate-e2e.test.ts</code>: with <code>options.skill</code> left out of the call, no test turns red. The fourth, <code>review.ts:69</code>, is held: without it 2 tests turn red. The four builders themselves are held: a builder that ignores its argument turns 1 test red for refine, implement and rework, and 3 for review.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, in the tests. The new run through the daemon (<code>test/release-gate-e2e.test.ts:1454</code>) gives each of the four stages a stored skill of its own and compares the five commands sent. With <code>options.skill</code> left out of the call in <code>refine.ts</code>, <code>implement.ts</code> or <code>rework.ts</code>, that test fails (1 each); for <code>review.ts</code> it is now 3 tests. No line of the four runners changed.</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/implement.ts</span></h3>
+      <p>The same for <code>buildImplementationPrompt</code> and <code>implement-report</code>.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/review.ts</span></h3>
+      <p>The same for <code>buildReviewPrompt</code> and <code>review-report</code>. Shown; the other three differ only in the name.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">27</span>  <span class="del">export function buildReviewPrompt(taskFilePath: string, operatorNote?: string): string {</span>
+<span class="ln">28</span>  <span class="del">  return withOperatorNote(`/review-report ${taskFilePath}`, operatorNote);</span>
+<span class="ln">29</span>  }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">28</span>  <span class="add">export function buildReviewPrompt(</span>
+<span class="ln">29</span>  <span class="add">  taskFilePath: string,</span>
+<span class="ln">30</span>  <span class="add">  operatorNote?: string,</span>
+<span class="ln">31</span>  <span class="add">  /** The key of the stage&#x27;s skill; the phase&#x27;s built-in when the stage names none. */</span>
+<span class="ln">32</span>  <span class="add">  skill: string = PHASE_BUILTIN_SKILL.review,</span>
+<span class="ln">33</span>  <span class="add">): string {</span>
+<span class="ln">34</span>  <span class="add">  return withOperatorNote(`/${skill} ${taskFilePath}`, operatorNote);</span>
+<span class="ln">35</span>  }</code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/rework.ts</span></h3>
+      <p>The same for <code>buildReworkPrompt</code> and <code>address-report-review</code>.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span></h3>
+      <p><code>skill?: string</code> on the four runners' option types.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>executePhase</code> gives the runner <code>stageSkill(phase, stageConfig)</code>. The execution's start records the key and the version through <code>skillStarted</code>: the stage's skill and its current version in the registry, or, for a reply turn, what the execution it continues was started with.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1486</span>  <span class="del">      const started = { ...options, operatorNote };</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1488</span>  <span class="add">      const started = { ...options, operatorNote, skill: stageSkill(phase, stageConfig) };</span></code></pre>
+        </div>
+      </div>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— not there —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After · skillStarted</div>
+<pre><code><span class="ln">1719</span>  <span class="add">  /**</span>
+<span class="ln">1720</span>  <span class="add">   * The skill an execution is recorded with: the stage&#x27;s skill and that skill&#x27;s current version</span>
+<span class="ln">1721</span>  <span class="add">   * in the registry. A reply turn names no skill, so it repeats what the execution it continues</span>
+<span class="ln">1722</span>  <span class="add">   * was started with.</span>
+<span class="ln">1723</span>  <span class="add">   */</span>
+<span class="ln">1724</span>  <span class="add">  private skillStarted(</span>
+<span class="ln">1725</span>  <span class="add">    store: ExecutionStore,</span>
+<span class="ln">1726</span>  <span class="add">    phase: HarnessPhase,</span>
+<span class="ln">1727</span>  <span class="add">    stageConfig: PipelineStageConfig,</span>
+<span class="ln">1728</span>  <span class="add">    continuesExecutionId?: string,</span>
+<span class="ln">1729</span>  <span class="add">  ): { skillKey: string; skillVersion: number | null } {</span>
+<span class="ln">1730</span>  <span class="add">    const continued = continuesExecutionId ? store.get(continuesExecutionId) : null;</span>
+<span class="ln">1731</span>  <span class="add">    if (continued?.skillKey) {</span>
+<span class="ln">1732</span>  <span class="add">      return { skillKey: continued.skillKey, skillVersion: continued.skillVersion };</span>
+<span class="ln">1733</span>  <span class="add">    }</span>
+<span class="ln">1734</span>  <span class="add">    const skillKey = stageSkill(phase, stageConfig);</span>
+<span class="ln">1735</span>  <span class="add">    const stored = new SkillStore(this.options.db.getDatabase()).getSkill(skillKey);</span>
+<span class="ln">1736</span>  <span class="add">    return { skillKey, skillVersion: stored?.version ?? null };</span>
+<span class="ln">1737</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1719</span></div>
+        <p>Not blocking; worth taking in this round. <code>skillStarted</code> was put between <code>writeExecution</code> and its comment. Lines 1719–1722 (“Applies one write to the execution records. They are an audit trail, so a failed write is logged and never fails or halts the run.”) now stand above the comment of <code>skillStarted</code>, which applies no write, and <code>writeExecution</code> (line 1743) has no comment. Move <code>skillStarted</code> above line 1719 or below <code>writeExecution</code>. Nothing behaves differently.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>skillStarted</code> and its comment now stand above the comment of <code>writeExecution</code>, which is back on its method (<code>src/orchestrator/drainCoordinator.ts</code>, lines 1719–1737 and 1739–1743). The pane above shows the new line numbers.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1488, 1738</span></div>
+        <p>The prompt and the record take the skill in two places. The runner is given <code>stageSkill(phase, stageConfig)</code> at line 1488, and the record works it out again at line 1738 from the same stage. They agree today, and for a reply turn the record rightly follows the execution it continues. It does mean the record says what the stage named, not what was sent: if a later change dropped the skill on its way to the prompt, <code>skillKey</code> would not show it (the record's <code>args</code> would). That is why the blocking note counts the three runner lines.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Left as it is, with the gap closed in the tests. Both places call the one function <code>stageSkill(phase, stageConfig)</code>, and the record cannot simply take what the runner was given: a reply turn is given no skill and must repeat the execution it continues. What was missing is a check that the two agree for every phase. The new test at <code>test/release-gate-e2e.test.ts:1454</code> compares the five commands sent with the five recorded keys, so a skill dropped between the stage and the prompt now turns it red (the three runner lines above).</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/PipelineEditor.tsx</span></h3>
+      <p>A <b>Skill</b> select in each stage, after the effort and before the sandbox. A new pipeline sends a skill in every stage; an edit sends one only when it changed. Until the list of skills is read, each select holds its stage's own key alone; when it could not be read, a note says so.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3>
+      <p>Reads <code>GET /api/skills</code> with the pipelines and hands the list to the editor (<code>undefined</code> until it is read, <code>null</code> when it could not be); a card shows <code>· skill: &lt;key&gt;</code> on each stage that has one.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineListView.tsx:105</span></div>
+        <p>Optional. Until <code>GET /api/skills</code> has answered, the editor says the list could not be read. <code>skills</code> is <code>null</code> both before the answer and after a failed one (line 105), and the editor shows its note for any <code>null</code> (<code>PipelineEditor.tsx:431</code>). In a scratch test I held the request and opened a new pipeline at once: the editor showed “The list of skills could not be read: each stage keeps the skill it has.” with one option in each select, and when the answer came the note went and the four skills were listed. The list is asked for third, after the pipelines and the model catalog, so on a local daemon this lasts for two short requests and is hard to see. A state of its own for “not read yet” would remove it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The list starts as <code>undefined</code> (not read yet) and becomes <code>null</code> only when <code>GET /api/skills</code> fails or answers an error (<code>PipelineListView.tsx:105</code>); the editor shows its note for <code>null</code> alone (<code>PipelineEditor.tsx:431</code>). Until the answer each select holds its stage’s own key, as before. Two new tests in <code>test/ui-pipeline-skill.test.tsx</code>: the editor with no list yet (line 248), and the cockpit with the request held back until the editor is open (line 294). Starting the list as <code>null</code> again fails 1 test; showing the note for any missing list fails 2.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineListView.tsx:157</span></div>
+        <p>Second review. Optional. The fix is right. It has two ways of ending in <code>null</code>: the daemon answers an error (line 155), or the request itself fails (line 157). The first has a test. The second has none: with line 157 removed, all 29 UI test files pass (569 tests). Before the rework that line changed nothing on a first load, because the list started as <code>null</code>; now it is what turns “not read yet” into “could not be read” when the request fails. The stand-in daemon of the UI tests can only answer, so one short test whose <code>fetch</code> rejects for <code>/api/skills</code> would hold it.</p>
+        <p>The line does what it should. In headless Chrome, against this tree's built daemon, I failed that one request on the network: the editor showed “The list of skills could not be read: each stage keeps the skill it has.” and each select kept its one key. With the request held back instead, the editor showed no note and each select held its stage's own key alone; when the answer came, the selects listed the five stored skills and there was still no note. I ran the three cases twice.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. <code>test/ui-pipeline-skill.test.tsx:321</code> makes the request for <code>/api/skills</code> itself fail (its <code>fetch</code> rejects) and expects the note and each select holding its stage’s own key. With the <code>setSkills(null)</code> of the <code>catch</code> removed, that test fails (1).</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The stage's skill in the pipelines section, the editor's order of fields, and the Skills entry: a stage names a skill and the agent still runs its installed copy.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/stage-skills.test.ts</span> (new)</h3>
+      <p>40 tests: the built-in of each phase and the fallback; migration 020 on a database at 019 that holds four pipelines, its <code>NOT NULL</code>, and its down; the store (each stage read back with its own skill, the four save paths, a stage set back to its built-in); the four builders; the execution record; and the routes (create, the two refusals for each of the four stages, update, the default saves, a stage set back, clone). Eight of them were added in the first review round; in the second, the <code>NOT NULL</code> test became one for each of the four columns, and a test of a key sent with spaces around it was added.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/stage-skills.test.ts:99, 352</span></div>
+        <p>Worth keeping. The migration test reads the four columns themselves as well as the stage the store builds from them, and compares every other field of each stage with what it was before. The two refusals run once for each of the four stages (<code>it.each(SKILL_PHASES)</code>), and each checks that nothing was saved. The store tests and the run through the daemon would be as tight with the same treatment: see the blocking note on <code>test/release-gate-e2e.test.ts</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept, and the store tests now have the same treatment: see the replies on <code>src/db/pipelines.ts</code> and on the blocking note.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/stage-skills.test.ts:131, 484</span></div>
+        <p>Second review. Optional, and small. Two things this file names are held for one case of several.</p>
+        <ul>
+          <li>The test at line 131 says the columns refuse <code>NULL</code>, and tries the review column. With <code>NOT NULL</code> taken off the refine column of the migration it passes, and so does the whole suite. An <code>it.each</code> over the four columns would hold all of them.</li>
+          <li>The test at line 484 holds that an update with an empty skill is <code>400</code>. It still is with the update schema's own trim and minimum removed (<code>src/server/routes/pipelines.ts:40</code>), because <code>stageSkillProblem</code> then refuses the empty key. What that line adds is that a stored key sent with spaces around it is saved; I sent one to the built daemon (<code>200</code>, the spaces taken off), and no test sends one in an update.</li>
+        </ul>
+        <p>Neither can make a pipeline run or keep another skill than its stage names: a stage whose column holds <code>NULL</code> reads as its built-in (<code>src/db/pipelines.ts</code>, lines 76 to 103).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both taken. The <code>NOT NULL</code> test now runs once for each of the four columns (<code>test/stage-skills.test.ts:131</code>, <code>it.each(SKILL_PHASES)</code>): with <code>NOT NULL</code> taken off the refine column of the migration, 1 test fails. A new test at line 487 sends a stored key with spaces around it in a create and in an update and expects it saved without them: with the update schema taking any text as a skill (<code>src/server/routes/pipelines.ts:40</code>) 1 test fails, and with the trim taken out of the shared schema (line 22) 5 fail.</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-skill.test.tsx</span> (new)</h3>
+      <p>12 tests: the form's helpers, the select in the editor, the request of an edit and of a new pipeline, the list not read yet and the list that could not be read, and the card and the editor in the cockpit. Two of them were added in the first review round, and one in the second: the request for the list failing.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p>4 new tests in a new block, through the daemon: a review stage with its own skill, with the skill saved again while the run goes on; each of the four stages with its own skill (added in the first review round); a pipeline copy with no skills; a reply turn. The first of them holds its rework phase, and lets it go in a <code>finally</code> whatever its checks do (second review round). No line of the 57 older tests is changed (the diff of the file removes none).</p>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1405</span></div>
+        <p><b>Blocking.</b> The tests hold the skill a stage names for the review stage, and for a plain create and a plain update. Eight one-line changes, each of which makes a pipeline run or keep another skill than the one a stage names, leave the whole suite green.</p>
+        <p>The test at line 1405 gives the review stage its own skill and leaves the other three on their built-ins. The store and route tests in <code>test/stage-skills.test.ts</code> do the same with review, and once with rework. No test of the store, the route or the daemon gives the refine or the implement stage another skill and then reads it back or runs it. None follows a rework stage's own skill into its prompt, none saves a skill on a pipeline that becomes the default, and none sets a stage back to its built-in.</p>
+        <ul>
+          <li><code>src/orchestrator/phases/refine.ts:158</code>, <code>implement.ts:80</code>, <code>rework.ts:82</code>: <code>options.skill</code> left out of the call to the prompt builder. The phase then sends its built-in command whatever its stage names, and the execution record still names the stage's skill, because the record is worked out apart from the prompt.</li>
+          <li><code>src/db/pipelines.ts:76</code> and <code>:85</code>: the refine or the implement stage read as its built-in whatever its column holds (<code>skill: PHASE_BUILTIN_SKILL.refine</code>). The copy a task takes is made from this record, so the phase runs the built-in.</li>
+          <li><code>src/db/pipelines.ts:231</code> and <code>:463</code>: <code>writeStageSkills</code> not called on the two saves that also make the pipeline the default. The pipeline is saved with the built-ins, and the request answers 201 or 200.</li>
+          <li><code>src/db/pipelines.ts:576</code>: the update compares each stage with its built-in instead of with what was saved. A stage that names another skill can then not be set back to its built-in: nothing is written, and the request answers 200 with the old skill.</li>
+        </ul>
+        <p><b>How I measured it.</b> In a scratch copy, each change alone against the new suites, then the whole suite four times: with the three runner lines, the two readers, the two default saves, and the comparison. Each run: 1,953 of 1,968 tests pass. The other 15 are tests of the catalog parser, the task document parser and the Git inspector, which need the repository's own <code>.git</code>; they fail the same way in a copy with no change.</p>
+        <p><b>The code is right on all eight lines.</b> I ran a drain in which each of the four stages names a stored skill of its own: the commands were <code>/own-refine</code>, <code>/own-implement</code>, <code>/own-review</code>, <code>/own-rework</code>, <code>/own-review</code>, and the five records hold those keys. I created a pipeline as the default with another review skill, made a second one the default and changed its rework skill in one request, and set a stage back to its built-in. Each was saved as asked.</p>
+        <p><b>Why it blocks although every criterion passes.</b> The report's summary is that each stage's prompt comes from its skill. For three of the four phases no test holds that above the builder, which is a pure function. Criterion 7 asks that a builder which ignores the stage's skill turns a test red; one line above the builder, at its call in the runner, the same fault is caught for review only. The report's own list of the area names the four <code>test/*-phase-runner.test.ts</code> files, and none is in this diff. The two changes nearest to this one prove each instance: the retry note, the same kind of option on the same four calls, is checked through the daemon for each phase (<code>it.each</code>, line 1607 of this file), and the sandbox is saved “on every save path: create, update, and either as the default” (<code>test/stage-sandbox.test.ts:421</code>). A pass in this loop goes on to a commit, and #M8.5·3 and #M8.6·2 read each stage's skill next. The three runner lines and the two readers are what make this blocking; the other three belong to the same fix.</p>
+        <p><b>Required.</b> Tests that turn each of the eight changes red, with each result in the Test plan. Four that I wrote in the scratch copy pass on this tree and do it:</p>
+        <ul>
+          <li>In this block: a run in which each of the four stages names its own stored skill, comparing the five commands and the five records' keys. The stand-in's <code>skills</code> key takes four names as it takes one. It turns the three runner lines and the two readers red, and takes about 3.5 s.</li>
+          <li>In <code>test/stage-skills.test.ts</code>: a pipeline created with <code>isDefault</code> and another skill; and an update that sets <code>isDefault</code> and a skill together. One turns line 231 red, the other line 463.</li>
+          <li>In the same file: a stage given another skill and then its built-in again, expecting the built-in. It turns line 576 red.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the four tests asked for are added, and each of the eight changes now turns a test red. I did not take the reviewer’s scratch tests; I wrote them from the description, so the counts below are mine. <b>Through the daemon</b> (<code>test/release-gate-e2e.test.ts:1454</code>): each of the four stages names a stored skill of its own; the commands are <code>/own-refine</code>, <code>/own-implement</code>, <code>/own-review</code>, <code>/own-rework</code>, <code>/own-review</code>, and the five records hold those keys. <b>The store</b> (<code>test/stage-skills.test.ts</code>): each stage read back with its own skill (line 200), all four save paths (line 210), and a stage set back to its built-in (line 250). <b>The route</b>: a create and an update that also make the pipeline the default (line 457), and a stage set back (line 475). Results, each change alone, each put back with its checksum compared: the runner lines in <code>refine.ts</code>, <code>implement.ts</code>, <code>rework.ts</code> 1 failed test each; the readers at <code>pipelines.ts:76</code> and <code>:85</code> 3 each; the default saves at <code>:231</code> and <code>:463</code> 2 each; the comparison at <code>:576</code> 2. They are in the Test plan as a row of their own. <code>npm run ci</code> after the last was put back: 127 files, 1,979 tests.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1454</span></div>
+        <p>Worth keeping. In the test of a copy without skills, the pipeline itself names <code>strict-review</code> when the run starts, and the run still sends <code>/review-report</code>. So the test shows two things at once: the phase reads the task's copy, and a copy without a skill falls back to the built-in and not to what the pipeline names now. The reply test does the like with the version: the registry is at 2 when the reply is sent, and the record says 1.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept as it is. The test now starts at line 1513, since the new test of four own skills stands before it.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1416, 1438</span></div>
+        <p><b>Second review. Blocking.</b> When this test fails while its rework phase is held, it leaves a process that runs for ever and a temporary folder behind. It is the test at line 1405, the first of the block. It was in the bundle the first review read; the rework did not add it or change it.</p>
+        <p><b>What happens.</b> The test runs with <code>block: 'rework'</code>, so the stand-in CLI stops in the rework phase and waits for a <code>release</code> file (<code>test/helpers/fakeHarnessCli.mjs</code>, lines 192 to 196, a loop with no limit). The test waits until the stand-in is held (line 1416), makes three assertions (lines 1418, 1425 and 1437), and only then writes <code>release</code> (line 1438). If one of the three fails, the file is never written. <code>afterEach</code> then waits for a run that cannot end (line 57), its hook times out after ten seconds, and it never reaches <code>daemon.stop()</code> or the removal of the folder. When the test process exits, the stand-in is in a process group of its own and lives on: about 20 MB, asking for the file 40 times a second, with <code>launchd</code> as its parent.</p>
+        <p><b>How I measured it.</b> In a scratch copy, this test alone, counting before and after the processes whose command names <code>fakeHarnessCli.mjs</code> and the <code>baymax-gate-*</code> folders in the temporary directory. As it is, the test passes in 5 s and leaves nothing. With the review runner not handing its skill on (<code>review.ts:69</code>) it fails in 13 s, and one process and one folder are left; I ran that twice. The same happened in seven of my 63 single changes. The first assertion fails for every change that makes the review command something other than <code>/strict-review</code>, and five of those seven are in the AC7 row of the Test plan: the review builder ignoring the stage's skill, the runner not given the stage's skill, a stage's skill never used, the store never writing a skill, and the review stage read as its built-in. A green run leaves nothing: none of my runs of the whole suite with no change did.</p>
+        <p><b>What was on this machine.</b> At the end of my runs 18 such processes were alive, every one a rework stand-in of this test. Four were started from the working tree itself, at 11:22:26, 11:22:59, 11:23:20 and 12:30:50, which fits the mutation runs of the implementation and of the rework. Four came from the first review's scratch copy and ten from mine. I stopped my ten and removed their ten folders. The other eight I left as they are: PIDs 81901, 85074, 86516 and 10119 from the working tree, and 42858, 96851, 33994 and 78301 from the first review's copy.</p>
+        <p><b>Why it blocks.</b> It is in this diff, and this is the only test that does it: the three older tests that hold a phase (lines 297, 1056 and 1737) stop the daemon or write <code>release</code> before they assert anything. No criterion fails, and nothing a user of Baymax sees is wrong. But the runs this report's seventh criterion asks for are the runs that set it off, and each leaves its process for good. The next reports of this milestone change the same prompts and will trip the same test. A note left for after a pass is not taken in this loop, and three lines end it now.</p>
+        <p><b>Required.</b> Let the stand-in go whatever the three assertions do: a <code>try</code> and a <code>finally</code> around lines 1417 to 1437, with line 1438 in the <code>finally</code>; or take what is to be compared, write <code>release</code>, and compare after. I ran the first in the scratch copy. The test passes as before (6 s). With the review runner's line changed it fails in 5 s, the hook does not time out, and no process and no folder are left. Then:</p>
+        <ul>
+          <li>Show the same on your tree with one of the changes named above, and put the result in the Test plan.</li>
+          <li>Stop the four processes that the runs on the working tree left, if they are still there (<code>pgrep -fl test/helpers/fakeHarnessCli.mjs</code> lists them).</li>
+          <li>Leave <code>afterEach</code> and the stand-in's loop as they are. They serve the 57 older tests, which this report says it does not edit. The wider fix is the <code>FINDING</code> under General comments.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed as asked, the first way. The wait for the held phase, the three assertions and the save of the skill now stand in a <code>try</code> (<code>test/release-gate-e2e.test.ts</code>, lines 1418 to 1440), and <code>release</code> is written in its <code>finally</code> (lines 1441 to 1443), so the stand-in is let go whatever the checks do. <code>afterEach</code> and the stand-in’s loop are as they were. <b>Shown on this tree:</b> I ran all 18 changes of the AC7 row again, and the 16 of the two review rounds, each alone against the three new suites, counting before and after each one the processes whose command names <code>fakeHarnessCli.mjs</code> and the <code>baymax-gate-*</code> folders in the temporary directory. Before the first: 0 processes, 155 folders (those of earlier runs, left as found). After each of the 34: 0 and 155. That includes the five the note names as leaving a process: the review builder ignoring the stage’s skill (4 tests fail), the runner not given the stage’s skill (3), a stage’s skill never used (4), the store never writing a skill (17), the review stage read as its built-in (13). Each run of the three suites under one of them took 12 to 15 s, with no hook timing out. <b>The processes left before:</b> all eight were still there (the four from the working tree and the four from the first review’s copy); I stopped them, and <code>pgrep -f fakeHarnessCli.mjs</code> lists none after the last run and after <code>npm run ci</code>. The folders are in the Test plan row “Review round 2”.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1454</span></div>
+        <p>Second review. Worth keeping: this test closes the first review's blocking note. It gives each of the four stages a stored skill of its own, then compares the five commands the stand-in CLIs received with the five keys on the execution records. So for every phase it holds two things at once: the stage's skill reaches the prompt, and the record names what was sent. It holds no phase, so it leaves nothing behind when it fails, and it takes about three seconds.</p>
+        <p>I made each of the eight changes of that note alone, in a scratch copy, against the 51 new tests, and put each file back with its checksum compared. The call in the refine, the implement and the rework runner without <code>options.skill</code>: 1 test fails each, this one. The readers at <code>src/db/pipelines.ts:76</code> and <code>:85</code>: 3 each. The saves at <code>:231</code> and <code>:463</code>: 2 each. The comparison at <code>:576</code>: 2. These are the counts of the Test plan. Then the whole suite with the eight in the first review's four groups: 1, 4, 2 and 2 tests fail, each time the tests above and no older one. With no change, all 1,979 tests pass in that copy.</p>
+        <p>The other four of the row “Review round 1” give its counts as well: the review runner 3, the rework reader 5 (the two together, in the whole suite, 7, since they share this test), the list of skills starting as unreadable 1, and the note shown for a list not read yet 2. For the last two I ran all 29 UI test files, and no older test fails.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept as it is. Its counts are in the Test plan row “Review round 1”, taken again in this round against all three suites.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1418, 1441</span></div>
+        <p>Third review. Worth keeping: this closes the second review's blocking note. The wait for the held phase, the three assertions and the save of the skill stand in a <code>try</code> (lines 1418 to 1440), and <code>release</code> is written in its <code>finally</code> (lines 1441 to 1443). Against the copy of this file that the second review kept, the test differs by that and by nothing else: the assertions are the same, one level deeper. <code>afterEach</code> and the stand-in's loop are as they were.</p>
+        <p><b>How I measured it.</b> In a scratch copy, the three new suites together (56 tests), counting before and after each run the processes whose command names <code>fakeHarnessCli.mjs</code> and the <code>baymax-gate-*</code> folders of the temporary directory. With no change, 56 pass and nothing is left. With each of the five changes that used to leave a process, the tests fail with the counts of the Test plan (the review builder ignoring the stage's skill 4, the runner not given the stage's skill 3, a stage's skill never used 4, the store never writing a skill 17, the review stage read as its built-in 13). Each of those runs ends in 13 to 18 s, no hook times out, and no process and no folder is left. The same is true of all 34 changes of the Test plan.</p>
+        <p><b>What the machine shows.</b> When I began, the temporary directory held 156 <code>baymax-gate-*</code> folders. Eight of them hold this test's script (<code>"block":"rework"</code> with <code>strict-review</code>). They were made between 11:22 and 12:30 today, before the fix, and are the eight the two earlier rounds speak of. None is newer: this test has left nothing since the <code>finally</code> went in at 13:53, through the author's 34 runs and my 45.</p>
+        <p>One thing about the folder count, so that nobody reads it wrongly later. A run of the <em>whole</em> suite does add one <code>baymax-gate-*</code> folder, green or red. It comes from an older test of this file, not from this block: the four tests of this block, run alone, leave none. The other 148 folders are that older test's. See the new <code>FINDING</code> under General comments.</p>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeHarnessCli.mjs</span></h3>
+      <p>The stand-in CLI takes a <code>skills</code> key in its script: further command names, each with the phase whose effects it has. The four built-in names are as before.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>The UI's stand-in daemon answers <code>GET /api/skills</code> with the four built-ins, or with <code>500</code> when a test sets <code>skills: null</code>.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/pipelines-routes.test.ts</span></h3>
+      <p>Older suite. Its setup seeds the built-in skills, and the stages it posts each name one. The diff is larger than that because the formatter breaks a stage that no longer fits one line.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/stage-sandbox.test.ts</span></h3>
+      <p>Older suite. Its setup seeds the skills, its <code>post</code> helper gives each posted stage its phase's built-in, and seven expectations of a whole stage gain <code>skill</code>.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/model-verification.test.ts</span></h3>
+      <p>Older suite. Its setup seeds the skills, and the stages it posts name one.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/project-configuration-integration.test.ts</span></h3>
+      <p>Older suite. The four stages of the one pipeline it posts each name their built-in.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/pipeline-store.test.ts</span></h3>
+      <p>Older suite. Four expectations of a whole stage gain <code>skill</code>.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span></h3>
+      <p>Older suite. The column list of <code>executions</code> gains <code>skill_key</code> and <code>skill_version</code>.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-store.test.ts:52</span></div>
+        <p>Not blocking; worth taking in this round. One count is wrong in the account of the reworded criterion. The test at line 52 is the only older test that holds the full column list of <code>executions</code>, and its list is the only one that changed. The report's dated line says “Two older migration tests hold the full column list”, and focus area ① below says “two column lists gain two names”. The other migration test in this file (line 327) runs migration 018 itself and checks the last column; it is not changed. The criterion's own words, “the two new names in a column list”, and this tour entry are right. Correct the two sentences.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The report’s dated line now says “One older migration test holds the full column list”, and focus area ① says “one column list gains two names”.</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-editor.test.tsx</span></h3>
+      <p>Older suite. The expected body of a new pipeline gains a skill in each stage.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/ui-pipeline-editor-sandbox.test.tsx</span></h3>
+      <p>Older suite. The same, in two expectations of a new pipeline's stages.</p>
+
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① One criterion was reworded while implementing</h3>
+      <p>The refined report said the older tests change “only by a <code>skill</code> added to the stages they post”. That was too narrow. A stage read from the database now always has its skill, so older tests that compare a whole stage gain the field in what they expect; the route checks the registry, so three older route suites seed the skills in their setup; and one column list gains two names. The last criterion now says that, and Details has a dated line. Eight older test files are touched; the tour says what changed in each, and none has an assertion about anything else changed.</p>
+    </div>
+    <div class="card">
+      <h3>② What the recorded version means</h3>
+      <p><code>skillVersion</code> is the skill's current version in the registry when the phase starts. Nothing installs a stored skill yet, so the agent runs whatever its own folder holds under that name: a skill that is stored and not installed there fails at the agent. The report says so, and the README. A reply turn repeats the key and version of the execution it continues, also when the skill was saved again in between. The route requires a skill on create, while <code>PipelineStore.createPipeline</code> gives a stage without one its built-in, for the seeds and for callers inside the daemon.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — an existing database</td><td>A database at migration 019 with the three seeded pipelines and one more is migrated: each row's four columns hold the built-ins, each stage reads its built-in, and nothing else of a stage moved. The 57 older end-to-end tests pass with no line of them changed, their prompt assertions among them.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — another skill in the review stage</td><td>Through the daemon: the commands are <code>/refine-report</code>, <code>/implement-report</code>, <code>/strict-review</code>, <code>/address-report-review</code>, and the review command is compared whole. After the skill is saved again while rework is held, the second review records version 2: the five records are refine-report 1, implement-report 1, strict-review 1, address-report-review 1, strict-review 2. <code>/review-report</code> is never sent, and the task reaches <code>Done</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — no skill, or an unknown one</td><td>For each of the four stages: a new pipeline without the stage's skill, with an empty one, or with one that is not text is <code>400</code>, and with an unknown key is <code>400</code> naming the stage and the key; nothing is saved. An update with an unknown, empty or <code>null</code> skill is <code>400</code> and the pipeline, its name included, is as it was. An update that leaves the skill out keeps it, and a clone copies it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — a pipeline copy from before</td><td>A queued task is given a copy with no skill in its stages, while its pipeline's review stage names <code>strict-review</code>. The run sends the three built-in commands and records the built-in keys.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — note, instruction, reply</td><td>Each builder puts the retry note after <code>/&lt;key&gt; &lt;path&gt;</code>; the review command through the daemon ends with the outcome instruction. A reply turn's record has the key and version 1 of the execution it continues, though the skill was at version 2 when the reply was sent, and the skill's command was sent once.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — the editor</td><td>Each stage's select lists the stored skills after the effort; a saved pipeline shows its own; a changed skill is the only thing an edit sends; a new pipeline sends one in every stage; while the list is not read yet a select holds the stage's own key and no note is shown; when the list could not be read (an error answer, or the request failing) the note is shown as well. In the cockpit a card shows each stage's skill, and the editor is filled from the daemon's list.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — mutations, 18 in all</td><td>Each turned at least one new test red and was put back from a saved copy, the file's checksum compared. The counts were taken again in the second review round, each change alone against the three new suites together (<code>test/stage-skills.test.ts</code>, <code>test/ui-pipeline-skill.test.tsx</code> and the M8.5·2 block of <code>test/release-gate-e2e.test.ts</code>; 56 tests). The four the criterion names: the review builder ignoring the stage's skill (4 tests fail); the execution recorded without its skill (4); the unknown-skill check removed from the route on create (4) and on update (1); the migration's default for the review column changed (5). The others: the runner not given the stage's skill (3); a stage's skill never used (4); no fallback for a stage without one (2); the store never writing a skill (17); a new pipeline allowed to leave a skill out (4); a reply turn recorded with the registry's version of the moment (1); the recorded version always 1 (1); an edit in the UI not sending a changed skill (3); a new pipeline sent without skills (2); the card not showing the skill (1); the list not handing the skills to the editor (4); an empty skill accepted by the store (1); the review stage reading its built-in whatever its column holds (13).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1 — every stage and every save path</td><td>Twelve more mutations, each alone, each put back from a saved copy with its checksum compared; every one turned a test red. Counts as taken again in the second round, against the three new suites together. The eight of the first blocking note: the refine, the implement and the rework runner not handing the skill to its prompt (1 failed test each; the review runner 3); the refine and the implement stage read as their built-in whatever the column holds (3 each; the rework stage 6); a pipeline created as the default not saving its skills (2); an update that makes the pipeline the default not saving them (2); an update compared with the built-in and not with what was saved (2). The cockpit: the list of skills starting as unreadable (1); the editor showing its note for a list not read yet (2).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 2 — a failed test leaves nothing behind</td><td>The first end-to-end test of the block lets its held rework phase go in a <code>finally</code>. All 34 mutations of this plan (the 18 of AC7, the 12 of round 1 and the four named below) were run, each alone against the three new suites, with the processes whose command names <code>fakeHarnessCli.mjs</code> and the <code>baymax-gate-*</code> folders of the temporary directory counted before and after each: 0 processes and 155 folders before the first, 0 and 155 after every one, the five that used to leave a process among them (the review builder ignoring the stage's skill, the runner not given the stage's skill, a stage's skill never used, the store never writing a skill, the review stage read as its built-in). Each run took 12 to 27 s and no hook timed out. The 155 folders are from earlier runs and were left as found; the eight processes those runs had left were stopped by hand. The four that are new in this round, for the two optional notes: <code>NOT NULL</code> taken off the migration's refine column (1 test fails); the route's shared skill schema not trimming a key (5); the update schema taking any text as a skill (1); a failed request for the skills leaving the list as not read yet (1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — older tests, docs, CI</td><td>Eight older test files are touched, each only where a stage now has a skill (tour). <code>README.md</code> updated. <code>npm run ci</code> after the last mutation of the second review round was put back: typecheck, lint, <code>prettier --check</code>, build and tests; 127 files, 1,984 tests passed (2026-10-08, Node 25.2.1; 125 files and 1,928 tests before the change, 1,968 before the first review round, 1,979 before the second). No stand-in process was left after it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run</td><td>No real agent ran a phase under a skill of another name: every run used the stand-in CLIs, and a real one needs that skill installed in the agent's folder. By the author: the editor was not opened in a browser, and no daemon was started on a database from before this change (the migration runs in a test on a database at migration 019). The review did both; see General comments.</td><td><span class="badge badge--warn">Not run</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-08 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the third review. It read the whole bundle as it is on disk and took no claim as given, those of the two earlier reviews included. Their verdicts and the two notices that feedback was addressed are below, as they were.</p>
+    <p><b>What holds.</b> All eight acceptance criteria hold in the code and in the tests, and I found no defect in the diff. <code>npm run ci</code> passed on the working tree before my edits and again after them (127 files, 1,984 tests). Both earlier blocking notes are closed. Each of the 34 changes of the Test plan, made alone in a scratch copy, turns the tests red with the count the plan gives, and none leaves a process or a folder behind; eleven more changes of my own each turn a test red as well. This tree's built daemon, started on a database that the committed code's daemon had made, applied migration 020 alone and passed 30 checks over HTTP. The second rework round changed what its notice says and nothing else: against the checksums the second review recorded, only the report, this writeup and three test files differ, and every file under <code>src/</code> and <code>ui/src/</code> is the same to the byte.</p>
+    <p><b>What I add.</b> One inline note, on <code>test/release-gate-e2e.test.ts</code>: the evidence that the second blocking note is closed. Under General comments, four notes. Three are headed “Third review”: what I checked; the second round's replies, each checked against the code; and my assumptions, with one mistake of my own in the shared scratch directory, which touched nothing in the repository. The fourth is one new <code>FINDING</code>, <code>[ADJACENT]</code>: an older end-to-end test leaves one temporary folder on every run of the suite, green or red. It is not from this diff.</p>
+    <p><b>For your QA.</b> Two things no review of this bundle could show: a real agent running a phase under a skill of another name, which needs that skill installed in the agent's own folder (#M8.6·2); and the suite on Node 22, the <code>.nvmrc</code> pin, which this machine does not have.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-08 — confidence 88 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>test/release-gate-e2e.test.ts</code> (lines 1416 and 1438). Report returned to In progress.</p>
+    <p>This is the second review. It read the whole bundle as it is on disk and took no claim as given, the first review's included. The first review's verdict and the notice that its feedback was addressed are below, as they were.</p>
+    <p><b>What blocks.</b> The new end-to-end test at line 1405 holds its rework phase and makes three assertions before it lets the phase go. When one of them fails, the stand-in CLI is never let go: the run leaves a process that waits for ever and a temporary folder with a repository in it. The mutations that this report's seventh criterion asks for make the test fail in just that way. At the end of my runs 18 such processes were alive on this machine, all of them from today's work on this report and four of them started from the working tree. I stopped the ten that were mine. Three lines end it, and I ran them in a scratch copy. It was in the bundle the first review read; the rework did not add it.</p>
+    <p><b>Everything else holds, and none of it needs to be done again.</b> All eight acceptance criteria hold on this tree. <code>npm run ci</code> passed on the working tree before my edits and again after them (127 files, 1,979 tests). The first review's blocking note is closed: each of its eight one-line changes now turns a test red, with the counts the Test plan gives, and in the whole suite no older test is among them. The three notes that did not block were taken, and each reply is true of the code. Against the copy of the bundle that the first review kept, the rework changed what its notice says and nothing else. Beyond the Test plan, this tree's built daemon migrated a database that the committed code had built, and I drove the built cockpit in headless Chrome with the request for the skills answered, held back and failed.</p>
+    <p>There are three more inline notes: the evidence that the first blocking note is closed, and two optional ones, on <code>ui/src/components/PipelineListView.tsx</code> and on <code>test/stage-skills.test.ts</code>. Under General comments there are five more, each headed “Second review”: what I checked, the replies, three small corrections to this writeup, my assumptions, and one <code>FINDING</code>, <code>[ADJACENT]</code>: the cleanup of the end-to-end tests cannot end a run that is held, which is what lets a held stand-in outlive its test.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-08 (second round)</b>
+    <p>Fixes applied in the working tree; replies inline above and under General comments. Ready for re-review. Only tests changed in this round: the held phase is let go in a <code>finally</code>, and five tests were added for the two optional notes. No file under <code>src/</code> or <code>ui/src/</code> changed.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-08 — confidence 87 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>test/release-gate-e2e.test.ts</code>. Report returned to In progress.</p>
+    <p>The code is right and every criterion passes; what is short is the proof. The tests hold the skill a stage names for the review stage, and for a plain create and a plain update. Eight one-line changes leave the whole suite green: the refine, implement and rework runners not handing the skill to the prompt, the refine and implement stages read as their built-ins, a save that makes the pipeline the default not writing the skills (on create and on update), and an update that can no longer set a stage back to its built-in. Each would make a pipeline run or keep another skill than the one a stage names, with nothing to show it. I ran each of those paths on this tree and each is right, which is why the score is not lower. Four short tests, written and run in a scratch copy, turn all eight red.</p>
+    <p>The rest holds. The eight acceptance criteria hold in the code, and <code>npm run ci</code> is green (127 files, 1,968 tests). All 18 mutations of the Test plan gave me its counts. Beyond the Test plan I started this tree's daemon on a database that the committed code had built and filled, ran a drain in which each of the four stages names a skill of its own, and drove the built cockpit in Chrome against the built daemon. The rewording of the last criterion is honest and hides no unmet requirement; see General comments.</p>
+    <p>Not blocking, and worth taking in the same round: the comment that <code>skillStarted</code> split from its method (<code>drainCoordinator.ts:1719</code>), and one wrong count in the account of the reworded criterion (<code>test/execution-store.test.ts</code>). Optional: the note on <code>PipelineListView.tsx</code>. One <code>FINDING</code> under General comments, <code>[ADJACENT]</code> and not from this diff: the test suite starts the agent CLIs installed on the machine.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-08</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Eleven tests were added and no line of the code under <code>src/</code> changed but the place of one method in <code>drainCoordinator.ts</code>; in the cockpit the list of skills now tells “not read yet” from “could not be read”.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the whole code diff and the four new files. I checked each acceptance criterion against the code and its tests, and ran my own probes on top of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> <code>npm run ci</code> passed on the working tree before I wrote anything: typecheck, lint, format and build are clean, and 127 files and 1,968 tests pass, the counts the Test plan gives. The three groups of new tests (40 tests) then passed 12 times out of 12 in a scratch copy. A second <code>npm run ci</code>, after I had changed the report and written the notes in the tour, passed with the same counts. What I wrote after it is in this file only, which no test reads.</li>
+      <li><b>AC 1:</b> holds. Beyond the test, I built a database with the committed code: its daemon started on it (19 migrations), and I added a pipeline of my own with a sandbox and parameters, an archived pipeline, a started task and a finished execution. This tree's daemon, started on a copy of that file, applied migration 020 alone. All five rows hold the four built-ins, the archived one too. <code>GET /api/pipelines</code> returns every stage with its built-in and its other fields as they were. The started task's copy has no skill, and each phase resolves to its built-in. The old execution reads <code>skillKey: null</code>, <code>skillVersion: null</code>. An edit of the effort alone kept the skill, a clone copied it, and a second start applied nothing. The diff of <code>test/release-gate-e2e.test.ts</code> adds 183 lines in two places and removes none, and no other test that asserts a prompt is in the diff.</li>
+      <li><b>AC 2:</b> holds for the review stage, which is what the criterion asks. For the other three stages see the blocking note.</li>
+      <li><b>AC 3:</b> holds. I also sent a stored key in another letter case, a key with a line break, a key with a slash and an object in place of the key: 400 each. Spaces around a stored key are taken off and the pipeline is saved. An update with an empty stage keeps the skill.</li>
+      <li><b>AC 4:</b> holds; see the note on line 1454 of the end-to-end test.</li>
+      <li><b>AC 5:</b> holds. Each builder is tested with a note after another skill's command, the review command through the daemon ends with the outcome instruction, and the reply's record says version 1 while the registry is at 2. One case I only read and did not run: a reply to an execution recorded before migration 020, which has no key, is recorded with the phase's built-in and the registry's version of the moment. The criterion does not speak of it, and the key is what that session ran.</li>
+      <li><b>AC 6:</b> holds. Beyond the tests I opened the built cockpit in headless Chrome against the built daemon, on a scratch database and with no agent CLI on the daemon's <code>PATH</code>. Each card shows <code>· skill: &lt;key&gt;</code> on its four stages. The editor shows no failure note, each select holds its stage's skill, and each lists the five stored skills, mine as “Strict review (strict-review)”. I changed the review stage to it and saved: the card and <code>GET /api/pipelines</code> show it, and the three other stages are as they were. A new pipeline started on the four built-ins and was saved with another rework skill. The console showed no error.</li>
+      <li><b>AC 7:</b> holds as written. I repeated all 18 mutations of the Test plan and got its counts; “a new pipeline sent without skills” turns 2 new tests red and 2 older ones. “The runner not given the stage's skill” is the line in <code>executePhase</code> that the four phases share (2 tests). I made 15 more changes of my own. Seven turn a test red. The eight that do not are the blocking note.</li>
+      <li><b>AC 8:</b> holds; see the next comment. <code>README.md</code> says what the report asks, in the pipelines paragraph, the Pipelines tab and the Skills entry.</li>
+      <li><b>Security:</b> a key reaches a prompt only after the route has found it in the registry, whose keys are kebab-case (<code>SKILL_KEY_PATTERN</code>), so it is one word with no space, slash or line break. <code>PipelineStore</code> itself takes any text that is not empty; its only callers are the route and the seeds. There is no new route, and the pipeline routes sit behind the same local-access checks as before.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 31 files the tour names, and nothing else. Nothing under “Left out” is in the diff: the run details page, <code>src/supervisor/smoke.ts</code> and <code>phases/reply.ts</code> are untouched.</li>
+      <li><b>Writeup:</b> the header counts match the tree (31 files, +1377 / −80; 28, 9 and 3 new tests), the tour has one entry for each changed file, and the line numbers in the five panes are right. One statement is wrong: the count of column lists, in the note on <code>test/execution-store.test.ts</code>.</li>
+    </ul>
+    <p>My mutations and probes ran in scratch copies, in temporary directories and on scratch databases. No agent was run, and I wrote nothing under <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>. The suite itself asks the installed CLIs for their version, and the installed <code>codex</code> keeps files of its own when it starts; see the finding below. Apart from this file and the report, the checksums of the 31 changed files are the same after the review as before it.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Read, nothing to answer beyond the notes above. The one case under AC 5 that was read and not run, a reply to an execution recorded before migration 020, stays as it is: the turn is recorded with the phase’s built-in key, which is what that session ran, and the registry’s version of the moment.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The reworded criterion, judged on its own.</b> The refined report (commit <code>47e470b</code>) said the existing pipeline tests change “only by a <code>skill</code> added to the stages they post”. The implementation reworded the criterion and added a dated line under Details → Validation. I find the rewording honest, and it hides no unmet requirement.</p>
+    <ul>
+      <li><b>It could not be avoided.</b> Each of the three additions follows from a sentence of the same report. “A stage read from the database always has its <code>skill</code>”, so a test that compares a whole stage must expect the field. The route must refuse a key the registry does not hold, so a suite that posts through the route needs the skills in its database. The migration adds two columns to <code>executions</code>, so the test that holds the full column list gains two names. The old sentence could not be met together with those three.</li>
+      <li><b>It is not weaker where it matters.</b> The old sentence was there so that older tests would not be changed to fit the code. The new one says that in words (“No existing assertion about anything else is changed”) and asks this writeup to list each edit. The tour does, file by file.</li>
+      <li><b>The claim holds.</b> For each of the eight older test files I took the working-tree version, removed every <code>skill: '&lt;built-in key&gt;'</code> and the two column names, set whitespace and trailing commas aside, and compared the rest with <code>HEAD</code>. Five files are then the same as at <code>HEAD</code>: <code>execution-store</code>, <code>pipeline-store</code>, <code>project-configuration-integration</code>, <code>ui-pipeline-editor</code> and <code>ui-pipeline-editor-sandbox</code>. The other three differ by the import and one call of <code>seedDefaultSkills</code> in a setup; <code>stage-sandbox</code> also by the import of <code>PHASE_BUILTIN_SKILL</code> and by its <code>post</code> helper, which adds each phase's built-in to the stages it posts. No <code>expect</code> differs in anything but a stage's <code>skill</code> or the two column names, and each <code>skill</code> added to an expectation is the built-in of the stage it stands in.</li>
+      <li><b>The older tests still fail for their own reason.</b> Those that expect a 400 (an empty harness, a name that exists, a wrong <code>maxReviewRounds</code>, a forbidden parameter, a sandbox outside the list) now post a skill in every stage, so the 400 is still the one each test is about and not a missing skill. Every <code>post</code> in the sandbox suite passes whole stage objects, so the helper adds one field and changes nothing else.</li>
+      <li><b>Two details are not as written.</b> One older test holds the column list, not two; see the note on <code>test/execution-store.test.ts</code>. And the Details line above the dated one says each posted stage gets “its phase's built-in skill”, while four shared stage objects name <code>refine-report</code> in all four stages (<code>test/pipelines-routes.test.ts</code> lines 326, 512 and 618, and <code>test/model-verification.test.ts:295</code>). That is valid, since any stage may name any stored skill, and the criterion's “a <code>skill</code> in the stages they post” covers it. Neither hides anything: the first overstates what was edited.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Both details are corrected in the report. The dated line says one test, and it now also says that the shared stage objects of two older suites name <code>refine-report</code> in all four stages, which is valid since any stage may name any stored skill.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Why a gap in the tests blocks although the code is right.</b> I found no defect, and every criterion has a test that bites. I still did not pass it, for the reasons in the blocking note: the fault criterion 7 names is caught for one of four phases once it sits one line above the builder; the report's own area list names the four runner test files; and the two neighbouring changes, the retry note and the sandbox, prove each phase and each save path. As I read the drain loop, a pass goes on to a commit with no step in between, so a note marked “worth taking” would not be taken. If you read the criteria as the whole of the scope, this is a note and not a blocker, and nothing else stands between this bundle and QA.</li>
+      <li><b>Node.</b> I ran everything on Node 25.2.1. Node 22, the <code>.nvmrc</code> pin, is not installed on this machine. The change is SQL and TypeScript with nothing that depends on the Node version, and GitHub Actions on Node 22 remains the authority.</li>
+      <li><b>No real agent.</b> Every run used the stand-in CLIs, as the Test plan says. What a real <code>claude</code> or <code>codex</code> does with <code>/&lt;key&gt; &lt;path&gt;</code> for a skill that is stored and not installed in its folder is not shown by anything here; the report leaves that to #M8.6·2.</li>
+      <li><b>Looked at and left out.</b> <code>PipelineStore.updatePipeline</code>, given a stage edit with <code>skill: undefined</code> written out, sets that stage back to its built-in, because the merge spreads the edit over the saved stage, as it does for <code>effort</code>. I ran it for the skill. The route cannot send it: JSON has no <code>undefined</code>, and the schema leaves an absent key out. The store has no other caller that edits. It is not a finding.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on each. I took the gap as a blocker and closed it; a note left for after a pass would not have been taken in this loop. <code>updatePipeline</code> with <code>skill: undefined</code> written out is left as it is, for the reason given: the route cannot send it and the store has no other caller that edits.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] <code>npm test</code> starts the agent CLIs installed on the machine, 40 times a run (<code>probeAllHarnesses</code> and <code>findExecutable</code>, <code>src/supervisor/detector.ts</code>; <code>GET /api/harnesses</code>, <code>src/server/routes/harnesses.ts</code> line 18; <code>test/harnesses-probing.test.ts</code>; <code>test/http-websocket-integration.test.ts</code>).</b><br>Neither test file is in this diff; I came on it while checking what my own runs of the suite had touched. Both files probe the harnesses with the process's own <code>PATH</code>, so each run of the suite executes <code>claude --version</code>, <code>codex --version</code>, <code>opencode --version</code> and <code>agy --version</code> ten times each, whichever of them the machine has. I counted with stand-ins for the four names put first on <code>PATH</code> in a scratch copy: 40 calls, 16 from the first file and 24 from the second, and no other command. It is no agent turn. But the suite's result then depends on what is installed and on how fast it answers, and an installed CLI does its own work when it starts: my second <code>npm run ci</code> began its tests at 12:18:37, and <code>~/.codex/tmp/arg0</code> holds a folder of the Homebrew <code>codex</code> made at 12:18:59. I did not run <code>codex</code> myself to confirm the link. Every implement, review and rework round runs this suite, some of them several times. <code>probeAllHarnesses</code> already takes an <code>envPath</code>: give the two files a <code>PATH</code> of their own with stand-ins, as the release gate does, and let the route take the probe's options from the app. It is small and worth doing.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Not in this change: neither test file nor the probe is in the diff, and the fix is its own piece of work. It is recorded as a finding in the report when this ships. I did not run the installed CLIs myself either; every run of the suite in this round went through <code>npm run ci</code> or <code>npx vitest run</code>.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I checked.</b> I started from the files on disk: the report and its own diff against <code>HEAD</code>, this writeup, the diff of the 27 modified code files and the four new ones. I took no claim as given, the first review's included. One thing blocks, the note on <code>test/release-gate-e2e.test.ts</code>; the rest of this note is what holds.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck (backend and UI), lint, format and build are clean, and 127 files and 1,979 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to the report and to this file. In a scratch copy the whole suite passed once more with no change, and the 51 new tests (36, 11 and 4) passed 11 times out of 11 on their own. The 33 files of the bundle had the same checksums after my runs as when I began, and nothing is staged.</li>
+      <li><b>What the rework changed.</b> The first review kept a copy of the bundle as it read it, and its 33 files still have the checksums that review recorded. Against that copy six code files differ, and the other 25 are the same to the byte. In <code>src/orchestrator/drainCoordinator.ts</code> the four lines of <code>writeExecution</code>'s comment went back onto their method, and nothing else changed. In <code>ui/src/components/PipelineListView.tsx</code> and <code>PipelineEditor.tsx</code> one line and one comment changed in each: the list that starts as <code>undefined</code>, and the note shown for <code>null</code> alone. <code>test/release-gate-e2e.test.ts</code> gained 59 lines, <code>test/stage-skills.test.ts</code> 87, and <code>test/ui-pipeline-skill.test.tsx</code> 37, with one line changed, the type of a helper's parameter. No older assertion was changed or removed. That is what the notice above says.</li>
+      <li><b>The criteria.</b> All eight hold on this tree.
+        <ul>
+          <li><b>1:</b> beyond the test, I took the committed source, built it, and let its daemon make a database: 19 migrations, the three seeded pipelines, one of mine with two efforts, two sandboxes and a time limit, one archived, a staged task with its pipeline copy taken, and a finished execution. This tree's built daemon, started on a copy of that file, applied migration 020 alone. All five rows hold the four built-ins, the archived one too. <code>GET /api/pipelines</code> returns every stage with its built-in and every other field, <code>updatedAt</code> included, as the committed code had returned it. The task's copy still names no skill, and each phase resolves to its built-in. The old execution reads <code>skillKey: null</code> and <code>skillVersion: null</code>. A second start applied nothing. The diff of <code>test/release-gate-e2e.test.ts</code> adds 242 lines and removes none, and the 57 older end-to-end tests pass.</li>
+          <li><b>2:</b> holds, and now for each of the four stages (the praise note on <code>test/release-gate-e2e.test.ts:1454</code>).</li>
+          <li><b>3:</b> holds. On that database, through the built daemon: a new pipeline without skills is <code>400</code> and names all four stages; an unknown key is <code>400</code> and names the stage and the key; an update is <code>400</code> for a stored key in another letter case, for one with a line break and more text after it, for one behind <code>../</code>, and for a key with a slash. None of them saved anything. A stored key with spaces around it is saved without them. A clone copies the skill, and a pipeline created or updated as the default keeps its skills.</li>
+          <li><b>4:</b> holds. A copy that the committed code had taken has no skill in its stages, and the test runs such a copy while its pipeline names another review skill.</li>
+          <li><b>5:</b> holds. With the reply branch of <code>skillStarted</code> removed, or with the version dropped from what it returns, the reply test fails. The case the first review read and did not run, a reply to an execution recorded before migration 020, I also only read. A reply turn's stage is built from the execution it continues and has no skill (<code>sessionToContinue</code>, lines 948 to 954), so the record falls through to the phase's built-in and the registry's version of that moment. The key is right, the criterion does not speak of it, and I agree with leaving it.</li>
+          <li><b>6:</b> holds. Beyond the tests I drove the built cockpit in headless Chrome 154 against this tree's built daemon on that database, twice, 12 checks each time. Each card shows <code>· skill: &lt;key&gt;</code> on its four stages, the archived card too. The editor lists the five stored skills by name and key and holds each stage's own. I changed the skill of two stages and saved: the card and <code>GET /api/pipelines</code> show both, and the review stage's sandbox, effort and time limit were as before. A new pipeline started on the four built-ins and was saved with the skill I chose. The page raised no error. I looked at screenshots of the cards and of the editor with and without its note: the select stands before the sandbox, and nothing overlaps. The three ways the list can arrive are in the note on <code>PipelineListView.tsx</code>.</li>
+          <li><b>7:</b> holds. The four changes it names turn tests red: the review builder ignoring the stage's skill (4 tests now), the execution recorded without its skill (4), the unknown-skill check removed from the route on create (4) and on update (1), and the migration's default for the review column changed (5). All 18 of the row still turn a test red. Eight of its counts are out of date (the note “Second review: this writeup”), and five of the 18 leave a process behind when they are run (the blocking note).</li>
+          <li><b>8:</b> holds. The eight older test files are the same to the byte as the first review read them, and I read each hunk again. Every added line is a stage's <code>skill</code>, one of the two column names, the seeding of the skills in three setups, or the sandbox suite's <code>post</code> helper, which is only ever given whole stage objects. <code>README.md</code> says what the report asks in three places, and each sentence is true of the code.</li>
+        </ul>
+      </li>
+      <li><b>Mutations.</b> 63 single changes in a scratch copy, each alone against the 51 new tests, each file put back with its checksum compared; then nine runs of the whole suite, or of all UI tests, with one of them or a group. The twelve of the row “Review round 1” give its counts. The 18 of the AC7 row all turn a test red. Of 33 others (the two plain saves the first review named as held, the three other builders, and 28 of my own) 28 turn a test red. The five that do not leave the whole suite green as well. Three of them take away a guard that another line repeats: the store trimming a key that the route has trimmed (<code>src/db/pipelines.ts:572</code>); <code>executePhase</code> handing the runner the stage's raw key, where each builder falls back to its built-in itself (<code>drainCoordinator.ts:1488</code>); and the update schema's own trim and minimum. The other two are the optional notes on <code>PipelineListView.tsx</code> and on <code>test/stage-skills.test.ts</code>, where the update schema is as well.</li>
+      <li><b>Security and scope.</b> The rework touched neither. A key reaches a prompt only after the route has found it in the registry, whose keys are kebab-case, and the odd keys above were refused. <code>git status</code> lists the 31 files the tour names and nothing else, and nothing under “Left out” is in the diff.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Read. Of the five changes that leave the suite green, the two optional ones now have tests (the replies on <code>PipelineListView.tsx</code> and <code>test/stage-skills.test.ts</code>). The other three take away a guard that another line repeats, and I left them: the store’s own trim of a key the route has trimmed, <code>executePhase</code> handing on a raw key that each builder falls back from, and the update schema’s minimum, which <code>stageSkillProblem</code> repeats for an empty key.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: the replies, each checked against the code.</b> Every note of the first review has a reply. I asked of each whether what it says is true of this tree.</p>
+    <ul>
+      <li><b>The blocking note</b> on <code>test/release-gate-e2e.test.ts</code>, and the two notes that point to it (<code>src/db/pipelines.ts</code>, <code>refine.ts</code>): true. The tests stand at the lines given (1454; 200, 210 and 250; 457 and 475), the counts are the ones I measured, and neither <code>src/db/pipelines.ts</code> nor any of the four runners changed.</li>
+      <li><b><code>drainCoordinator.ts:1719</code>:</b> true. <code>skillStarted</code> and its comment are lines 1719 to 1737, and <code>writeExecution</code> has its comment back, at lines 1739 to 1742.</li>
+      <li><b><code>drainCoordinator.ts:1488, 1738</code>, left as it is:</b> the reason holds. A reply turn is given no skill, because its stage is built from the execution it continues, so the record cannot take what the runner was given. The new test compares the commands with the recorded keys for all four phases, so the two places can no longer come apart unseen.</li>
+      <li><b><code>PipelineListView.tsx:105</code>:</b> true, in the tests and in Chrome. One branch of it has no test (the optional note on that file).</li>
+      <li><b><code>test/execution-store.test.ts:52</code>:</b> true. The report's dated line says one test, and focus area ① says one column list.</li>
+      <li><b>The reworded criterion:</b> both details are in the report's dated line now, the count and the shared stage objects of two older suites.</li>
+      <li><b>The case under AC 5, and <code>updatePipeline</code> with <code>skill: undefined</code>, both left as they are:</b> I agree with both, for the reasons given.</li>
+      <li><b>The <code>FINDING</code>, not taken into this change:</b> right, it stays a note. I add one measurement to it under “Second review: assumptions”.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Nothing to add. The one branch without a test now has one.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--nit review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: this writeup.</b> Three things in this file are not as the tree is now. None is about what the code does, and all three are optional.</p>
+    <ul>
+      <li><b>The AC7 row of the Test plan.</b> Its counts were taken before the eleven tests of the review round were added. All 18 changes still turn a test red, and against the 51 new tests ten of them give the row's count. Eight give more: the review builder ignoring the stage's skill 4 (the row says 3); the execution recorded without its skill 4 (3); the migration's default for the review column 5 (4); the runner not given the stage's skill 3 (2); a stage's skill never used 4 (3); the list not handing the skills to the editor 3 (1); the store never writing a skill 16 (5); and a stage reading its built-in whatever its column holds, made on the review stage, 12 (4). The last two were above the row before the rework as well, by the three tests of the run through the daemon, so those two counts seem to be of <code>test/stage-skills.test.ts</code> alone. No count is lower and none is zero. Say in the row when and against which tests its counts were taken, or take them again.</li>
+      <li><b>The AC6 row.</b> “With no list, a select holds the stage's own key and the note is shown.” Since the rework that is true of a list that could not be read; a list not read yet shows no note. The two tour entries say it right.</li>
+      <li><b>One line number in a note of the first review.</b> The note on <code>drainCoordinator.ts:1488, 1738</code>: the second line, where the record works the key out again, is line 1734 now. The pane above that note has the new numbers.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>All three corrected. The AC7 row has its 18 counts taken again in this round, and says against which tests: each change alone against the three new suites (<code>test/stage-skills.test.ts</code>, <code>test/ui-pipeline-skill.test.tsx</code>, and the M8.5·2 block of <code>test/release-gate-e2e.test.ts</code>; 56 tests). The first counts of that row were taken against the suites each change was thought to touch, which is why two of them were low. The AC6 row now tells a list not read yet (no note) from one that could not be read (the note). The line number is in a note of the first review, which I leave as written: the second line it names is line 1734 now.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Why the one note blocks and the small gaps do not.</b> I found no defect in what Baymax does, and every criterion holds. I still did not pass it, because the new test leaves a process running on the owner's machine each time it fails in the way its own report asks agents to make it fail, and because a pass in this loop goes on to a commit, so a note marked “worth taking” would not be taken. The fix is three lines in a file this report already adds to. The three optional notes are of another kind: a note the editor shows when one request fails, a constraint on three columns whose reader falls back anyway, and spaces around a key in an update. None of them leaves anything behind, and none can make a pipeline run or keep another skill than its stage names. If you read the criteria as the whole of the scope, the blocking note is a note too, and nothing else stands between this bundle and QA.</li>
+      <li><b>The installed agent CLIs were not started.</b> The first review's <code>FINDING</code> says the suite runs <code>--version</code> on the agent CLIs it finds, and a review must leave <code>~/.claude</code> and <code>~/.codex</code> alone. So for every run of the suite I put stand-ins for <code>claude</code>, <code>codex</code> and <code>agy</code> first on <code>PATH</code>; <code>opencode</code> is not installed here. The command was <code>npm run ci</code>, unchanged. A run of the suite calls them 30 times, 10 each, which is the first review's 40 less the ten for the name that is missing. This adds one thing to that finding: <code>~/.codex/tmp/arg0</code> held three folders before my first run and the same three after my last, the newest from 12:32, so none was made while the stand-ins answered. I did not run the installed <code>codex</code> either.</li>
+      <li><b>Node.</b> Everything ran on Node 25.2.1. Node 22, the <code>.nvmrc</code> pin, is not installed on this machine. Nothing in the change depends on the Node version, and GitHub Actions on Node 22 remains the authority.</li>
+      <li><b>The copy the first review kept.</b> I used it for one thing, to see what the rework changed, after I had checked that its files still have the checksums that review recorded. Everything else I judged from the tree.</li>
+      <li><b>The processes I stopped.</b> Only the ten that my own runs had started; their command names my scratch copy. I removed the ten temporary folders of those runs and no other. The eight left by the working tree and by the first review's copy are as I found them, and so are 154 <code>baymax-gate-*</code> folders of earlier runs, of whatever cause.</li>
+      <li><b>No real agent.</b> As in the first review. What a real <code>claude</code> or <code>codex</code> does with <code>/&lt;key&gt; &lt;path&gt;</code> for a skill that is stored and not installed in its folder is shown by nothing here; the report leaves it to #M8.6·1 and #M8.6·2.</li>
+      <li><b>Where this verdict stands.</b> At the top of the Review section, where the newest verdict stands in the earlier writeups. The first review's verdict and the notice under it are as they were.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on each. For this round I did as that review did: nothing was run but <code>npm run ci</code> and <code>npx vitest run</code>, and I did not start an installed agent CLI myself. The 155 <code>baymax-gate-*</code> folders of earlier runs are left as found.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The cleanup of the end-to-end tests cannot end a run that is held, so a held stand-in outlives a failed test (<code>afterEach</code>, <code>test/release-gate-e2e.test.ts</code> lines 54 to 65; the wait in <code>test/helpers/fakeHarnessCli.mjs</code>, lines 192 to 196).</b><br><code>afterEach</code> waits for each daemon's run to complete before it stops the daemon (line 57, then line 58). A run whose stand-in is held by <code>block</code> cannot complete, so the hook times out, the daemon is never stopped and the folder is never removed; and the stand-in, which waits for its <code>release</code> file with no limit, goes on after the test process has exited. Today one test can set this off, and the blocking note asks for the three lines that stop it there. I read the three older uses of <code>block</code> (lines 297, 1056 and 1737): none asserts while its phase is held, so there is no second instance now. But the next test that looks at a run while it is held will do the same, and the lines that allow it are older than this diff, which is why they are not in the blocking note: this report says it edits no older test. Two changes would end it for every test. In <code>afterEach</code>, stop a daemon whose run does not complete within a few seconds instead of waiting for it; <code>daemon.stop()</code> ends the harness's process group. In the stand-in, give up when the control folder is gone, or after a limit. Measured here: 18 processes and as many folders from one day's runs on one report, each process about 20 MB and asking for its file 40 times a second until the machine restarts. I searched <code>docs/tasks</code> and its notes by anchor (<code>fakeHarnessCli</code>, <code>waitForCompletion</code>, <code>blocked-</code>): no task and no note holds it. It is small, and worth doing with the fix above or right after it.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Not in this change, as the blocking note asks: <code>afterEach</code> and the stand-in’s loop serve the 57 older tests. It is recorded as a finding in the report when this ships.</p>
+    </div>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Third review: what I checked.</b> I started from the files on disk: the report and its own diff against <code>HEAD</code>, this writeup, the diff of the 27 modified code files and the four new ones. I took no claim as given, those of the two earlier reviews included. Nothing blocks.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck (backend and UI), lint, format and build are clean, and 127 files and 1,984 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to the report and to this file, and a third time after I had corrected the wording of three of my notes. After that third run I changed two sentences in this file and nothing else: this one, and one in my last note, about a second scratch file. No test reads this file, and the report was not changed after the third run. The 31 code files of the bundle had the same checksums after my runs as when I began, and nothing is staged.</li>
+      <li><b>What the second rework round changed.</b> The second review recorded the checksums of the 33 files as it left them. Against that record five files differ: the report, this writeup, and <code>test/release-gate-e2e.test.ts</code>, <code>test/stage-skills.test.ts</code> and <code>test/ui-pipeline-skill.test.tsx</code>. The other 28 are the same to the byte: every file under <code>src/</code> and <code>ui/src/</code>, <code>README.md</code>, the two test helpers and the eight older suites. (<code>drainCoordinator.ts</code> and <code>PipelineListView.tsx</code> carry a later modification time; the author's mutation runs wrote them and put them back.) In the three test files I read each changed line against the copy the second review kept: the <code>try</code> and <code>finally</code>, the <code>NOT NULL</code> test made one for each column, and two new tests. No assertion was changed or removed. That is what the notice above says.</li>
+      <li><b>The criteria.</b> All eight hold on this tree. I read the whole diff and the code around it, and found no defect.
+        <ul>
+          <li><b>1:</b> beyond the test, I built the committed code in a scratch folder and let its daemon make a database: 19 migrations, the three seeded pipelines, one of mine posted without any skill (two efforts, two sandboxes, a time limit, five review rounds), one archived, and a finished execution. This tree's built daemon, started on a copy of that file, applied migration 020 alone. All five rows hold the four built-ins, the archived one too. <code>GET /api/pipelines</code> returns every pipeline as the committed code had returned it, <code>updatedAt</code> included, with the built-in skill added to each stage. The old execution reads <code>skillKey: null</code> and <code>skillVersion: null</code>. A second start applied nothing and seeded nothing. The diff of <code>test/release-gate-e2e.test.ts</code> adds 247 lines and removes none, and its 57 older tests pass.</li>
+          <li><b>2, 4 and 5:</b> hold, through the daemon, in the four tests of the new block. Each is held by a change that turns it red (item 7).</li>
+          <li><b>3:</b> holds. On that upgraded database, over HTTP: a new pipeline without skills is <code>400</code> and names all four stages; an unknown key is <code>400</code> and names the stage and the key; a stored key in another letter case, with a line break and more text, behind <code>../</code>, with a slash, or with a space inside is <code>400</code>; an update with an unknown, empty, blank, <code>null</code> or numeric skill is <code>400</code>; and none of them saved anything. An update that leaves the skill out keeps it, a stage can be set back to its built-in, a clone copies the skills, and a create or an update that makes the pipeline the default keeps them. The probe made 30 checks in all, those of item 1 among them, and all passed.</li>
+          <li><b>6:</b> holds in the twelve UI tests, and in the code: the editor changes a stage by patching it (<code>setStage</code>, <code>PipelineEditor.tsx:307</code>), so a change of harness or model keeps the stage's skill. I did not open a browser; see my assumptions.</li>
+          <li><b>7:</b> holds. All 34 changes of the Test plan (the 18 of the AC7 row, the 12 of “Review round 1”, the four of “Review round 2”), each alone against the three new suites in a scratch copy, each file put back with its checksum compared: 34 of 34 give the count the plan gives. Eleven more of my own, in places the plan does not list, each turn a test red: a reply turn's skill not written, the version not stored, the key not read back, the route checking the first stage only, the select dropping the stage's own key, the option's label, the form ignoring a saved skill, a clone dropping the review or the rework skill, a reply turn ignoring the execution it continues, and a seed that names no skill. None of my 45 changes leaves the three suites green. The three that the second review found doing so are repeated guards, and I agree with leaving them.</li>
+          <li><b>8:</b> holds. The eight older test files are the same to the byte as the second review read them, and I read each hunk: every added line is a stage's <code>skill</code>, one of the two column names, the seeding of the skills in three setups, or the sandbox suite's <code>post</code> helper. <code>README.md</code> says what the report asks, in three places, and each sentence is true of the code.</li>
+        </ul>
+      </li>
+      <li><b>Security and scope.</b> A key reaches a prompt only after the route has found it in the registry, whose keys are kebab-case; the odd keys above were refused. No route writes a task's pipeline copy: only the drain coordinator does, from the saved record. Only the editor posts a new pipeline, and it sends a skill in every stage. <code>git status</code> lists the 31 files the tour names, the report and this writeup, and nothing else; nothing under “Left out” is in the diff.</li>
+      <li><b>This writeup.</b> The header matches the tree (31 files, +1597 / −80), the tour has one entry for each changed file, the three new suites hold 40, 12 and 4 tests, and every line number in the second round's replies is right.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Third review: the second round's replies, each checked against the code.</b> Every note of the second review has a reply. I asked of each whether what it says is true of this tree. All are true of the code. Two sentences are loose, and neither is about what Baymax does.</p>
+    <ul>
+      <li><b>The blocking note</b> on <code>test/release-gate-e2e.test.ts</code>: true. See my inline note there.</li>
+      <li><b><code>PipelineListView.tsx:157</code>:</b> true. The test at <code>test/ui-pipeline-skill.test.tsx:321</code> makes the request itself fail while the stand-in daemon would have answered with five skills, so only the <code>catch</code> can give the note. With its <code>setSkills(null)</code> removed, that test fails and no other. One word is loose: the test looks at the review stage's select, not at each one.</li>
+      <li><b><code>test/stage-skills.test.ts:131, 484</code>:</b> true. The <code>NOT NULL</code> test runs once for each of the four columns: with <code>NOT NULL</code> taken off the refine column, the refine test fails and no other. The test at line 487 sends a stored key with spaces around it in a create and in an update: with the update schema taking any text it fails alone, and with the trim taken out of the shared schema it fails with the four tests of a blank skill (5).</li>
+      <li><b>The three repeated guards, left without a test:</b> I agree. The store trims a key the route has trimmed; each builder falls back to its built-in when <code>executePhase</code> hands on no key; and <code>stageSkillProblem</code> refuses the empty key that the update schema's minimum refuses first. None can make a pipeline run or keep another skill than its stage names.</li>
+      <li><b>“This writeup”:</b> true. The AC7 row says against which tests its counts were taken, and all 18 are the counts I got; the AC6 row tells a list not read yet from one that could not be read.</li>
+      <li><b>“The 155 <code>baymax-gate-*</code> folders of earlier runs are left as found”:</b> true when it was written, and true of the 34 runs it speaks of. When I began there were 156. The newest was made at 14:05:05, during the author's last <code>npm run ci</code> (its tests ran from 14:03:43), and it is not from this report's tests: see the new <code>FINDING</code>.</li>
+      <li><b>“For this round I did as that review did”:</b> not in one respect. The second review put stand-ins for the agent CLIs first on <code>PATH</code> for every run of the suite; the author's last <code>npm run ci</code>, as far as the machine shows, ran without them. Its tests began at 14:03:43, and a folder of the kind the installed <code>codex</code> makes when it starts appeared under <code>~/.codex/tmp/arg0</code> at 14:04:13. I did not see that run's <code>PATH</code>; this is read from the two times. Nothing in the bundle depends on it, and the author started no agent. It is the first review's <code>FINDING</code> at work, and it adds a measurement to that finding, which I do not restate. That review saw one such folder appear 22 s after a run began and could not confirm the link. Here is a second, 30 s after a run began. And there are two controls: with stand-ins first on <code>PATH</code>, the second review's runs made none, by its own account, and neither did mine (my <code>npm run ci</code> ran from 14:16 to 14:20 and called the stand-ins 40 times, 10 for each of the four names, each time with <code>--version</code>).</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] An older end-to-end test leaves one temporary folder on every run of the suite, green or red (<code>world</code>, <code>test/release-gate-e2e.test.ts</code> line 88; the test at line 1254; <code>afterEach</code>, line 64).</b><br><code>world()</code> keeps the folder it makes in one variable, <code>directory</code> (line 88), and <code>afterEach</code> removes the folder that variable names (line 64). The test “refuses a reply to a review halt and to a git halt” (line 1254) calls <code>world()</code> twice (lines 1255 and 1269), so its first folder is never removed: a repository, a bare origin and a database, 644 KB. It is not from this diff: the test stands at line 1252 of <code>HEAD</code> and came with commit <code>520e245</code> on 2026-10-07 (#M8.4·1), and this report edits no older test. Measured here: my green <code>npm run ci</code> took the <code>baymax-gate-*</code> folders of the temporary directory from 156 to 157; that test, run alone twice, passed and left one folder each time; the only other test with the same script (line 343, one call of <code>world()</code>) and the four tests of this report's block, run alone, left none. Of the 156 folders that were on this machine, 148 hold that test's script, the oldest from 2026-10-07 16:05; with the other eight they take 94 MB. It is one instance: a whole run leaves exactly one folder, and this test accounts for it. It is another cause than the second review's <code>FINDING</code> on the same hook, which is about a run that is held. The fix proposed there would not end this, and that review's “154 folders of earlier runs, of whatever cause” are mostly these. The fix is small: let <code>world()</code> add each folder to a list that <code>afterEach</code> empties, as it does for <code>daemons</code> and <code>sockets</code>. I searched <code>docs/tasks</code> and its notes by anchor (<code>release-gate-e2e</code>, <code>baymax-gate</code>, <code>mkdtemp</code>, <code>world(</code>): nine tasks name the file, and none of them, and no note, speaks of this. The writeup of #M6.4·3 says no folder was left, which was true before that test. It is worth doing together with the other fix to <code>afterEach</code>.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Third review: assumptions, and what I did on this machine.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Why it passes now.</b> The two earlier reviews found no defect and every criterion held; each held the bundle back for one thing, and both are closed. I found nothing new inside this report's scope. What I did find is older than this diff and is recorded as a <code>FINDING</code>, which by this loop's rule does not block.</li>
+      <li><b>What I did not repeat.</b> I did not open the cockpit in a browser. The second review drove it in headless Chrome, and the two UI files are the same to the byte as it read them; my evidence for the editor is the twelve UI tests, the changes that turn them red, and my reading of the code. I did not take a task's pipeline copy with the committed daemon either; the end-to-end test of such a copy covers it.</li>
+      <li><b>The installed agent CLIs were not started.</b> For every run I put stand-ins for <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>agy</code> first on <code>PATH</code>. They answer <code>--version</code>, write each call to a log and refuse anything else. <code>~/.codex/tmp/arg0</code> held the same three folders after my last run as before my first. I wrote nothing under <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>.</li>
+      <li><b>A mistake of mine, in scratch space only.</b> The scratch directory I was given is shared by every agent of this loop. My first copy of the tree went into a folder named <code>copy</code>, which was already there from 6 October, and rewrote 304 files of that old copy; and the log of my first <code>npm run ci</code> went over a file named <code>ci-run1.log</code> from 7 October. I cannot put either back. Neither was this report's work: the two earlier reviews kept theirs in folders of their own, and nothing in those is newer than my start. Nothing in the repository was touched: the checksums of the 33 files were as I found them. After that I worked in a folder of my own, made new. One thing I saw on the way and left alone: <code>node_modules/node_modules</code> in the repository is a link to <code>node_modules</code> itself, made on 30 September. It is not tracked, and I did not make it.</li>
+      <li><b>What my runs left.</b> One <code>baymax-gate-*</code> folder from each of my runs of <code>npm run ci</code>, and two from running the older test of the <code>FINDING</code> alone. Every one holds that test's script. I removed those and no other, so the temporary directory holds the 156 it held when I began. No stand-in process was running when I began, and <code>pgrep -fl fakeHarnessCli.mjs</code> lists none now.</li>
+      <li><b>Node.</b> Everything ran on Node 25.2.1. Node 22, the <code>.nvmrc</code> pin, is not installed here. Nothing in the change depends on the Node version, and GitHub Actions on Node 22 remains the authority.</li>
+      <li><b>No real agent.</b> As in both earlier reviews. What a real <code>claude</code> or <code>codex</code> does with <code>/&lt;key&gt; &lt;path&gt;</code> for a skill that is stored and not installed in its folder is shown by nothing here; the report leaves it to #M8.6·1 and #M8.6·2.</li>
+      <li><b>Where this verdict stands, and the badge.</b> At the top of the Review section, above the two earlier verdicts, which are as they were. In the report it stands first among the verdicts, because the newest is the one that is read. The header badge here now says <code>Approved · QA</code>.</li>
+    </ul>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-08 via drain-task-catalog run (post-review; manual QA waived by loop policy). The code committed is the code the third review passed. Its <code>FINDING</code> and the two of the earlier reviews are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>; none is acted on here. One correction to a reply of the second round, as the third review says: the author's last <code>npm run ci</code> of that round ran without stand-ins for the agent CLIs, so the suite did start the installed ones with <code>--version</code>. The run before this commit had stand-ins first on <code>PATH</code>.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 020 adds columns with defaults and changes no value. A client that creates a pipeline through the API must now send a skill in each stage; the cockpit's editor does.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-08</span>
+  </footer>
+</main>
+</body>
+</html>

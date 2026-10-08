@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: Baymax holds one readable, agent-neutral record of each phase skill.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.5·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -26,42 +26,81 @@
   <h2>Summary</h2>
   <p>Each phase runs a skill, but Baymax holds none of them. They live as hand-kept copies in
      <code>~/.claude/skills</code> and <code>~/.codex/skills</code>, and the copies have drifted: the four phase
-     skills differ by 31 to 104 diff lines each. A pipeline that implements with Codex and reworks with Claude
-     runs one task under two rulebooks. This task makes Baymax the place where the skill text lives.</p>
+     skills differ by 31 to 104 diff lines each (<code>diff ~/.claude/skills/&lt;key&gt;/SKILL.md ~/.codex/skills/&lt;key&gt;/SKILL.md | wc -l</code>, measured again 2026-10-08: address-report-review 31, refine-report 56, implement-report 89, review-report 104). A pipeline that implements with Codex and reworks with Claude
+     runs one task under two rulebooks. This task makes Baymax the place where the skill text lives: a <code>skills</code> table with every version of each skill, the four phase skills seeded from one merged text, and an API to list, read, create and update them. No run reads the stored text yet; that is M8.5·2.</p>
 
   <h2>Details</h2>
   <p>Baymax stores the human-readable version. Each agent's own format is produced from it in
      M8.6·1; this task writes nothing outside the database.</p>
   <ul>
-    <li><b>Area touched</b> — a new migration in <code>src/db/migrations/</code>, a new store and seed in <code>src/db/</code> and <code>src/db/seeds/</code>, <code>src/db/types.ts</code>, the seeding call in <code>src/server/index.ts</code>, and a new <code>src/server/routes/skills.ts</code>.</li>
-    <li><b>Record</b> — a stable key (for example <code>refine-report</code>), name, one-line description, the body as agent-neutral Markdown, a version number, a content hash, a built-in flag and timestamps. Every save creates a new version, and earlier versions stay readable.</li>
-    <li><b>Neutral text</b> — no agent-specific front matter. A reference to another skill is written in one neutral form, which M8.6·1 turns into <code>/name</code> or <code>$name</code>.</li>
-    <li><b>Built-in skills</b> — <code>refine-report</code>, <code>implement-report</code>, <code>review-report</code> and <code>address-report-review</code> (the list in <code>PHASE_SKILLS</code>, <code>src/supervisor/smoke.ts</code>).</li>
-    <li><b>First text is a merge</b> — take the rules of both installed copies. Only the Claude copies have the scope check (refine), the formatter check and the prove-every-assertion rule (implement), the out-of-scope findings rule (review) and split-catalog handling. Only the Codex copies have the repository boundary guard. Leave out the Claude review copy's instruction to launch through the <code>report-reviewer</code> subagent: Baymax already starts each review in a new process.</li>
+    <li><b>Area touched</b> — a new migration in <code>src/db/migrations/</code>, a new store and seed in <code>src/db/</code> and <code>src/db/seeds/</code>, <code>src/db/types.ts</code>, the seeding call in <code>src/server/index.ts</code>, and a new <code>src/server/routes/skills.ts</code>. By path:
+      <ul>
+        <li><code>src/db/migrations/019_skills.ts</code> (new; 018 is the newest today) and its entry in <code>src/db/migrations/index.ts</code>.</li>
+        <li><code>src/db/skills.ts</code> (new, <code>SkillStore</code>), the record types in <code>src/db/types.ts</code>, and the export in <code>src/db/index.ts</code>.</li>
+        <li><code>src/db/seeds/skills.ts</code> (new, <code>seedDefaultSkills</code>), the four merged texts beside it, and the export in <code>src/db/seeds/index.ts</code>. The texts are TypeScript modules, not <code>.md</code> files: the build is <code>tsc</code> alone (<code>package.json</code>, <code>build</code>) and copies no other file into <code>dist/</code>.</li>
+        <li><code>src/server/index.ts</code> — the seeding call, in the transaction that already seeds pipelines, rate cards and subscriptions.</li>
+        <li><code>src/server/routes/skills.ts</code> (new), registered in <code>src/server/app.ts</code> with the other routes.</li>
+        <li><code>README.md</code> — the API section.</li>
+        <li>Tests, all new: the store, the migration, the seed and the routes. The models are <code>test/pipeline-store.test.ts</code>, <code>test/pipeline-archive-migration.test.ts</code>, <code>test/pipeline-seeds.test.ts</code> and <code>test/pipelines-routes.test.ts</code>.</li>
+      </ul>
+    </li>
+    <li><b>Scope check</b>
+      <ul>
+        <li><code>grep -rn "PHASE_SKILLS" src</code> gives <code>src/supervisor/smoke.ts</code> alone: the list, and the check that each skill's file is present under an agent's folder. This task reads the list for the four keys and does not change the check; M8.6·2 replaces it.</li>
+        <li><code>grep -n "export function build[A-Za-z]*Prompt" src/orchestrator/phases/*.ts</code> gives the four builders that write <code>/&lt;key&gt; &lt;path&gt;</code>. They are not touched here: M8.5·2 builds the prompt from a stage's skill. After this task a run does exactly what it did before.</li>
+      </ul>
+    </li>
+    <li><b>Record</b> — a stable key (for example <code>refine-report</code>), name, one-line description, the body as agent-neutral Markdown, a version number, a content hash, a built-in flag and timestamps. Every save creates a new version, and earlier versions stay readable. Made concrete:
+      <ul>
+        <li>Two tables. <code>skills</code>: the key (primary key), the built-in flag, the current version number, created and updated times. <code>skill_versions</code>: key and version (primary key together), name, description, body, content hash and created time. A version row is never updated or deleted.</li>
+        <li>The name and the description belong to a version, because the Skills tab saves a change of either “the same way” as a change of the body (M8.5·3).</li>
+        <li>The key is kebab-case, <code>^[a-z0-9]+(-[a-z0-9]+)*$</code>, at most 64 characters, and never changes. M8.6·1 uses it as a folder name, so no dot and no path separator.</li>
+        <li>The content hash is the SHA-256, in hex, of the version's name, description and body, each followed by a newline, as UTF-8. M8.6·1 writes a file from all three, so the hash covers all three.</li>
+        <li>A save that changes none of the three creates no version and answers with the current one. This is a decision of this refinement; “every save” is read as every save that changes something.</li>
+        <li>The body is at most 200,000 characters. The longest installed copy is under 20,000.</li>
+      </ul>
+    </li>
+    <li><b>Neutral text</b> — no agent-specific front matter. A reference to another skill is written in one neutral form, which M8.6·1 turns into <code>/name</code> or <code>$name</code>. The form is <code>{{skill:&lt;key&gt;}}</code>, for every skill a text names, also one that is not in the registry (<code>{{skill:commit-push-task}}</code>). None of the eight installed copies holds <code>{{</code> today (<code>grep -c "{{"</code> gives 0 for each).</li>
+    <li><b>Built-in skills</b> — <code>refine-report</code>, <code>implement-report</code>, <code>review-report</code> and <code>address-report-review</code> (the list in <code>PHASE_SKILLS</code>, <code>src/supervisor/smoke.ts</code>). The name and description of each are those of its installed front matter, with any skill reference in them in the neutral form.</li>
+    <li><b>First text is a merge</b> — take the rules of both installed copies. Only the Claude copies have the scope check (refine), the formatter check and the prove-every-assertion rule (implement), the out-of-scope findings rule (review) and split-catalog handling. Only the Codex copies have the repository boundary guard. Leave out the Claude review copy's instruction to launch through the <code>report-reviewer</code> subagent: Baymax already starts each review in a new process. The implementer takes the differences from the two <code>diff</code>s at the time of implementing, not from this list: every rule that either copy has goes into the merged text, unless this report says to leave it out, and where the two copies say the same thing in different words one wording is kept. The writeup says, for each difference, which way it went.</li>
     <li><b>Two rules for unattended runs</b> — in the first real run a Codex reviewer could not reach the Docker socket, failed 22 rounds on that alone, and the rework agent handed the report back 21 times with no code change. Neither skill gave them another exit. Add both rules to the merged text:
       <ul>
         <li><code>review-report</code> — a required check that cannot run because of the environment (no access to a socket, a service or the network) is not a code finding. Do not score the review and do not send the report to rework; stop and report what access is missing.</li>
         <li><code>address-report-review</code> — when no review note asks for a code change, do not hand the report back for re-review; stop and report that.</li>
       </ul>
-      Both stops leave the Status badge unchanged and use the <code>needs_owner_decision</code> outcome from M8.3·1. Until that task lands they add a <code>Needs human input</code> callout, which the state machine already halts on.</li>
-    <li><b>Owner approval</b> — the PR writeup shows, for each skill, the merged text diffed against both installed copies. The owner approves that diff before the task is done.</li>
-    <li><b>API</b> — list, read (with versions), create and update. No delete in this task.</li>
-    <li><b>Constraint</b> — built-ins are seeded once by key, as pipeline seeds are, so an edited built-in is never overwritten at restart. Nothing under <code>~/.claude</code> or <code>~/.codex</code> is written.</li>
+      Both stops leave the Status badge unchanged and use the <code>needs_owner_decision</code> outcome from M8.3·1. M8.3·1 is done (<code>OUTCOME_KINDS</code>, <code>src/orchestrator/outcomeReport.ts</code>), so the texts name that outcome and add no <code>Needs human input</code> callout. Baymax appends the outcome instruction to every prompt; the skill text only says which outcome this stop is and what to put in its question.</li>
+    <li><b>Owner approval</b> — the PR writeup shows, for each skill, the merged text diffed against both installed copies. The owner approves that diff before the task is done. <b>An unattended run cannot give this approval.</b> A drain run implements the task and has it reviewed, then stops before the commit with the bundle uncommitted, and the last acceptance criterion stays unticked until the owner has read the diffs.</li>
+    <li><b>API</b> — list, read (with versions), create and update. No delete in this task. The routes, with the answer shape of the pipelines routes (<code>{ data }</code>, and <code>{ error: { code, message, statusCode } }</code>):
+      <ul>
+        <li><code>GET /api/skills</code> — every skill at its current version, without the body: key, name, description, version, content hash, built-in flag, created and updated times.</li>
+        <li><code>GET /api/skills/:key</code> — the current version with its body, and the list of its versions (number, name, description, hash, time). <code>404</code> for an unknown key.</li>
+        <li><code>GET /api/skills/:key/versions/:version</code> — that version with its body. <code>404</code> for an unknown key or version.</li>
+        <li><code>POST /api/skills</code> with key, name, description and body — <code>201</code> at version 1, not built-in. <code>400</code> for a key that is not kebab-case or is too long, or for an empty name or body; <code>409</code> for a key that exists.</li>
+        <li><code>PUT /api/skills/:key</code> with any of name, description and body — <code>200</code> with the new version. <code>400</code> when none is given or one is empty or too long; <code>404</code> for an unknown key. The key and the built-in flag cannot be changed.</li>
+      </ul>
+    </li>
+    <li><b>Constraint</b> — built-ins are seeded once by key, as pipeline seeds are, so an edited built-in is never overwritten at restart. Nothing under <code>~/.claude</code> or <code>~/.codex</code> is written. Nothing there is read by the daemon either: the merge is done while implementing, and the result is in the repository. Pipelines, prompts and the harness smoke check do not change.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A fresh database lists the four built-in skills, each at version 1 with a content hash.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Updating a skill creates version 2, and version 1 can still be read.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Restarting the daemon after editing a built-in keeps the edit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The merged <code>review-report</code> tells the reviewer to stop, without scoring, when a required check cannot run because of the environment, and the merged <code>address-report-review</code> tells the agent to stop when no note asks for a code change.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The PR writeup contains the diff of each merged skill against both installed copies, approved by the owner.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A fresh database lists the four built-in skills, each at version 1 with a content hash. <code>GET /api/skills</code> on a daemon started on a new database returns the four keys of <code>PHASE_SKILLS</code>, each built-in, and a test recomputes each hash from the version's name, description and body.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Updating a skill creates version 2, and version 1 can still be read, with its own text and its own hash. A save that changes nothing creates no version.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Restarting the daemon after editing a built-in keeps the edit: on the same database file the edited version is still the current one, and seeding added no version.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A new skill is created at version 1 and is not built-in. A key that exists returns <code>409</code>; a key that is not kebab-case, an empty name or an empty body returns <code>400</code>; an unknown key or version returns <code>404</code>. No route deletes a skill or a version.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The merged <code>review-report</code> tells the reviewer to stop, without scoring, when a required check cannot run because of the environment, and the merged <code>address-report-review</code> tells the agent to stop when no note asks for a code change. Both say to leave the Status badge unchanged and to give the <code>needs_owner_decision</code> outcome. A test reads the seeded bodies for both rules.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The four merged texts are agent-neutral: none begins with front matter, none names the <code>report-reviewer</code> subagent, and every reference to a skill is in the form <code>{{skill:&lt;key&gt;}}</code>, with none left as <code>/&lt;key&gt;</code> or <code>$&lt;key&gt;</code> for a key of the registry. A test holds this for each seeded body.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tests that hold a value are proved by mutation, each turned red and restored: the hash (computed from the body alone), the version number (not raised on a save), the seed (overwriting an edited built-in), and one of the two unattended rules removed from its text. The writeup records each result.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Nothing under <code>~/.claude</code> or <code>~/.codex</code> is written or read by the daemon: the change adds no code that opens either folder, and a queue run issues the same prompts as before (the existing end-to-end tests pass unedited).</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Tests cover the store, the migration's up/down, the seed and the routes' validation.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>README.md</code> describes the skills API, and <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The PR writeup contains the diff of each merged skill against both installed copies, and says for each difference which way it went.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><b>Owner's step.</b> The owner has approved those diffs. An unattended run leaves this box unticked and does not commit the task.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>None. This group does not depend on M8.1–M8.4.</li>
+    <li>None. This group does not depend on M8.1–M8.4. The <code>needs_owner_decision</code> outcome the two new rules name is in place (M8.3·1, done).</li>
   </ul>
 
   <h2>Definition of done</h2>

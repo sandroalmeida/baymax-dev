@@ -86,6 +86,8 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'review_verdict',
       'review_confidence',
       'continues_execution_id',
+      'skill_key',
+      'skill_version',
     ]);
 
     migration011.down(db);

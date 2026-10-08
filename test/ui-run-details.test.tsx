@@ -6,9 +6,11 @@ import path from 'node:path';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
 import {
   RunDetailsView,
   commandLine,
+  continuedTurns,
   executionOutcome,
   formatRunDuration,
   formatRunTokens,
@@ -16,6 +18,7 @@ import {
   type ExecutionView,
 } from '../ui/src/components/RunDetailsView.js';
 import {
+  FakeWebSocket,
   IDLE_RUN,
   installFakeDaemon,
   renderLiveApp,
@@ -775,6 +778,441 @@ describe('run details page (M8.2·1)', () => {
       fireEvent.click(toggle);
       fireEvent.click(toggle);
       expect(text('run-copy-e-review')).toBe('Copy');
+    });
+  });
+});
+
+describe('replying to a halted agent from the run details page (M8.4·2)', () => {
+  afterEach(() => resetFakeDaemon());
+
+  const OUTCOME = 'End with the outcome report.';
+  /** The implement run that halted asking the owner: the task's newest execution. */
+  const HALTED = execution({
+    id: 'e-halted',
+    phase: 'implement',
+    harness: 'claude',
+    command: 'claude',
+    args: ['--model', 'claude-opus-5-5', '-p', '/implement-report docs/tasks/a.html'],
+    startedAt: '2026-10-07T09:50:00.000Z',
+    haltReason: 'NEEDS_OWNER_DECISION',
+    sessionId: 'session-1',
+  });
+  const OLDER = execution({
+    id: 'e-older',
+    phase: 'refine',
+    harness: 'claude',
+    startedAt: '2026-10-07T09:40:00.000Z',
+    sessionId: 'session-0',
+  });
+  /** A reply turn: its record names the execution whose session it continued. */
+  const replyTurn = (
+    id: string,
+    continues: string,
+    message: string,
+    overrides: Partial<ExecutionView> = {},
+  ) =>
+    execution({
+      id,
+      phase: 'implement',
+      harness: 'claude',
+      command: 'claude',
+      args: ['--model', 'claude-opus-5-5', '--resume', 'session-1', '-p', '--', message],
+      sessionId: 'session-1',
+      continuesExecutionId: continues,
+      ...overrides,
+    });
+  const halt = { taskId: TASK, reason: 'NEEDS_OWNER_DECISION', executionId: 'e-halted' };
+
+  const view = (props: Partial<React.ComponentProps<typeof RunDetailsView>> = {}) =>
+    render(
+      <RunDetailsView
+        projectId="p1"
+        task={{ id: TASK, title: 'Staged Task 1' }}
+        onBack={() => {}}
+        pollIntervalMs={25}
+        halt={halt}
+        onReply={async () => ({ ok: true })}
+        {...props}
+      />,
+    );
+  const openOutput = async (id: string) =>
+    fireEvent.click(await screen.findByTestId(`run-output-toggle-${id}`));
+  const field = () => screen.getByTestId('run-reply-input') as HTMLTextAreaElement;
+
+  describe('which turns continued an execution', () => {
+    it('follows the records’ own links, in the order the replies were sent', () => {
+      const first = replyTurn('e-reply-1', 'e-halted', 'one', {
+        startedAt: '2026-10-07T10:10:00.000Z',
+      });
+      const second = replyTurn('e-reply-2', 'e-reply-1', 'two', {
+        startedAt: '2026-10-07T10:30:00.000Z',
+      });
+      // A review ran between the two replies, and a later refine after them: neither is a turn
+      // of this session, whatever its time.
+      const between = execution({ id: 'e-between', startedAt: '2026-10-07T10:20:00.000Z' });
+      const after = execution({ id: 'e-after', startedAt: '2026-10-07T10:40:00.000Z' });
+      const all = [after, second, between, first, HALTED, OLDER];
+
+      expect(continuedTurns(HALTED, all).map((turn) => turn.id)).toEqual([
+        'e-reply-1',
+        'e-reply-2',
+      ]);
+      expect(continuedTurns(first, all).map((turn) => turn.id)).toEqual(['e-reply-2']);
+      expect(continuedTurns(second, all)).toEqual([]);
+      expect(continuedTurns(OLDER, all)).toEqual([]);
+      expect(continuedTurns(between, all)).toEqual([]);
+    });
+
+    it('ends on records that name each other', () => {
+      const a = replyTurn('e-a', 'e-b', 'a');
+      const b = replyTurn('e-b', 'e-a', 'b');
+      expect(continuedTurns(a, [a, b]).map((turn) => turn.id)).toEqual(['e-b']);
+    });
+  });
+
+  describe('where the reply box is', () => {
+    it('sits under the transcript of the task’s newest execution, and under no other', async () => {
+      installFakeDaemon({ executions: [HALTED, OLDER] });
+      view();
+
+      await openOutput('e-halted');
+      const row = await screen.findByTestId('run-output-e-halted');
+      expect(within(row).getByTestId('transcript-e-halted')).toBeTruthy();
+      expect(within(row).getByTestId('run-reply-box')).toBeTruthy();
+      expect(within(row).queryByTestId('run-reply-unavailable')).toBeNull();
+      // The transcript comes first; the box is a separate field below it.
+      const order = within(row).getByTestId('transcript-e-halted').compareDocumentPosition(field());
+      expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      await openOutput('e-older');
+      await screen.findByTestId('run-output-e-older');
+      expect(screen.queryByTestId('run-reply-box')).toBeNull();
+      expect(screen.queryByTestId('run-reply-unavailable')).toBeNull();
+    });
+
+    it('is there only while the run is halted on this task', async () => {
+      for (const current of [null, undefined, { ...halt, taskId: 'M4.2·2' }]) {
+        installFakeDaemon({ executions: [HALTED, OLDER] });
+        const page = view({ halt: current });
+        await openOutput('e-halted');
+        await screen.findByTestId('transcript-e-halted');
+        expect(screen.queryByTestId('run-reply-box')).toBeNull();
+        expect(screen.queryByTestId('run-reply-unavailable')).toBeNull();
+        page.unmount();
+        resetFakeDaemon();
+      }
+    });
+
+    it('is not there for a halt that a reply does not answer', async () => {
+      installFakeDaemon({ executions: [HALTED] });
+      view({ halt: { ...halt, reason: 'REVIEW_GATE_FAILED' } });
+      await openOutput('e-halted');
+      await screen.findByTestId('transcript-e-halted');
+      expect(screen.queryByTestId('run-reply-box')).toBeNull();
+      expect(screen.queryByTestId('run-reply-unavailable')).toBeNull();
+    });
+
+    it('gives way to the reason when a reply is not possible', async () => {
+      installFakeDaemon({ executions: [execution({ ...HALTED, sessionId: null }), OLDER] });
+      view();
+      await openOutput('e-halted');
+      expect((await screen.findByTestId('run-reply-unavailable')).textContent).toBe(
+        'A reply is not possible: the halted run stored no session ID. A retry starts the phase again in a new session, without this conversation.',
+      );
+      expect(screen.queryByTestId('run-reply-box')).toBeNull();
+    });
+
+    it('gives way to the explanation of a lost session', async () => {
+      installFakeDaemon({ executions: [execution({ ...HALTED, haltReason: 'SESSION_LOST' })] });
+      view({ halt: { ...halt, reason: 'SESSION_LOST' } });
+      await openOutput('e-halted');
+      const notice = (await screen.findByTestId('run-reply-unavailable')).textContent ?? '';
+      expect(notice).toContain("The agent's session could not be continued");
+      expect(notice).toContain('Nothing further ran.');
+      expect(screen.queryByTestId('run-reply-box')).toBeNull();
+    });
+
+    it('opens on the output it is told to', async () => {
+      installFakeDaemon({ executions: [HALTED, OLDER] });
+      view({ openOutputOf: 'e-halted' });
+      await screen.findByTestId('run-output-e-halted');
+      expect(screen.queryByTestId('run-output-e-older')).toBeNull();
+      expect(await screen.findByTestId('run-reply-box')).toBeTruthy();
+    });
+  });
+
+  describe('sending', () => {
+    it('sends the trimmed text once, and empties the field when it was sent', async () => {
+      installFakeDaemon({ executions: [HALTED] });
+      const onReply = vi.fn(async () => ({ ok: true as const }));
+      view({ onReply, openOutputOf: 'e-halted' });
+
+      const send = (await screen.findByTestId('run-reply-send')) as HTMLButtonElement;
+      expect(send.disabled).toBe(true);
+      fireEvent.change(field(), { target: { value: '  \n ' } });
+      expect(send.disabled).toBe(true);
+      fireEvent.change(field(), { target: { value: ' Drop it.\nKeep the index. ' } });
+      expect(send.disabled).toBe(false);
+      fireEvent.click(send);
+      await waitFor(() => expect(onReply).toHaveBeenCalledTimes(1));
+      expect(onReply).toHaveBeenCalledWith('Drop it.\nKeep the index.');
+      await waitFor(() => expect(field().value).toBe(''));
+      expect(screen.queryByTestId('run-reply-error')).toBeNull();
+    });
+
+    it('shows the daemon’s refusal and keeps the text', async () => {
+      installFakeDaemon({ executions: [HALTED] });
+      const refusal = 'Reply preflight failed: codex exec resume no longer lists --json';
+      view({ onReply: async () => ({ ok: false, message: refusal }), openOutputOf: 'e-halted' });
+
+      fireEvent.change(await screen.findByTestId('run-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      fireEvent.click(screen.getByTestId('run-reply-send'));
+      const alert = await screen.findByTestId('run-reply-error');
+      expect(alert.textContent).toBe(refusal);
+      expect(alert.getAttribute('role')).toBe('alert');
+      expect(field().value).toBe('Drop it.');
+      expect((screen.getByTestId('run-reply-send') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('keeps the text when the send fails with no answer', async () => {
+      installFakeDaemon({ executions: [HALTED] });
+      view({
+        onReply: async () => {
+          throw new Error('Failed to fetch');
+        },
+        openOutputOf: 'e-halted',
+      });
+
+      fireEvent.change(await screen.findByTestId('run-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      fireEvent.click(screen.getByTestId('run-reply-send'));
+      expect((await screen.findByTestId('run-reply-error')).textContent).toBe('Failed to fetch');
+      expect(field().value).toBe('Drop it.');
+    });
+  });
+
+  describe('the turns that continued an execution', () => {
+    it('shows each reply as an operator entry with its turn’s output below, in order', async () => {
+      const first = replyTurn('e-reply-1', 'e-halted', `Drop it.\n\n${OUTCOME}`, {
+        startedAt: '2026-10-07T10:10:00.000Z',
+        haltReason: 'NEEDS_OWNER_DECISION',
+      });
+      const second = replyTurn('e-reply-2', 'e-reply-1', `And the index?\n\n${OUTCOME}`, {
+        startedAt: '2026-10-07T10:30:00.000Z',
+        haltReason: 'NEEDS_OWNER_DECISION',
+      });
+      const between = execution({ id: 'e-between', startedAt: '2026-10-07T10:20:00.000Z' });
+      installFakeDaemon({
+        executions: [second, between, first, HALTED, OLDER],
+        transcripts: {
+          'e-halted': [
+            {
+              seq: 1,
+              ts: HALTED.startedAt,
+              stream: 'event',
+              event: { kind: 'text', text: 'asked' },
+            },
+          ],
+          'e-reply-1': [
+            {
+              seq: 1,
+              ts: first.startedAt,
+              stream: 'event',
+              event: { kind: 'text', text: 'dropped' },
+            },
+          ],
+          'e-reply-2': [
+            {
+              seq: 1,
+              ts: second.startedAt,
+              stream: 'event',
+              event: { kind: 'text', text: 'kept' },
+            },
+          ],
+        },
+      });
+      view({ halt: { ...halt, executionId: 'e-reply-2' } });
+
+      await openOutput('e-halted');
+      const row = await screen.findByTestId('run-output-e-halted');
+      await waitFor(() =>
+        expect(
+          within(within(row).getByTestId('transcript-e-reply-2')).getByTestId('transcript-entry-1')
+            .textContent,
+        ).toBe('kept'),
+      );
+      expect(
+        within(within(row).getByTestId('transcript-e-halted')).getByTestId('transcript-entry-1')
+          .textContent,
+      ).toBe('asked');
+      expect(
+        within(within(row).getByTestId('transcript-e-reply-1')).getByTestId('transcript-entry-1')
+          .textContent,
+      ).toBe('dropped');
+      // The message as it was sent, the owner's words first.
+      expect(text('run-reply-text-e-reply-1')).toBe(`Drop it.\n\n${OUTCOME}`);
+      expect(text('run-reply-text-e-reply-2')).toBe(`And the index?\n\n${OUTCOME}`);
+      expect(text('run-reply-e-reply-1')).toContain('Reply sent to the agent');
+      // Only the turns of this session, oldest first, each entry above its own output.
+      const shown = Array.from(row.querySelectorAll('[data-testid^="run-reply-turn-"]')).map(
+        (turn) => turn.getAttribute('data-testid'),
+      );
+      expect(shown).toEqual(['run-reply-turn-e-reply-1', 'run-reply-turn-e-reply-2']);
+      expect(within(row).queryByTestId('transcript-e-between')).toBeNull();
+      const turn = within(row).getByTestId('run-reply-turn-e-reply-1');
+      const entryBeforeOutput = within(turn)
+        .getByTestId('run-reply-e-reply-1')
+        .compareDocumentPosition(within(turn).getByTestId('transcript-e-reply-1'));
+      expect(entryBeforeOutput & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // The newest turn is the last of them, so the next reply is written under it.
+      expect(within(row).getByTestId('run-reply-box')).toBeTruthy();
+      // A reply turn keeps its own row in the list.
+      expect(rowOrder()).toEqual(['e-reply-2', 'e-between', 'e-reply-1', 'e-halted', 'e-older']);
+    });
+
+    it('says so when a reply turn’s record holds no message', async () => {
+      const bare = replyTurn('e-reply-1', 'e-halted', 'x', { args: [] });
+      installFakeDaemon({ executions: [bare, HALTED] });
+      view({ halt: null });
+      await openOutput('e-halted');
+      expect((await screen.findByTestId('run-reply-text-e-reply-1')).textContent).toBe(
+        'The message is not in this record.',
+      );
+    });
+  });
+
+  describe('through the app', () => {
+    const haltedDaemon = () =>
+      installFakeDaemon({
+        items: stagedItems(2),
+        run: {
+          ...IDLE_RUN,
+          state: 'halted',
+          runId: 'r1',
+          projectId: 'p1',
+          taskId: TASK,
+          phase: 'implement',
+          haltReason: 'NEEDS_OWNER_DECISION',
+        },
+        halt: {
+          ...halt,
+          message: 'Halted: the agent needs a decision from the owner.',
+          agentQuestions: ['Keep the old column, or drop it?'],
+          timestamp: '2026-10-07T10:00:00.000Z',
+        },
+        executions: [HALTED, OLDER],
+        transcripts: {
+          'e-halted': [
+            {
+              seq: 1,
+              ts: HALTED.startedAt,
+              stream: 'event',
+              event: { kind: 'text', text: 'asked' },
+            },
+          ],
+        },
+      });
+
+    it('after sending, the continued turn’s output streams under the reply in the same view', async () => {
+      const daemon = haltedDaemon();
+      daemon.resolve = { accept: true };
+      await renderLiveApp(daemon, { initialTab: 'queue' });
+      const socket = FakeWebSocket.latest()!;
+      act(() => socket.open());
+      fireEvent.click(await screen.findByTestId(`open-runs-btn-${TASK}`));
+      await openOutput('e-halted');
+
+      fireEvent.change(await screen.findByTestId('run-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      fireEvent.click(screen.getByTestId('run-reply-send'));
+      await waitFor(() => expect(daemon.bodies['POST /api/queue/resolve']).toHaveLength(1));
+      // The same request the modal sends.
+      expect(daemon.bodies['POST /api/queue/resolve']![0]).toEqual({
+        action: 'reply',
+        taskId: TASK,
+        reply: 'Drop it.',
+      });
+      // The run goes on: nothing is halted, so there is nothing to answer.
+      await waitFor(() => expect(screen.queryByTestId('run-reply-box')).toBeNull());
+
+      // The daemon starts the reply turn on this task; its record names the halted execution.
+      const turn = replyTurn('e-reply-1', 'e-halted', `Drop it.\n\n${OUTCOME}`, {
+        state: 'running',
+        startedAt: '2026-10-07T10:10:00.000Z',
+        endedAt: null,
+        durationMs: null,
+        exitCode: null,
+        tokens: null,
+      });
+      daemon.run = { ...daemon.run, state: 'running', taskId: TASK };
+      daemon.executions = [turn, HALTED, OLDER];
+      const row = screen.getByTestId('run-output-e-halted');
+      await waitFor(() => expect(within(row).getByTestId('run-reply-e-reply-1')).toBeTruthy(), {
+        timeout: 8_000,
+      });
+      expect(text('run-reply-text-e-reply-1')).toBe(`Drop it.\n\n${OUTCOME}`);
+      const output = within(row).getByTestId('transcript-e-reply-1');
+      await waitFor(() =>
+        expect(within(output).getByTestId('transcript-status').textContent).toContain('live'),
+      );
+
+      // A line of the running turn arrives on the socket and is shown under the reply.
+      act(() =>
+        socket.push({
+          type: 'task:event',
+          timestamp: '2026-10-07T10:10:05.000Z',
+          taskId: TASK,
+          executionId: 'e-reply-1',
+          seq: 1,
+          data: { event: { kind: 'text', text: 'dropping the column' } },
+        }),
+      );
+      expect(within(output).getByTestId('transcript-entry-1').textContent).toBe(
+        'dropping the column',
+      );
+      // The halted run's own output is still above it, in the same view.
+      expect(
+        within(within(row).getByTestId('transcript-e-halted')).getByTestId('transcript-entry-1')
+          .textContent,
+      ).toBe('asked');
+    }, 20_000);
+
+    it('shows the daemon’s refusal under the box and keeps the text', async () => {
+      const daemon = haltedDaemon();
+      const refusal = 'Execution e-halted stored no session ID, so there is no session to reply to';
+      daemon.resolve = { refuse: refusal };
+      await renderLiveApp(daemon, { initialTab: 'queue' });
+      fireEvent.click(await screen.findByTestId(`open-runs-btn-${TASK}`));
+      await openOutput('e-halted');
+
+      fireEvent.change(await screen.findByTestId('run-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      fireEvent.click(screen.getByTestId('run-reply-send'));
+      expect((await screen.findByTestId('run-reply-error')).textContent).toBe(refusal);
+      expect(field().value).toBe('Drop it.');
+      expect(daemon.bodies['POST /api/queue/resolve']).toHaveLength(1);
+    });
+
+    it('keeps the text when the daemon does not answer the send', async () => {
+      const daemon = haltedDaemon();
+      await renderLiveApp(daemon, { initialTab: 'queue' });
+      fireEvent.click(await screen.findByTestId(`open-runs-btn-${TASK}`));
+      await openOutput('e-halted');
+
+      fireEvent.change(await screen.findByTestId('run-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      daemon.down = true;
+      fireEvent.click(screen.getByTestId('run-reply-send'));
+      expect((await screen.findByTestId('run-reply-error')).textContent).toBe(
+        'Resolve request failed: Failed to fetch',
+      );
+      expect(field().value).toBe('Drop it.');
     });
   });
 });

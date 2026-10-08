@@ -134,6 +134,10 @@ if (resumed !== null) {
     '/implement-report': 'implement',
     '/review-report': 'review',
     '/address-report-review': 'rework',
+    // Further skills a test stores, each with the phase whose effects it has: { "<key>": "<phase>" }.
+    ...Object.fromEntries(
+      Object.entries(control.skills ?? {}).map(([key, itsPhase]) => [`/${key}`, itsPhase]),
+    ),
   }[command];
   reportPath = target;
   if (!phase || !reportPath) {

@@ -85,6 +85,8 @@ export interface FakeDaemon {
   catalog: { milestones: unknown[]; warnings?: unknown[] };
   harnesses: unknown[];
   homelab: unknown[];
+  /** `GET /api/skills` entries; null answers 500, as a daemon that cannot read them. */
+  skills: Array<{ key: string; name: string }> | null;
   /** `GET /api/harnesses/models` harness entries. */
   modelCatalog: Array<{
     harness: string;
@@ -145,6 +147,12 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     items: [],
     run: { ...IDLE_RUN },
     halt: null,
+    skills: [
+      { key: 'address-report-review', name: 'address-report-review' },
+      { key: 'implement-report', name: 'implement-report' },
+      { key: 'refine-report', name: 'refine-report' },
+      { key: 'review-report', name: 'review-report' },
+    ],
     pipelines: [
       {
         id: 'standard',
@@ -331,6 +339,11 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
       }
       if (url === '/api/harnesses/models')
         return json({ data: { harnesses: daemon.modelCatalog } });
+      if (url === '/api/skills' && method === 'GET') {
+        return daemon.skills
+          ? json({ data: daemon.skills })
+          : json({ error: { message: 'skills could not be read' } }, 500);
+      }
       if (url === '/api/pipelines' && method === 'POST') {
         if (daemon.rejectPipelineWrite)
           return json({ error: { message: daemon.rejectPipelineWrite } }, 400);

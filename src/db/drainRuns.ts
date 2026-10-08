@@ -8,6 +8,8 @@ export interface DrainRunResolution {
   taskId?: string;
   note?: string;
   answers?: string[];
+  /** The text of a `reply`: what the operator answered the agent's session with. */
+  reply?: string;
   /** The halt this action answered: its reason and when it was raised. */
   haltReason?: string;
   haltTimestamp?: string;

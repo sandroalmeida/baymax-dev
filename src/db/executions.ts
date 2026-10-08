@@ -57,6 +57,11 @@ export interface ExecutionRecord {
   reviewVerdict: ReviewVerdict | null;
   /** The confidence of the verdict heading the review added; null when it added none readable. */
   reviewConfidence: number | null;
+  /**
+   * The execution this one continues: a reply turn resumes that execution's session. Null for an
+   * execution that started its own session.
+   */
+  continuesExecutionId: string | null;
 }
 
 export type ReviewVerdict = 'promoted' | 'failed';
@@ -89,6 +94,7 @@ export interface StartExecutionInput {
   model: string;
   effort?: string | null;
   sandbox?: string | null;
+  continuesExecutionId?: string | null;
   command: string;
   args: string[];
   cwd: string;
@@ -142,6 +148,7 @@ interface ExecutionRow {
   reported: number | null;
   review_verdict: ReviewVerdict | null;
   review_confidence: number | null;
+  continues_execution_id: string | null;
   /** From the cost ledger row with the same ID, when there is one. */
   cost_id: string | null;
   cost_input_tokens: number | null;
@@ -189,6 +196,7 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     reported: row.reported === null || row.reported === undefined ? null : row.reported === 1,
     reviewVerdict: row.review_verdict ?? null,
     reviewConfidence: row.review_confidence ?? null,
+    continuesExecutionId: row.continues_execution_id ?? null,
     tokens: row.cost_id
       ? {
           inputTokens: row.cost_input_tokens ?? 0,
@@ -201,15 +209,36 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
 }
 
 /**
- * Audit trail of the harness processes a queue run starts. Read to decide a dispatch in one place
- * only: `countFailedReviews`, the review rounds Baymax itself saw fail.
+ * Audit trail of the harness processes a queue run starts. Read to decide what runs in two
+ * places only: `countFailedReviews`, the review rounds Baymax itself saw fail, and a reply, which
+ * continues `latestForQueueItem` with what that record holds (`sessionChain` gives the cost of a
+ * turn whose CLI reports the session's total).
  */
 export class ExecutionStore {
   constructor(private readonly db: SqliteDatabase) {}
 
-  /** Written when the process starts. An ID names one execution, so a repeat keeps the first row. */
+  /**
+   * Written when the process starts. An ID names one execution, so a repeat keeps the first row.
+   * A reply turn's link is written with its row, in the same transaction; a row that continues
+   * nothing is written as it always was.
+   */
   start(input: StartExecutionInput): void {
-    this.db
+    const continues = input.continuesExecutionId;
+    if (!continues) {
+      this.insert(input);
+      return;
+    }
+    this.db.transaction(() => {
+      if (this.insert(input) === 0) return;
+      this.db
+        .prepare('UPDATE executions SET continues_execution_id = ? WHERE id = ?')
+        .run(continues, input.id);
+    })();
+  }
+
+  /** Inserts the running row; returns 0 when the ID already has one. */
+  private insert(input: StartExecutionInput): number {
+    return this.db
       .prepare(
         `INSERT INTO executions (id, run_id, project_id, queue_id, task_id, task_file, phase,
            harness, model, effort, sandbox, command, args_json, cwd, env_json, state, started_at)
@@ -234,7 +263,7 @@ export class ExecutionStore {
         cwd: input.cwd,
         env: JSON.stringify(input.env),
         startedAt: new Date().toISOString(),
-      });
+      }).changes;
   }
 
   /** Written when the process exits. Only a running record is finished, and only once. */
@@ -283,6 +312,33 @@ export class ExecutionStore {
       )
       .get(queueId) as { failed: number };
     return row.failed;
+  }
+
+  /** The newest execution of a queue item: the one a reply to its halt continues. */
+  latestForQueueItem(queueId: string): ExecutionRecord | null {
+    const row = this.db
+      .prepare(
+        `${SELECT_EXECUTIONS} WHERE e.queue_id = ? ORDER BY e.started_at DESC, e.rowid DESC LIMIT 1`,
+      )
+      .get(queueId) as ExecutionRow | undefined;
+    return row ? mapRow(row) : null;
+  }
+
+  /**
+   * The executions of one session, oldest first: `id`, the execution it continues, and so on
+   * back to the one that started the session.
+   */
+  sessionChain(id: string): ExecutionRecord[] {
+    const chain: ExecutionRecord[] = [];
+    const seen = new Set<string>();
+    for (let next: string | null = id; next && !seen.has(next);) {
+      seen.add(next);
+      const record = this.get(next);
+      if (!record) break;
+      chain.unshift(record);
+      next = record.continuesExecutionId;
+    }
+    return chain;
   }
 
   /**

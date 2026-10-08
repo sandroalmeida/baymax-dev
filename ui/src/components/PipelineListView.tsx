@@ -10,6 +10,14 @@ export interface PipelineStageView {
   effort?: string;
   /** The sandbox the stage sets for its harness; absent when the CLI's own configuration applies. */
   sandbox?: string;
+  /** The key of the skill the stage runs. */
+  skill?: string;
+}
+
+/** A stored skill as `GET /api/skills` lists it: what a stage can name. */
+export interface SkillOption {
+  key: string;
+  name: string;
 }
 
 /** A pipeline as `GET /api/pipelines?includeArchived=true` returns it. */
@@ -93,6 +101,8 @@ export function PipelineListView({
 }: PipelineListViewProps): React.JSX.Element {
   const [pipelines, setPipelines] = useState<PipelineView[]>([]);
   const [catalog, setCatalog] = useState<CatalogHarness[]>([]);
+  /** The stored skills a stage can name: undefined until they are read, null when they cannot be. */
+  const [skills, setSkills] = useState<SkillOption[] | null | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -138,6 +148,13 @@ export function PipelineListView({
       }
     } catch {
       setCatalog([]);
+    }
+    // The editor's choices for a stage's skill. Without them a stage keeps the skill it has.
+    try {
+      const response = await fetch('/api/skills');
+      setSkills(response.ok ? ((await response.json()) as { data: SkillOption[] }).data : null);
+    } catch {
+      setSkills(null);
     }
   }, []);
 
@@ -231,6 +248,7 @@ export function PipelineListView({
               {stage}: {config.harness} · {config.model}
               {config.effort ? ` · ${config.effort}` : ''}
               {config.sandbox ? ` · sandbox: ${config.sandbox}` : ''}
+              {config.skill ? ` · skill: ${config.skill}` : ''}
               {warning && (
                 <span
                   role="note"
@@ -314,6 +332,7 @@ export function PipelineListView({
           key={editing === 'new' ? 'new' : editing.id}
           pipeline={editing === 'new' ? undefined : editing}
           catalog={catalog}
+          skills={skills}
           queueRunning={queueRunning}
           onCancel={() => setEditing(null)}
           onSaved={() => {

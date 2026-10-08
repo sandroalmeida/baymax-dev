@@ -122,10 +122,10 @@ describe('project configuration on a fresh daemon', () => {
         url: '/api/pipelines',
         payload: {
           name: 'My saved pipeline',
-          refine: { harness: 'codex', model: 'model-refine' },
-          implement: { harness: 'codex', model: 'model-implement' },
-          review: { harness: 'codex', model: 'model-review' },
-          rework: { harness: 'codex', model: 'model-rework' },
+          refine: { skill: 'refine-report', harness: 'codex', model: 'model-refine' },
+          implement: { skill: 'implement-report', harness: 'codex', model: 'model-implement' },
+          review: { skill: 'review-report', harness: 'codex', model: 'model-review' },
+          rework: { skill: 'address-report-review', harness: 'codex', model: 'model-rework' },
         },
       });
       expect(customPipeline.statusCode).toBe(201);

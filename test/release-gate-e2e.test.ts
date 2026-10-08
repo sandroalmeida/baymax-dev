@@ -71,6 +71,8 @@ describe('release gate: a disposable end-to-end drain', () => {
     block?: string;
     replies?: Record<string, unknown>[];
     resumeHelpWithout?: string;
+    /** Skills a test stores beside the built-ins, each with the phase whose effects it has. */
+    skills?: Record<string, string>;
     outcomes?: Record<
       string,
       {
@@ -1345,6 +1347,251 @@ describe('release gate: a disposable end-to-end drain', () => {
       ).toEqual(['promoted', null, 'failed']);
     }, 60_000);
   });
+  describe('a stage runs the skill it names (M8.5·2)', () => {
+    const SKILL = 'strict-review';
+    const inject =
+      (instance: DaemonServerInstance, method: 'GET' | 'POST' | 'PUT', url: string) =>
+      (payload?: Record<string, unknown>) =>
+        instance.app.inject({ method, url, ...(payload ? { payload } : {}) });
+    /** Stores a second review skill and makes the default pipeline's review stage name it. */
+    const reviewWithOwnSkill = async (instance: DaemonServerInstance) => {
+      const created = await inject(
+        instance,
+        'POST',
+        '/api/skills',
+      )({
+        key: SKILL,
+        name: 'Strict review',
+        description: 'Reviews strictly.',
+        body: '# Strict review\n',
+      });
+      expect(created.statusCode).toBe(201);
+      const pipelines = (await inject(instance, 'GET', '/api/pipelines')()).json().data as {
+        id: string;
+        isDefault: boolean;
+      }[];
+      const { id } = pipelines.find((pipeline) => pipeline.isDefault)!;
+      const updated = await inject(
+        instance,
+        'PUT',
+        `/api/pipelines/${id}`,
+      )({
+        review: { skill: SKILL },
+      });
+      expect(updated.statusCode).toBe(200);
+      return id;
+    };
+    /** Each execution of the task, oldest first: its phase and the skill it was started with. */
+    const skillsRun = async (instance: DaemonServerInstance, projectId: string) =>
+      (
+        (
+          await inject(
+            instance,
+            'GET',
+            `/api/executions?projectId=${projectId}&taskId=${encodeURIComponent('E2E·1')}`,
+          )()
+        ).json().data as {
+          phase: string;
+          skillKey: string | null;
+          skillVersion: number | null;
+          continuesExecutionId: string | null;
+        }[]
+      )
+        .reverse()
+        .map((record) => [record.phase, record.skillKey, record.skillVersion]);
+    const commands = async (controlDir: string) =>
+      (await calls(controlDir)).map((call) => call.at(-1)!.split('\n')[0]!.split(' ')[0]);
+
+    it('runs the review stage’s own skill, and records each execution’s skill and version', async () => {
+      const { root, controlDir, dbPath } = await world({
+        reviews: [70, 95],
+        block: 'rework',
+        skills: { [SKILL]: 'review' },
+      });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      await reviewWithOwnSkill(instance);
+
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      // Rework is held below. Whatever these checks do, it is let go again: a stand-in that is
+      // never released outlives the test, and the run it holds cannot be ended.
+      try {
+        await waitFor(() => existsSync(path.join(controlDir, 'blocked-rework')));
+        // The three other phases run their built-in; the review runs the skill its stage names.
+        expect(await commands(controlDir)).toEqual([
+          '/refine-report',
+          '/implement-report',
+          `/${SKILL}`,
+          '/address-report-review',
+        ]);
+        const reviewCall = (await calls(controlDir))[2]!;
+        expect(reviewCall.at(-1)).toBe(
+          `/${SKILL} ${path.join(root, 'docs', 'tasks', REPORT)}\n\n${OUTCOME_INSTRUCTION}`,
+        );
+
+        // The skill is saved again while the run goes on: the next execution records the new version.
+        const saved = await inject(
+          instance,
+          'PUT',
+          `/api/skills/${SKILL}`,
+        )({
+          body: '# Strict review\n\nStricter.\n',
+        });
+        expect(saved.json().data.version).toBe(2);
+      } finally {
+        await fs.writeFile(path.join(controlDir, 'release'), '');
+      }
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+
+      expect(await skillsRun(instance, projectId)).toEqual([
+        ['refine', 'refine-report', 1],
+        ['implement', 'implement-report', 1],
+        ['review', SKILL, 1],
+        ['rework', 'address-report-review', 1],
+        ['review', SKILL, 2],
+      ]);
+      expect(
+        (await commands(controlDir)).filter((command) => command === '/review-report'),
+      ).toEqual([]);
+      expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Done');
+    }, 60_000);
+
+    it('runs each of the four stages’ own skill, and records it', async () => {
+      const OWN = {
+        refine: 'own-refine',
+        implement: 'own-implement',
+        review: 'own-review',
+        rework: 'own-rework',
+      };
+      const { root, controlDir, dbPath } = await world({
+        reviews: [70, 95],
+        skills: Object.fromEntries(Object.entries(OWN).map(([phase, key]) => [key, phase])),
+      });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      for (const key of Object.values(OWN)) {
+        const created = await inject(
+          instance,
+          'POST',
+          '/api/skills',
+        )({
+          key,
+          name: key,
+          description: `Stands in for a phase’s skill.`,
+          body: `# ${key}\n`,
+        });
+        expect(created.statusCode).toBe(201);
+      }
+      const pipelines = (await inject(instance, 'GET', '/api/pipelines')()).json().data as {
+        id: string;
+        isDefault: boolean;
+      }[];
+      const { id } = pipelines.find((pipeline) => pipeline.isDefault)!;
+      const updated = await inject(
+        instance,
+        'PUT',
+        `/api/pipelines/${id}`,
+      )(Object.fromEntries(Object.entries(OWN).map(([phase, skill]) => [phase, { skill }])));
+      expect(updated.statusCode).toBe(200);
+
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+
+      // Every phase sends the command of the skill its own stage names, and no built-in.
+      expect(await commands(controlDir)).toEqual([
+        '/own-refine',
+        '/own-implement',
+        '/own-review',
+        '/own-rework',
+        '/own-review',
+      ]);
+      expect(await skillsRun(instance, projectId)).toEqual([
+        ['refine', 'own-refine', 1],
+        ['implement', 'own-implement', 1],
+        ['review', 'own-review', 1],
+        ['rework', 'own-rework', 1],
+        ['review', 'own-review', 1],
+      ]);
+      expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Done');
+    }, 60_000);
+
+    it('runs each phase’s built-in skill for a task whose pipeline copy names no skill', async () => {
+      const { root, controlDir, dbPath } = await world({
+        reviews: [95],
+        skills: { [SKILL]: 'review' },
+      });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      const pipelineId = await reviewWithOwnSkill(instance);
+      // The copy a task took before stages had a skill: the pipeline as it is, less the skills.
+      const copy = (await inject(instance, 'GET', `/api/pipelines/${pipelineId}`)()).json()
+        .data as Record<string, { skill?: string }>;
+      expect(copy.review!.skill).toBe(SKILL);
+      for (const phase of ['refine', 'implement', 'review', 'rework']) delete copy[phase]!.skill;
+      const changed = instance.app
+        .db!.getDatabase()
+        .prepare(
+          `UPDATE queue_items SET pipeline_snapshot = ?, pipeline_snapshot_at = CURRENT_TIMESTAMP
+           WHERE pipeline_snapshot IS NULL`,
+        )
+        .run(JSON.stringify(copy)).changes;
+      expect(changed).toBe(1);
+
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect(await commands(controlDir)).toEqual([
+        '/refine-report',
+        '/implement-report',
+        '/review-report',
+      ]);
+      expect(await skillsRun(instance, projectId)).toEqual([
+        ['refine', 'refine-report', 1],
+        ['implement', 'implement-report', 1],
+        ['review', 'review-report', 1],
+      ]);
+    }, 60_000);
+
+    it('records a reply turn with the skill of the execution it continues', async () => {
+      const { root, controlDir, dbPath } = await world({
+        reviews: [95],
+        skills: { [SKILL]: 'review' },
+        outcomes: { review: { report: ASKS, keepBadge: true } },
+        replies: [{}],
+      });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      await reviewWithOwnSkill(instance);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      // Saved again before the reply: the turn continues the session version 1 started.
+      await inject(instance, 'PUT', `/api/skills/${SKILL}`)({ body: '# Strict review\n\nMore.\n' });
+
+      const replied = await inject(
+        instance,
+        'POST',
+        '/api/queue/resolve',
+      )({
+        action: 'reply',
+        taskId: 'E2E·1',
+        reply: 'The executions table. Yes, one column.',
+      });
+      expect(replied.statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+
+      expect(await skillsRun(instance, projectId)).toEqual([
+        ['refine', 'refine-report', 1],
+        ['implement', 'implement-report', 1],
+        ['review', SKILL, 1],
+        ['review', SKILL, 1],
+      ]);
+      // The reply turn sent no command: the skill ran once.
+      expect(
+        (await commands(controlDir)).filter((command) => command === `/${SKILL}`),
+      ).toHaveLength(1);
+    }, 60_000);
+  });
+
   describe('a retry note and a clarification reach the agent (M8.4·3)', () => {
     const NOTE = 'The spec now names the executions table; read Details again.';
     const QUESTIONS = ['Which table holds the run records?', 'May I add a column?'];

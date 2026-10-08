@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { daemonAnswer, describeReadFailure } from '../daemonAnswer.js';
+import {
+  SESSION_LOST_TEXT,
+  replyAvailability,
+  replyUnavailableText,
+  type ReplyHalt,
+} from '../replyAvailability.js';
 import { RUN_POLL_INTERVAL_MS } from '../serverRunState.js';
 import { TranscriptView, type TranscriptSocket } from './TranscriptView.js';
 
@@ -23,6 +29,8 @@ export interface ExecutionView {
   timedOut: boolean;
   haltReason: string | null;
   sessionId: string | null;
+  /** The execution whose session this one continued with a reply; unset for a phase's own run. */
+  continuesExecutionId?: string | null;
   tokens: {
     inputTokens: number;
     outputTokens: number;
@@ -85,6 +93,86 @@ export function formatRunTokens(tokens: ExecutionView['tokens']): string {
   return tokens.isEstimated ? `${counts} (estimate)` : counts;
 }
 
+/**
+ * The reply turns that continued an execution's session, in the order they were sent: the turn
+ * that continued it, the turn that continued that one, and so on. A turn is found by the execution
+ * it names, never by its time: another phase may have run in between.
+ */
+export function continuedTurns(execution: ExecutionView, all: ExecutionView[]): ExecutionView[] {
+  const turns: ExecutionView[] = [];
+  const seen = new Set<string>([execution.id]);
+  let current = execution;
+  for (;;) {
+    const next = all.find((candidate) => candidate.continuesExecutionId === current.id);
+    if (!next || seen.has(next.id)) return turns;
+    seen.add(next.id);
+    turns.push(next);
+    current = next;
+  }
+}
+
+/** What a send did: the daemon's own words when it refused. */
+export type ReplyOutcome = { ok: true } | { ok: false; message: string };
+
+interface ReplyBoxProps {
+  taskId: string;
+  onReply: (text: string) => Promise<ReplyOutcome>;
+}
+
+/** The owner's answer to the halted agent. The transcript above it stays read-only. */
+function ReplyBox({ taskId, onReply }: ReplyBoxProps): React.JSX.Element {
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = async () => {
+    if (sending || text.trim().length === 0) return;
+    setSending(true);
+    setError(null);
+    let outcome: ReplyOutcome;
+    try {
+      outcome = await onReply(text.trim());
+    } catch (err) {
+      outcome = { ok: false, message: err instanceof Error ? err.message : String(err) };
+    }
+    setSending(false);
+    // A reply that was not sent stays in the field.
+    if (outcome.ok) setText('');
+    else setError(outcome.message);
+  };
+
+  return (
+    <div className="run-reply-box" data-testid="run-reply-box">
+      <label htmlFor="run-reply-input">Reply to the agent that halted on {taskId}</label>
+      <textarea
+        id="run-reply-input"
+        className="baymax-input"
+        data-testid="run-reply-input"
+        placeholder="Your answer. It is sent as the next message of the agent's own session."
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        disabled={sending}
+      />
+      {error && (
+        <p role="alert" data-testid="run-reply-error">
+          {error}
+        </p>
+      )}
+      <div>
+        <button
+          type="button"
+          className="baymax-btn baymax-btn--primary"
+          data-testid="run-reply-send"
+          onClick={() => void send()}
+          disabled={sending || text.trim().length === 0}
+        >
+          {sending ? 'Sending…' : 'Send reply'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export interface RunDetailsViewProps {
   /** The selected project; the list is that project's executions of the task. */
   projectId: string | null | undefined;
@@ -95,11 +183,18 @@ export interface RunDetailsViewProps {
   pollIntervalMs?: number;
   /** The app's terminal socket: a running execution's output goes on from it. */
   socket?: TranscriptSocket;
+  /** The halt holding the run, while it is halted; null or unset otherwise. */
+  halt?: ReplyHalt | null;
+  /** Sends the owner's reply to the halted agent's session. */
+  onReply?: (text: string) => Promise<ReplyOutcome>;
+  /** The execution whose output is open when the page opens. */
+  openOutputOf?: string | null;
 }
 
 /**
  * The run details page for one task: every execution, newest first, the exact call Baymax made
- * for each, and what each one output. Read-only: it sends GET requests and nothing else.
+ * for each, and what each one output. It reads with GET requests; the one thing it sends is the
+ * owner's reply to an agent that halted on this task, through `onReply`.
  */
 export function RunDetailsView({
   projectId,
@@ -108,13 +203,16 @@ export function RunDetailsView({
   onBack,
   pollIntervalMs = RUN_POLL_INTERVAL_MS,
   socket,
+  halt = null,
+  onReply,
+  openOutputOf = null,
 }: RunDetailsViewProps): React.JSX.Element {
   const [executions, setExecutions] = useState<ExecutionView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [copied, setCopied] = useState<string | null>(null);
   /** The execution whose output is open; one at a time. */
-  const [outputOf, setOutputOf] = useState<string | null>(null);
+  const [outputOf, setOutputOf] = useState<string | null>(openOutputOf);
   /** Counts requests, so an answer can be told from a newer one. */
   const requestRef = useRef(0);
   /** The request whose answer is on the page; 0 until one is, and Infinity once the page is left. */
@@ -147,13 +245,20 @@ export function RunDetailsView({
     setError(null);
     setExpanded(new Set());
     setCopied(null);
-    setOutputOf(null);
+    setOutputOf(openOutputOf);
     void load();
     // Leaving the page drops every answer still on its way.
     return () => {
       shownRef.current = Number.POSITIVE_INFINITY;
     };
-  }, [load]);
+  }, [load, openOutputOf]);
+
+  // A reply answers the halt holding the run, and only on the task it halted on. It continues the
+  // task's newest execution, so the box sits under that turn and nowhere else.
+  const newest = executions?.[0] ?? null;
+  const haltedHere = halt && halt.taskId === task.id ? halt : null;
+  const sessionLost = haltedHere?.reason === 'SESSION_LOST';
+  const replyCheck = haltedHere && !sessionLost ? replyAvailability(haltedHere, newest) : null;
 
   // Read again only while something can change: a run still going, or the queue on this task.
   const hasRunning = executions?.some((execution) => execution.state === 'running') ?? false;
@@ -255,6 +360,9 @@ export function RunDetailsView({
               const line = commandLine(execution.command, execution.args);
               const outputOpen = outputOf === execution.id;
               const runLabel = `the ${execution.phase} run started ${execution.startedAt}`;
+              const turns = outputOpen ? continuedTurns(execution, executions) : [];
+              const lastTurn = turns[turns.length - 1] ?? execution;
+              const endsAtNewest = outputOpen && lastTurn.id === newest?.id;
               return (
                 <React.Fragment key={execution.id}>
                   <tr
@@ -348,6 +456,45 @@ export function RunDetailsView({
                           socket={socket}
                           label={runLabel}
                         />
+                        {turns.map((turn) => (
+                          <div
+                            className="run-reply-turn"
+                            key={turn.id}
+                            data-testid={`run-reply-turn-${turn.id}`}
+                          >
+                            <div className="run-reply-entry" data-testid={`run-reply-${turn.id}`}>
+                              <h4>Reply sent to the agent</h4>
+                              <p className="run-reply-entry-note">
+                                The message as Baymax sent it: the owner&rsquo;s reply, then the
+                                outcome instruction Baymax adds to every prompt.
+                              </p>
+                              <pre data-testid={`run-reply-text-${turn.id}`}>
+                                {turn.args[turn.args.length - 1] ??
+                                  'The message is not in this record.'}
+                              </pre>
+                            </div>
+                            <TranscriptView
+                              key={turn.id}
+                              executionId={turn.id}
+                              running={turn.state === 'running'}
+                              socket={socket}
+                              label={`the reply turn started ${turn.startedAt}`}
+                            />
+                          </div>
+                        ))}
+                        {endsAtNewest && sessionLost && (
+                          <p className="run-reply-notice" data-testid="run-reply-unavailable">
+                            {SESSION_LOST_TEXT}
+                          </p>
+                        )}
+                        {endsAtNewest && replyCheck && !replyCheck.available && (
+                          <p className="run-reply-notice" data-testid="run-reply-unavailable">
+                            {replyUnavailableText(replyCheck)}
+                          </p>
+                        )}
+                        {endsAtNewest && replyCheck?.available && onReply && (
+                          <ReplyBox taskId={task.id} onReply={onReply} />
+                        )}
                       </td>
                     </tr>
                   )}

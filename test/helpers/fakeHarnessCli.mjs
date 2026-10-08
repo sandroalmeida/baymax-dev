@@ -14,8 +14,9 @@
 // phase touch `<control dir>/blocked-<phase>` and wait until `<control dir>/release` exists.
 // `outcomes` scripts how a phase ends: `report` is the outcome report it returns (null for none,
 // any other value as it is, valid or not), `keepBadge` leaves the report file untouched, `badge`
-// sets that status and does nothing else, `exitAfter` ends the run with that code after its disk
-// effects, and
+// sets that status and does nothing else, `clarify` writes those questions into the report as a
+// `<!-- CLARIFY -->` block and sets the status `Needs clarification`, as refine-report does when it
+// must ask (a `badge` beside it sets the status in its place), `exitAfter` ends the run with that code after its disk effects, and
 // `commit` commits whatever the phase changed, which no agent is allowed to do. A
 // phase with no entry does its disk effects and, when it was given a schema, reports `completed`.
 //
@@ -216,8 +217,13 @@ const outcomeReport =
       ? { outcome: 'completed', summary: `[fake ${cli}] ${phase} done`, questions: [] }
       : null;
 
+if (scripted.clarify) {
+  const questions = scripted.clarify.map((question, index) => `  ${index + 1}. ${question}`);
+  report = report.replace('<h2>', `<!-- CLARIFY\n${questions.join('\n')}\n-->\n<h2>`);
+  setStatus('Needs clarification');
+}
 if (scripted.badge) setStatus(scripted.badge);
-switch (scripted.keepBadge || scripted.badge ? 'none' : phase) {
+switch (scripted.keepBadge || scripted.badge || scripted.clarify ? 'none' : phase) {
   case 'refine':
     setStatus('Ready');
     break;

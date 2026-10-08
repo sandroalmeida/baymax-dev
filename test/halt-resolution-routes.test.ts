@@ -102,7 +102,7 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       const body = JSON.parse(res.payload);
       expect(body.error.code).toBe('BAD_REQUEST');
       expect(body.error.message).toContain(
-        "Must be 'retry', 'skip', 'abort', 'clarify', or 'approve'",
+        "Must be 'retry', 'skip', 'abort', 'clarify', 'approve', or 'reply'",
       );
     });
 
@@ -132,6 +132,35 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
         expect(res.statusCode).toBe(400);
         expect(res.json().error.message).toContain('"answers" must be an array of strings');
       }
+    });
+
+    it('takes reply as an action, and refuses a reply that is not text or has no queue run (M8.4·1)', async () => {
+      const notText = await app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'reply', reply: ['Go on.'] },
+      });
+      expect(notText.statusCode).toBe(400);
+      expect(notText.json().error.message).toContain('"reply" must be a string');
+
+      // Without a queue run there is no session a reply could continue.
+      haltSupervisor.triggerHalt({ reason: 'NEEDS_OWNER_DECISION', message: 'Which table?' });
+      const noRun = await app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'reply', reply: 'The executions table.' },
+      });
+      expect(noRun.statusCode).toBe(409);
+      expect(noRun.json().error.message).toContain('needs a queue run');
+      expect(haltSupervisor.isHalted).toBe(true);
+
+      const unknown = await app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'answer' },
+      });
+      expect(unknown.statusCode).toBe(400);
+      expect(unknown.json().error.message).toContain("or 'reply'");
     });
 
     it('refuses clarify with 409 when there is no queue run to write answers to', async () => {
@@ -372,6 +401,20 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       expect(res.previousHalt?.reason).toBe('REWORK_CAP_EXCEEDED');
       expect(sup.isHalted).toBe(false);
       expect(sup.currentHalt).toBeUndefined();
+    });
+
+    it('resumes the run on a reply, and says where the reply went (M8.4·1)', () => {
+      const supervisor = new HaltSupervisor();
+      supervisor.triggerHalt({ reason: 'NEEDS_OWNER_DECISION', message: 'Which?', taskId: 'T1' });
+      const resumed: unknown[] = [];
+      supervisor.on('resume', (result) => resumed.push(result));
+      const result = supervisor.resolve({ action: 'reply' });
+      expect(result).toMatchObject({ action: 'reply', resolved: true, taskId: 'T1' });
+      expect(result.message).toBe(
+        "Reply sent to the agent's session for task T1; execution resuming.",
+      );
+      expect(supervisor.isHalted).toBe(false);
+      expect(resumed).toHaveLength(1);
     });
 
     it('works when resolving without a prior halt', () => {

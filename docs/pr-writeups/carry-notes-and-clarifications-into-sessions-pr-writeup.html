@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Carry retry notes and clarifications into the agent session</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Carry retry notes and clarifications into the agent session</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.4-same-session-reply/task-carry-notes-and-clarifications-into-sessions.html"><code>task-carry-notes-and-clarifications-into-sessions.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 16 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1008</span> / <span style="color:var(--bad)">−57</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>What the owner writes on a halt now reaches the agent. A retry's note goes into the prompt of
+       the phase the retry starts, once, in a new session. A clarification's answers still go into
+       the report, and then to the refine session that asked, where that session can be continued;
+       otherwise the task goes on in a new session as before, and the response says which. A
+       clarification halt raised from a runner's result now lists its questions, so each needs its
+       own answer. Look hardest at <code>prepareClarification</code> and
+       <code>sessionToContinue</code> in <code>src/orchestrator/drainCoordinator.ts</code>: the
+       reply's checks were moved into a function both actions use.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Two halt actions dropped the owner's words. The first real run used three plain retries on one
+     task, and each re-ran its phase without knowing why the last attempt stopped.</p>
+  <ul>
+    <li>A retry note was recorded on the run and never sent: every phase prompt was the slash command and the report path.</li>
+    <li>A clarification was written into the report and refine started again from nothing, though the session that asked could be continued since #M8.4·1.</li>
+    <li>A clarification halt raised by the refine runner lost its questions, so the modal showed one answer field and the daemon took one answer for a report that asked several (finding of 2026-09-30, <code>docs/tasks/m7/notes.md</code>).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.4-same-session-reply/task-carry-notes-and-clarifications-into-sessions.html"><code>task-carry-notes-and-clarifications-into-sessions.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>A retry with a note starts the phase with <code>/refine-report &lt;path&gt;</code> and the outcome instruction. The note is in the run's record only.</li>
+        <li>A clarify writes the answers into the report and refine starts in a new session.</li>
+        <li>A <code>NEEDS_CLARIFICATION</code> halt raised after refine ran has no <code>clarificationQuestions</code>. One answer is accepted for any number of questions.</li>
+        <li>The modal's note field is labelled “Resolution Note or Instruction (Optional)”. It does not say who reads the note.</li>
+        <li>A clarify's response says “execution resuming” whatever happens next.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The first harness phase a retry starts for the halted task gets the note: slash command and path, a blank line, <code>Note from the operator, who is retrying this phase: &lt;note&gt;</code>, then the outcome instruction. Later phases do not get it.</li>
+        <li>A clarify writes the answers, then continues the refine session that asked with each question and its answer, when the report calls for refine, the newest execution is a refine execution, and it passes a reply's checks. Otherwise the task goes on in a new session.</li>
+        <li>The response has <code>session: "continued"</code> or <code>"new"</code>, and its message names the session or the check that failed.</li>
+        <li>The halt lists every question, the modal shows a field for each, and a clarify with too few answers returns <code>400</code>.</li>
+        <li>A retry note or an answer that holds a NUL character returns <code>400</code>.</li>
+        <li>The note label says a retry sends the note to the agent.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read by a script from
+    <code>git show HEAD:&lt;path&gt;</code> (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><b>The note.</b> <code>resolve</code> keeps the trimmed note of a <code>retry</code> as
+         <code>pendingNote</code>, for the halted task. In <code>run</code>, the note is read for
+         that task alone and is taken when the iteration dispatches: a harness phase gets it through
+         <code>executePhase</code>, and finalize, which runs no agent, drops it. A run that ends
+         without dispatching for the task clears it in the same <code>finally</code> that clears a
+         held reply.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1034</span>          // A reply continues the halted phase's own session: the phase is the one that halted,
+<span class="ln">1035</span>          // not the one the badge would start, and the halt the badge still shows is not raised again.
+<span class="ln">1036</span>          const reply = this.pendingReply?.taskId === item.id ? this.pendingReply : null;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1188</span>          // A reply continues the halted phase's own session: the phase is the one that halted,
+<span class="ln">1189</span>          // not the one the badge would start, and the halt the badge still shows is not raised again.
+<span class="ln">1190</span>          const reply = this.pendingReply?.taskId === item.id ? this.pendingReply : null;
+<span class="ln">1191</span>  <span class="add">        // A retry's note is for this task alone, and for the first harness phase it starts.</span>
+<span class="ln">1192</span>  <span class="add">        const note = this.pendingNote?.taskId === item.id ? this.pendingNote.text : undefined;</span></code></pre>
+        </div>
+      </div>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1091</span>          // Taken here, once: whatever the turn leads to, the next iteration is an ordinary one.
+<span class="ln">1092</span>          if (reply) this.pendingReply = null;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1247</span>          // Taken here, once: whatever the turn leads to, the next iteration is an ordinary one.
+<span class="ln">1248</span>          if (reply) this.pendingReply = null;
+<span class="ln">1249</span>  <span class="add">        // The note the same: this phase gets it, or it is finalize, which has no agent to tell.</span>
+<span class="ln">1250</span>  <span class="add">        if (note !== undefined) this.pendingNote = null;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:743–744, 1192, 1250</span></div>
+        <p>The note is kept for the halted task, read for that task alone, and taken at the dispatch. I changed each of these lines by itself and ran this report's tests each time: the note held for any action (4 tests red), given to whichever task runs (1), not taken at the dispatch (4), not cleared when the run ends (1). Those are the counts the Test plan gives. Three runs that the suite does not have went as the report says, in a copy outside the repository. A retry with a note on a clarification halt halts again on the report, and the note is in no command. The clarify sent after it continues the refine session, because that second halt was read from the report. And after a continued turn was answered by another session, a retry with a two-line note that begins with a hyphen starts refine in a new session with the whole note after the slash command.</p>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:752–761, 1115</span></div>
+        <p>A held message that the run never sent leaves a line in the log (lines 753 to 757). A note that reached no phase leaves none: line 760 sets it to null. The retry's response has by then repeated the note back (“Halt resolved via retry for task … Note: …”), as it does for a note that is delivered. So when a retry halts again before a dispatch, as in the first of the three runs above, nothing tells the owner that no agent read the note; it can only be seen missing from the next execution's command. One log line where the note is dropped would match its neighbour. Separately, <code>start()</code> sets <code>pendingReply</code> to null (line 1115) and not <code>pendingNote</code>. That is safe today: this <code>finally</code> clears the note when a run ends, and the test “does not carry a note that reached no phase into the next run” turns red without it. The two fields should still be reset together. Both optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>The first is taken, 2026-10-08, after the review: a note that reached no phase now leaves a line in the log where it is dropped (<code>[baymax] the retry note for task … reached no agent: the run ended before it started a phase for the task</code>), beside the line for a message that was not sent. No test asserts the line. The second is not taken. I added the reset to <code>start()</code> and ran the mutation that removes the clearing in this <code>finally</code>: it stayed green, because each of the two resets then covers the other, and the one test that holds the clearing could no longer fail. With the reset in <code>start()</code> removed again that mutation fails 1 test, as before. The <code>finally</code> stays the one place that clears the note.</p>
+        </div>
+      </div>
+      <p><b>The questions.</b> The halt raised from a runner's result now carries the result's
+         <code>clarificationQuestions</code>. This one branch serves the refine runner and a reply
+         turn, the two runners whose result holds questions.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1146</span>                this.recordExecutionHalt(executionId, reason);
+<span class="ln">1147</span>                this.halt(result.error ?? `Phase ${phase} failed`, reason, item.id, {
+<span class="ln">1148</span>                  ...(capped?.action === 'halt'
+<span class="ln">1149</span>                    ? {
+<span class="ln">1150</span>                        failedRounds: capped.failedRounds,
+<span class="ln">1151</span>                        maxReworkRounds: capped.maxReworkRounds,
+<span class="ln">1152</span>                      }
+<span class="ln">1153</span>                    : {}),
+<span class="ln">1154</span>                  latestReview: await this.latestReview(taskFilePath, result.haltReason),
+<span class="ln">1155</span>                  ...agentHaltFields(report),
+<span class="ln">1156</span>                  executionId,
+<span class="ln">1157</span>                });</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1305</span>                this.recordExecutionHalt(executionId, reason);
+<span class="ln">1306</span>                this.halt(result.error ?? `Phase ${phase} failed`, reason, item.id, {
+<span class="ln">1307</span>                  ...(capped?.action === 'halt'
+<span class="ln">1308</span>                    ? {
+<span class="ln">1309</span>                        failedRounds: capped.failedRounds,
+<span class="ln">1310</span>                        maxReworkRounds: capped.maxReworkRounds,
+<span class="ln">1311</span>                      }
+<span class="ln">1312</span>                    : {}),
+<span class="ln">1313</span>                  latestReview: await this.latestReview(taskFilePath, result.haltReason),
+<span class="ln">1314</span>  <span class="add">                // The questions a clarification halt asks, as the runner read them from the report.</span>
+<span class="ln">1315</span>  <span class="add">                ...('clarificationQuestions' in result &amp;&amp; result.clarificationQuestions</span>
+<span class="ln">1316</span>  <span class="add">                  ? { clarificationQuestions: result.clarificationQuestions }</span>
+<span class="ln">1317</span>  <span class="add">                  : {}),</span>
+<span class="ln">1318</span>                  ...agentHaltFields(report),
+<span class="ln">1319</span>                  executionId,
+<span class="ln">1320</span>                });</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1314–1317</span></div>
+        <p>These four lines carry what the runner's result holds, which is what the report asks for (“Carry the result's questions on that halt”). Without them one test turns red, as the Test plan says. A copy of HEAD shows the defect as it was: the halt after refine listed no question, and one answer was taken for two. The lines cover the refine runner and a reply turn. The results of the implement, review and rework runners hold no questions, so a clarification halt raised after one of those phases still lists none. The report's scope check did not count those three, and they are outside what it asked for. They are the first <code>FINDING</code> under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>The three other runners now carry the questions too; see the reply on the first FINDING under General comments.</p>
+        </div>
+      </div>
+      <p><b>The clarification.</b> <code>prepareClarification</code> runs before anything is
+         recorded or written. It applies the answers to the report's text in memory and asks the
+         state machine what the report then calls for; unless that is refine, no session is
+         continued. Then it asks <code>sessionToContinue</code>, limited to a refine execution. A
+         <code>SessionUnavailableError</code> from there is not a refusal here: its
+         <code>why</code> becomes the reason given for a new session.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">813</span>  <span class="add">  private async prepareClarification(</span>
+<span class="ln">814</span>  <span class="add">    answers: string[],</span>
+<span class="ln">815</span>  <span class="add">    item: QueueItemRecord,</span>
+<span class="ln">816</span>  <span class="add">    taskFilePath: string,</span>
+<span class="ln">817</span>  <span class="add">    repositoryPath: string,</span>
+<span class="ln">818</span>  <span class="add">    items: QueueItemRecord[],</span>
+<span class="ln">819</span>  <span class="add">  ): Promise&lt;{ pending: PendingReply } | { pending: null; why: string }&gt; {</span>
+<span class="ln">820</span>  <span class="add">    const content = await fs.readFile(taskFilePath, 'utf8');</span>
+<span class="ln">821</span>  <span class="add">    const next = evaluateTaskContent(</span>
+<span class="ln">822</span>  <span class="add">      applyClarification(content, answers, new Date().toISOString().slice(0, 10)),</span>
+<span class="ln">823</span>  <span class="add">    );</span>
+<span class="ln">824</span>  <span class="add">    if (next.action !== 'dispatch' || next.phase !== 'refine') {</span>
+<span class="ln">825</span>  <span class="add">      return {</span>
+<span class="ln">826</span>  <span class="add">        pending: null,</span>
+<span class="ln">827</span>  <span class="add">        why:</span>
+<span class="ln">828</span>  <span class="add">          next.action === 'dispatch'</span>
+<span class="ln">829</span>  <span class="add">            ? `with the answers written, the report calls for ${next.phase}, not refine`</span>
+<span class="ln">830</span>  <span class="add">            : 'with the answers written, the report does not call for refine',</span>
+<span class="ln">831</span>  <span class="add">      };</span>
+<span class="ln">832</span>  <span class="add">    }</span>
+<span class="ln">833</span>  <span class="add">    try {</span>
+<span class="ln">834</span>  <span class="add">      return {</span>
+<span class="ln">835</span>  <span class="add">        pending: {</span>
+<span class="ln">836</span>  <span class="add">          taskId: item.id,</span>
+<span class="ln">837</span>  <span class="add">          text: buildClarificationMessage(extractClarificationQuestions(content), answers),</span>
+<span class="ln">838</span>  <span class="add">          ...(await this.sessionToContinue(item, repositoryPath, items, 'refine')),</span>
+<span class="ln">839</span>  <span class="add">        },</span>
+<span class="ln">840</span>  <span class="add">      };</span>
+<span class="ln">841</span>  <span class="add">    } catch (error) {</span>
+<span class="ln">842</span>  <span class="add">      if (error instanceof SessionUnavailableError) return { pending: null, why: error.why };</span>
+<span class="ln">843</span>  <span class="add">      throw error;</span>
+<span class="ln">844</span>  <span class="add">    }</span>
+<span class="ln">845</span>  <span class="add">  }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:813–845, 852–972</span></div>
+        <p>The checks are the reply's own code, moved and not copied. In the diff each refusal of a reply keeps its words and its <code>409</code>, and the one new check applies only when a phase is asked for. No test of <code>reply</code> was edited: the diff of <code>test/release-gate-e2e.test.ts</code> removes no line, and the 32 tests that were in it pass. The clarify is decided on the report as it will be with the answers in it, before anything is recorded or written. I also ran a case the suite does not have, in a copy outside the repository: the continued turn wrote a new question into the report. The halt listed that one question and named the turn's own execution, two answers for it were refused with <code>400</code>, and one answer continued the same session a second time. The task reached <code>Done</code> with three refine executions on one session.</p>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:841–844, 865</span></div>
+        <p>A check that throws is not a check that failed. The queue walk calls <code>resolveTaskFile</code> for each task ahead (line 865), and that throws a plain error when the report of such a task can no longer be found. <code>prepareClarification</code> passes on anything that is not a <code>SessionUnavailableError</code>, so the clarify is answered with <code>500</code> and the raw <code>ENOENT</code> text. I ran it with the other report deleted, committed and pushed: nothing was recorded or written, and the clarification halt stood. On a copy of HEAD the same clarify returned <code>200</code> and wrote the answers, and the run then halted as <code>UNEXPECTED_STATUS</code> with that same text. So neither goes on, and the new way leaves less behind. It is still a clarify refused because of a check, and with a <code>500</code>. A reply meets the same line, which <code>prepareReply</code> had before this change; I read that and did not run it. Suggested: throw a <code>SessionUnavailableError</code> there, so that a reply gets a <code>409</code> in words and a clarify goes on as it did. Rare, since the report of a queued task has to be gone. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Not changed. The line is the reply's own, as it was before this report, and the case needs the report of a queued task to be gone. Turning the throw into a <code>SessionUnavailableError</code> would also change what a reply returns there (409 for 500), which this report did not ask for and no test here holds. Left as the review recorded it.</p>
+        </div>
+      </div>
+      <p><code>sessionToContinue</code> is the body of the former <code>prepareReply</code> from
+         its queue check on: the same checks in the same order, each now thrown as a
+         <code>SessionUnavailableError</code>, a <code>DrainResolveError</code> with status
+         <code>409</code> and the message a reply was refused with before, plus a short
+         <code>why</code> for a clarify. One check is new, and only applies when a phase is asked
+         for: the newest execution must be of that phase. <code>prepareReply</code> keeps its own
+         three checks (the text, the halt's reason, a task) and then calls it.</p>
+      <p>After the resolution, a continued clarification is held exactly as a reply is, so
+         <code>run</code> sends it as a reply turn of refine (<code>runReplyPhase</code>) with no
+         change there. The supervisor is given the words for its message, and the outcome gains
+         <code>session</code> for a clarify only.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">661</span>        const resolution = supervisor.resolve({
+<span class="ln">662</span>          action: input.action,
+<span class="ln">663</span>          taskId: haltedTaskId ?? undefined,
+<span class="ln">664</span>          note: input.note,
+<span class="ln">665</span>        });
+<span class="ln">666</span>        this.haltEvent = null;
+<span class="ln">667</span>        this.status.state = 'running';
+<span class="ln">668</span>        this.status.message = null;
+<span class="ln">669</span>  <span class="del">      this.pendingReply = reply;</span>
+<span class="ln">670</span>        this.persist();</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">727</span>        const resolution = supervisor.resolve({
+<span class="ln">728</span>          action: input.action,
+<span class="ln">729</span>          taskId: haltedTaskId ?? undefined,
+<span class="ln">730</span>          note: input.note,
+<span class="ln">731</span>  <span class="add">        ...(clarification</span>
+<span class="ln">732</span>  <span class="add">          ? {</span>
+<span class="ln">733</span>  <span class="add">              detail: clarification.pending</span>
+<span class="ln">734</span>  <span class="add">                ? `continuing the refine session ${clarification.pending.continued.sessionId}.`</span>
+<span class="ln">735</span>  <span class="add">                : `the task goes on in a new session: ${clarification.why}.`,</span>
+<span class="ln">736</span>  <span class="add">            }</span>
+<span class="ln">737</span>  <span class="add">          : {}),</span>
+<span class="ln">738</span>        });
+<span class="ln">739</span>        this.haltEvent = null;
+<span class="ln">740</span>        this.status.state = 'running';
+<span class="ln">741</span>        this.status.message = null;
+<span class="ln">742</span>  <span class="add">      this.pendingReply = reply ?? clarification?.pending ?? null;</span>
+<span class="ln">743</span>  <span class="add">      const note = input.action === 'retry' ? input.note?.trim() : undefined;</span>
+<span class="ln">744</span>  <span class="add">      this.pendingNote = note &amp;&amp; haltedTaskId ? { taskId: haltedTaskId, text: note } : null;</span>
+<span class="ln">745</span>        this.persist();</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:731–737</span></div>
+        <p>For one check the message says something that does not happen. With an unfinished task ahead in the queue the response reads “Clarification recorded for task E2E·1; the task goes on in a new session: task E2E·2 is ahead of E2E·1 in the queue and is not finished.” The reason is right. The task does not go on: the run takes the other task and halts on it as <code>FOREIGN_GIT_CONFLICT</code>, naming the clarified report. From that halt I tried a retry, a skip, and a retry with the queue put back as it was: each was refused with <code>409</code>. What is left is an abort, and then committing or discarding the clarified report by hand. None of that is new. A copy of HEAD halts on the other task in the same way, and it is the defect recorded from #M8.4·1 in <code>docs/tasks/m8/notes.md</code>. Only the sentence is new, and the README's new passage says the same (“Otherwise the task goes on from the report in a new session”). Suggested, for this check alone: say that no session is continued and that the run takes the other task first. Optional; the note on the fifth criterion under General comments says why this does not block.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken, 2026-10-08, after the review, for this check alone. <code>SessionUnavailableError</code> has a flag for the task-ahead check (<code>runsFirst</code>), and the message of that case now reads “Clarification recorded for task E2E·1; no session is continued: task E2E·2 is ahead of E2E·1 in the queue and is not finished. The run takes that task first.” The response still has <code>session: "new"</code>, as the fifth criterion says. The test of that case compares the whole message, and turns red when the flag is not set. The README's passage has a sentence for the case.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:833</span></div>
+        <p><b>Second review.</b> The change above is right for the case it names. The task-ahead test compares the whole message, and it turns red when the queue check does not set <code>runsFirst</code>. The old sentence is still sent in one case, because another check answers first. <code>prepareClarification</code> returns at line 833 when the report, with the answers in it, calls for a phase other than refine, and the queue is not looked at until line 847. With both true at once the response reads “Clarification recorded for task E2E·1; the task goes on in a new session: with the answers written, the report calls for implement, not refine.” The task does not go on. I ran it in a copy outside the repository: the run took the other task and halted on it as <code>FOREIGN_GIT_CONFLICT</code>, naming the clarified report, and no agent was started. It takes a queue reordered while the run is halted, which is the defect already recorded from #M8.4·1, and also a report that asks in a <code>CLARIFY</code> block and is left at <code>Ready</code>. So it is rarer than the case the note above names. Suggested: look at the queue before the report, so that this case gets the new sentence too. One slip in the words of a neighbouring check: “a implement execution” (line 897; <code>test/release-gate-e2e.test.ts</code> line 1777 holds the phrase). Both optional.</p>
+      </div>
+      <p>Two refusals come before all of this: an answer or a retry note that holds a NUL
+         character returns <code>400</code>. The log line for a held message the run never sent
+         now says “the message for the session of task …”, since it may be a clarification.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/phases/operatorNote.ts</span> (new)</h3>
+      <p><code>withOperatorNote(prompt, note)</code> returns the prompt unchanged when the note is
+         empty or only spaces, and otherwise adds a blank line and the labelled note.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1</span>  <span class="add">/** What marks the operator's words in a phase prompt, after the slash command and the path. */</span>
+<span class="ln">2</span>  <span class="add">export const OPERATOR_NOTE_LABEL = 'Note from the operator, who is retrying this phase:';</span>
+<span class="ln">3</span>  
+<span class="ln">4</span>  <span class="add">/**</span>
+<span class="ln">5</span>  <span class="add"> * A phase prompt with the note a retry carried. With no note the prompt is returned as it is, so</span>
+<span class="ln">6</span>  <span class="add"> * a phase that was not retried with one sends what it always sent.</span>
+<span class="ln">7</span>  <span class="add"> */</span>
+<span class="ln">8</span>  <span class="add">export function withOperatorNote(prompt: string, note?: string): string {</span>
+<span class="ln">9</span>  <span class="add">  const text = note?.trim();</span>
+<span class="ln">10</span>  <span class="add">  return text ? `${prompt}\n\n${OPERATOR_NOTE_LABEL} ${text}` : prompt;</span>
+<span class="ln">11</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span>, <span class="file">src/orchestrator/phases/implement.ts</span>, <span class="file">src/orchestrator/phases/review.ts</span>, <span class="file">src/orchestrator/phases/rework.ts</span></h3>
+      <p>Four files, the same change in each: the builder takes an optional
+         <code>operatorNote</code> and passes its prompt through <code>withOperatorNote</code>, and
+         the runner gives it <code>options.operatorNote</code>. The outcome instruction is still
+         added last, by <code>requestOutcomeReport</code>. Refine is shown.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">107</span>  /**
+<span class="ln">108</span>   * Builds the canonical refinement prompt for the target task document.
+<span class="ln">109</span>   */
+<span class="ln">110</span>  <span class="del">export function buildRefinementPrompt(taskFilePath: string): string {</span>
+<span class="ln">111</span>  <span class="del">  return `/refine-report ${taskFilePath}`;</span>
+<span class="ln">112</span>  }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">108</span>  /**
+<span class="ln">109</span>   * Builds the canonical refinement prompt for the target task document.
+<span class="ln">110</span>  <span class="add"> * `operatorNote` is the note of the retry that started the phase, when it had one.</span>
+<span class="ln">111</span>   */
+<span class="ln">112</span>  <span class="add">export function buildRefinementPrompt(taskFilePath: string, operatorNote?: string): string {</span>
+<span class="ln">113</span>  <span class="add">  return withOperatorNote(`/refine-report ${taskFilePath}`, operatorNote);</span>
+<span class="ln">114</span>  }</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/*.ts (this entry's heading)</span></div>
+        <p>The four builders and the four runners are changed alike, as said. Each phase has its own retry test through the daemon, and all four turn red when the note is left out of the prompt, so a runner that did not pass the note on would be seen. One slip in this writeup, not in the code: three of the four <code>file</code> spans in the heading above are bare names (<code>implement.ts</code>, <code>review.ts</code>, <code>rework.ts</code>). Baymax's own bundle check reads each such span as a path from the repository root (<code>validateDirtyBundle</code>), so a Baymax run that finalized this bundle would halt on those three files as foreign changes. <code>/commit-push-task</code> takes the files from <code>git status</code> and is not affected. Write the three paths in full when the writeup is finalized. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, 2026-10-08: the heading now names the four files by their paths from the repository root.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/implement.ts:232</span></div>
+        <p><b>Second review.</b> The widening is this one line, and the same line at <code>review.ts</code> line 180 and <code>rework.ts</code> line 215. On a halt read from the report after the phase, the result now holds <code>postDecision.clarificationQuestions</code>, as the refine runner's did before this report. The line sits in the return that every halt of the state machine takes, so a halt for another reason holds <code>undefined</code> there and the branch in <code>run</code> adds nothing for it. <code>applyOutcomeReport</code> does not touch such a result: it changes one only where the runner would return success or <code>STATUS_UNCHANGED</code>. I removed each line by itself, and one test turns red each time, the test of that stage. The new tests stop at the refused answer, so I ran what comes after it, in a copy outside the repository, once for each stage. With both questions answered the clarify returns <code>200</code> and <code>session: "new"</code> and gives the reason (“the task's newest execution is a implement execution, not refine”). Refine then starts in a new session, and the task reaches <code>Done</code> with both questions and both answers under Clarification. Nothing behind the new halt is a dead end. A reply turn of implement that writes the block is carried by the same four lines in <code>run</code>: its halt listed both questions and named the turn's own execution, and one answer was refused with <code>400</code>.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span></h3>
+      <p><code>operatorNote?: string</code> on the four runners' option types, and
+         <code>detail?: string</code> on <code>HaltResolutionOptions</code>: what a clarify does
+         next, said in its message.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/clarification.ts</span></h3>
+      <p><code>buildClarificationMessage(questions, answers)</code> is the message a continued
+         refine session gets. <code>applyClarification</code> is unchanged.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">63</span>  <span class="add">export function buildClarificationMessage(questions: string[], answers: string[]): string {</span>
+<span class="ln">64</span>  <span class="add">  const items = answers.map((answer, index) =&gt; {</span>
+<span class="ln">65</span>  <span class="add">    const question = questions[index];</span>
+<span class="ln">66</span>  <span class="add">    return question ? `${index + 1}. ${question}\n   Answer: ${answer}` : `${index + 1}. ${answer}`;</span>
+<span class="ln">67</span>  <span class="add">  });</span>
+<span class="ln">68</span>  <span class="add">  return [</span>
+<span class="ln">69</span>  <span class="add">    'The owner answered your questions. The answers are also written into the report, in its Clarification section.',</span>
+<span class="ln">70</span>  <span class="add">    items.join('\n'),</span>
+<span class="ln">71</span>  <span class="add">    'Go on with the refinement, using these answers.',</span>
+<span class="ln">72</span>  <span class="add">  ].join('\n\n');</span>
+<span class="ln">73</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/haltSupervisor.ts</span></h3>
+      <p>The message of a <code>clarify</code> resolution ends with <code>options.detail</code>
+         when one is given, and with “execution resuming.” as before when none is. The same text
+         goes out on the <code>task:resumed</code> frame.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/haltResolution.ts</span></h3>
+      <p>The response carries <code>data.session</code> from the outcome. It is unset for every
+         action but a clarify, so no other response gains a field.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/HaltModal.tsx</span></h3>
+      <p>The note label reads “Note (Optional). A retry sends it to the agent; a skip or an abort
+         only records it:”, and on a halt that can be approved “Note (required to approve as is). A
+         retry sends it to the agent:”. The placeholder is new. The field's ID, its test ID and what
+         each action posts are unchanged.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The paragraph on <code>POST /api/queue/resolve</code> says what a retry note and a clarify
+         now do, and the cockpit list has a bullet on the note field and the answer fields.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/helpers/fakeHarnessCli.mjs</span></h3>
+      <p>The stand-in CLI takes one more scripted key, <code>clarify</code>: it writes those
+         questions into the report as a <code>&lt;!-- CLARIFY --&gt;</code> block and sets the status
+         <code>Needs clarification</code>, as refine-report does when it must ask. A <code>badge</code>
+         scripted beside it now sets the status after it, so a test can have both.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p>A new block, “a retry note and a clarification reach the agent (M8.4·3)”, with 22 tests
+         through the daemon and the stand-in CLIs. The tests that were in the file are unchanged.
+         The control type gains <code>clarify</code>.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1348–1903</span></div>
+        <p>The block is 22 tests, each through the daemon's HTTP API with the default coordinator and adapters, and the diff of the file removes no line. The commands are compared whole: the last argument of a retried phase, and every argument of the resumed call. I ran nine of the 21 mutations in the Test plan's AC11 row, one at a time, with the changed file put back from a saved copy and its checksum compared after each. The four that the eleventh criterion names: the note left out of the prompt (10 tests red), the questions left off the runner's halt (1), the resume replaced by a new session (2), a failed check answered as <code>"continued"</code> (6). Five more: the note held for any action (4), given to whichever task runs (1), not cleared when the run ends (1), not taken at the dispatch (4), the report not required to call for refine (1). Every count is the one the row gives.</p>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1622</span></div>
+        <p>The title “tells no agent the note of an abort or of an approval” says more than the test does: it approves and never aborts. The abort is the next test (line 1634). Name this one for the approval alone. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Renamed, 2026-10-08: “tells no agent the note of an approval”.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1671</span></div>
+        <p><b>Second review.</b> The block is now 25 tests, and the diff of the file still removes no line. Each of the three new tests (lines 1671 to 1703) holds three things together: the record of that stage's execution halted as <code>NEEDS_CLARIFICATION</code>; the halt names that execution, which a halt read from the report before a dispatch never does; and the halt lists both questions. So the tests hold the runner's line and the four lines in <code>run</code> as well, and neither can be removed unseen. I ran twelve mutations, one at a time, in a copy outside the repository. Each was run against this report's 39 tests (25 here, 11 in <code>test/operator-note-prompt.test.ts</code>, 3 in <code>test/ui-halt-modal.test.ts</code>), and after each the changed file was put back and its checksum compared. The four new ones: the line removed from the implement, the review and the rework runner (1 test red each, the test of that stage); the queue check not setting <code>runsFirst</code> (1, the task-ahead test). The four that the eleventh criterion names, on the tree as it is now: the note left out of the prompt (10); the questions left off the runner's halt (4: the refine test and the three new ones); the resume replaced by a new session (2); a failed check answered as <code>"continued"</code> (6). The three that the table below says were run again: the note not cleared when the run ends (1); the clarify message not saying which session (7); a clarify refused when the session cannot be continued (5). The twelfth is the first of those three with a reset added in <code>start()</code>, for the reply about it (0); it is in the note “Second review: the notes that were not taken”. Every count is the one this writeup gives, but for one: the Test plan's AC11 row still gives 1 for the questions left off the runner's halt. That is in the note “Second review: this writeup”.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/operator-note-prompt.test.ts</span> (new)</h3>
+      <p>The four builders with and without a note, the label, and the clarification message
+         compared with its full text.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-halt-modal.test.ts</span></h3>
+      <p>Three new tests: the two labels, and a two-question clarification that needs both answers
+         before <b>Submit Answers</b> is enabled and posts them in order. One existing test's
+         assertions on the label and the placeholder text were changed to the new words; nothing
+         else in the 55 tests that were there changed.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① A clarify falls back; a reply is refused</h3>
+      <p>Both use <code>sessionToContinue</code>. A reply that fails a check is refused with
+         <code>409</code>, as before, with the same message. A clarify that fails one is applied
+         anyway and says the task goes on in a new session. One case does not end the way the
+         report first said. With an unfinished task ahead in the queue, the run takes that task
+         first and halts on it, because the clarified report is an uncommitted change outside that
+         task's bundle. That is what a clarify did before this change (the queue can be reordered
+         while a run is halted; recorded from #M8.4·1 in <code>docs/tasks/m8/notes.md</code>). This
+         change only makes sure no message is held for the old session across the other task. I
+         reworded the fifth criterion and added a line under Clarify in the report to say so.</p>
+    </div>
+    <div class="card">
+      <h3>② What the agent is sent</h3>
+      <p>The note follows the slash command in the same argument, after a blank line, as the
+         outcome instruction has since #M8.3·1. No real agent has run a phase with this prompt. The
+         stand-in CLI reads the skill from the first line only, which is what the tests can show.
+         The continued refine session is told the answers and that they are in the report; the
+         report it remembers now has a Clarification section and an answered block, written by
+         Baymax between its turns. Also to weigh: a note is held in memory, like a held reply, and
+         does not survive a daemon restart; and a retry whose next step is finalize tells no agent,
+         while the modal's label says a retry sends the note.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — the note is in the command</td><td>Through the daemon, for refine (Claude), implement (Codex), review (Codex) and rework (Claude): the last argument of the retried phase's command equals the slash command and path, a blank line, the labelled note, a blank line, the outcome instruction. No command resumes a session, and the execution's <code>continuesExecutionId</code> is null and its session is not the halted one's.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — the builders</td><td>Each of the four returns the slash command and path alone for no note, an empty note and a note of spaces, and ends with the labelled, trimmed note otherwise. A retry with a note of spaces sends, byte for byte, the prompt the first attempt got.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — used once, and only by a retry</td><td>In each of the four retries above exactly one command and one execution record hold the note. A retry that leads to finalize, a retry that halts on the badge before any dispatch (and the retry after it, and a new run started after an abort), a skip (the next task runs its whole cycle), an approval, an abort (and the run started after it) and a clarify that goes on in a new session: no command holds the note. With another task ahead in the queue, the retry runs that task's whole cycle without the note and then gives it to its own task's refine.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — a clarification continues the session</td><td>The answers are written, the response is <code>session: "continued"</code> with the message naming the session ID, and the second command is, argument for argument, <code>claude … --resume &lt;that ID&gt; -p -- &lt;message&gt;</code> with each question and answer in it. Refine's slash command ran once. The turn's record names the halted execution, and the report on origin holds the Clarification section and is <code>Done</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — a clarification in a new session</td><td>Four cases, each its own test, each sent with a note that reaches no command: no session ID, a harness that cannot continue one, a newest execution that is not refine, a session answered by another. Each returns <code>200</code>, <code>session: "new"</code> and a message with the reason; nothing is resumed, refine's slash command runs a second time, and the task reaches <code>Done</code>. Fifth case, a report that calls for implement once the answers are in it, though its refine session could be continued: <code>"new"</code>, nothing resumed, implement runs. Sixth case, an unfinished task ahead: <code>200</code>, <code>"new"</code>, the reason, nothing resumed, the answers in the report; the run then halts on the other task, as before this change.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — the continued turn is held to refine</td><td>A turn that leaves <code>Ready</code> lets the run go on to <code>Done</code> (AC4). A turn another session answers halts as <code>SESSION_LOST</code>, its record stores no session, and the answers stay in the report.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — every question, an answer for each</td><td>The halt after refine wrote two questions holds both and names the refine execution. One answer, three answers and a blank second answer each return <code>400</code>; the report, the calls and the run's record are unchanged. In the modal, two questions give two fields, and <b>Submit Answers</b> is disabled until both are filled.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — NUL refused</td><td>An answer and a retry note with a NUL character each return <code>400</code>; the report is byte-identical, nothing ran, nothing was recorded, the halt stands.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC9 — the modal's label</td><td>Both labels are compared with their full text. One existing test had its label and placeholder assertions changed; the other tests in the file are untouched and pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC10 — existing tests</td><td>No existing test of <code>clarify</code>, <code>retry</code> or <code>reply</code> was edited (<code>test/halt-recovery-integration.test.ts</code>, <code>test/halt-resolution-routes.test.ts</code>, <code>test/reply-phase.test.ts</code>, and the 32 tests that were in <code>test/release-gate-e2e.test.ts</code>), and all pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC11 — mutations, 21 in all</td><td>Each turned at least one test red and was restored from a saved copy, the file's checksum checked. The four the criterion names: the note left out of the prompt (10 tests fail); the questions left off the runner's halt (1); the resume replaced by a new session (2); a failed check answered as <code>"continued"</code> (6). The others: the refine builder drops the note (1); the review, the rework and the implement runner does not pass it (1 each); the note not taken once (4); the note not cleared when the run ends (1); the note held for any action (4); the note given to whichever task runs (1); a clarification continuing an execution of any phase (1); a clarify refused when the session cannot be continued (5); a NUL answer accepted (1); a NUL note accepted (1); the clarify message not saying which session (7); the response without <code>session</code> (8); the message without the answers (1); the label not saying a retry sends the note (2); the report not required to call for refine (1). Four of these were green on the first pass (cleared at run end, any action, whichever task, calls for refine); a test was added for each, and all 21 were then run again.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC12 — docs and CI</td><td><code>README.md</code> updated. <code>npm run ci</code> after the last mutation was restored: typecheck, lint, <code>prettier --check</code>, build and tests; 121 files, 1,854 tests passed (2026-10-07, Node 25.2.1; 120 files and 1,818 tests before).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run</td><td>No real agent was retried with a note or continued with answers: every run above used the stand-in CLIs. The modal's new label was not looked at in a browser.</td><td><span class="badge badge--warn">Not run</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-08 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the second review. It read the whole bundle as it is on disk, with most of its attention on what changed after the first review. The notice of the widening and the first review's verdict are below, as they were. All twelve acceptance criteria hold on this tree. <code>npm run ci</code> passed on the working tree before my edits and again after them (121 files, 1,857 tests).</p>
+    <p><b>The widening is correct and complete.</b> A clarification halt raised after an implement, review or rework phase now lists the report's questions, and one answer for two is refused with <code>400</code>. Each of the three new lines turns its own test red when it is removed. The four lines in <code>run</code> that put the questions on the halt now turn four tests red, where they turned one. The four runners and the reply turn are called from <code>executePhase</code> alone, so no other place in a queue run raises a halt from a runner's result. The three returns at <code>initialDecision</code> are left for a reason that holds.</p>
+    <p><b>The list of changes is complete.</b> I compared the working tree with the copy of the sixteen code files that the first review kept. Seven files differ, by +60 / −7, and every hunk is in the list under “Changes made after the review of 2026-10-08”. The other nine are the same to the byte.</p>
+    <p><b>The notes that were not taken</b> are declined for reasons that hold. One reason is a measurement, and I got the same result. <b>The report's edited Details</b> (the dated line under Scope check, and Missing questions) are true as written; I checked each sentence.</p>
+    <p>There are three new inline notes: two with the evidence, and one optional note on the words of a clarify's response in one rare case. Under General comments there are five more, each headed “Second review”: what I checked, the notes that were not taken, the report's edited Details, my assumptions, and three small corrections to this writeup. I record no new <code>FINDING</code>.</p>
+    <p>For your QA, or for the first real run when QA is waived, the list is the first review's, and the changes made after it add nothing to it: no real agent has been retried with a note or continued with answers, and the new label was not looked at in a browser.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Scope widened 2026-10-08, after the review below; ready for re-review</b>
+    <p>The review's first FINDING, the same defect in three more runners, was taken into this report's scope, with three of the optional notes and half of a fourth. What changed is listed under “Changes made after the review of 2026-10-08”, and each note that was acted on has a reply.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-08 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>All twelve acceptance criteria hold in the code and in the tests. <code>npm run ci</code> passed on the working tree before my edits and again after them (121 files, 1,854 tests). The four mutations the eleventh criterion names turn tests red with the counts the Test plan gives, and so do five more that I took from its row.</p>
+    <p>The implementer reworded the fifth criterion while implementing. The reason given is a statement about the code before this change, so I measured it on a copy of HEAD, and it is true: with an unfinished task ahead in the queue, a clarify already ended in a halt on that other task. The rewording is honest and hides no unmet requirement, and I accept it. The second note under General comments has the measurement. One sentence of the response is wrong for that case; it is an optional note on <code>drainCoordinator.ts</code>.</p>
+    <p>Two <code>FINDING</code> notes are under General comments. The first is the defect this report fixes, in three more places: a clarification halt raised after an implement, review or rework phase still lists no questions, and one answer is then taken for all of them (<code>[SAME-CLASS]</code>; measured). It was there before this change, the report did not scope it, and no installed skill makes those phases write a <code>CLARIFY</code> block today. It is about six lines and three test cases, and I recommend taking it before the commit. The second: the cockpit does not show what the daemon answered to a clarify (<code>[ADJACENT]</code>).</p>
+    <p>Inline there are five optional notes: a dropped note leaves no log line; a check that throws answers a clarify with <code>500</code>; the sentence named above; three bare file names in this writeup's tour; one test title. There are three praise notes with the evidence, and one pointer to the first <code>FINDING</code>.</p>
+    <p>For your QA, or for the first real run when QA is waived: no real agent has been retried with a note or continued with answers, in this review or in the implementation, because that spends tokens. Watch the first of each. See that the skill still loads with the note after its slash command. And see that a continued refine session reads the report again before it goes on, because Baymax changes the report between that session's turns. The new label was not looked at in a browser, by the implementer or by me; it is a plain label above its field with no width of its own, so a long one wraps.</p>
+  </div>
+
+  <h3>Changes made after the review of 2026-10-08</h3>
+  <p>The review above read the bundle as it was then. These changes were made after it, and are what the next review has not seen. The panes and the line numbers in the tour above, and the line numbers in the review's notes, are those of the tree the review read: in <code>src/orchestrator/drainCoordinator.ts</code> the lines after line 150 are now 2 to 12 lines lower, and in <code>test/release-gate-e2e.test.ts</code> the lines after line 1670 are 34 or 35 lower.</p>
+  <ul>
+    <li><b>The three other runners carry the questions</b> (the review's first FINDING, taken into scope). One line in each of <code>src/orchestrator/phases/implement.ts</code> (line 232), <code>src/orchestrator/phases/review.ts</code> (line 180) and <code>src/orchestrator/phases/rework.ts</code> (line 215), and the field on the three result types in <code>src/orchestrator/types.ts</code> (lines 152, 190 and 229). Implement is shown; the other two are the same line.
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">As reviewed · implement.ts</div>
+<pre><code><span class="ln">229</span>          taskStatus: postDecision.taskStatus,
+<span class="ln">230</span>          shouldHalt: true,
+<span class="ln">231</span>          haltReason: postDecision.reason,
+<span class="ln">232</span>          exitCode: executionResult.exitCode,</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">Now · implement.ts</div>
+<pre><code><span class="ln">229</span>          taskStatus: postDecision.taskStatus,
+<span class="ln">230</span>          shouldHalt: true,
+<span class="ln">231</span>          haltReason: postDecision.reason,
+<span class="ln">232</span>  <span class="add">        clarificationQuestions: postDecision.clarificationQuestions,</span>
+<span class="ln">233</span>          exitCode: executionResult.exitCode,</code></pre>
+        </div>
+      </div>
+    </li>
+    <li><b>The message of a clarify with a task ahead in the queue</b> (optional note on lines 731 to 737). <code>src/orchestrator/drainCoordinator.ts</code>: <code>SessionUnavailableError</code> takes a third argument, <code>runsFirst</code> (line 151), set by the queue check alone; <code>prepareClarification</code> passes it on (line 852); and <code>resolve</code> words the detail for it (lines 737 to 739): “no session is continued: … The run takes that task first.” Every other failed check keeps “the task goes on in a new session: …”.</li>
+    <li><b>A dropped note is logged</b> (optional note on lines 752 to 761 and 1115). <code>src/orchestrator/drainCoordinator.ts</code> lines 764 to 768. The reset in <code>start()</code> that the same note suggests was not added; the reply there says why.</li>
+    <li><b><code>README.md</code></b>: one sentence for the task-ahead case, and “also when the refine runner raised it” is now “also when the runner of a phase raised it after the agent wrote the block”.</li>
+    <li><b><code>test/release-gate-e2e.test.ts</code></b>: three new tests, one for each stage (lines 1671 to 1703, an <code>it.each</code>); the task-ahead test compares the whole message (lines 1855 to 1857); one test renamed (line 1622). The block is now 25 tests. No older test was edited.</li>
+    <li><b>This writeup</b>: the heading of the four phase files names each by its path; Files, Diff and Status in the header.</li>
+  </ul>
+  <p>Not taken: the optional note on a queue check that throws (lines 841 to 844); the reply there says why. The second FINDING (the cockpit does not show the daemon's answer to a clarify) is recorded, not fixed.</p>
+  <table>
+    <thead><tr><th>Check</th><th>Result</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>The three stages</td><td>For implement, review and rework: the halt after the stage's agent wrote two questions holds both and names that stage's execution; one answer is refused with <code>400</code>; the report, the calls and the run's record are unchanged.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations, 4 new</td><td>The line removed from the implement, the review and the rework runner: 1 test fails each, the test of that stage. The queue check not setting <code>runsFirst</code>: 1 test fails, the task-ahead test. Each file was put back from a saved copy and its checksum compared.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations run again, 3 of the 21</td><td>The three whose code these changes are next to: the note not cleared when the run ends (1 test fails, as before); a clarify refused when the session cannot be continued (5, as before); the clarify message not saying which session (7, as before; the task-ahead test is one of the seven).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>After the last change and the last mutation put back: typecheck, lint, <code>prettier --check</code>, build and tests; 121 files, 1,857 tests passed (2026-10-08, Node 25.2.1; 1,854 at the review).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run</td><td>The other 18 of the 21 mutations were not run again; each still applies to the code as it is (its text is found once in its file). The new log line has no test. No real agent, and no browser, as before.</td><td><span class="badge badge--warn">Not run</span></td></tr>
+    </tbody>
+  </table>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report and its own diff, this writeup, the diff of the fourteen modified code files and the two new ones. I took no claim as given. Nothing blocks.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck (backend and UI), lint, format and build are clean, and 121 files and 1,854 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to the report and to this file. The eighteen files of the bundle had the same checksums after my mutation runs as when I began, and nothing is staged.</li>
+      <li><b>The criteria.</b> All twelve hold.
+        <ul>
+          <li><b>1:</b> four retried phases through the daemon, refine and rework on Claude, implement and review on Codex. The last argument of the retried command is compared whole: the slash command and path, a blank line, the labelled note, a blank line, the outcome instruction. Nothing is resumed, and the record that holds the note has no <code>continuesExecutionId</code> and another session than the halted one.</li>
+          <li><b>2:</b> each of the four builders returns the old string for no note, an empty note and a note of spaces, and ends with the labelled note otherwise. The four older phase-runner tests, which were not edited, still compare the old strings.</li>
+          <li><b>3:</b> one command and one record hold the note in each of the four runs. A retry that leads to finalize, one that halts before a dispatch, a skip, an approval, an abort and a clarify leave it in no command.</li>
+          <li><b>4:</b> the resumed call is compared argument for argument, the answers are in the report on origin, the turn's record names the halted execution, and the response has <code>session: "continued"</code>.</li>
+          <li><b>5:</b> as reworded (the next note). Four cases, each its own test, then the task ahead and the report that calls for implement. Each returns <code>200</code>.</li>
+          <li><b>6:</b> the continued turn that leaves <code>Ready</code> runs on to <code>Done</code>. The turn another session answers halts as <code>SESSION_LOST</code> and stores no session.</li>
+          <li><b>7:</b> the halt after refine lists both questions; one answer, three answers and a blank answer are each refused with <code>400</code>; the modal shows a field for each question. How far the criterion reaches is under Assumptions.</li>
+          <li><b>8:</b> both are refused with <code>400</code>, with the report byte-identical, nothing run, nothing recorded and the halt standing. The commands are started without a shell (<code>spawn</code> with a list of arguments), so a note or an answer is never read as shell text.</li>
+          <li><b>9:</b> both labels are compared whole. One older test has two assertions changed, the label's and the placeholder's (Assumptions).</li>
+          <li><b>10:</b> three test paths are modified: the end-to-end file (no line removed), the modal's test (two assertion lines of one older test), and the stand-in CLI, which gains one key and runs an older script as before.</li>
+          <li><b>11:</b> nine mutations run by me, in the note on the end-to-end tests.</li>
+          <li><b>12:</b> the README's two new passages say what a retry note and a clarification now do, and CI passes. Two of their sentences reach a little too far: “Otherwise the task goes on from the report in a new session” (the optional note on lines 731 to 737) and “A clarification halt lists every question …” (the first <code>FINDING</code>).</li>
+        </ul>
+      </li>
+      <li><b>Before this change.</b> Two runs on a copy of HEAD (<code>2d85565</code>) with this bundle's stand-in CLI, outside the repository. With the clarified task first in the queue: the halt after refine listed no question, one answer was taken for two, the message said “execution resuming.”, and refine started again from its slash command. That is the Before column of this writeup. With an unfinished task ahead: the next note.</li>
+      <li><b>Runs the suite does not have,</b> on a copy of the working tree, are named in the inline notes: a continued turn that asks again; a retry with a note on a clarification halt, and the clarify after it; a retry with a note after a lost session; the ways on after a clarify with a task ahead; a queued report that is gone. One more for each of the three stages is in the first <code>FINDING</code>.</li>
+      <li><b>The numbers in this writeup.</b> 16 files, +955 / −57, the line numbers of every pane, and the test counts are right: 22 and 3 new tests in the two older files and 11 in the new one; 55 and 32 that were there; 120 files and 1,818 tests before.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The reworded fifth criterion.</b> The implementer changed the report's text in three places while implementing; the report's own diff shows them. I judged each against the text as it was committed.</p>
+    <ul>
+      <li><b>The criterion.</b> As committed, “an unfinished task is ahead in the queue” was one of five cases that all start refine from its slash command in a new session. As reworded, that case is answered the same way, no session is continued, and “the run then takes that other task first, as it did before this change”. The reason given is a statement about the code before this change, so I measured it there. On a copy of HEAD (<code>2d85565</code>) with the stand-in CLIs: two queued reports, the first halted for clarification, the queue reversed, then a clarify. It returned <code>200</code> and wrote the answers, and the run halted on the other task as <code>FOREIGN_GIT_CONFLICT</code>, naming the clarified report. No agent was started. The working tree does the same. The statement is true.</li>
+      <li><b>Why I accept it.</b> The clause that was dropped could not be met inside this report. The same list in the report says that a clarify whose check fails “goes on as today”, and today a resumed run takes the queue from the top. To start refine first, the run would have to stop doing that, or let the other task run beside a changed report. That is the defect recorded from #M8.4·1 (<code>docs/tasks/m8/notes.md</code>, 2026-10-07: the queue can be edited while a run is halted), and this report does not take it on. What the criterion still asks for this case has its own test: <code>200</code>, <code>session: "new"</code>, the reason, nothing resumed, the answers in the report, the halt on the other task. That test turns red when a failed check is answered as <code>"continued"</code>. The change is said in three places: in the criterion, in a dated line under Details → Clarify, and in focus area ①. It hides no unmet requirement: the one clause that went was never true of the code.</li>
+      <li><b>What it leaves.</b> The words of the response for this case, in the optional note on <code>drainCoordinator.ts</code> lines 731 to 737. And a choice that is the owner's and not the implementer's: in this one case a clarify could be refused with <code>409</code>, as a reply is, which would keep the tree clean and the halt in place. The report rules that out in so many words (“None of these refuses the clarify”), so the code follows the report. That note names two fixes; the first, to refuse queue edits while a run is halted, removes the case.</li>
+      <li><b>The third edit</b> is not named in this writeup. Under Details → Retry note, the sentence “The same holds for a note sent with a clarify or a reply” was added. It narrows nothing: the bullets above it already gave a note to a retry alone (“When the retry has a note, the run holds it”), and the four new-session tests each send a note with the clarify and find it in no command. Accepted. The writeup should have named it with the other two.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>How far the seventh criterion reaches.</b> It speaks of a clarification halt “raised from a runner's result”. I read it with the report's own Details, which ask to “carry the result's questions on that halt” and whose scope check names the two runners whose result holds questions. The code does that. The test covers the refine runner, and my run of a turn that asks again covers a reply turn. The three other runners are the first <code>FINDING</code>, not a failed criterion.</li>
+      <li><b>The ninth criterion's “label's text only”.</b> One older test in <code>test/ui-halt-modal.test.ts</code> has two assertions changed: the label and the placeholder. The report's Area touched names “the label and placeholder of the note field”, and that test held the old placeholder, so the placeholder could not change without it. I read the criterion as covering both texts of the field. Nothing else in the 55 older tests changed.</li>
+      <li><b>Where the tests are.</b> The report's Area touched lists <code>test/halt-resolution-routes.test.ts</code>, the four phase-runner tests and <code>test/clarification.test.ts</code>. None was edited. The builders and the message are tested in the new <code>test/operator-note-prompt.test.ts</code>, and the route and the runners through the daemon. The tenth criterion wants the older tests unchanged, so I take this as the better reading.</li>
+      <li><b>Node.</b> <code>.nvmrc</code> pins 22 and this machine runs 25.2.1, as the Test plan's own run did. I saw nothing in the change that needs a newer Node than 22.</li>
+      <li><b>No real agent.</b> A real retry or a real continued session spends tokens, and the project leaves such runs to the owner. The resume command is the one #M8.4·1 ran on the real CLIs; this change adds text to a prompt and no flag.</li>
+      <li><b>The note of 2026-09-30</b> in <code>docs/tasks/m7/notes.md</code> (the refine runner's halt drops its questions) is fixed by this change for the refine runner, which is what it names. A review does not edit that file. Mark the line fixed when this is committed, as was done there for #M8.1·1.</li>
+      <li><b>Recorded already, so not restated.</b> The queue can be edited while a run is halted (<code>docs/tasks/m8/notes.md</code>, 2026-10-07, from #M8.4·1). The dead end after a clarify with a task ahead is that defect, by the same path.</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] A clarification halt raised after an implement, review or rework phase still lists no questions, and one answer is taken for all of them (<code>runImplementationPhase</code>, <code>src/orchestrator/phases/implement.ts</code> lines 226 to 241; <code>runReviewPhase</code>, <code>src/orchestrator/phases/review.ts</code> lines 173 to 190; <code>runReworkPhase</code>, <code>src/orchestrator/phases/rework.ts</code> lines 208 to 224).</b><br>This report carries a result's <code>clarificationQuestions</code> on the halt (<code>src/orchestrator/drainCoordinator.ts</code> lines 1314 to 1317). The results of these three runners never hold them. When the state machine reads <code>NEEDS_CLARIFICATION</code> from the report after the phase, each runner returns the reason and the message and leaves out <code>postDecision.clarificationQuestions</code>; their result types have no such field. How I counted: <code>grep -n "postDecision.action === 'halt'" src/orchestrator/phases/*.ts</code> gives four runners. Refine passes the questions on (<code>refine.ts</code> line 258) and the other three do not, so there are three further instances. The three pre-check returns of the same files, at <code>initialDecision</code>, leave them out too; the coordinator reads the report itself just before a dispatch, so those are reached only when the report changes in between, and I do not count them. Measured in a copy outside the repository with the stand-in CLIs, once for each stage: the agent wrote a two-question <code>CLARIFY</code> block; the halt said “2 question(s) pending” and held no <code>clarificationQuestions</code>; a clarify with one answer returned <code>200</code>; and the report then showed the block as answered, with the first question alone under Clarification. That is the defect of 2026-09-30, as it was for refine. How likely it is: of the installed skills only <code>/refine-report</code> writes that block, and a review asks with a “Needs human input” callout, which lists nothing that could be dropped. So today it takes an implement, review or rework agent that asks in refine's way of its own accord. A retry in place of the answers puts it right, because the next halt is read from the report and lists the questions. The report's scope check counted the results that hold the field (“So the defect is one place”), and so could not see the three that never had it. The defect was there before this change and is no worse for it, and it is outside what the report scoped, so it does not block. It is worth fixing, and this report is the cheap place, before the commit: <code>clarificationQuestions: postDecision.clarificationQuestions</code> in the three returns, the field on <code>ImplementationPhaseResult</code>, <code>ReviewPhaseResult</code> and <code>ReworkPhaseResult</code>, and one case for each stage in the new test block. The four lines this report added then carry the questions with no further change. If it is left, close the note of 2026-09-30 for the refine runner only; the README's new sentence “A clarification halt lists every question of the report's <code>&lt;!-- CLARIFY --&gt;</code> block” is then true of a refine phase and a reply turn, and not of the other three. Not recorded elsewhere: that note and its report (#M7.1·3) name the refine runner alone, and no report or note under <code>docs/tasks</code> names the post-check of the other three runners.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Taken into this report's scope, 2026-10-08, after the review, as the review recommends. <code>runImplementationPhase</code>, <code>runReviewPhase</code> and <code>runReworkPhase</code> return <code>clarificationQuestions: postDecision.clarificationQuestions</code> on a halt read after the phase, and <code>ImplementationPhaseResult</code>, <code>ReviewPhaseResult</code> and <code>ReworkPhaseResult</code> have the field. The four lines in <code>run</code> are unchanged and now carry the questions for every runner. One test for each stage, through the daemon: the agent of that stage writes a two-question block; the halt holds both questions and names that stage's execution; a clarify with one answer is refused with 400, and the report, the calls and the run's record are unchanged. Each of the three tests turns red when its runner's line is removed. The three returns at <code>initialDecision</code> are left, for the reason the review gives. The README's sentence now says “also when the runner of a phase raised it after the agent wrote the block”. The report's Details → Scope check has a dated line for the widening.</p>
+    </div>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The cockpit does not show what the daemon answered to a clarify, so the owner cannot tell there whether the session was continued (<code>resolveHalt</code>, <code>ui/src/App.tsx</code> lines 867 to 906; <code>submitHaltResolution</code>, <code>ui/src/haltResolution.ts</code> line 59).</b><br>Since this change the daemon's response says whether the refine session was continued and, when it was not, which check failed (<code>data.session</code>, <code>data.message</code>). <code>submitHaltResolution</code> hands the message back, and <code>resolveHalt</code> does not use it. For every clarify it prints one fixed line in the console, “[RESOLVE] Clarification recorded for task …”. The <code>task:resumed</code> frame carries the same message, and the cockpit uses that frame only to read the run's state again (<code>RUN_EVENT_FRAMES</code>, line 612). So after <b>Submit Answers</b> the owner cannot see in the cockpit whether the answers went to the session that asked or to a new one, nor why. The ways to find out are the task's run details, where a continued turn names the execution it continues, or the API. The same fixed lines hide other things: an approval is printed as “Retry requested”, and a retry's line does not say that a note went with it. The report did not ask for this: it changes the modal's label and placeholder only, and its criteria speak of the response. So it does not block. The message is already in hand, so the fix is to print <code>outcome.message</code> in that line, with one test. The choice for a human: show the daemon's own sentence there, or leave the cockpit as it is and read the run details. Not recorded elsewhere: no report and no note under <code>docs/tasks</code> names <code>resolveHalt</code>, <code>submitHaltResolution</code> or the <code>[RESOLVE]</code> line. Two older reports name <code>handleResolveHalt</code>, one for a refusal that the cockpit ignored and one for the simulated run; both were fixed, and neither speaks of the message of a resolution that was applied.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I checked.</b> I started from the files on disk and took no claim as given, the first review's included. Nothing blocks.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck (backend and UI), lint, format and build are clean, and 121 files and 1,857 tests pass, the counts the table above gives. It passed again, with the same counts, after my edits to the report and to this file. Every mutation and every run of my own was made in a copy outside the repository. The sixteen code files have the same checksums now as when I began, the report and this file differ by my edits alone, and nothing is staged.</li>
+      <li><b>What changed after the first review.</b> The first review kept a copy of the sixteen code files as it read them. That copy's diff against HEAD (<code>2d85565</code>) is +955 / −57, the numbers that review recorded, so I took it as the tree it read and compared it with the working tree. Seven files differ, by +60 / −7: <code>src/orchestrator/drainCoordinator.ts</code> (+15 / −3), <code>test/release-gate-e2e.test.ts</code> (+38 / −3), <code>src/orchestrator/types.ts</code> (+3), the three runners (+1 each) and <code>README.md</code> (one line: a sentence added and a phrase changed). Every hunk is in the list above, and every line number the list gives is right. The other nine files are the same to the byte. 955 and 53 make the 1,008 of the header.</li>
+      <li><b>Whether the widening is whole.</b> I looked for every place where a queue run raises a clarification halt. Read from the report before a dispatch: those questions were carried before this report. From a runner's result: one branch in <code>run</code>, which now gets the questions from all four runners and from a reply turn (<code>phases/reply.ts</code> line 159 passed them on before this report). The runners are called from <code>executePhase</code> and from nowhere else in <code>src</code>, and <code>HaltSupervisor.evaluatePhaseResult</code> has no caller there. A halt kept across a restart is stored and read back whole, questions included; I read that and did not run it. That leaves the three returns at <code>initialDecision</code>, which the report names and leaves. The reason holds. <code>run</code> reaches a runner only after its own read of the report gave a dispatch, with the same state machine, so such a return needs the report to change in the moment between the two reads. A retry then lists the questions, because that halt is read from the report.</li>
+      <li><b>The criteria.</b> All twelve hold on this tree. The seventh now holds for every runner. The eleventh: the four mutations it names still turn tests red, and I ran each; one of the four counts in the Test plan is out of date (the note “Second review: this writeup”). The fifth: for the task-ahead case the response keeps <code>session: "new"</code> and no longer says that the task goes on, which is what the first review asked for and what the code does (the note “Second review: assumptions”).</li>
+      <li><b>The first review's notes.</b> Compared with a copy of this file that the first review saved while it worked, its notes differ in three places, and in nothing else but the replies and the <code>review-note--resolved</code> class. No sentence is gone. All three places now say that the README said more than the code did: two had a clause added, and the third said before that the README's passages “say nothing that the code does not do”. The changes listed above answer those three remarks. I take them as the first review's own later edits; I could not confirm that.</li>
+      <li><b>Runs the suite does not have</b> are in the inline notes: both questions answered after each of the three stages asked; a reply turn of implement that asks; the response when two checks fail at once. Two more are here. A retry with a note that halts on the badge before any dispatch writes the new line to the log, word for word as the reply quotes it; a retry with a note that leads to finalize writes none, and the README says of that case that it “tells no agent”. And a continued clarification whose first answer begins with <code>--</code>, and whose second holds shell text and a line break, was sent whole, after <code>--</code>, to the session that asked; nothing in it was run.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: the notes that were not taken.</b> Two were not taken, and of a third only half was. I asked of each whether the reason given holds.</p>
+    <ul>
+      <li><b>The reset in <code>start()</code></b> (the note on <code>drainCoordinator.ts</code> lines 752 to 761 and 1115). The reply gives a measurement, and I ran it. With the clearing of the note removed from the <code>finally</code>, one test turns red: “does not carry a note that reached no phase into the next run”. With the same line removed and <code>this.pendingNote = null</code> added beside the reset of the reply in <code>start()</code>, all 39 tests pass. So the reply is right: with both in place, either could be removed and no test would see it. I also looked for a way past the <code>finally</code> and found none. Every run that <code>resolve</code> starts has it. A new resolution sets the field again, whatever it held. And <code>start()</code> cannot come before the callback: the run returns as soon as it halts or completes, and the callback follows before the daemon takes its next request. One place that a test holds is a sound choice. If both are wanted later, a test that reads the new log line would hold the <code>finally</code> by itself.</li>
+      <li><b>The check that throws</b> (the note on lines 841 to 844 and 865). The reply's two reasons are true. The line that throws was in <code>prepareReply</code> before this report, and to throw a <code>SessionUnavailableError</code> there would turn a reply's <code>500</code> into a <code>409</code>, which the report did not ask for and no test here holds. One thing belongs beside them, which the first review measured and the reply does not repeat: for a clarify the <code>500</code> is new with this bundle, since HEAD answered <code>200</code> and then halted. I agree that it does not block. In that state the queue is broken whatever the owner sends: the run walks the same list and stops on the same missing report. The refused clarify writes and records nothing, so the owner loses nothing by it. It stays an optional note, as the first review left it.</li>
+      <li><b>The log line, the half that was taken.</b> The line is written where a run ends with the note not given, which is the case the first review named. No test reads it, as the reply says.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: the report's edited Details.</b> In the report's own diff against HEAD three edits belong to the widening: the notice at the top, the dated line under Scope check, and the end of the Missing questions bullet. Beside the status, the callouts and the ticks, the other edits to its text are the three that the first review judged. No criterion was reworded for the widening: against HEAD the criteria differ in their ticks and in the fifth criterion's words, and nothing else. I checked each sentence of the new text.</p>
+    <ul>
+      <li><b>“That grep counted the results that hold the field, and so missed the runners whose result never had it.”</b> True, and it is the right account of the miss. At HEAD <code>clarificationQuestions</code> is in <code>refine.ts</code> (lines 134 and 256) and in <code>reply.ts</code>, and in no other runner. Of the runners' result types in <code>types.ts</code> only the refine one has it, and a reply turn's result is that same type.</li>
+      <li><b>“… gives four runners.”</b> The grep gives four lines, one in each of <code>implement.ts</code>, <code>refine.ts</code>, <code>review.ts</code> and <code>rework.ts</code>.</li>
+      <li><b>“No installed skill makes those phases write a <code>CLARIFY</code> block today.”</b> True of the skills installed on this machine for both CLIs (<code>~/.claude/skills</code>, <code>~/.codex/skills</code>): of the four that a phase runs, only <code>refine-report</code> names the block. So the widening fixes a case that no skill produces yet, and the report says so in so many words. It claims no more than was done.</li>
+      <li><b>“The three returns at <code>initialDecision</code> in those files are left as they are.”</b> Said openly, with a reason that holds (the note “Second review: what I checked”).</li>
+      <li><b>Missing questions</b> now ends “for each of the four phase runners (the three besides refine were added after the review; see Scope check)”. That is what the code does, and when it was done.</li>
+      <li><b>The notice at the top</b> says that three optional notes were taken, and half of a fourth. The count is right: the sentence for the task-ahead case, the file names in this writeup and the test title; and of the note on the log, the line and not the reset.</li>
+      <li><b>What was left as it was.</b> The older line of the Scope check still ends “So the defect is one place”. The dated line under it corrects it and says why. Keeping the first count beside its correction shows how the scope moved, and I take that as the honest way to write it. Area touched speaks of “the runners' option types” and does not name the three result types; the dated line does.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Where the verdict goes.</b> The new verdict is the first callout of this section and, in the report, the first below the link to this writeup. Baymax reads the first review heading of a report as the newest (<code>extractReviewVerdictHeadings</code>), and the reports and writeups of this project are written newest first. The notice of the widening and the first review's verdict are below it, unchanged, as the history.</li>
+      <li><b>The copy I compared with.</b> It is the first review's own, left in the scratch directory that the reviews of this project share. I used it for one thing, the list of what changed, and only after its diff against HEAD gave the numbers that review recorded. I read none of the notes or logs of the session that made the changes.</li>
+      <li><b>The fifth criterion and the new sentence.</b> The criterion says that with a task ahead the clarify “is answered the same way and no session is continued”. The response keeps <code>session: "new"</code> and now says “no session is continued … The run takes that task first” where it said “the task goes on in a new session”. I read “the same way” as the status and the <code>session</code> field, and the new sentence as the criterion's own second half. The test compares the whole message.</li>
+      <li><b>The eleventh criterion and the count that is out of date.</b> The criterion asks that the writeup record each mutation and its count. One of the four counts it names is the count of the tree before the widening. I do not hold that against the tick. The mutation still turns tests red, and more of them than recorded. The table above says which mutations were run again and which were not. And the count on this tree is now in this file.</li>
+      <li><b>Node.</b> <code>.nvmrc</code> pins 22 and this machine runs 25.2.1, as every run recorded in this file did. The source lines that changed after the first review need nothing newer than 22.</li>
+      <li><b>No real agent, no browser.</b> As in the first review, and for its reasons. The changes made after it add a field to three results, a flag to an error, a line to the log and words to a response. None of them changes what a CLI is sent.</li>
+      <li><b>The note of 2026-09-30</b> in <code>docs/tasks/m7/notes.md</code> names the refine runner. With the widening the defect is gone for every runner, so the line can be marked fixed with nothing left over when this is committed. A review does not edit that file.</li>
+      <li><b>Recorded already, so not restated.</b> The first review's two findings: the one on the three runners is resolved by this bundle, and the one on the cockpit stands as written. The queue that can be edited while a run is halted (<code>docs/tasks/m8/notes.md</code>, 2026-10-07). And the review-history parser, which takes the last callout of a document for the newest where these documents are written newest first: that is in the Details of #M6.2·2 (<code>task-enforce-review-confidence-before-qa.html</code>).</li>
+    </ul>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: this writeup.</b> Three things in this file are not as the tree is. None is about what the code does, and all three are optional.</p>
+    <ul>
+      <li><b>One count in the Test plan.</b> The AC11 row gives 1 for “the questions left off the runner's halt”. On this tree it is 4: the refine test and the three new ones. The table under “Changes made after the review” says that 18 of the 21 were not run again, so the row does not claim to be new. It is still the row that the eleventh criterion points at. The other three counts that the criterion names are as the row gives them (10, 2 and 6).</li>
+      <li><b>The classes of one pair of panes.</b> The pair under “Changes made after the review” has <code>ds-pane</code> and <code>ds-head</code>. <code>theme.css</code> has no rule for either; the eight pairs of the tour have <code>ds-col</code> and <code>ds-h</code>. As written, that pair gets its two columns from <code>diff-split</code> and has no frame and no coloured heads.</li>
+      <li><b>Three sentences of the tour.</b> The paragraph on offsets says that the panes and the line numbers are those of the tree the first review read. Three statements beside them are of that tree too, and are not true of this one. “This one branch serves the refine runner and a reply turn, the two runners whose result holds questions”: it now serves all four runners and a reply turn. “Four files, the same change in each”, with the <code>types.ts</code> entry after it: three of the four have a second change, and three result types have a new field. And “with 22 tests”: 25. A reader who stops at the tour takes away the old scope. One line in each entry that points to the list of changes would do.</li>
+    </ul>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-08 via drain-task-catalog run (post-review; manual QA waived by loop policy). The code committed is the code the second review passed. The open <code>FINDING</code> (the cockpit does not show the daemon's answer to a clarify) is recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>. The second review's optional notes are not acted on, except one: the pair of panes under “Changes made after the review” now uses the classes <code>theme.css</code> defines (<code>ds-col</code>, <code>ds-h</code>). So the clarify response's wording when two checks fail at once, the stale count in the AC11 row (1 where this tree gives 4 for “the questions left off the runner's halt”) and three sentences of the tour that describe the scope before it was widened stand as the review found them.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The daemon and the UI ship in one build. A client that ignores <code>data.session</code> sees the response it saw before, with a longer message for a clarify.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-07</span>
+  </footer>
+</main>
+</body>
+</html>

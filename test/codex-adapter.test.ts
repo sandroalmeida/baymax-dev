@@ -95,6 +95,68 @@ if (prompt === 'failing review') {
     adapter.dispose();
   });
 
+  it('continues a session with `exec resume`, the session ID before the message (M8.4·1)', () => {
+    const adapter = new CodexAdapter({
+      model: 'gpt-6.1-sol',
+      reasoningEffort: 'high',
+      sandbox: 'workspace-write',
+    });
+    expect(adapter.resumesSessions).toBe(true);
+    // Codex counts the whole session in a continued turn's usage.
+    expect(adapter.reportsSessionUsage).toBe(true);
+    const options = { outputSchemaPath: '/data/schemas/outcome.json' };
+    expect(
+      adapter.buildArgs('Yes, add the column.', { ...options, resumeSessionId: 'thread-1' }),
+    ).toEqual([
+      'exec',
+      'resume',
+      '--model',
+      'gpt-6.1-sol',
+      '-c',
+      'model_reasoning_effort="high"',
+      // `exec resume` has no --sandbox flag: the mode is a config override.
+      '-c',
+      'sandbox_mode="workspace-write"',
+      '--output-schema',
+      '/data/schemas/outcome.json',
+      '--json',
+      // The options end here: the message is free text and may begin with a hyphen.
+      '--',
+      'thread-1',
+      'Yes, add the column.',
+    ]);
+    // A run that starts its own session is built as before.
+    expect(adapter.buildArgs('/implement-report a.html', options)).toEqual([
+      'exec',
+      '--model',
+      'gpt-6.1-sol',
+      '-c',
+      'model_reasoning_effort="high"',
+      '--sandbox',
+      'workspace-write',
+      '--output-schema',
+      '/data/schemas/outcome.json',
+      '--json',
+      '/implement-report a.html',
+    ]);
+    // No sandbox on the record: none is sent. A mode that is not listed is refused on resume too.
+    expect(new CodexAdapter().buildArgs('Go on', { resumeSessionId: 'thread-1' })).toEqual([
+      'exec',
+      'resume',
+      '--json',
+      '--',
+      'thread-1',
+      'Go on',
+    ]);
+    expect(
+      new CodexAdapter().buildArgs('- a list\n--json', { resumeSessionId: 'thread-1' }).slice(-3),
+    ).toEqual(['--', 'thread-1', '- a list\n--json']);
+    expect(() =>
+      adapter.buildArgs('Go on', { resumeSessionId: 'thread-1', sandbox: 'anything-goes' }),
+    ).toThrow(/sandbox/);
+    adapter.dispose();
+  });
+
   it('includes extra arguments when configured', () => {
     const adapter = new CodexAdapter({ extraArgs: ['--full-context', '--sandbox'] });
     const args = adapter.buildArgs('Inspect system');

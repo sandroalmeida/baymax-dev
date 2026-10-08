@@ -11,6 +11,7 @@ import {
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
+import { withOperatorNote } from './operatorNote.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -19,9 +20,10 @@ import type { ReworkPhaseOptions, ReworkPhaseResult } from '../types.js';
 
 /**
  * Builds the canonical rework prompt for the target task document.
+ * `operatorNote` is the note of the retry that started the phase, when it had one.
  */
-export function buildReworkPrompt(taskFilePath: string): string {
-  return `/address-report-review ${taskFilePath}`;
+export function buildReworkPrompt(taskFilePath: string, operatorNote?: string): string {
+  return withOperatorNote(`/address-report-review ${taskFilePath}`, operatorNote);
 }
 
 /**
@@ -71,7 +73,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildReworkPrompt(options.taskFilePath),
+    buildReworkPrompt(options.taskFilePath, options.operatorNote),
     workingDirectory,
     options.outcomeSchemaDir,
   );
@@ -210,6 +212,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
         taskStatus: postDecision.taskStatus,
         shouldHalt: true,
         haltReason: postDecision.reason,
+        clarificationQuestions: postDecision.clarificationQuestions,
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,

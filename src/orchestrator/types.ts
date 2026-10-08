@@ -72,6 +72,8 @@ export interface StateMachineOptions {
 
 export interface RefinementPhaseOptions {
   taskFilePath: string;
+  /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
+  operatorNote?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
@@ -124,6 +126,8 @@ export type ReplyPhaseResult = RefinementPhaseResult;
 
 export interface ImplementationPhaseOptions {
   taskFilePath: string;
+  /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
+  operatorNote?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
@@ -145,6 +149,7 @@ export interface ImplementationPhaseResult {
   taskStatus: TaskStatus;
   shouldHalt: boolean;
   haltReason?: HaltReason;
+  clarificationQuestions?: string[];
   exitCode: number;
   stdout: string;
   stderr: string;
@@ -159,6 +164,8 @@ export interface ImplementationPhaseResult {
 
 export interface ReviewPhaseOptions {
   taskFilePath: string;
+  /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
+  operatorNote?: string;
   writeupFilePath?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
@@ -180,6 +187,7 @@ export interface ReviewPhaseResult {
   taskStatus: TaskStatus;
   shouldHalt: boolean;
   haltReason?: HaltReason;
+  clarificationQuestions?: string[];
   confidence?: number;
   verdict?: import('../catalog/types.js').ReviewVerdict | string;
   commentsCount?: number;
@@ -194,6 +202,8 @@ export interface ReviewPhaseResult {
 
 export interface ReworkPhaseOptions {
   taskFilePath: string;
+  /** The note of the retry that starts this phase; it goes into the prompt. Unset otherwise. */
+  operatorNote?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
   adapter?: import('../supervisor/types.js').HarnessAdapter;
@@ -216,6 +226,7 @@ export interface ReworkPhaseResult {
   taskStatus: TaskStatus;
   shouldHalt: boolean;
   haltReason?: HaltReason;
+  clarificationQuestions?: string[];
   round?: number;
   exitCode: number;
   stdout: string;
@@ -322,6 +333,8 @@ export interface HaltResolutionOptions {
   action: HaltResolutionAction;
   taskId?: string;
   note?: string;
+  /** What a `clarify` does next, said in its message: the session it continues, or a new one. */
+  detail?: string;
   metadata?: Record<string, unknown>;
 }
 

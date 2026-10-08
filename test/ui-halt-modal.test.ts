@@ -551,3 +551,432 @@ describe('Approve as is on a review halt', () => {
     view.unmount();
   });
 });
+
+describe('Reply to the agent from the halt modal (#M8.4·2)', () => {
+  const TASK = 'M4.2·1';
+  const asking: HaltModalData = {
+    taskId: TASK,
+    reason: 'NEEDS_OWNER_DECISION',
+    message: 'Halted: the agent needs a decision from the owner.',
+    agentSummary: 'Two ways to do this; I stopped before choosing.',
+    agentQuestions: ['Keep the old column, or drop it?'],
+    executionId: 'e-halted',
+    timestamp: '2026-10-07T10:00:00.000Z',
+  };
+  const available = { available: true as const, executionId: 'e-halted' };
+  const noSession = { available: false as const, why: 'the halted run stored no session ID' };
+
+  /** The execution the halt followed, as `GET /api/executions` returns it. */
+  const halted = (overrides: Record<string, unknown> = {}) => ({
+    id: 'e-halted',
+    projectId: 'p1',
+    taskId: TASK,
+    phase: 'implement',
+    harness: 'claude',
+    model: 'claude-opus-5-5',
+    effort: null,
+    command: 'claude',
+    args: ['--model', 'claude-opus-5-5', '-p', '/implement-report docs/tasks/a.html'],
+    cwd: '/repo/p1',
+    env: {},
+    state: 'finished',
+    startedAt: '2026-10-07T09:50:00.000Z',
+    endedAt: '2026-10-07T09:59:00.000Z',
+    durationMs: 540_000,
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    haltReason: 'NEEDS_OWNER_DECISION',
+    sessionId: 'session-1',
+    continuesExecutionId: null,
+    tokens: null,
+    ...overrides,
+  });
+
+  const haltedDaemon = (
+    executions: Array<Record<string, unknown>>,
+    halt: Record<string, unknown> = { ...asking },
+  ) =>
+    installFakeDaemon({
+      items: stagedItems(2),
+      run: {
+        ...IDLE_RUN,
+        state: 'halted',
+        runId: 'r1',
+        projectId: 'p1',
+        taskId: TASK,
+        phase: 'implement',
+        haltReason: String(halt.reason),
+      },
+      halt,
+      executions,
+    });
+
+  const settle = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+  const executionCalls = (daemon: ReturnType<typeof installFakeDaemon>) =>
+    daemon.calls.filter((call) => call.includes('/api/executions'));
+
+  describe('the modal on its own', () => {
+    const open = async (props: Record<string, unknown>) => {
+      const { render } = await import('@testing-library/react');
+      return render(React.createElement(HaltModal, { isOpen: true, haltData: asking, ...props }));
+    };
+    const value = (element: HTMLElement) => (element as HTMLTextAreaElement).value;
+
+    it('shows the agent’s questions, a reply field and Send reply beside the other actions', async () => {
+      const view = await open({ reply: available });
+      expect(view.getByTestId('halt-modal-agent-summary').textContent).toBe(asking.agentSummary);
+      expect(view.getByTestId('halt-modal-agent-questions').textContent).toContain(
+        'Keep the old column, or drop it?',
+      );
+      expect(view.getByTestId('halt-modal-reply-input')).toBeTruthy();
+      expect(view.getByTestId('halt-resolve-reply-btn').textContent).toBe('Send reply');
+      // The actions that were there are still there, under their names.
+      expect(view.getByTestId('halt-resolve-retry-btn').textContent).toBe('Retry Task');
+      expect(view.getByTestId('halt-resolve-skip-btn')).toBeTruthy();
+      expect(view.getByTestId('halt-resolve-abort-btn')).toBeTruthy();
+      expect(view.queryByTestId('halt-modal-reply-unavailable')).toBeNull();
+      expect(view.queryByTestId('halt-modal-session-lost')).toBeNull();
+      view.unmount();
+    });
+
+    it('sends the reply only once there is text, trimmed, and as the reply', async () => {
+      const { fireEvent } = await import('@testing-library/react');
+      const onResolve = vi.fn().mockResolvedValue(true);
+      const view = await open({ reply: available, onResolve });
+      const send = view.getByTestId('halt-resolve-reply-btn') as HTMLButtonElement;
+      const field = view.getByTestId('halt-modal-reply-input');
+      expect(send.disabled).toBe(true);
+      fireEvent.change(field, { target: { value: '   \n ' } });
+      expect(send.disabled).toBe(true);
+      fireEvent.click(send);
+      expect(onResolve).not.toHaveBeenCalled();
+
+      fireEvent.change(field, { target: { value: '  Drop it.\nKeep the index. ' } });
+      expect(send.disabled).toBe(false);
+      fireEvent.click(send);
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      expect(onResolve).toHaveBeenCalledWith(
+        'reply',
+        undefined,
+        undefined,
+        'Drop it.\nKeep the index.',
+      );
+      // Sent: the field is empty for the next halt.
+      await waitFor(() => expect(value(field)).toBe(''));
+      view.unmount();
+    });
+
+    it('sends the note with the reply when one is written', async () => {
+      const { fireEvent } = await import('@testing-library/react');
+      const onResolve = vi.fn().mockResolvedValue(true);
+      const view = await open({ reply: available, onResolve });
+      fireEvent.change(view.getByTestId('halt-modal-note-input'), { target: { value: ' why ' } });
+      fireEvent.change(view.getByTestId('halt-modal-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      expect(onResolve).toHaveBeenCalledWith('reply', 'why', undefined, 'Drop it.');
+      view.unmount();
+    });
+
+    it('keeps the typed reply and the note when the send is refused', async () => {
+      const { fireEvent } = await import('@testing-library/react');
+      const onResolve = vi.fn().mockResolvedValue(false);
+      const view = await open({ reply: available, onResolve });
+      fireEvent.change(view.getByTestId('halt-modal-note-input'), { target: { value: 'why' } });
+      fireEvent.change(view.getByTestId('halt-modal-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect((view.getByTestId('halt-resolve-reply-btn') as HTMLButtonElement).disabled).toBe(
+          false,
+        ),
+      );
+      expect(value(view.getByTestId('halt-modal-reply-input'))).toBe('Drop it.');
+      expect(value(view.getByTestId('halt-modal-note-input'))).toBe('why');
+      view.unmount();
+    });
+
+    it('does not carry a typed reply over to another halt', async () => {
+      const { fireEvent } = await import('@testing-library/react');
+      const view = await open({ reply: available });
+      fireEvent.change(view.getByTestId('halt-modal-reply-input'), {
+        target: { value: 'Drop it.' },
+      });
+      view.rerender(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: { ...asking, timestamp: '2026-10-07T11:00:00.000Z' },
+          reply: available,
+        }),
+      );
+      expect(value(view.getByTestId('halt-modal-reply-input'))).toBe('');
+      view.unmount();
+    });
+
+    it('shows the reason in place of the field when a reply is not possible', async () => {
+      const view = await open({ reply: noSession });
+      expect(view.queryByTestId('halt-modal-reply-input')).toBeNull();
+      expect(view.queryByTestId('halt-resolve-reply-btn')).toBeNull();
+      expect(view.getByTestId('halt-modal-reply-unavailable').textContent).toBe(
+        'A reply is not possible: the halted run stored no session ID. A retry starts the phase again in a new session, without this conversation.',
+      );
+      const retry = view.getByTestId('halt-resolve-retry-btn');
+      expect(retry.textContent).toBe('Retry in a new session');
+      expect(retry.getAttribute('title')).toBe(
+        'Start the phase again in a new session, without this conversation',
+      );
+      view.unmount();
+    });
+
+    it('shows neither a field nor a notice until the check is made', async () => {
+      for (const reply of [null, undefined]) {
+        const view = await open({ reply });
+        expect(view.queryByTestId('halt-modal-reply-input')).toBeNull();
+        expect(view.queryByTestId('halt-resolve-reply-btn')).toBeNull();
+        expect(view.queryByTestId('halt-modal-reply-unavailable')).toBeNull();
+        expect(view.getByTestId('halt-resolve-retry-btn').textContent).toBe('Retry Task');
+        view.unmount();
+      }
+    });
+
+    it('explains a lost session, offers no reply, and names the retry a new session', async () => {
+      const view = await open({
+        haltData: {
+          taskId: TASK,
+          reason: 'SESSION_LOST',
+          message: 'Halted: the reply was answered by another session.',
+        },
+      });
+      const text = view.getByTestId('halt-modal-session-lost').textContent ?? '';
+      expect(text).toContain("The agent's session could not be continued");
+      expect(text).toContain('Nothing further ran.');
+      expect(view.queryByTestId('halt-modal-reply-input')).toBeNull();
+      expect(view.queryByTestId('halt-resolve-reply-btn')).toBeNull();
+      expect(view.queryByTestId('halt-modal-reply-unavailable')).toBeNull();
+      expect(view.getByTestId('halt-resolve-retry-btn').textContent).toBe('Retry in a new session');
+      view.unmount();
+    });
+
+    it('links to the run details on an agent’s halt, and on no other', async () => {
+      const { fireEvent } = await import('@testing-library/react');
+      const onOpenRunDetails = vi.fn();
+      const view = await open({ reply: available, onOpenRunDetails });
+      fireEvent.click(view.getByTestId('halt-modal-run-details-link'));
+      expect(onOpenRunDetails).toHaveBeenCalledTimes(1);
+      view.unmount();
+
+      const lost = await open({
+        haltData: { taskId: TASK, reason: 'SESSION_LOST', message: 'm' },
+        onOpenRunDetails,
+      });
+      expect(lost.getByTestId('halt-modal-run-details-link')).toBeTruthy();
+      lost.unmount();
+
+      for (const haltData of [
+        { taskId: TASK, reason: 'REVIEW_GATE_FAILED', message: 'm' },
+        { taskId: TASK, reason: 'FOREIGN_GIT_CONFLICT', message: 'm' },
+        { reason: 'NEEDS_OWNER_DECISION', message: 'm' },
+      ]) {
+        const other = await open({ haltData, onOpenRunDetails });
+        expect(other.queryByTestId('halt-modal-run-details-link')).toBeNull();
+        other.unmount();
+      }
+      // Without a handler there is nowhere to go.
+      const bare = await open({ reply: available });
+      expect(bare.queryByTestId('halt-modal-run-details-link')).toBeNull();
+      bare.unmount();
+    });
+  });
+
+  describe('through the cockpit', () => {
+    const tools = async () => await import('@testing-library/react');
+    const dialogOpen = (view: { getByTestId: (id: string) => HTMLElement }) =>
+      view.getByTestId('halt-modal-dialog').hasAttribute('open');
+
+    it('the owner reads the questions, types an answer and sends it without leaving the cockpit', async () => {
+      const { fireEvent } = await tools();
+      const daemon = haltedDaemon([halted()]);
+      daemon.resolve = { accept: true };
+      const view = await renderLiveApp(daemon);
+
+      const field = await view.findByTestId('halt-modal-reply-input');
+      expect(view.getByTestId('view-cockpit')).toBeTruthy();
+      expect(view.getByTestId('halt-modal-agent-summary').textContent).toBe(asking.agentSummary);
+      expect(view.getByTestId('halt-modal-agent-questions').textContent).toContain(
+        'Keep the old column, or drop it?',
+      );
+      // The check read the task's newest execution, once.
+      expect(executionCalls(daemon)).toEqual([
+        `GET /api/executions?taskId=${encodeURIComponent(TASK)}&limit=1&projectId=p1`,
+      ]);
+
+      fireEvent.change(field, { target: { value: 'Drop it.' } });
+      fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+      await waitFor(() => expect(daemon.bodies['POST /api/queue/resolve']).toHaveLength(1));
+      expect(daemon.bodies['POST /api/queue/resolve']![0]).toEqual({
+        action: 'reply',
+        taskId: TASK,
+        reply: 'Drop it.',
+      });
+      // Sent: the modal closes and the cockpit follows the run.
+      await waitFor(() => expect(dialogOpen(view)).toBe(false));
+      expect(view.getByTestId('view-cockpit')).toBeTruthy();
+      await waitFor(() => expect(view.getByTestId('cockpit-status-running')).toBeTruthy());
+    });
+
+    it('shows the daemon’s refusal and keeps the text', async () => {
+      const { fireEvent } = await tools();
+      const refusal =
+        'Task M4.2·0 is ahead of M4.2·1 in the queue and is not finished, so the run would not send this reply next; finish, skip or reorder it first';
+      const daemon = haltedDaemon([halted()]);
+      daemon.resolve = { refuse: refusal };
+      const view = await renderLiveApp(daemon);
+
+      const field = (await view.findByTestId('halt-modal-reply-input')) as HTMLTextAreaElement;
+      fireEvent.change(field, { target: { value: 'Drop it.' } });
+      fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+      expect((await view.findByTestId('halt-modal-resolve-error')).textContent).toBe(refusal);
+      expect(dialogOpen(view)).toBe(true);
+      expect((view.getByTestId('halt-modal-reply-input') as HTMLTextAreaElement).value).toBe(
+        'Drop it.',
+      );
+      expect((view.getByTestId('halt-resolve-reply-btn') as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+    });
+
+    it('keeps the text when the request gets no answer', async () => {
+      const { fireEvent } = await tools();
+      const daemon = haltedDaemon([halted()]);
+      const view = await renderLiveApp(daemon);
+
+      const field = await view.findByTestId('halt-modal-reply-input');
+      fireEvent.change(field, { target: { value: 'Drop it.' } });
+      daemon.down = true;
+      fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+      expect((await view.findByTestId('halt-modal-resolve-error')).textContent).toBe(
+        'Resolve request failed: Failed to fetch',
+      );
+      expect(dialogOpen(view)).toBe(true);
+      expect((view.getByTestId('halt-modal-reply-input') as HTMLTextAreaElement).value).toBe(
+        'Drop it.',
+      );
+    });
+
+    const unavailable: Array<[string, Array<Record<string, unknown>>, string]> = [
+      ['the task has never run', [], 'this task has no run to reply to'],
+      [
+        'the newest run is still going',
+        [halted({ state: 'running', endedAt: null, exitCode: null })],
+        "the task's newest run is still going",
+      ],
+      [
+        'the last turn was answered by another session',
+        [halted({ haltReason: 'SESSION_LOST' })],
+        'the last turn was answered by another session',
+      ],
+      [
+        'the halt did not follow the newest execution',
+        [halted({ id: 'e-newer', phase: 'review' }), halted()],
+        "this halt did not follow an agent's run",
+      ],
+      [
+        'the run stored no session ID',
+        [halted({ sessionId: null })],
+        'the halted run stored no session ID',
+      ],
+      [
+        'the harness cannot continue a session',
+        [halted({ harness: 'opencode' })],
+        'opencode sessions cannot be continued',
+      ],
+    ];
+    for (const [name, executions, why] of unavailable) {
+      it(`offers no reply and says why when ${name}`, async () => {
+        const daemon = haltedDaemon(executions);
+        const view = await renderLiveApp(daemon);
+
+        const notice = await view.findByTestId('halt-modal-reply-unavailable');
+        expect(notice.textContent).toContain(`A reply is not possible: ${why}`);
+        expect(notice.textContent).toContain('in a new session, without this conversation');
+        expect(view.queryByTestId('halt-modal-reply-input')).toBeNull();
+        expect(view.queryByTestId('halt-resolve-reply-btn')).toBeNull();
+        expect(view.getByTestId('halt-resolve-retry-btn').textContent).toBe(
+          'Retry in a new session',
+        );
+      });
+    }
+
+    it('offers no reply when the check itself fails, with the daemon’s own message', async () => {
+      const daemon = haltedDaemon([halted()]);
+      daemon.executionsError = { status: 503, message: 'Execution records are unavailable' };
+      const view = await renderLiveApp(daemon);
+
+      expect((await view.findByTestId('halt-modal-reply-unavailable')).textContent).toContain(
+        'Whether a reply is possible could not be checked: The daemon answered with an error: Execution records are unavailable.',
+      );
+      expect(view.queryByTestId('halt-modal-reply-input')).toBeNull();
+    });
+
+    it('leaves a halt that is not a reply halt as it was, and reads nothing for it', async () => {
+      for (const reason of ['REVIEW_GATE_FAILED', 'FOREIGN_GIT_CONFLICT', 'NEEDS_CLARIFICATION']) {
+        const daemon = haltedDaemon([halted()], {
+          taskId: TASK,
+          reason,
+          message: `Halted: ${reason}`,
+          timestamp: '2026-10-07T10:00:00.000Z',
+        });
+        const view = await renderLiveApp(daemon);
+        await waitFor(() => expect(dialogOpen(view)).toBe(true));
+        await settle();
+
+        expect(executionCalls(daemon), reason).toEqual([]);
+        expect(view.queryByTestId('halt-modal-reply-input')).toBeNull();
+        expect(view.queryByTestId('halt-resolve-reply-btn')).toBeNull();
+        expect(view.queryByTestId('halt-modal-reply-unavailable')).toBeNull();
+        expect(view.queryByTestId('halt-modal-session-lost')).toBeNull();
+        expect(view.queryByTestId('halt-modal-run-details-link')).toBeNull();
+        expect(view.getByTestId('halt-resolve-retry-btn').textContent).toBe('Retry Task');
+        resetFakeDaemon();
+      }
+    });
+
+    it('explains a SESSION_LOST halt and reads nothing for it', async () => {
+      const daemon = haltedDaemon([halted({ haltReason: 'SESSION_LOST' })], {
+        taskId: TASK,
+        reason: 'SESSION_LOST',
+        message: 'Halted: the reply was answered by another session.',
+        executionId: 'e-halted',
+        timestamp: '2026-10-07T10:00:00.000Z',
+      });
+      const view = await renderLiveApp(daemon);
+
+      const text = (await view.findByTestId('halt-modal-session-lost')).textContent ?? '';
+      expect(text).toContain("The agent's session could not be continued");
+      expect(text).toContain('Nothing further ran.');
+      await settle();
+      expect(executionCalls(daemon)).toEqual([]);
+      expect(view.queryByTestId('halt-modal-reply-input')).toBeNull();
+      expect(view.getByTestId('halt-resolve-retry-btn').textContent).toBe('Retry in a new session');
+    });
+
+    it('opens the run details from the modal, on the output of the run the reply continues', async () => {
+      const { fireEvent } = await tools();
+      const daemon = haltedDaemon([halted(), halted({ id: 'e-older', phase: 'refine' })]);
+      const view = await renderLiveApp(daemon);
+
+      await view.findByTestId('halt-modal-reply-input');
+      fireEvent.click(view.getByTestId('halt-modal-run-details-link'));
+      expect((await view.findByTestId('run-details-title')).textContent).toContain(TASK);
+      await view.findByTestId('run-output-e-halted');
+      expect(view.queryByTestId('run-output-e-older')).toBeNull();
+      // The reply can be written there too.
+      expect(await view.findByTestId('run-reply-input')).toBeTruthy();
+    });
+  });
+});

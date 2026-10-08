@@ -13,9 +13,20 @@
 // review; unset, it is the heading review-report writes. `block` makes that
 // phase touch `<control dir>/blocked-<phase>` and wait until `<control dir>/release` exists.
 // `outcomes` scripts how a phase ends: `report` is the outcome report it returns (null for none,
-// any other value as it is, valid or not), `keepBadge` leaves the report file untouched, and
+// any other value as it is, valid or not), `keepBadge` leaves the report file untouched, `badge`
+// sets that status and does nothing else, `exitAfter` ends the run with that code after its disk
+// effects, and
 // `commit` commits whatever the phase changed, which no agent is allowed to do. A
 // phase with no entry does its disk effects and, when it was given a schema, reports `completed`.
+//
+// It also continues a session, as `claude --resume <id> -p <message>` and
+// `codex exec resume <id> <message>` do: the turn belongs to the phase that started the session
+// and does that phase's disk effects. `replies` scripts each such turn in order, with the keys of
+// `outcomes` and three more: `session` makes another session answer (the stand-in then waits, so
+// a caller that does not stop it is seen), `noSession` names no session at all, and `exit` ends
+// the turn with that code before any disk effect. An unknown session ID fails, as the real CLIs
+// do. `resumeHelpWithout` drops one flag from the help of the resume command. Like the real CLIs,
+// it takes a message that starts with a hyphen for an option unless `--` ends the options first.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +40,7 @@ const HELP = {
     '  --json-schema <schema>',
     '  --output-format <format>',
     '  --verbose',
+    '  -r, --resume [value]',
     '  -p, --print',
   ],
   codex: [
@@ -38,17 +50,27 @@ const HELP = {
     '      --json',
   ],
 };
+// `codex exec resume --help`: the same flags; it has no --sandbox.
+HELP.codexResume = [...HELP.codex];
 
 if (args.includes('--version')) {
   console.log(cli === 'claude' ? '9.9.9 (Claude Code)' : 'codex-cli 9.9.9');
   process.exit(0);
 }
+const controlPath = process.env.BAYMAX_E2E_CONTROL;
 if (args.includes('--help')) {
-  console.log(HELP[cli].join('\n'));
+  const resumeHelp = cli === 'codex' && args[1] === 'resume';
+  const dropped =
+    controlPath && fs.existsSync(controlPath)
+      ? JSON.parse(fs.readFileSync(controlPath, 'utf8')).resumeHelpWithout
+      : undefined;
+  const lines = HELP[resumeHelp ? 'codexResume' : cli].filter(
+    (line) => !(dropped && (resumeHelp || cli === 'claude') && line.includes(dropped)),
+  );
+  console.log(lines.join('\n'));
   process.exit(0);
 }
 
-const controlPath = process.env.BAYMAX_E2E_CONTROL;
 if (!controlPath) {
   console.error('fake harness: BAYMAX_E2E_CONTROL is not set');
   process.exit(2);
@@ -59,40 +81,108 @@ const statePath = path.join(controlDir, 'state.json');
 const state = fs.existsSync(statePath)
   ? JSON.parse(fs.readFileSync(statePath, 'utf8'))
   : { reviews: 0 };
+state.sessions ??= {};
+state.replies ??= 0;
 
 const prompt = args[args.length - 1];
-// The slash command is the first line; an instruction may follow it.
-const [command, reportPath] = prompt.split('\n')[0].split(' ');
-const phase = {
-  '/refine-report': 'refine',
-  '/implement-report': 'implement',
-  '/review-report': 'review',
-  '/address-report-review': 'rework',
-}[command];
-if (!phase || !reportPath) {
-  console.error(`fake harness: unexpected prompt ${JSON.stringify(prompt)}`);
+fs.appendFileSync(path.join(controlDir, 'calls.log'), `${JSON.stringify([cli, ...args])}\n`);
+const emit = (event) => console.log(JSON.stringify(event));
+if (prompt.startsWith('-') && !args.includes('--')) {
+  console.error(
+    cli === 'codex'
+      ? `error: unexpected argument '${prompt.slice(0, 2)}' found`
+      : `error: unknown option '${prompt}'`,
+  );
   process.exit(2);
 }
-fs.appendFileSync(path.join(controlDir, 'calls.log'), `${JSON.stringify([cli, ...args])}\n`);
 
-// Each CLI's own event shapes, as recorded in test/fixtures/harness-events/.
-const SESSION = `fake-${cli}-session`;
-const emit = (event) => console.log(JSON.stringify(event));
+// The session a resume command names, or null for a run that starts its own.
+const resumed =
+  cli === 'codex'
+    ? args[0] === 'exec' && args[1] === 'resume'
+      ? args[args.length - 2]
+      : null
+    : args.includes('--resume')
+      ? args[args.indexOf('--resume') + 1]
+      : null;
+let phase;
+let reportPath;
+if (resumed !== null) {
+  const known = state.sessions[resumed];
+  if (!known) {
+    // Neither CLI starts a new session for an ID it does not know.
+    if (cli === 'codex') {
+      console.error(`Error: thread/resume failed: no rollout found for thread id ${resumed}`);
+    } else {
+      emit({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        session_id: resumed,
+        errors: [`No conversation found with session ID: ${resumed}`],
+      });
+    }
+    process.exit(1);
+  }
+  ({ phase, reportPath } = known);
+} else {
+  // The slash command is the first line; an instruction may follow it.
+  const [command, target] = prompt.split('\n')[0].split(' ');
+  phase = {
+    '/refine-report': 'refine',
+    '/implement-report': 'implement',
+    '/review-report': 'review',
+    '/address-report-review': 'rework',
+  }[command];
+  reportPath = target;
+  if (!phase || !reportPath) {
+    console.error(`fake harness: unexpected prompt ${JSON.stringify(prompt)}`);
+    process.exit(2);
+  }
+}
+// How this run ends: a reply turn takes the next entry of `replies`, a phase its own entry.
+const scripted =
+  resumed !== null ? (control.replies?.[state.replies++] ?? {}) : (control.outcomes?.[phase] ?? {});
+
+// Each CLI's own event shapes, as recorded in test/fixtures/harness-events/. A resumed run
+// reports the session it continues; a new one gets an ID of its own.
+const ownSession = resumed ?? `fake-${cli}-session-${Object.keys(state.sessions).length + 1}`;
+const SESSION = scripted.session ?? ownSession;
+const turns = (state.sessions[ownSession]?.turns ?? 0) + 1;
+state.sessions[ownSession] = { phase, reportPath, turns };
+fs.writeFileSync(statePath, JSON.stringify(state));
 const say = (text) =>
   cli === 'codex'
     ? emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text } })
     : emit({
         type: 'assistant',
         message: { role: 'assistant', content: [{ type: 'text', text }] },
-        session_id: SESSION,
+        ...(scripted.noSession ? {} : { session_id: SESSION }),
       });
 if (cli === 'codex') {
-  emit({ type: 'thread.started', thread_id: SESSION });
+  if (!scripted.noSession) emit({ type: 'thread.started', thread_id: SESSION });
   emit({ type: 'turn.started' });
 } else {
-  emit({ type: 'system', subtype: 'init', session_id: SESSION, model: 'fake' });
+  emit({
+    type: 'system',
+    subtype: 'init',
+    ...(scripted.noSession ? {} : { session_id: SESSION }),
+    model: 'fake',
+  });
 }
-say(`[fake ${cli}] ${phase} ${path.basename(reportPath)}`);
+if (scripted.session) {
+  // Another session answered. A caller that checks the session stops this process here.
+  await new Promise((resolve) => setTimeout(resolve, 20_000));
+}
+if (scripted.exit !== undefined) {
+  console.error('fake harness failed');
+  process.exit(scripted.exit);
+}
+say(
+  resumed !== null
+    ? `[fake ${cli}] reply to ${phase}: ${prompt.split('\n')[0]}`
+    : `[fake ${cli}] ${phase} ${path.basename(reportPath)}`,
+);
 
 if (control.block === phase) {
   fs.writeFileSync(path.join(controlDir, `blocked-${phase}`), '');
@@ -117,7 +207,6 @@ const addVerdict = (html) => {
   report = report.replace('</div>', `</div>${html}`);
 };
 
-const scripted = control.outcomes?.[phase] ?? {};
 const askedForReport = args.includes(cli === 'codex' ? '--output-schema' : '--json-schema');
 // What the run returns for the schema: scripted, or `completed` when a schema was given.
 const outcomeReport =
@@ -127,7 +216,8 @@ const outcomeReport =
       ? { outcome: 'completed', summary: `[fake ${cli}] ${phase} done`, questions: [] }
       : null;
 
-switch (scripted.keepBadge ? 'none' : phase) {
+if (scripted.badge) setStatus(scripted.badge);
+switch (scripted.keepBadge || scripted.badge ? 'none' : phase) {
   case 'refine':
     setStatus('Ready');
     break;
@@ -172,7 +262,21 @@ fs.writeFileSync(statePath, JSON.stringify(state));
 if (scripted.commit) {
   const git = (...gitArgs) => execFileSync('git', ['-C', repo, ...gitArgs], { stdio: 'ignore' });
   git('add', '-A');
-  git('-c', 'user.name=Fake', '-c', 'user.email=fake@example.com', 'commit', '-m', 'by the agent');
+  git(
+    '-c',
+    'user.name=Fake',
+    '-c',
+    'user.email=fake@example.com',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'by the agent',
+  );
+}
+
+if (scripted.exitAfter !== undefined) {
+  console.error('fake harness failed after its work');
+  process.exit(scripted.exitAfter);
 }
 
 // The usage event, in each CLI's own format: Codex 1200 input and 300 output, Claude 1000 and 500.
@@ -181,9 +285,10 @@ if (cli === 'codex') {
   if (outcomeReport !== null) {
     say(typeof outcomeReport === 'string' ? outcomeReport : JSON.stringify(outcomeReport));
   }
+  // On a continued session Codex counts the whole session, not the turn.
   emit({
     type: 'turn.completed',
-    usage: { input_tokens: 1200, cached_input_tokens: 0, output_tokens: 300 },
+    usage: { input_tokens: 1200 * turns, cached_input_tokens: 0, output_tokens: 300 * turns },
   });
 } else {
   emit({
@@ -191,7 +296,7 @@ if (cli === 'codex') {
     subtype: 'success',
     is_error: false,
     result: 'done',
-    session_id: SESSION,
+    ...(scripted.noSession ? {} : { session_id: SESSION }),
     ...(outcomeReport === null ? {} : { structured_output: outcomeReport }),
     usage: {
       input_tokens: 1000,

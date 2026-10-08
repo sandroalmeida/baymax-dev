@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
-import { PIPELINE_STAGES, type PipelineStageName, type PipelineView } from './PipelineListView.js';
+import {
+  PIPELINE_STAGES,
+  type PipelineStageName,
+  type PipelineView,
+  type SkillOption,
+} from './PipelineListView.js';
 
 /** A catalog model as `GET /api/harnesses/models` returns it. */
 export interface EditorCatalogModel {
@@ -32,6 +37,27 @@ export interface StageForm {
   effort: string;
   /** Empty or absent means none: no flag is passed and the CLI's own configuration applies. */
   sandbox?: string;
+  /** The key of the skill the stage runs; absent means the phase's built-in. */
+  skill?: string;
+}
+
+/** The built-in skill of each phase; mirrors the server's list (`src/types/phaseSkills.ts`). */
+export const PHASE_BUILTIN_SKILL: Record<PipelineStageName, string> = {
+  refine: 'refine-report',
+  implement: 'implement-report',
+  review: 'review-report',
+  rework: 'address-report-review',
+};
+
+/**
+ * The skills a stage's select offers: the stored ones, and the stage's own when the list lacks it
+ * or could not be read, so a save never changes a skill the user did not touch.
+ */
+export function skillChoices(skills: SkillOption[] | null | undefined, current: string) {
+  const listed = skills ?? [];
+  return listed.some((skill) => skill.key === current) || !current
+    ? listed
+    : [{ key: current, name: current }, ...listed];
 }
 
 export interface PipelineForm {
@@ -100,6 +126,7 @@ export function formFromPipeline(pipeline?: PipelineView): PipelineForm {
     model: pipeline?.[name]?.model ?? '',
     effort: pipeline?.[name]?.effort ?? '',
     sandbox: pipeline?.[name]?.sandbox ?? '',
+    skill: pipeline?.[name]?.skill ?? PHASE_BUILTIN_SKILL[name],
   });
   return {
     name: pipeline?.name ?? '',
@@ -113,6 +140,9 @@ export function formFromPipeline(pipeline?: PipelineView): PipelineForm {
     },
   };
 }
+
+const skillOf = (name: PipelineStageName, stage: StageForm) =>
+  stage.skill || PHASE_BUILTIN_SKILL[name];
 
 const stageBody = (stage: StageForm) => ({
   harness: stage.harness,
@@ -135,7 +165,13 @@ export function buildPipelineRequest(
       name: form.name.trim(),
       ...(form.description.trim() ? { description: form.description.trim() } : {}),
       maxReviewRounds: rounds,
-      ...Object.fromEntries(PIPELINE_STAGES.map((name) => [name, stageBody(form.stages[name])])),
+      // A new pipeline names a skill in every stage: the server refuses a stage without one.
+      ...Object.fromEntries(
+        PIPELINE_STAGES.map((name) => [
+          name,
+          { ...stageBody(form.stages[name]), skill: skillOf(name, form.stages[name]) },
+        ]),
+      ),
     };
   }
   const before = formFromPipeline(original);
@@ -146,15 +182,23 @@ export function buildPipelineRequest(
   for (const name of PIPELINE_STAGES) {
     const now = form.stages[name];
     const was = before.stages[name];
+    // Sent only when it changed: the server keeps a stage's skill when an edit leaves it out.
+    const skill =
+      skillOf(name, now) !== skillOf(name, was) ? { skill: skillOf(name, now) } : undefined;
     if (now.harness !== was.harness || now.model !== was.model) {
       // A saved sandbox the stage no longer sets is cleared explicitly: the server merges fields.
-      body[name] = { ...stageBody(now), ...(was.sandbox && !now.sandbox ? { sandbox: null } : {}) };
+      body[name] = {
+        ...stageBody(now),
+        ...(was.sandbox && !now.sandbox ? { sandbox: null } : {}),
+        ...skill,
+      };
     } else {
-      // Effort or sandbox only: harness and model stay out, so the server's model rule doesn't
+      // Effort, sandbox or skill only: harness and model stay out, so the server's model rule doesn't
       // re-check a stage whose model is retired (it checks only stages that set harness or model).
       const patch: Record<string, unknown> = {};
       if (now.effort !== was.effort && now.effort) patch.effort = now.effort;
       if ((now.sandbox ?? '') !== (was.sandbox ?? '')) patch.sandbox = now.sandbox || null;
+      Object.assign(patch, skill);
       if (Object.keys(patch).length > 0) body[name] = patch;
     }
   }
@@ -229,6 +273,8 @@ export interface PipelineEditorProps {
   /** The pipeline being edited; absent for a new one. */
   pipeline?: PipelineView;
   catalog: EditorCatalogHarness[];
+  /** The stored skills a stage can name: null when the list could not be read, absent until it is. */
+  skills?: SkillOption[] | null;
   /** True while a queue run is active: saved changes reach only tasks that start later. */
   queueRunning?: boolean;
   onSaved: () => void;
@@ -237,10 +283,14 @@ export interface PipelineEditorProps {
   onCatalogEntry?: (harness: string, entry: EditorCatalogModel) => void;
 }
 
-/** Create or edit a pipeline: each stage is harness → model → effort → sandbox, plus the review rounds. */
+/**
+ * Create or edit a pipeline: each stage is harness → model → effort → skill → sandbox, plus the
+ * review rounds.
+ */
 export function PipelineEditor({
   pipeline,
   catalog,
+  skills,
   queueRunning = false,
   onSaved,
   onCancel,
@@ -378,6 +428,11 @@ export function PipelineEditor({
           onChange={(event) => setForm({ ...form, description: event.target.value })}
         />
       </label>
+      {skills === null && (
+        <p role="note" data-testid="pipeline-editor-skills-unread">
+          The list of skills could not be read: each stage keeps the skill it has.
+        </p>
+      )}
       {PIPELINE_STAGES.map((name) => {
         const stage = form.stages[name];
         const models = modelOptions(catalog, stage.harness);
@@ -455,6 +510,20 @@ export function PipelineEditor({
                 {stageStaleEffort(name, form, pipeline, catalog)}
               </p>
             )}
+            <label>
+              Skill{' '}
+              <select
+                data-testid={`stage-${name}-skill`}
+                value={skillOf(name, stage)}
+                onChange={(event) => setStage(name, { skill: event.target.value })}
+              >
+                {skillChoices(skills, skillOf(name, stage)).map((skill) => (
+                  <option key={skill.key} value={skill.key}>
+                    {skill.name === skill.key ? skill.key : `${skill.name} (${skill.key})`}
+                  </option>
+                ))}
+              </select>
+            </label>
             {(sandboxes.length > 0 || stage.sandbox) && (
               <label>
                 Sandbox{' '}

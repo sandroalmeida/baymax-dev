@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: what the owner writes on a halt reaches the agent, in the same session where one exists.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.4·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -26,30 +26,95 @@
   <h2>Summary</h2>
   <p>Two existing halt actions drop the owner's words. A retry note is recorded and never reaches
      the agent: the prompt is always just the skill and the report path. A clarification is written into the
-     report and refine starts again from nothing. This task sends both to the agent.</p>
+     report and refine starts again from nothing. This task sends both to the agent: the note goes into the
+     prompt of the phase the retry starts, and the answers go to the refine session that asked, where
+     that session can be continued. It also fixes the clarification halt that loses its questions.</p>
 
   <h2>Details</h2>
   <p>The first real run used three plain retries on one task; each re-ran its phase without knowing
      why the last attempt stopped.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/orchestrator/drainCoordinator.ts</code> (<code>resolve</code> and the runner-halt branch of <code>run</code>), the prompt builders in <code>src/orchestrator/phases/</code>, <code>src/orchestrator/clarification.ts</code>, and the labels in <code>ui/src/components/HaltModal.tsx</code>.</li>
-    <li><b>Retry note</b> — a retry stays a fresh session. When it has a note, the note is added to the phase prompt as an operator note, and the modal says the note is sent to the agent.</li>
-    <li><b>Clarify</b> — the answers are still written into the report's Clarification section, which is the audit trail. Then, if the refine execution has a stored session, that session is resumed with the answers; otherwise refine runs fresh as today. The result says which of the two happened.</li>
-    <li><b>Missing questions</b> — a <code>NEEDS_CLARIFICATION</code> halt raised by the refine runner drops <code>clarificationQuestions</code>, so one answer marks every question answered (M7 finding). Carry the questions on that halt.</li>
-    <li><b>Constraint</b> — the same-session guards from M8.4·1 apply to a resumed clarification. The <code>clarify</code> request and response shapes stay compatible.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/orchestrator/drainCoordinator.ts</code> — <code>resolve</code> (holds the retry note; decides whether a clarification continues a session), <code>run</code> (gives the note to the task's next harness phase; sends a continued clarification as a turn of refine; carries the questions on a runner's halt) and <code>executePhase</code>.</li>
+        <li>The four prompt builders, <code>buildRefinementPrompt</code>, <code>buildImplementationPrompt</code>, <code>buildReviewPrompt</code> and <code>buildReworkPrompt</code> (<code>src/orchestrator/phases/refine.ts</code>, <code>implement.ts</code>, <code>review.ts</code>, <code>rework.ts</code>), their runners, and the runners' option types in <code>src/orchestrator/types.ts</code>.</li>
+        <li><code>src/orchestrator/clarification.ts</code> — the message a continued refine session gets, built from the questions and the answers.</li>
+        <li><code>src/orchestrator/haltSupervisor.ts</code> (the message of a <code>clarify</code> resolution) and <code>src/server/routes/haltResolution.ts</code> (the response).</li>
+        <li><code>ui/src/components/HaltModal.tsx</code> — the label and placeholder of the note field.</li>
+        <li><code>README.md</code> — the paragraph on <code>POST /api/queue/resolve</code>.</li>
+        <li>Tests: <code>test/halt-resolution-routes.test.ts</code>, <code>test/release-gate-e2e.test.ts</code>, the four <code>test/*-phase-runner.test.ts</code> files, <code>test/clarification.test.ts</code>, <code>test/ui-halt-modal.test.ts</code>.</li>
+      </ul>
+    </li>
+    <li><b>Scope check</b>
+      <ul>
+        <li><code>grep -n 'export function build[A-Za-z]*Prompt' src/orchestrator/phases/*.ts</code> gives four builders. Each returns the slash command and the report path and nothing else. The note goes into all four; finalize runs no agent and has no prompt.</li>
+        <li><code>grep -rn 'clarificationQuestions' src/orchestrator</code> shows who raises a clarification halt in a queue run. The halt read from the report before a dispatch carries the questions (<code>run</code>, <code>readFromReport</code> branch). The halt raised from a runner's result does not (<code>run</code>, the branch <code>if (!result.success || result.shouldHalt)</code>). That one branch serves both runners whose result holds questions: <code>runRefinementPhase</code> (<code>refine.ts</code>) and <code>runReplyPhase</code> (<code>phases/reply.ts</code>). So the defect is one place, and fixing it covers both.</li>
+      </ul>
+    </li>
+    <li><b>Retry note</b>
+      <ul>
+        <li>A retry stays a new session, started from the phase's slash command.</li>
+        <li>When the retry has a note, the run holds it for the halted task. The first harness phase the run then starts for that task gets it in its prompt: the slash command and path, then a blank line, then the note marked as a note from the operator, then the outcome instruction where one is asked for.</li>
+        <li>The note is used once. A later phase of the same task does not get it.</li>
+        <li>A note reaches no agent when the run's next step for the task is finalize, when the run halts or ends before it starts a harness phase for the task, or when the halt is tied to no task. It is then dropped, and it stays in the run's resolution record as today. It is never given to another task.</li>
+        <li>The note of a skip, an abort or an approval is recorded as today and reaches no prompt.</li>
+        <li>A retry without a note sends the same prompt as today, byte for byte.</li>
+        <li>The held note lives in memory, as a held reply does. It does not survive a daemon restart.</li>
+      </ul>
+    </li>
+    <li><b>Clarify</b>
+      <ul>
+        <li>The answers are still written into the report's Clarification section first, exactly as today (<code>applyClarification</code>). That is the audit trail.</li>
+        <li>Then the run continues the refine session that asked, in place of starting refine again, when all of these hold:
+          <ol>
+            <li>the report, with the answers written, calls for refine as its next phase;</li>
+            <li>the task's newest execution is a <code>refine</code> execution;</li>
+            <li>every check a reply must pass, apart from the halt's reason, passes for that execution. These are the checks of <code>prepareReply</code> from M8.4·1: no unfinished task ahead in the queue, the execution finished, it did not halt as <code>SESSION_LOST</code>, the halt followed it or was read from the report, it stored a session ID, its harness can continue a session, and the CLI check passes.</li>
+          </ol>
+        </li>
+        <li>The checks are the reply's own code, shared, not a second copy.</li>
+        <li>The continued turn is a reply turn of refine (<code>runReplyPhase</code>): it resumes the stored session ID with the model, effort and sandbox of that execution, its record names the execution it continues (<code>continuesExecutionId</code>), and it is held to what refine must do. A turn answered by another session halts as <code>SESSION_LOST</code>.</li>
+        <li>The message lists each question with its answer and says the answers are now in the report's Clarification section.</li>
+        <li>When any check fails, a clarify is not refused. The run goes on as today: the phase the report calls for starts in a new session and reads the answers from the report.</li>
+        <li>The response says which happened. <code>data.session</code> is <code>"continued"</code> or <code>"new"</code>, and <code>data.message</code> says it in words; for a new session it gives the check that failed.</li>
+        <li>If the run halts before it sends a continued clarification, the held message is dropped. The answers are in the report, so a retry starts refine in a new session.</li>
+      </ul>
+    </li>
+    <li><b>Missing questions</b> — a <code>NEEDS_CLARIFICATION</code> halt raised from a runner's result drops <code>clarificationQuestions</code>. The modal then shows one answer field, and the daemon accepts one answer for a report that asked several (finding of 2026-09-30 in <code>docs/tasks/m7/notes.md</code>). Carry the result's questions on that halt.</li>
+    <li><b>Text that cannot be sent</b> — a retry note or a clarification answer that holds a NUL character cannot be passed to a CLI as an argument. It is refused with <code>400</code> before anything is recorded or written.</li>
+    <li><b>Modal</b> — the label of the note field says that a retry sends the note to the agent. For a halt that can be approved it keeps saying the note is required to approve. The field's test ID (<code>halt-modal-note-input</code>) and what each action posts do not change.</li>
+    <li><b>Constraint</b> — the <code>clarify</code> request does not change. The response keeps every field it has and gains <code>data.session</code> for a clarify only. A reply, a skip, an abort and an approval behave as today. The existing tests pass unchanged, except assertions on the note field's label text.</li>
+    <li><b>Left out</b>
+      <ul>
+        <li>A clarification halt raised by a review (“Needs human input”). Its next phase is rework, which another stage runs; it starts in a new session as today.</li>
+        <li>A reply that holds a NUL character. It is still accepted and then cannot be sent; that note is in the M8.4·1 report.</li>
+        <li>The wording of the modal's notice and retry button for a halt that followed no agent's run (M8.4·2 finding). It is a choice of words for the owner.</li>
+        <li>Keeping a held note or a held clarification across a daemon restart.</li>
+      </ul>
+    </li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A retry with a note produces an execution whose stored command contains the note.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Clarifying a refine halt that has a session writes the answers into the report and resumes that session ID.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Clarifying when no session is stored runs refine fresh, and the response says a new session was started.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A clarification halt raised by the refine runner lists every question, and each needs its own answer.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A retry with a note produces an execution whose stored command (<code>args</code>) contains the note, after the slash command and before the outcome instruction. The execution starts a new session: its command has no resume flag and its <code>continuesExecutionId</code> is null. A test shows this through the daemon for a Claude stage and a Codex stage.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each of the four prompt builders puts the note in its prompt. With no note, each returns the same string as before this change.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The note is used once. The phase after the one that got it has a command without the note. A note on a retry that leads to finalize, and a note on a skip, an abort or an approval, appears in no execution's command.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Clarifying a refine halt whose execution stored a session writes the answers into the report and then starts an execution of phase <code>refine</code> whose command resumes that session ID and contains every answer. Its <code>continuesExecutionId</code> is the halted execution. The response has <code>session: "continued"</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Clarifying when no session ID is stored writes the answers, starts refine from its slash command in a new session, and answers with <code>session: "new"</code> and a message that says a new session was started and why. The same holds, each with its own test, when the harness cannot continue a session, when the newest execution is not a refine execution, when it halted as <code>SESSION_LOST</code>, and when an unfinished task is ahead in the queue. None of these refuses the clarify.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A continued clarification turn that leaves the report at <code>Ready</code> lets the run go on to implement. One that another session answers halts as <code>SESSION_LOST</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A clarification halt raised from a runner's result lists every question of the report's <code>&lt;!-- CLARIFY --&gt;</code> block. A <code>clarify</code> with fewer answers than questions is refused with <code>400</code>, and the modal shows one answer field for each question.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A retry note or a clarification answer that holds a NUL character is refused with <code>400</code>; the halt stays, nothing is recorded and the report is not written.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The modal's note label says that a retry sends the note to the agent. The existing tests in <code>test/ui-halt-modal.test.ts</code> pass unchanged, or with a change to an assertion on the label's text only.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The existing tests of <code>clarify</code>, <code>retry</code> and <code>reply</code> pass unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each new assertion is shown to bite: with the note left out of the prompt, the questions left off the runner's halt, the resume replaced by a new session, and a failed check answered as <code>"continued"</code>, a test turns red. The writeup records each mutation and the count of tests that failed.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>README.md</code> says what a retry note and a clarification now do. <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.4·1 — the resume call and its guards.</li>
+    <li>M8.4·1 — the resume call and its guards. Done (2026-10-07).</li>
+    <li>M8.4·2 — the modal's reply field, which sits beside the note field. Done (2026-10-07).</li>
+    <li>No open dependency.</li>
   </ul>
 
   <h2>Definition of done</h2>

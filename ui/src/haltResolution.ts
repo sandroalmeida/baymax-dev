@@ -5,6 +5,8 @@ export interface HaltResolutionRequest {
   taskId?: string;
   note?: string;
   answers?: string[];
+  /** The text of a `reply`: the next message of the halted agent's own session. */
+  reply?: string;
 }
 
 /** The server run as the resolve response reports it. */

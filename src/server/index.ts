@@ -94,12 +94,13 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
         const connection = db.initialize();
         new MigrationRunner(connection).runPendingMigrations();
         connection.transaction(() => {
+          // Skills first: each seeded pipeline stage names one.
+          seedDefaultSkills(connection);
           seedDefaultPipelines(connection);
           // Seeded pipelines are created after migration 009's backfill; their models join here.
           new HarnessModelStore(connection).registerPipelineModels();
           seedDefaultRateCards(connection);
           seedDefaultSubscriptions(connection);
-          seedDefaultSkills(connection);
         })();
         // A run halted (or cut off) before the last stop comes back halted, with its reason.
         app.drainCoordinator?.restore();

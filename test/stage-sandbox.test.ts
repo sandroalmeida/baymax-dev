@@ -12,7 +12,9 @@ import {
 } from '../src/db/index.js';
 import { resolveHarnessAdapter } from '../src/orchestrator/phases/refine.js';
 import { parseStageParameters } from '../src/orchestrator/stageParameters.js';
+import { seedDefaultSkills } from '../src/db/seeds/skills.js';
 import { buildApp } from '../src/server/app.js';
+import { PHASE_BUILTIN_SKILL, type SkillPhase } from '../src/types/phaseSkills.js';
 import { ClaudeCodeAdapter } from '../src/supervisor/adapters/claude.js';
 import { CodexAdapter } from '../src/supervisor/adapters/codex.js';
 import { OpenCodeAdapter } from '../src/supervisor/adapters/opencode.js';
@@ -356,6 +358,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
         harness: 'codex',
         model: 'gpt-6.1-sol',
         sandbox: 'workspace-write',
+        skill: 'review-report',
       });
       // An edit to other fields, or to another stage, leaves it alone.
       expect(store.updatePipeline(id, { review: { effort: 'high' } }).review.sandbox).toBe(
@@ -365,7 +368,12 @@ describe('Stage sandbox setting (M8.1·4)', () => {
         store.updatePipeline(id, { name: 'Renamed', refine: { effort: 'low' } }).review.sandbox,
       ).toBe('workspace-write');
       const cleared = store.updatePipeline(id, { review: { sandbox: null } });
-      expect(cleared.review).toEqual({ harness: 'codex', model: 'gpt-6.1-sol', effort: 'high' });
+      expect(cleared.review).toEqual({
+        harness: 'codex',
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        skill: 'review-report',
+      });
       expect(cleared.review).not.toHaveProperty('sandbox');
     });
 
@@ -407,7 +415,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       expect(
         store.updatePipeline(id, { review: { harness: 'opencode', model: 'x', sandbox: null } })
           .review,
-      ).toEqual({ harness: 'opencode', model: 'x' });
+      ).toEqual({ harness: 'opencode', model: 'x', skill: 'review-report' });
     });
 
     it('saves each stage’s own mode on every save path: create, update, and either as the default', () => {
@@ -511,6 +519,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
             harness: 'codex',
             model: 'gpt-6.1-sol',
             sandbox: 'read-only',
+            skill: 'review-report',
           });
           expect(store.getPipeline(id)!.name).toBe('Sandboxed');
         },
@@ -592,6 +601,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
         harness: 'codex',
         model: 'gpt-6.1-sol',
         effort: 'high',
+        skill: 'review-report',
       });
 
       store.updatePipeline(before.id, { review: { sandbox: 'read-only' } });
@@ -639,6 +649,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       dbManager = new DatabaseManager({ dbPath: ':memory:' });
       const db = dbManager.getDatabase();
       new MigrationRunner(db).runPendingMigrations();
+      seedDefaultSkills(db);
       // The route checks stage models against the catalog; register the ones used here.
       const insert = db.prepare(
         `INSERT INTO harness_models (harness, model, source, verification_status)
@@ -661,8 +672,20 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       dbManager.close();
     });
 
+    // A pipeline is created with a skill in each stage (#M8.5·2): each gets its phase's built-in.
     const post = (payload: unknown) =>
-      app.inject({ method: 'POST', url: '/api/pipelines', payload: payload as object });
+      app.inject({
+        method: 'POST',
+        url: '/api/pipelines',
+        payload: Object.fromEntries(
+          Object.entries(payload as object).map(([key, value]) => [
+            key,
+            key in PHASE_BUILTIN_SKILL
+              ? { skill: PHASE_BUILTIN_SKILL[key as SkillPhase], ...(value as object) }
+              : value,
+          ]),
+        ),
+      });
     const put = (id: string, payload: unknown) =>
       app.inject({ method: 'PUT', url: `/api/pipelines/${id}`, payload: payload as object });
     const created = async (overrides: Partial<CreatePipelineInput> = {}) => {
@@ -749,7 +772,11 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       expect(bad.statusCode).toBe(400);
       const cleared = await put(id, { review: { sandbox: null } });
       expect(cleared.statusCode).toBe(200);
-      expect(cleared.json().data.review).toEqual({ harness: 'codex', model: 'gpt-6.1-sol' });
+      expect(cleared.json().data.review).toEqual({
+        harness: 'codex',
+        model: 'gpt-6.1-sol',
+        skill: 'review-report',
+      });
     });
 
     it('answers 400 when a harness change would keep a mode the new harness does not list', async () => {
@@ -765,7 +792,11 @@ describe('Stage sandbox setting (M8.1·4)', () => {
         review: { harness: 'claude', model: 'claude-opus-5-5', sandbox: null },
       });
       expect(moved.statusCode).toBe(200);
-      expect(moved.json().data.review).toEqual({ harness: 'claude', model: 'claude-opus-5-5' });
+      expect(moved.json().data.review).toEqual({
+        harness: 'claude',
+        model: 'claude-opus-5-5',
+        skill: 'review-report',
+      });
     });
 
     it('still refuses permission keys in free-form parameters', async () => {

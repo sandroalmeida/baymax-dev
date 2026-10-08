@@ -10,6 +10,7 @@ import { ProcessSupervisor } from '../supervisor.js';
 import { describeInvocation, toHarnessResult } from '../invocation.js';
 import { sandboxArgs } from '../../types/sandbox.js';
 import { HarnessEventStream, createClaudeEventParser } from '../events.js';
+import { ResumedSessionGuard } from '../sessionGuard.js';
 
 /**
  * Environment for headless `claude -p` phase runs. In print mode the process exits
@@ -29,6 +30,7 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly name = 'Claude Code';
   readonly readsEvents = true;
   readonly outputSchemaAs = 'argument' as const;
+  readonly resumesSessions = true;
   private supervisor: ProcessSupervisor;
   private options: ClaudeAdapterOptions;
 
@@ -82,6 +84,12 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
 
     // The event stream: one JSON object per line, for every step of the run.
     args.push('--output-format', 'stream-json', '--verbose');
+    // Continues that session: the prompt is its next message, not the start of a new one. The
+    // message is free text, so the options end before it: a reply may begin with a hyphen.
+    if (options?.resumeSessionId) {
+      args.push('--resume', options.resumeSessionId, '-p', '--', prompt);
+      return args;
+    }
     args.push('-p', prompt);
     return args;
   }
@@ -104,9 +112,13 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     const env = { ...CLAUDE_HEADLESS_ENV, ...options?.env };
     options?.onInvocation?.(describeInvocation(binary, args, cwd, env));
 
+    const session = new ResumedSessionGuard(options?.resumeSessionId);
     // Listeners get readable text rendered from the events, never the raw JSON lines.
     const events = new HarnessEventStream(createClaudeEventParser(), {
-      onEvent: options?.onEvent,
+      onEvent: (event) => {
+        session.observe(event);
+        options?.onEvent?.(event);
+      },
       onText: (text) => {
         this.emit('stdout', text);
         this.emit('data:stdout', text);
@@ -120,6 +132,7 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
       cwd,
       env,
       timeoutMs,
+      onSpawn: (process) => session.attach(process),
       onStdout: (chunk: string) => events.push(chunk),
       onStderr: (chunk: string) => {
         this.emit('stderr', chunk);
@@ -129,8 +142,10 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     });
 
     events.flush();
+    const harnessResult = toHarnessResult(result);
     return {
-      ...toHarnessResult(result),
+      ...harnessResult,
+      sessionLost: session.result(harnessResult.exitCode),
       stdout: events.text,
       sessionId: events.sessionId,
       usage: events.usage,

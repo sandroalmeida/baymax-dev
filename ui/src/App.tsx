@@ -33,7 +33,8 @@ import type { CostViewMode } from './components/CostToggle.js';
 import type { CombinedCostSummaryResponse } from './types/cost.js';
 import type { TerminalFrame } from './types/websocket.js';
 import { runProjectScoped } from './queueProjectScope.js';
-import { submitHaltResolution } from './haltResolution.js';
+import { submitHaltResolution, type HaltResolutionOutcome } from './haltResolution.js';
+import { checkReply, isReplyHalt, type ReplyAvailability } from './replyAvailability.js';
 import { MAX_TERMINAL_FRAMES, useTerminalSocket } from './hooks/useTerminalSocket.js';
 import {
   RUN_POLL_INTERVAL_MS,
@@ -171,7 +172,12 @@ export function App({
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
   // The task whose run details page is open; it is shown in place of the current tab's content.
-  const [runDetailsTask, setRunDetailsTask] = useState<{ id: string; title?: string } | null>(null);
+  const [runDetailsTask, setRunDetailsTask] = useState<{
+    id: string;
+    title?: string;
+    /** The execution whose output is open when the page opens. */
+    outputOf?: string;
+  } | null>(null);
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject);
   const activeProjectIdRef = React.useRef(initialProject);
   activeProjectIdRef.current = activeProjectId;
@@ -359,6 +365,23 @@ export function App({
   const [haltModalData, setHaltModalData] = useState<HaltModalData | null>(initialHaltData ?? null);
   const [isResolvingHalt, setIsResolvingHalt] = useState<boolean>(false);
   const [haltResolveError, setHaltResolveError] = useState<string | null>(null);
+  // The halt holding the run. The modal keeps the last halt's data after the run moves on.
+  const currentHalt = queueState === 'halted' ? haltModalData : null;
+  // Whether that halt can be answered in the agent's own session; null until the daemon's
+  // records say, and for a halt a reply does not answer.
+  const [replyCheck, setReplyCheck] = useState<ReplyAvailability | null>(null);
+  React.useEffect(() => {
+    setReplyCheck(null);
+    if (!currentHalt?.taskId || !isReplyHalt(currentHalt.reason)) return;
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+    let current = true;
+    void checkReply(currentHalt, activeProjectId, window.fetch.bind(window)).then((check) => {
+      if (current) setReplyCheck(check);
+    });
+    return () => {
+      current = false;
+    };
+  }, [currentHalt, activeProjectId]);
   const [selectedTask, setSelectedTask] = useState<
     TaskIframeViewerTarget | CatalogDrawerTask | QueuedTaskItem | null
   >(initialSelectedTask);
@@ -840,44 +863,70 @@ export function App({
     return true;
   };
 
-  const handleResolveHalt = async (
+  /** Posts a resolution of the current halt and, when the daemon applied it, follows the run. */
+  const resolveHalt = async (
     action: HaltResolutionAction,
     note?: string,
     answers?: string[],
-  ) => {
-    setIsResolvingHalt(true);
-    setHaltResolveError(null);
+    reply?: string,
+  ): Promise<HaltResolutionOutcome> => {
     const activeTaskId = haltModalData?.taskId || stagedTasks[activeTaskIndex]?.id;
 
-    // The server run is the authority: a refused resolution keeps the halt open with its reason.
+    // The server run is the authority: a refused resolution leaves the halt as it is.
     const outcome =
       typeof window !== 'undefined' && typeof window.fetch === 'function'
         ? await submitHaltResolution(
-            { action, taskId: haltModalData?.taskId, note, answers },
+            { action, taskId: haltModalData?.taskId, note, answers, reply },
             window.fetch.bind(window),
           )
         : { ok: false as const, message: 'The daemon is unreachable from this page.' };
-    if (!outcome.ok) {
-      setHaltResolveError(outcome.message);
-      setIsResolvingHalt(false);
-      return false;
-    }
+    if (!outcome.ok) return outcome;
 
     // Applied on the server; the next snapshot shows what the run does with it.
     setIsResolvingHalt(false);
     setIsHaltModalOpen(false);
+    const done =
+      action === 'clarify'
+        ? 'Clarification recorded'
+        : action === 'reply'
+          ? 'Reply sent'
+          : 'Retry requested';
     const frameText =
       action === 'abort'
         ? '[RESOLVE] Queue execution aborted by operator.'
         : action === 'skip'
           ? `[RESOLVE] Task ${activeTaskId || 'active'} skipped.`
-          : `[RESOLVE] ${action === 'clarify' ? 'Clarification recorded' : 'Retry requested'} for task ${activeTaskId || 'active'}.`;
+          : `[RESOLVE] ${done} for task ${activeTaskId || 'active'}.`;
     setTerminalFrames((prev) => [
       ...prev,
       { type: 'system', data: frameText, timestamp: new Date().toISOString() },
     ]);
     await refreshRunState();
+    return outcome;
+  };
+
+  const handleResolveHalt = async (
+    action: HaltResolutionAction,
+    note?: string,
+    answers?: string[],
+    reply?: string,
+  ) => {
+    setIsResolvingHalt(true);
+    setHaltResolveError(null);
+    const outcome = await resolveHalt(action, note, answers, reply);
+    if (!outcome.ok) {
+      // A refused resolution keeps the halt open with its reason.
+      setHaltResolveError(outcome.message);
+      setIsResolvingHalt(false);
+      return false;
+    }
     return true;
+  };
+
+  /** The run details page's reply: the same request as the modal's, with the refusal handed back. */
+  const handleReplyFromRunDetails = async (text: string) => {
+    const outcome = await resolveHalt('reply', undefined, undefined, text);
+    return outcome.ok ? { ok: true as const } : { ok: false as const, message: outcome.message };
   };
 
   // A daemon halt is cleared only by a resolution, so Reset reopens it instead of faking idle.
@@ -909,6 +958,9 @@ export function App({
           task={runDetailsTask}
           taskIsRunning={isExecuting && serverTaskId === runDetailsTask.id}
           socket={socket.manager}
+          halt={currentHalt}
+          onReply={handleReplyFromRunDetails}
+          openOutputOf={runDetailsTask.outputOf ?? null}
           onBack={() => setRunDetailsTask(null)}
         />
       )}
@@ -969,6 +1021,24 @@ export function App({
             isResolving={isResolvingHalt}
             resolveError={haltResolveError}
             onResolve={handleResolveHalt}
+            reply={replyCheck}
+            onOpenRunDetails={
+              currentHalt?.taskId
+                ? () => {
+                    const taskId = currentHalt.taskId!;
+                    setRunDetailsTask({
+                      id: taskId,
+                      title: stagedTasks.find((task) => task.id === taskId)?.title,
+                      // The turn a reply would continue, or the run the halt followed.
+                      outputOf: replyCheck?.available
+                        ? replyCheck.executionId
+                        : currentHalt.executionId,
+                    });
+                    setIsHaltModalOpen(false);
+                    setHaltResolveError(null);
+                  }
+                : undefined
+            }
             onClose={() => {
               setIsHaltModalOpen(false);
               setHaltResolveError(null);

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { CostLedgerStore } from '../src/db/costLedger.js';
 import { DrainRunStore } from '../src/db/drainRuns.js';
+import { buildClarificationMessage } from '../src/orchestrator/clarification.js';
+import { OPERATOR_NOTE_LABEL } from '../src/orchestrator/phases/operatorNote.js';
 import {
   OUTCOME_INSTRUCTION,
   OUTCOME_REPORT_SCHEMA,
@@ -76,6 +78,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         keepBadge?: boolean;
         commit?: boolean;
         badge?: string;
+        clarify?: string[];
         exitAfter?: number;
       }
     >;
@@ -1340,6 +1343,597 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(
         records.filter((record) => record.phase === 'review').map((r) => r.reviewVerdict),
       ).toEqual(['promoted', null, 'failed']);
+    }, 60_000);
+  });
+  describe('a retry note and a clarification reach the agent (M8.4·3)', () => {
+    const NOTE = 'The spec now names the executions table; read Details again.';
+    const QUESTIONS = ['Which table holds the run records?', 'May I add a column?'];
+    const ANSWERS = ['The executions table.', 'Yes, one column.'];
+    const reportFile = (root: string) => path.join(root, 'docs', 'tasks', REPORT);
+    const resolve = (instance: DaemonServerInstance, payload: Record<string, unknown>) =>
+      instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { taskId: 'E2E·1', ...payload },
+      });
+    /** Scripts the stand-in CLIs anew: they read the control file on every run. */
+    const rescript = (controlDir: string, control: Parameters<typeof world>[0]) =>
+      fs.writeFile(path.join(controlDir, 'control.json'), JSON.stringify(control));
+    const sql = (instance: DaemonServerInstance, statement: string, ...values: unknown[]) =>
+      instance.app
+        .db!.getDatabase()
+        .prepare(statement)
+        .run(...values);
+    const resolutionsOf = (instance: DaemonServerInstance) =>
+      new DrainRunStore(instance.app.db!.getDatabase()).latest()!.resolutions;
+    /** The commands that hold the note, wherever in them it is. */
+    const noted = async (controlDir: string) =>
+      (await calls(controlDir)).filter((call) => call.some((part) => part.includes(NOTE)));
+    const resumes = async (controlDir: string) =>
+      (await calls(controlDir)).filter((call) => call.includes('--resume') || call[2] === 'resume');
+    const slashCalls = async (controlDir: string, command: string, report = REPORT) =>
+      (await calls(controlDir)).filter(
+        (call) => call.at(-1)!.startsWith(command) && call.at(-1)!.includes(report),
+      ).length;
+    /** A run started on `control` and waited for until it halts. */
+    const halted = async (control: Parameters<typeof world>[0]) => {
+      const made = await world(control);
+      const instance = await daemon(made.dbPath);
+      const projectId = await stage(instance, made.root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      return { ...made, instance, projectId };
+    };
+    /** A run halted because refine wrote its questions into the report. */
+    const haltedForClarification = async (control: Partial<Parameters<typeof world>[0]> = {}) => {
+      const made = await halted({
+        reviews: [95],
+        outcomes: { refine: { clarify: QUESTIONS } },
+        ...control,
+      });
+      const [asked] = await recordsOf(made.instance, made.projectId);
+      expect(asked).toMatchObject({ phase: 'refine', haltReason: 'NEEDS_CLARIFICATION' });
+      expect(asked!.sessionId).toBeTruthy();
+      return { ...made, asked: asked! };
+    };
+    /** A second report, queued behind the first. */
+    const OTHER = 'task-e2e-other.html';
+    const secondReport = async (root: string) => {
+      await fs.writeFile(
+        path.join(root, 'docs', 'tasks', OTHER),
+        '<html><body><div class="eyebrow">Issue · Task</div><h1>Another report</h1>' +
+          '<div class="meta-row"><span><b>ID</b> — #E2E·2</span><span><b>Status</b> <span class="badge">Open</span></span></div>' +
+          '</body></html>',
+      );
+      git(root, ['add', '.']);
+      git(root, ['commit', '-q', '-m', 'second report']);
+      git(root, ['push', '-q', 'origin', 'main']);
+    };
+    const stageSecond = async (instance: DaemonServerInstance, projectId: string) => {
+      const staged = await instance.app.inject({
+        method: 'POST',
+        url: '/api/queue/stage',
+        payload: {
+          projectId,
+          tasks: [{ id: 'E2E·2', href: OTHER, milestoneId: 'e2e', milestoneTitle: 'E2E' }],
+        },
+      });
+      expect(staged.statusCode).toBe(201);
+    };
+
+    it.each([
+      ['refine', '/refine-report', 'claude', { reviews: [95] }],
+      ['implement', '/implement-report', 'codex', { reviews: [95] }],
+      ['review', '/review-report', 'codex', { reviews: [95] }],
+      ['rework', '/address-report-review', 'claude', { reviews: [70, 95] }],
+    ] as const)(
+      'puts a retry’s note in the prompt of the %s phase it starts, once, in a new session',
+      async (phase, command, cli, script) => {
+        const { root, controlDir, instance, projectId } = await halted({
+          ...script,
+          reviews: [...script.reviews],
+          outcomes: { [phase]: { report: ASKS, keepBadge: true } },
+        });
+        const [asked] = await recordsOf(instance, projectId);
+        expect(asked).toMatchObject({ phase, haltReason: 'NEEDS_OWNER_DECISION' });
+        const before = (await calls(controlDir)).length;
+        // The retried phase does its work this time.
+        await rescript(controlDir, { reviews: phase === 'rework' ? [95] : [...script.reviews] });
+
+        const retried = await resolve(instance, { action: 'retry', note: `  ${NOTE}  ` });
+        expect(retried.statusCode).toBe(200);
+        // A retry's response has no `session`: that is a clarify's.
+        expect(retried.json().data).not.toHaveProperty('session');
+        await waitFor(async () => (await execution(instance)).state === 'completed');
+
+        // The note follows the slash command and comes before the outcome instruction.
+        const invoked = await calls(controlDir);
+        const call = invoked[before]!;
+        expect(call[0]).toBe(cli);
+        expect(call.at(-1)).toBe(
+          `${command} ${reportFile(root)}\n\n${OPERATOR_NOTE_LABEL} ${NOTE}\n\n${OUTCOME_INSTRUCTION}`,
+        );
+        // A new session: nothing is resumed.
+        expect(await resumes(controlDir)).toEqual([]);
+        // Used once: no later phase of the task was told it.
+        expect(await noted(controlDir)).toEqual([call]);
+        // (After a review the task is finalized, which runs no agent.)
+        if (phase !== 'review') expect(invoked.length).toBeGreaterThan(before + 1);
+
+        const records = await recordsOf(instance, projectId);
+        const withNote = records.filter((record) => record.args.some((a) => a.includes(NOTE)));
+        expect(withNote).toHaveLength(1);
+        expect(withNote[0]).toMatchObject({ phase, continuesExecutionId: null });
+        expect(withNote[0]!.id).not.toBe(asked!.id);
+        expect(withNote[0]!.sessionId).not.toBe(asked!.sessionId);
+        expect(records.every((record) => record.continuesExecutionId === null)).toBe(true);
+        expect(resolutionsOf(instance)).toEqual([
+          expect.objectContaining({ action: 'retry', note: NOTE }),
+        ]);
+        expect(await statusOf(reportFile(root))).toBe('Done');
+      },
+      60_000,
+    );
+
+    it('sends the same prompt as before to a retry that has no note', async () => {
+      const { root, controlDir, instance } = await halted({
+        reviews: [95],
+        outcomes: { refine: { report: ASKS, keepBadge: true } },
+      });
+      await rescript(controlDir, { reviews: [95] });
+      expect((await resolve(instance, { action: 'retry', note: '   ' })).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      const invoked = await calls(controlDir);
+      expect(invoked[1]!.at(-1)).toBe(invoked[0]!.at(-1));
+      expect(invoked[1]!.at(-1)).toBe(
+        `/refine-report ${reportFile(root)}\n\n${OUTCOME_INSTRUCTION}`,
+      );
+      expect(JSON.stringify(invoked)).not.toContain(OPERATOR_NOTE_LABEL);
+    }, 60_000);
+
+    it('tells no agent the note of a retry that leads to finalize', async () => {
+      const { root, remote, controlDir, dbPath } = await world({ reviews: [95], block: 'review' });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      // The remote goes away while the review runs, so finalize cannot fetch.
+      await waitFor(() => existsSync(path.join(controlDir, 'blocked-review')));
+      await fs.rename(remote, `${remote}.away`);
+      await fs.writeFile(path.join(controlDir, 'release'), '');
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await fs.rename(`${remote}.away`, remote);
+      const spawned = (await calls(controlDir)).length;
+
+      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      // Finalize ran no agent, so the note is on the run's record and nowhere else.
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(await noted(controlDir)).toEqual([]);
+      expect(resolutionsOf(instance)).toEqual([
+        expect.objectContaining({ action: 'retry', note: NOTE }),
+      ]);
+      expect(await statusOf(reportFile(root))).toBe('Done');
+    }, 60_000);
+
+    it('drops the note of a retry that halts before it starts a phase', async () => {
+      // Implement moves the badge to In progress, as its skill does first, and then asks.
+      const { root, controlDir, instance } = await halted({
+        reviews: [95],
+        outcomes: { implement: { report: ASKS, badge: 'In progress' } },
+      });
+      const spawned = (await calls(controlDir)).length;
+      // The retry cannot dispatch from In progress with no review round: it halts on the badge.
+      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
+      await waitFor(
+        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+      );
+      expect((await calls(controlDir)).length).toBe(spawned);
+
+      // The owner puts the badge back, and retries without a note.
+      const report = await fs.readFile(reportFile(root), 'utf8');
+      await fs.writeFile(reportFile(root), report.replace('>In progress<', '>Ready<'));
+      await rescript(controlDir, { reviews: [95] });
+      expect((await resolve(instance, { action: 'retry' })).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect(await slashCalls(controlDir, '/implement-report')).toBe(2);
+      expect(await noted(controlDir)).toEqual([]);
+    }, 60_000);
+
+    it('does not carry a note that reached no phase into the next run', async () => {
+      const { root, controlDir, instance, projectId } = await halted({
+        reviews: [95],
+        outcomes: { implement: { report: ASKS, badge: 'In progress' } },
+      });
+      // The retry halts on the badge before it starts anything, with its note not yet given.
+      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
+      await waitFor(
+        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+      );
+      // The owner ends the run, discards the bundle and starts the queue again.
+      expect((await resolve(instance, { action: 'abort' })).statusCode).toBe(200);
+      git(root, ['checkout', '--', '.']);
+      await rescript(controlDir, { reviews: [95] });
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(2);
+      expect(await noted(controlDir)).toEqual([]);
+    }, 60_000);
+
+    it('gives the note to its own task alone when another task runs first', async () => {
+      const { root, controlDir, dbPath } = await world({
+        reviews: [95, 95],
+        outcomes: { refine: { report: ASKS, keepBadge: true } },
+      });
+      await secondReport(root);
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      await stageSecond(instance, projectId);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      // The queue can be reordered while the run is halted, and the run takes it from the top:
+      // the retry runs the other task's whole cycle before it reaches the task the note is for.
+      const queueIds = (
+        (
+          await instance.app.inject({ method: 'GET', url: `/api/queue?projectId=${projectId}` })
+        ).json().data.items as { id: string; queueId: string }[]
+      ).map((item) => item.queueId);
+      const reordered = await instance.app.inject({
+        method: 'PUT',
+        url: '/api/queue/reorder',
+        payload: { projectId, queueIds: [...queueIds].reverse() },
+      });
+      expect(reordered.statusCode).toBe(200);
+      await rescript(controlDir, { reviews: [95, 95] });
+
+      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state !== 'running', 40_000);
+      expect((await execution(instance)).state).toBe('completed');
+      const withNote = await noted(controlDir);
+      expect(withNote).toHaveLength(1);
+      expect(withNote[0]!.at(-1)).toBe(
+        `/refine-report ${reportFile(root)}\n\n${OPERATOR_NOTE_LABEL} ${NOTE}\n\n${OUTCOME_INSTRUCTION}`,
+      );
+      expect(await slashCalls(controlDir, '/refine-report', OTHER)).toBe(1);
+    }, 90_000);
+
+    it('tells no agent the note of a skip, also not the next task’s', async () => {
+      const { root, controlDir, dbPath } = await world({
+        reviews: [95],
+        outcomes: { refine: { report: ASKS, keepBadge: true } },
+      });
+      await secondReport(root);
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      await stageSecond(instance, projectId);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      await rescript(controlDir, { reviews: [95] });
+
+      expect((await resolve(instance, { action: 'skip', note: NOTE })).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      // The second task ran its whole cycle, and none of its phases was told the note.
+      expect(await slashCalls(controlDir, '/refine-report', OTHER)).toBe(1);
+      expect(await slashCalls(controlDir, '/implement-report', OTHER)).toBe(1);
+      expect(await noted(controlDir)).toEqual([]);
+    }, 60_000);
+
+    it('tells no agent the note of an approval', async () => {
+      // Three failed reviews reach the limit: a halt the owner may approve past.
+      const { root, controlDir, instance } = await halted({ reviews: [70, 70, 70] });
+      expect((await execution(instance)).haltReason).toBe('REWORK_CAP_EXCEEDED');
+      const spawned = (await calls(controlDir)).length;
+      expect((await resolve(instance, { action: 'approve', note: NOTE })).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(await noted(controlDir)).toEqual([]);
+      expect(await statusOf(reportFile(root))).toBe('Done');
+    }, 60_000);
+
+    it('tells no agent the note of an abort, also not the next run’s', async () => {
+      const { controlDir, instance, projectId } = await halted({
+        reviews: [95],
+        outcomes: { refine: { report: ASKS, keepBadge: true } },
+      });
+      expect((await resolve(instance, { action: 'abort', note: NOTE })).statusCode).toBe(200);
+      expect((await execution(instance)).state).toBe('aborted');
+      await rescript(controlDir, { reviews: [95] });
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(2);
+      expect(await noted(controlDir)).toEqual([]);
+    }, 60_000);
+
+    it('lists every question on a clarification halt the refine runner raised, and takes an answer for each', async () => {
+      const { root, controlDir, instance, asked } = await haltedForClarification();
+      // The halt followed the refine execution, and carries what the report asks.
+      expect(await haltOf(instance)).toMatchObject({
+        reason: 'NEEDS_CLARIFICATION',
+        executionId: asked.id,
+        clarificationQuestions: QUESTIONS,
+      });
+      const spawned = (await calls(controlDir)).length;
+      const before = await fs.readFile(reportFile(root), 'utf8');
+
+      // One answer for two questions is not an answer to both.
+      for (const answers of [[ANSWERS[0]], [...ANSWERS, 'a third'], [ANSWERS[0], '  ']]) {
+        const refused = await resolve(instance, { action: 'clarify', answers });
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().error.message).toContain('non-empty answer for each question');
+      }
+      expect(await fs.readFile(reportFile(root), 'utf8')).toBe(before);
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(resolutionsOf(instance)).toEqual([]);
+      expect(await haltOf(instance)).toMatchObject({ clarificationQuestions: QUESTIONS });
+    }, 60_000);
+
+    it.each([
+      ['implement', { reviews: [95] }],
+      ['review', { reviews: [95] }],
+      ['rework', { reviews: [70, 95] }],
+    ] as const)(
+      'lists every question on a clarification halt the %s runner raised, and takes an answer for each',
+      async (phase, control) => {
+        // No installed skill makes these phases ask this way; an agent that does is read the same.
+        const { root, controlDir, instance, projectId } = await halted({
+          reviews: [...control.reviews],
+          outcomes: { [phase]: { clarify: QUESTIONS } },
+        });
+        const asked = (await recordsOf(instance, projectId)).find(
+          (record) => record.phase === phase,
+        )!;
+        expect(asked).toMatchObject({ haltReason: 'NEEDS_CLARIFICATION' });
+        expect(await haltOf(instance)).toMatchObject({
+          reason: 'NEEDS_CLARIFICATION',
+          executionId: asked.id,
+          clarificationQuestions: QUESTIONS,
+        });
+        const spawned = (await calls(controlDir)).length;
+        const before = await fs.readFile(reportFile(root), 'utf8');
+
+        const refused = await resolve(instance, { action: 'clarify', answers: [ANSWERS[0]] });
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json().error.message).toContain('non-empty answer for each question');
+        expect(await fs.readFile(reportFile(root), 'utf8')).toBe(before);
+        expect((await calls(controlDir)).length).toBe(spawned);
+        expect(resolutionsOf(instance)).toEqual([]);
+      },
+      60_000,
+    );
+
+    it('continues the refine session that asked with the answers, and the task goes on to Done', async () => {
+      const { root, remote, controlDir, instance, projectId, asked } =
+        await haltedForClarification();
+
+      const clarified = await resolve(instance, {
+        action: 'clarify',
+        answers: ANSWERS.map((answer) => `  ${answer}  `),
+      });
+      expect(clarified.statusCode).toBe(200);
+      expect(clarified.json().data).toMatchObject({ action: 'clarify', session: 'continued' });
+      expect(clarified.json().data.message).toBe(
+        `Clarification recorded for task E2E·1; continuing the refine session ${asked.sessionId}.`,
+      );
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+
+      // The exact command: the stored session, and each question with its answer as the message.
+      const message = buildClarificationMessage(QUESTIONS, ANSWERS);
+      for (const text of [...QUESTIONS, ...ANSWERS, 'Clarification section']) {
+        expect(message).toContain(text);
+      }
+      const invoked = await calls(controlDir);
+      expect(invoked[1]).toEqual([
+        'claude',
+        '--model',
+        'claude-opus-5-5',
+        '--effort',
+        'high',
+        '--json-schema',
+        JSON.stringify(OUTCOME_REPORT_SCHEMA),
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--resume',
+        asked.sessionId,
+        '-p',
+        '--',
+        `${message}\n\n${OUTCOME_INSTRUCTION}`,
+      ]);
+      // Refine was not started again from its slash command.
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
+      expect(await resumes(controlDir)).toHaveLength(1);
+
+      const records = await recordsOf(instance, projectId);
+      const turn = records.find((record) => record.continuesExecutionId === asked.id)!;
+      expect(turn).toMatchObject({ phase: 'refine', sessionId: asked.sessionId, haltReason: null });
+      expect(records.filter((record) => record.continuesExecutionId !== null)).toHaveLength(1);
+      // The answers are in the report too, as before: that is the audit trail.
+      const shipped = git(remote, ['show', `main:docs/tasks/${REPORT}`]);
+      expect(shipped).toContain('<h2>Clarification</h2>');
+      expect(shipped).toContain('<!-- ANSWERED CLARIFY');
+      for (const text of [...QUESTIONS, ...ANSWERS]) expect(shipped).toContain(text);
+      expect(shipped).toMatch(/">Done</);
+      expect(resolutionsOf(instance)).toEqual([
+        expect.objectContaining({ action: 'clarify', answers: ANSWERS.map((a) => `  ${a}  `) }),
+      ]);
+      expect(await statusOf(reportFile(root))).toBe('Done');
+    }, 60_000);
+
+    it.each([
+      [
+        'the execution stored no session ID',
+        'UPDATE executions SET session_id = NULL WHERE id = ?',
+        'stored no session ID',
+      ],
+      [
+        'its harness cannot continue a session',
+        "UPDATE executions SET harness = 'opencode' WHERE id = ?",
+        'opencode sessions cannot be continued',
+      ],
+      [
+        'the newest execution is not a refine execution',
+        "UPDATE executions SET phase = 'implement' WHERE id = ?",
+        "the task's newest execution is a implement execution, not refine",
+      ],
+      [
+        'the session was answered by another one',
+        "UPDATE executions SET halt_reason = 'SESSION_LOST' WHERE id = ?",
+        'was answered by another session',
+      ],
+    ])(
+      'starts refine in a new session when %s, and says so',
+      async (_name, statement, why) => {
+        const { root, controlDir, instance, projectId, asked } = await haltedForClarification();
+        sql(instance, statement, asked.id);
+        // The new refine does its work.
+        await rescript(controlDir, { reviews: [95] });
+
+        const clarified = await resolve(instance, {
+          action: 'clarify',
+          answers: ANSWERS,
+          note: NOTE,
+        });
+        // Never refused for this: the answers are written and the task goes on.
+        expect(clarified.statusCode).toBe(200);
+        expect(clarified.json().data).toMatchObject({ action: 'clarify', session: 'new' });
+        expect(clarified.json().data.message).toContain(
+          'Clarification recorded for task E2E·1; the task goes on in a new session: ',
+        );
+        expect(clarified.json().data.message).toContain(why);
+        await waitFor(async () => (await execution(instance)).state === 'completed');
+
+        expect(await resumes(controlDir)).toEqual([]);
+        expect(await slashCalls(controlDir, '/refine-report')).toBe(2);
+        // Only a retry's note goes to the agent: a clarify's is recorded, as before.
+        expect(await noted(controlDir)).toEqual([]);
+        const invoked = await calls(controlDir);
+        expect(invoked[1]!.at(-1)).toBe(
+          `/refine-report ${reportFile(root)}\n\n${OUTCOME_INSTRUCTION}`,
+        );
+        expect(
+          (await recordsOf(instance, projectId)).every((r) => r.continuesExecutionId === null),
+        ).toBe(true);
+        const report = await fs.readFile(reportFile(root), 'utf8');
+        expect(report).toContain('<h2>Clarification</h2>');
+        for (const answer of ANSWERS) expect(report).toContain(answer);
+        expect(await statusOf(reportFile(root))).toBe('Done');
+      },
+      60_000,
+    );
+
+    it('continues no session when an unfinished task is ahead in the queue, and does not refuse the clarify', async () => {
+      const { root, controlDir, dbPath } = await world({
+        reviews: [95, 95],
+        outcomes: { refine: { clarify: QUESTIONS } },
+      });
+      await secondReport(root);
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      await stageSecond(instance, projectId);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      // The queue can be reordered while the run is halted. The run takes it from the top.
+      const queueIds = (
+        (
+          await instance.app.inject({ method: 'GET', url: `/api/queue?projectId=${projectId}` })
+        ).json().data.items as { id: string; queueId: string }[]
+      ).map((item) => item.queueId);
+      const reordered = await instance.app.inject({
+        method: 'PUT',
+        url: '/api/queue/reorder',
+        payload: { projectId, queueIds: [...queueIds].reverse() },
+      });
+      expect(reordered.statusCode).toBe(200);
+      const spawned = (await calls(controlDir)).length;
+
+      const clarified = await resolve(instance, { action: 'clarify', answers: ANSWERS });
+      expect(clarified.statusCode).toBe(200);
+      expect(clarified.json().data).toMatchObject({ session: 'new' });
+      // The response does not say that the task goes on: the run takes the other task first.
+      expect(clarified.json().data.message).toBe(
+        'Clarification recorded for task E2E·1; no session is continued: task E2E·2 is ahead of E2E·1 in the queue and is not finished. The run takes that task first.',
+      );
+      // As before this change, the run takes the other task first and stops on it: the first
+      // task's report, with the answers in it, is not part of that task's bundle.
+      await waitFor(async () => (await execution(instance)).state !== 'running');
+      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·2' });
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(await fs.readFile(reportFile(root), 'utf8')).toContain('<h2>Clarification</h2>');
+
+      // Nothing was sent to the session that asked, and nothing waits to be sent to it.
+      expect(await resumes(controlDir)).toEqual([]);
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
+    }, 60_000);
+
+    it('continues no session when the report, with the answers in it, calls for another phase', async () => {
+      // Refine asked in a CLARIFY block and set the report to Ready all the same.
+      const { root, controlDir, instance, projectId, asked } = await haltedForClarification({
+        outcomes: { refine: { clarify: QUESTIONS, badge: 'Ready' } },
+      });
+      expect(await statusOf(reportFile(root))).toBe('Ready');
+      await rescript(controlDir, { reviews: [95] });
+
+      const clarified = await resolve(instance, { action: 'clarify', answers: ANSWERS });
+      expect(clarified.statusCode).toBe(200);
+      expect(clarified.json().data).toMatchObject({ session: 'new' });
+      expect(clarified.json().data.message).toContain(
+        'with the answers written, the report calls for implement, not refine',
+      );
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      // The refine session has a stored ID and would pass every other check; it is not continued.
+      expect(asked.sessionId).toBeTruthy();
+      expect(await resumes(controlDir)).toEqual([]);
+      expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
+      expect(await slashCalls(controlDir, '/implement-report')).toBe(1);
+      expect(
+        (await recordsOf(instance, projectId)).every((r) => r.continuesExecutionId === null),
+      ).toBe(true);
+      expect(await statusOf(reportFile(root))).toBe('Done');
+    }, 60_000);
+
+    it('halts as SESSION_LOST when another session answers a continued clarification', async () => {
+      const { root, controlDir, instance, projectId, asked } = await haltedForClarification({
+        replies: [{ session: 'someone-elses-session' }],
+      });
+      const clarified = await resolve(instance, { action: 'clarify', answers: ANSWERS });
+      expect(clarified.json().data).toMatchObject({ session: 'continued' });
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+
+      expect((await execution(instance)).haltReason).toBe('SESSION_LOST');
+      const [turn] = await recordsOf(instance, projectId);
+      expect(turn).toMatchObject({
+        continuesExecutionId: asked.id,
+        haltReason: 'SESSION_LOST',
+        sessionId: null,
+      });
+      expect((await calls(controlDir)).length).toBe(2);
+      // The answers stay in the report, so a retry starts refine with them in a new session.
+      const report = await fs.readFile(reportFile(root), 'utf8');
+      expect(report).toContain('<h2>Clarification</h2>');
+      expect(await statusOf(reportFile(root))).toBe('Open');
+    }, 60_000);
+
+    it('refuses a retry note or an answer that holds a NUL character, and records nothing', async () => {
+      const { root, controlDir, instance } = await haltedForClarification();
+      const spawned = (await calls(controlDir)).length;
+      const before = await fs.readFile(reportFile(root), 'utf8');
+
+      const answer = await resolve(instance, {
+        action: 'clarify',
+        answers: [ANSWERS[0], 'Yes\u0000, one column.'],
+      });
+      expect(answer.statusCode).toBe(400);
+      expect(answer.json().error.message).toContain('An answer cannot hold a NUL character');
+      const note = await resolve(instance, { action: 'retry', note: 'Read it\u0000 again.' });
+      expect(note.statusCode).toBe(400);
+      expect(note.json().error.message).toContain('A retry note cannot hold a NUL character');
+
+      expect(await fs.readFile(reportFile(root), 'utf8')).toBe(before);
+      expect((await calls(controlDir)).length).toBe(spawned);
+      expect(resolutionsOf(instance)).toEqual([]);
+      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_CLARIFICATION' });
     }, 60_000);
   });
 });

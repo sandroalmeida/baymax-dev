@@ -11,6 +11,7 @@ import {
   PipelineStore,
 } from '../src/db/index.js';
 import { seedDefaultPipelines } from '../src/db/seeds/pipelines.js';
+import { seedDefaultSkills } from '../src/db/seeds/skills.js';
 import { buildApp } from '../src/server/app.js';
 import type { PipelineRecord } from '../src/db/types.js';
 import type { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
@@ -29,6 +30,7 @@ describe('Pipelines REST Endpoints', () => {
     const runner = new MigrationRunner(dbManager.getDatabase(), DEFAULT_MIGRATIONS);
     runner.runPendingMigrations();
     seedDefaultPipelines(dbManager.getDatabase());
+    seedDefaultSkills(dbManager.getDatabase());
     // These tests exercise the routes, not the model catalog rule: register every model they name.
     const catalog = new HarnessModelStore(dbManager.getDatabase());
     for (const harness of ['claude', 'codex', 'agy']) {
@@ -128,10 +130,25 @@ describe('Pipelines REST Endpoints', () => {
       const payload = {
         name: 'Frontier Custom Rigor',
         description: 'Custom multi-agent pipeline with max effort',
-        refine: { harness: 'claude', model: 'claude-3-7-sonnet', effort: 'high' },
-        implement: { harness: 'agy', model: 'gemini-2.5-pro', effort: 'max' },
-        review: { harness: 'codex', model: 'gpt-4.5', effort: 'max' },
-        rework: { harness: 'claude', model: 'claude-3-7-sonnet', effort: 'high' },
+        refine: {
+          skill: 'refine-report',
+          harness: 'claude',
+          model: 'claude-3-7-sonnet',
+          effort: 'high',
+        },
+        implement: {
+          skill: 'implement-report',
+          harness: 'agy',
+          model: 'gemini-2.5-pro',
+          effort: 'max',
+        },
+        review: { skill: 'review-report', harness: 'codex', model: 'gpt-4.5', effort: 'max' },
+        rework: {
+          skill: 'address-report-review',
+          harness: 'claude',
+          model: 'claude-3-7-sonnet',
+          effort: 'high',
+        },
         isDefault: false,
       };
 
@@ -160,7 +177,7 @@ describe('Pipelines REST Endpoints', () => {
     it('returns 400 when missing required stage bindings', async () => {
       const invalidPayload = {
         name: 'Incomplete Pipeline',
-        refine: { harness: 'claude', model: 'claude-3-7-sonnet' },
+        refine: { skill: 'refine-report', harness: 'claude', model: 'claude-3-7-sonnet' },
         // missing implement, review, rework
       };
 
@@ -179,10 +196,10 @@ describe('Pipelines REST Endpoints', () => {
     it('returns 400 when stage configuration has empty harness or model', async () => {
       const invalidPayload = {
         name: 'Invalid Stage Pipeline',
-        refine: { harness: '', model: 'test-model' },
-        implement: { harness: 'agy', model: 'gemini' },
-        review: { harness: 'codex', model: 'gpt' },
-        rework: { harness: 'claude', model: 'claude' },
+        refine: { skill: 'refine-report', harness: '', model: 'test-model' },
+        implement: { skill: 'implement-report', harness: 'agy', model: 'gemini' },
+        review: { skill: 'review-report', harness: 'codex', model: 'gpt' },
+        rework: { skill: 'address-report-review', harness: 'claude', model: 'claude' },
       };
 
       const res = await app.inject({
@@ -200,10 +217,10 @@ describe('Pipelines REST Endpoints', () => {
     it('returns 400 when attempting to create preset with duplicate name', async () => {
       const duplicatePayload = {
         name: 'Triple-Check', // Already exists as default seed
-        refine: { harness: 'claude', model: 'claude-3-7-sonnet' },
-        implement: { harness: 'agy', model: 'gemini' },
-        review: { harness: 'codex', model: 'gpt' },
-        rework: { harness: 'claude', model: 'claude' },
+        refine: { skill: 'refine-report', harness: 'claude', model: 'claude-3-7-sonnet' },
+        implement: { skill: 'implement-report', harness: 'agy', model: 'gemini' },
+        review: { skill: 'review-report', harness: 'codex', model: 'gpt' },
+        rework: { skill: 'address-report-review', harness: 'claude', model: 'claude' },
       };
 
       const res = await app.inject({
@@ -227,10 +244,10 @@ describe('Pipelines REST Endpoints', () => {
         url: '/api/pipelines',
         payload: {
           name: 'Modifiable Pipeline',
-          refine: { harness: 'claude', model: 'sonnet' },
-          implement: { harness: 'agy', model: 'flash' },
-          review: { harness: 'codex', model: 'gpt' },
-          rework: { harness: 'claude', model: 'sonnet' },
+          refine: { skill: 'refine-report', harness: 'claude', model: 'sonnet' },
+          implement: { skill: 'implement-report', harness: 'agy', model: 'flash' },
+          review: { skill: 'review-report', harness: 'codex', model: 'gpt' },
+          rework: { skill: 'address-report-review', harness: 'claude', model: 'sonnet' },
         },
       });
       const createdId = JSON.parse(createRes.payload).data.id;
@@ -271,10 +288,10 @@ describe('Pipelines REST Endpoints', () => {
         url: '/api/pipelines',
         payload: {
           name: 'Custom Pipeline 1',
-          refine: { harness: 'claude', model: 'sonnet' },
-          implement: { harness: 'agy', model: 'flash' },
-          review: { harness: 'codex', model: 'gpt' },
-          rework: { harness: 'claude', model: 'sonnet' },
+          refine: { skill: 'refine-report', harness: 'claude', model: 'sonnet' },
+          implement: { skill: 'implement-report', harness: 'agy', model: 'flash' },
+          review: { skill: 'review-report', harness: 'codex', model: 'gpt' },
+          rework: { skill: 'address-report-review', harness: 'claude', model: 'sonnet' },
         },
       });
       const createdId = JSON.parse(createRes.payload).data.id;
@@ -306,7 +323,7 @@ describe('Pipelines REST Endpoints', () => {
   });
 
   describe('maxReviewRounds', () => {
-    const stage = { harness: 'claude', model: 'sonnet' };
+    const stage = { harness: 'claude', model: 'sonnet', skill: 'refine-report' };
     const body = (extra: Record<string, unknown>) => ({
       name: `Rounds ${JSON.stringify(extra)}`,
       refine: stage,
@@ -370,10 +387,10 @@ describe('Pipelines REST Endpoints', () => {
         url: '/api/pipelines',
         payload: {
           name: 'To Archive',
-          refine: { harness: 'claude', model: 'sonnet' },
-          implement: { harness: 'claude', model: 'sonnet' },
-          review: { harness: 'claude', model: 'sonnet' },
-          rework: { harness: 'claude', model: 'sonnet' },
+          refine: { skill: 'refine-report', harness: 'claude', model: 'sonnet' },
+          implement: { skill: 'implement-report', harness: 'claude', model: 'sonnet' },
+          review: { skill: 'review-report', harness: 'claude', model: 'sonnet' },
+          rework: { skill: 'address-report-review', harness: 'claude', model: 'sonnet' },
         },
       });
       const id = created.json().data.id as string;
@@ -492,6 +509,7 @@ describe('Pipelines REST Endpoints', () => {
 
   describe('Stage parameter allowlist', () => {
     const stage = (parameters?: Record<string, unknown>) => ({
+      skill: 'refine-report',
       harness: 'claude',
       model: 'claude-sonnet',
       ...(parameters ? { parameters } : {}),
@@ -597,7 +615,7 @@ describe('Pipelines REST Endpoints', () => {
       const listRes = await lockedApp.inject({ method: 'GET', url: '/api/pipelines' });
       expect(listRes.statusCode).toBe(200);
       const id = (JSON.parse(listRes.payload).data[0] as PipelineRecord).id;
-      const stage = { harness: 'claude', model: 'claude-sonnet' };
+      const stage = { harness: 'claude', model: 'claude-sonnet', skill: 'refine-report' };
       const requests = [
         {
           method: 'POST' as const,

@@ -111,23 +111,27 @@ describe('PipelineStore & SQLite Schema Migrations (M3.1·1)', () => {
         harness: 'claude',
         model: 'claude-3-7-sonnet-20250219',
         effort: 'high',
+        skill: 'refine-report',
         parameters: { temperature: 0.2 },
       });
       expect(created.implement).toEqual({
         harness: 'claude',
         model: 'claude-3-7-sonnet-20250219',
         effort: 'high',
+        skill: 'implement-report',
       });
       expect(created.review).toEqual({
         harness: 'codex',
         model: 'gpt-5-codex',
         effort: 'high',
+        skill: 'review-report',
         parameters: { adversarial_mode: true },
       });
       expect(created.rework).toEqual({
         harness: 'claude',
         model: 'claude-3-7-sonnet-20250219',
         effort: 'high',
+        skill: 'address-report-review',
       });
 
       // Verify retrieval by ID

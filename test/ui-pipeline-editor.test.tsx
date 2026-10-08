@@ -184,10 +184,20 @@ describe('pipeline editor in the cockpit (M7.3·3)', () => {
       {
         name: 'Mixed',
         maxReviewRounds: 4,
-        refine: { harness: 'claude', model: 'claude-opus-5-5', effort: 'high' },
-        implement: { harness: 'codex', model: 'gpt-6.1-sol', effort: 'ultra' },
-        review: { harness: 'homelab', model: 'gemma-4-26b' },
-        rework: { harness: 'claude', model: 'claude-sonnet-5-5' },
+        refine: {
+          harness: 'claude',
+          model: 'claude-opus-5-5',
+          effort: 'high',
+          skill: 'refine-report',
+        },
+        implement: {
+          harness: 'codex',
+          model: 'gpt-6.1-sol',
+          effort: 'ultra',
+          skill: 'implement-report',
+        },
+        review: { harness: 'homelab', model: 'gemma-4-26b', skill: 'review-report' },
+        rework: { harness: 'claude', model: 'claude-sonnet-5-5', skill: 'address-report-review' },
       },
     ]);
     expect(await screen.findByTestId('pipeline-preset-card-p-2')).toBeTruthy();

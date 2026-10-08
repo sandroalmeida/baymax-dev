@@ -76,6 +76,8 @@ export function formatHaltReasonLabel(reason?: string): string {
       return 'Manual Emergency Stop';
     case 'CLARIFICATION_NEEDED':
       return 'Clarification Required';
+    case 'SESSION_LOST':
+      return 'Agent Session Lost';
     default:
       return reason.replace(/_/g, ' ');
   }

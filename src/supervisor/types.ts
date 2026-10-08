@@ -33,6 +33,8 @@ export interface SupervisorSpawnOptions {
   detached?: boolean;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
+  /** Called once the process has started, with the handle that stops it. */
+  onSpawn?: (process: ActiveProcess) => void;
 }
 
 export interface ProcessExecutionResult {
@@ -85,6 +87,11 @@ export interface HarnessExecutionResult {
    * so nothing in it is the CLI's own usage report.
    */
   renderedFromEvents?: boolean;
+  /**
+   * Set on a run that was to continue a session and did not: `reported` is the other session
+   * that answered (the process was then stopped), or null when the run ended without naming one.
+   */
+  sessionLost?: { expected: string; reported: string | null };
 }
 
 /** The process an adapter is about to spawn. `env` holds only the variables Baymax added. */
@@ -111,6 +118,11 @@ export interface HarnessExecuteOptions {
   outputSchema?: Readonly<Record<string, unknown>>;
   /** The same schema as a file, for an adapter whose CLI reads it from one. */
   outputSchemaPath?: string;
+  /**
+   * The session to continue: the prompt is then its next message. Only an adapter that says it
+   * can (`resumesSessions`) takes it, and it stops the process when another session answers.
+   */
+  resumeSessionId?: string;
   [key: string]: unknown;
 }
 
@@ -127,6 +139,13 @@ export interface HarnessAdapter {
    * takes none, and a run through it then returns no `structuredOutput`.
    */
   outputSchemaAs?: 'argument' | 'file';
+  /** True when the adapter can continue a session by its ID (`resumeSessionId`). */
+  resumesSessions?: boolean;
+  /**
+   * True when the usage its CLI reports on a continued session is the session's total, not the
+   * turn's (Codex). Unset when it is the turn's.
+   */
+  reportsSessionUsage?: boolean;
   execute(
     prompt: string,
     cwd: string,

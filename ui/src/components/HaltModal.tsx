@@ -480,19 +480,19 @@ export function HaltModal({
             </div>
           )}
 
-          {/* Optional Resolution Note Input */}
+          {/* The note: a retry sends it to the agent; every other action only records it. */}
           <div className="halt-modal-section halt-modal-note-section">
             <label htmlFor="halt-resolution-note" className="halt-modal-note-label">
               {canApprove
-                ? 'Resolution Note (required to approve as is):'
-                : 'Resolution Note or Instruction (Optional):'}
+                ? 'Note (required to approve as is). A retry sends it to the agent:'
+                : 'Note (Optional). A retry sends it to the agent; a skip or an abort only records it:'}
             </label>
             <input
               id="halt-resolution-note"
               type="text"
               className="baymax-input halt-modal-note-input"
               data-testid="halt-modal-note-input"
-              placeholder="e.g. Fixed syntax error in spec, rerun with higher retry cap..."
+              placeholder="e.g. The spec is fixed now; read its Details section again"
               value={resolutionNote}
               onChange={(e) => setResolutionNote(e.target.value)}
               disabled={effectiveResolving}

@@ -38,6 +38,13 @@ export interface ExecutionRecord {
   sessionId: string | null;
   /** The sandbox the run was issued with; null when its stage set none. */
   sandbox: string | null;
+  /** The key of the skill the stage named when the run started; null for a run from before. */
+  skillKey: string | null;
+  /**
+   * That skill's current version in the registry when the run started; null when the registry
+   * did not hold the key. The agent ran the copy installed in its own folder.
+   */
+  skillVersion: number | null;
   /**
    * The token counts from the execution's cost ledger row; null when no cost row was written (a
    * run still going, or one stopped before any harness output).
@@ -94,6 +101,8 @@ export interface StartExecutionInput {
   model: string;
   effort?: string | null;
   sandbox?: string | null;
+  skillKey?: string | null;
+  skillVersion?: number | null;
   continuesExecutionId?: string | null;
   command: string;
   args: string[];
@@ -144,6 +153,8 @@ interface ExecutionRow {
   halt_reason: string | null;
   session_id: string | null;
   sandbox: string | null;
+  skill_key: string | null;
+  skill_version: number | null;
   outcome_report_json: string | null;
   reported: number | null;
   review_verdict: ReviewVerdict | null;
@@ -190,6 +201,8 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     haltReason: row.halt_reason,
     sessionId: row.session_id,
     sandbox: row.sandbox ?? null,
+    skillKey: row.skill_key ?? null,
+    skillVersion: row.skill_version ?? null,
     report: row.outcome_report_json
       ? (JSON.parse(row.outcome_report_json) as ExecutionOutcomeReport)
       : null,
@@ -219,20 +232,28 @@ export class ExecutionStore {
 
   /**
    * Written when the process starts. An ID names one execution, so a repeat keeps the first row.
-   * A reply turn's link is written with its row, in the same transaction; a row that continues
-   * nothing is written as it always was.
+   * A reply turn's link and the skill the run was started with are written with its row, in the
+   * same transaction; a row that has neither is written as it always was.
    */
   start(input: StartExecutionInput): void {
     const continues = input.continuesExecutionId;
-    if (!continues) {
+    const skillKey = input.skillKey;
+    if (!continues && !skillKey) {
       this.insert(input);
       return;
     }
     this.db.transaction(() => {
       if (this.insert(input) === 0) return;
-      this.db
-        .prepare('UPDATE executions SET continues_execution_id = ? WHERE id = ?')
-        .run(continues, input.id);
+      if (continues) {
+        this.db
+          .prepare('UPDATE executions SET continues_execution_id = ? WHERE id = ?')
+          .run(continues, input.id);
+      }
+      if (skillKey) {
+        this.db
+          .prepare('UPDATE executions SET skill_key = ?, skill_version = ? WHERE id = ?')
+          .run(skillKey, input.skillVersion ?? null, input.id);
+      }
     })();
   }
 

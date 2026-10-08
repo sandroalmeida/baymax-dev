@@ -151,6 +151,8 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
               taskId: outcome.previousHalt?.taskId,
               note: typeof note === 'string' ? note.trim() : undefined,
               message: outcome.message,
+              // On a clarify only: whether the refine session that asked was continued.
+              session: outcome.session,
               previousHalt: outcome.previousHalt,
               run: outcome.status,
             },

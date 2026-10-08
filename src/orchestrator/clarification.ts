@@ -54,3 +54,20 @@ export function applyClarification(content: string, answers: string[], date: str
     ? `${updated.slice(0, mainEnd)}${section}${updated.slice(mainEnd)}`
     : `${updated}\n${section}`;
 }
+
+/**
+ * What a refine session is told when its questions were answered through the halt controls: each
+ * question with its answer, and where the answers now are. An answer to a halt that listed no
+ * question stands alone.
+ */
+export function buildClarificationMessage(questions: string[], answers: string[]): string {
+  const items = answers.map((answer, index) => {
+    const question = questions[index];
+    return question ? `${index + 1}. ${question}\n   Answer: ${answer}` : `${index + 1}. ${answer}`;
+  });
+  return [
+    'The owner answered your questions. The answers are also written into the report, in its Clarification section.',
+    items.join('\n'),
+    'Go on with the refinement, using these answers.',
+  ].join('\n\n');
+}

@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Continue a halted session with an operator reply</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Continue a halted session with an operator reply</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.4-same-session-reply/task-continue-a-halted-session-with-reply.html"><code>task-continue-a-halted-session-with-reply.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 28 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2390</span> / <span style="color:var(--bad)">−86</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p><code>POST /api/queue/resolve</code> takes a new action, <code>reply</code>. It continues the
+       session of the halted task's newest execution with the operator's text
+       (<code>claude --resume</code>, <code>codex exec resume</code>), using the model, effort and
+       sandbox that execution's record holds. The halted phase is not started again. The turn is its
+       own execution, linked to the one it continues, and is then judged as the phase would be. A
+       reply is never sent to a new session: it is refused when no session is stored, and a resumed
+       process that reports another session is stopped and halts as <code>SESSION_LOST</code>. Look
+       hardest at <code>prepareReply</code> and the run loop in <code>drainCoordinator.ts</code>,
+       and at <code>ResumedSessionGuard</code>.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>When an agent stopped and needed the owner, the only actions were a fresh retry, skip or abort.
+     A fresh retry starts a new session that knows nothing of what the first one found. The owner had
+     to leave Baymax and go on with another agent by hand.</p>
+  <ul>
+    <li>M8.3·1 made the agent's questions visible on the halt. This task lets the owner answer them where the agent can use the answer.</li>
+    <li>The same session is the hard requirement: an answer sent to a session without the context is worse than no answer.</li>
+    <li>M8.4·2 (the reply box) and M8.4·3 (notes carried into sessions) build on this action.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.4-same-session-reply/task-continue-a-halted-session-with-reply.html"><code>task-continue-a-halted-session-with-reply.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>A halt is resolved with <code>retry</code>, <code>skip</code>, <code>abort</code>, <code>clarify</code> or <code>approve</code>. None of them reaches the agent's session.</li>
+        <li>The adapters can only start a session. The session ID on an execution record is not used for anything.</li>
+        <li>Every execution starts its own session, and its cost row is what the CLI reported.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>{ "action": "reply", "reply": "&lt;text&gt;" }</code> continues the stored session, for seven halt reasons. Every other halt, a missing session, an OpenCode or home-lab execution, and a CLI whose resume command lacks a flag answer <code>409</code>; blank text answers <code>400</code>.</li>
+        <li>The Claude and Codex adapters take <code>resumeSessionId</code> and stop a process that reports another session.</li>
+        <li>A reply turn is an execution with <code>continuesExecutionId</code>, its own transcript and its own cost row. A Codex turn's row is the session total less the earlier turns.</li>
+        <li>A new halt reason, <code>SESSION_LOST</code>, resolved with <code>retry</code>, <code>skip</code> or <code>abort</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Line numbers are read from <code>git show HEAD:&lt;path&gt;</code>
+    (before) and the working tree (after).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/supervisor/types.ts</span>, <span class="file">src/supervisor/supervisor.ts</span>, <span class="file">src/supervisor/sessionGuard.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>HarnessExecuteOptions</code> gains <code>resumeSessionId</code>;
+         <code>HarnessExecutionResult</code> gains <code>sessionLost</code> (the session expected and
+         the one that answered, or null when none was named); <code>HarnessAdapter</code> gains
+         <code>resumesSessions</code> and <code>reportsSessionUsage</code>.
+         <code>ResumedSessionGuard</code> judges the first session event of a resumed run. When the
+         ID is another one it stops the process (<code>cancel</code>, SIGTERM with a 2 s grace). A
+         run that exits 0 and names no session is lost too; one that fails without naming a session
+         is only a failed run. To stop the process the guard needs its handle, so
+         <code>SupervisorSpawnOptions</code> gains <code>onSpawn</code>, called once the process has
+         started. <code>supervisor.ts</code> is one line; it and the guard file are not in the
+         report's list of areas.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/sessionGuard.ts:22–40</span></div>
+        <p>The guard is small and does what the report asks. It judges the first session event only, stops the process as soon as another session is seen (also when the process handle arrives after the event), and separates the two cases: a run that exits 0 without naming a session is lost, a run that fails without naming one is only a failed run. With <code>answeredByAnother</code> made to return <code>false</code>, five tests fail (two through real child processes, one through the daemon). The two extra files outside the report's list of areas are the right place for this.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Nothing to change in the guard. It is as reviewed.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/adapters/codex.ts</span>, <span class="file">src/supervisor/adapters/claude.ts</span></h3>
+      <p>Claude: <code>--resume &lt;id&gt; -p -- &lt;message&gt;</code> (line 90); the <code>--</code> ends the options, so a reply may begin with a hyphen (review round 1). Codex:
+         the command becomes <code>exec resume</code>, the session ID goes before the message, and the
+         sandbox goes as a config override, because <code>exec resume</code> has no
+         <code>--sandbox</code> flag. A mode that is not listed is still refused before anything
+         starts. Both adapters hand their process and their events to the guard, and put what it
+         found on the result. Codex also declares <code>reportsSessionUsage</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">39</span>  <span class="del">const args: string[] = ['exec'];</span>
+<span class="com">…</span>
+<span class="ln">53</span>  <span class="del">args.push(...sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox));</span>
+<span class="com">…</span>
+<span class="ln">66</span>  args.push('--json');
+<span class="ln">67</span>  args.push(prompt);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">43</span>  <span class="add">const resume = options?.resumeSessionId;</span>
+<span class="ln">44</span>  <span class="add">const args: string[] = resume ? ['exec', 'resume'] : ['exec'];</span>
+<span class="com">…</span>
+<span class="ln">58</span>  <span class="add">const sandbox = sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox);</span>
+<span class="ln">59</span>  <span class="add">if (resume &amp;&amp; sandbox.length &gt; 0) {</span>
+<span class="ln">60</span>  <span class="add">  // `exec resume` has no --sandbox flag; the same mode is a config override there.</span>
+<span class="ln">61</span>  <span class="add">  args.push('-c', `sandbox_mode="${sandbox[1]}"`);</span>
+<span class="ln">62</span>  <span class="add">} else {</span>
+<span class="ln">63</span>  <span class="add">  args.push(...sandbox);</span>
+<span class="ln">64</span>  <span class="add">}</span>
+<span class="com">…</span>
+<span class="ln">77</span>  args.push('--json');
+<span class="ln">78</span>  <span class="add">// The message is free text, so the options end before the session ID and the message.</span>
+<span class="ln">79</span>  <span class="add">if (resume) args.push('--', resume);</span>
+<span class="ln">80</span>  args.push(prompt);</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/adapters/codex.ts:77–79 · src/supervisor/adapters/claude.ts:88–91</span></div>
+        <p><b>A reply that starts with a hyphen never reaches the session.</b> The reply is the last argument of both command lines, and nothing ends the options before it. Until this task every prompt began with <code>/</code>; a reply is free text. I ran the installed CLIs (<code>claude</code> 2.1.293, <code>codex-cli</code> 0.159.3) in an empty repository with a session ID that does not exist, so no session was opened and no tokens were spent:</p>
+        <ul>
+          <li><code>claude --output-format stream-json --verbose --resume &lt;id&gt; -p "- Use the executions table…"</code> answers <code>error: unknown option '- Use the executions table…'</code>. A message that starts with <code>--</code> fails the same way.</li>
+          <li><code>codex exec resume --json &lt;id&gt; "- Use the executions table…"</code> answers <code>error: unexpected argument '- ' found</code>.</li>
+          <li>The same text without the hyphen gives each CLI's own error for an unknown session, as the report records.</li>
+        </ul>
+        <p><b>Impact.</b> An owner who answers the agent's questions as a list (<code>- …</code>) gets <code>HARNESS_EXECUTION_FAILED</code>. The CLI stopped before it named a session, so the turn's record holds no session ID, and that turn is now the newest execution: every further reply is refused with <code>409</code> (“stored no session ID”). The session is intact, but it can no longer be answered. What is left is a retry in a new session, skip or abort. I saw the second half through the daemon in a scratch copy, with a reply turn scripted as <code>{ noSession: true, exit: 1 }</code>: the next reply returned <code>409</code>. This is also text from an HTTP request read as CLI options, which the stage parameters and the sandbox field are built to rule out. I found no option that such a reply could use to widen permissions: the one argument cannot be both an option and the message, so the run fails.</p>
+        <p><b>Required change.</b> End the options before the positional arguments on both resume command lines. Both CLIs accept <code>--</code> there: <code>… --resume &lt;id&gt; -p -- &lt;message&gt;</code> and <code>… --json -- &lt;id&gt; &lt;message&gt;</code> each gave the unknown-session error with the hyphenated message. Update the pinned command lines (both adapter tests, the two daemon tests, <code>README.md</code>). Make the stand-in CLI refuse a message that starts with a hyphen unless the separator comes before it, as the real CLIs do, and add a daemon test whose reply starts with <code>- </code>. The real two-turn run of the twelfth criterion must then be repeated with the new command lines.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed in both adapters.</b> On a resume command line the options now end before the positional arguments: <code>… --resume &lt;id&gt; -p -- &lt;message&gt;</code> (<code>claude.ts</code> line 90) and <code>… --json -- &lt;id&gt; &lt;message&gt;</code> (<code>codex.ts</code> line 79). A phase prompt is built as before. The stand-in CLI now takes a message that starts with a hyphen for an option unless <code>--</code> comes first, as the real CLIs do. The pinned command lines changed in both adapter tests and in the two daemon tests, and the README shows the separator.</p>
+          <p><b>Tests.</b> Each adapter test also builds a message that is an option by its looks (<code>--model x</code>, <code>- a list</code>). New daemon test, for a Claude stage and a Codex stage: “sends a reply that begins with a hyphen as the message, not as an option”. With the separator removed, three tests fail for each adapter. <b>The real two-turn run was repeated</b> with the new command lines and a reply whose two lines begin <code>- </code> and <code>-- </code>: on <code>claude</code> 2.1.293 and <code>codex-cli</code> 0.159.3 the second turn reported the first turn's session, wrote the word and returned a report.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/adapters/claude.ts:90 · src/supervisor/adapters/codex.ts:79 · round 2</span></div>
+        <p>The separator holds on the installed CLIs. I ran the command lines the built adapters emit (from <code>dist</code>, through <code>execute</code>) against <code>claude</code> 2.1.293 and <code>codex-cli</code> 0.159.3, in an empty repository, with a session ID that does not exist. Each line carried a model, an effort, a sandbox, the outcome schema, the separator and a message whose lines begin <code>- </code> and <code>-- </code>. No session was opened and no tokens were spent. Both CLIs read the whole line and went on to look for the session. Claude named the ID it was given on its first event and ended with “No conversation found with session ID” (exit 1, usage 0). Codex printed no event and ended with “no rollout found for thread id” (exit 1). This shows that the lines are read as built. It does not show that a session is continued: that is the twelfth criterion, which I did not repeat.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Nothing to change. The twelfth criterion's runs, repeated with these command lines, are in the Test plan.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/phases/reply.ts</span> <span class="badge badge--dark">new</span>, <span class="file">src/orchestrator/index.ts</span>, <span class="file">src/orchestrator/types.ts</span></h3>
+      <p><code>runReplyPhase</code> (line 52) is the runner of a reply turn. It sends the reply with
+         the outcome instruction and <code>resumeSessionId</code>, then judges the turn: another
+         session that answered (line 126); the time limit; the exit code; a turn that named no
+         session (line 148); a halt the state machine reads from the report; the badge the continued
+         phase must leave; and the outcome report, through <code>applyOutcomeReport</code>. It throws
+         when it is given no session ID or an adapter that cannot resume, so no caller can send a
+         reply to a new session by mistake. <code>REPLYABLE_HALT_REASONS</code> (line 23) is the
+         list of halts a reply may answer. <code>HaltReason</code> gains <code>SESSION_LOST</code>
+         and <code>HaltResolutionAction</code> gains <code>reply</code>. The runner is a new file
+         because the four phase runners each have their own; the report names only the
+         coordinator.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">125</span>  <span class="add">// Another session answered and the process was stopped: its exit code says nothing more.</span>
+<span class="ln">126</span>  <span class="add">if (res.sessionLost?.reported) {</span>
+<span class="ln">127</span>  <span class="add">  return halted(</span>
+<span class="ln">128</span>  <span class="add">    'SESSION_LOST',</span>
+<span class="ln">129</span>  <span class="add">    `The reply was answered by session ${res.sessionLost.reported}, not ${res.sessionLost.expected}; the process was stopped`,</span>
+<span class="ln">130</span>  <span class="add">    run,</span>
+<span class="ln">131</span>  <span class="add">  );</span>
+<span class="ln">132</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/types.ts:294–298 · round 2, rerun</span></div>
+        <p>The comment on <code>HaltEventPayload.executionId</code> says the field is unset for “a phase that failed before its process started”. The code sets it there, to an ID that has no record: the coordinator's own comment says so (<code>drainCoordinator.ts</code>, line 1201), and the daemon test pins it (<code>test/release-gate-e2e.test.ts</code>, line 1131). By reading, the same holds for a halt a runner returns from its own check before any process. The rule in <code>prepareReply</code> is safe either way, because an ID with no record is never the newest execution. But #M8.4·2 puts its reply box “under the halted execution's transcript”, and this field is the natural way to find that execution: for these halts <code>GET /api/executions/&lt;id&gt;</code> answers <code>404</code>. Optional: leave the field unset until the execution has a record, or make the comment say what the code does.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><b><code>prepareReply</code></b> (line 701) runs inside <code>resolve</code>, before the
+         action is recorded, so a reply that cannot be sent leaves no trace. It refuses: blank text
+         (<code>400</code>); a halt reason outside the list; a halt tied to no task; a task with no
+         execution, or one still running; an execution with no session ID; a phase that is not a
+         harness phase; an adapter that cannot resume; and a CLI whose resume command lacks a flag.
+         It builds the stage the turn runs with from the record: its harness, model, effort and
+         sandbox, and the parameters (the time limit) of the task's pipeline stage when that stage is
+         still on the same harness.</p>
+      <p><b>Review round 1.</b> Three more refusals, all <code>409</code>. The newest execution
+         halted as <code>SESSION_LOST</code> (line 745). The halt did not follow that execution and
+         was not read from the report before a dispatch (line 756). Since the second round the halt
+         itself says which: it names the execution it followed (<code>executionId</code>) or is
+         marked <code>readFromReport</code>, so an older halt of the same record for the same reason
+         does not count. This covers every halt raised in finalize and a phase that failed before
+         its process started. A task that is neither finished nor skipped is ahead of the halted one
+         in the queue (line 725): an accepted reply is the next thing the run does.
+         The harness has no resume
+         command (line 790), decided before an adapter is built. And a turn that was to continue a
+         session stores a session ID only when it is that session (line 1402), so a turn another
+         session answered leaves nothing a later reply could continue.</p>
+      <p><b>The run loop.</b> The reply is held as <code>pendingReply</code> (set at line 669) and
+         taken when the loop reaches its task (line 1036). There the phase is the continued
+         execution's, not the one the badge would start, and a halt the badge still shows
+         (<code>INTERRUPTED_IMPLEMENTATION</code>, <code>BLOCKED_SELF_CHECK</code>) is not raised
+         again before the turn. It is cleared once the turn starts (line 1092). A reply the run
+         never took is cleared when that run ends (line 677) and at a start; a request that is
+         refused while the run goes on leaves it alone (review round 1).
+         <code>executePhase</code> calls <code>runReplyPhase</code> in place of the phase's runner
+         (line 1301). After a reply turn the repository checks come before any halt of the turn
+         (line 1131), so a commit made in it is named whatever else went wrong.</p>
+      <p><b>Records.</b> <code>recordingAdapter</code> writes <code>continuesExecutionId</code> with
+         the turn's row, and passes <code>resumesSessions</code> and
+         <code>reportsSessionUsage</code> through. For an adapter that reports the session's total,
+         <code>turnUsage</code> (line 1570) takes off what the session's earlier executions were
+         recorded with, never below zero. <code>recordReviewVerdict</code> now records a verdict only
+         when the review moved the badge (line 1620): for a review that starts at
+         <code>In Review</code> nothing changes, and a reply turn that leaves a failed round where it
+         was is not a second round.</p>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:712–727 (prepareReply) · 1340–1346 (recordingAdapter)</span></div>
+        <p><b>After <code>SESSION_LOST</code>, a later reply is sent to the session that answered in place of the agent's.</b> When another session answers a reply turn, the guard stops the process, but <code>recordingAdapter</code> has already written that other session's ID onto the turn's record (line 1342 writes every session event). The turn is now the newest execution, and <code>prepareReply</code> continues whatever session ID the newest execution holds. While the halt is <code>SESSION_LOST</code> a reply is refused. After a <code>retry</code> it is not.</p>
+        <p>Through the daemon, with the default adapters and the stand-in CLIs, in a scratch copy of this working tree:</p>
+        <ol>
+          <li>The implement agent (Codex) ends by asking, with the report at <code>In progress</code>. That is where <code>/implement-report</code> puts the badge when it starts (its step 2); the stand-in leaves the badge alone, so the test set it by hand. Halt: <code>NEEDS_OWNER_DECISION</code>. Its record holds <code>fake-codex-session-2</code>.</li>
+          <li>Reply. Another session answers (<code>replies: [{ session: 'someone-elses-session' }]</code>). Halt: <code>SESSION_LOST</code>. The turn's record now holds <code>sessionId: "someone-elses-session"</code>.</li>
+          <li><code>retry</code> returns <code>200</code>. The badge is <code>In progress</code> with no failed round, so the run halts before any dispatch as <code>INTERRUPTED_IMPLEMENTATION</code>, a halt a reply may answer.</li>
+          <li>Reply returns <code>200</code>, “Reply sent to the agent's session”, and the command issued is <code>codex exec resume … someone-elses-session &lt;text&gt;</code>.</li>
+        </ol>
+        <p>The Claude adapter does the same when the retry halts as <code>UNEXPECTED_STATUS</code> (<code>--resume someone-elses-session</code>). The stand-in then fails, because it does not know that session. A real CLI that answered in another session has started that session and can be expected to find it again (I did not try this on a real CLI). The guard would then pass it, because the session that answers is the one that was asked for.</p>
+        <p><b>Impact.</b> This is the one thing the report rules out: “an answer must never go to a new session that lacks the context”, and “Baymax never falls back to a new session”. The fourth criterion's “a further reply is refused with 409” holds only until the next resolution. For an implement halted at <code>In progress</code> the path is not a corner: a retry cannot dispatch from that badge, so reply is the next action the halt offers.</p>
+        <p><b>Required change.</b> A turn that another session answered must leave nothing a later reply can continue. Do not store a session ID on a reply turn's record unless it is the one the turn was given, or refuse in <code>prepareReply</code> when the newest execution halted as <code>SESSION_LOST</code> or holds another session than the execution it continues. Doing both is cheap. Add the four steps above as a daemon test that expects <code>409</code> at step 4, no new process, and no command line that carries the other session's ID.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed in both places you name.</b> <code>recordingAdapter</code> stores a session ID on a turn that was to continue a session only when it is that session (<code>drainCoordinator.ts</code> line 1402), so a turn another session answered holds none. And <code>prepareReply</code> refuses a reply whose newest execution halted as <code>SESSION_LOST</code> (line 745), with a message that says another session answered and a retry starts the phase again.</p>
+          <p><b>Test.</b> Your four steps, through the daemon: “never replies to the session that answered in place of the agent's, also after a retry”. The stand-in takes a new outcome key, <code>badge</code>, so implement can leave <code>In progress</code> and ask. Step 4 answers <code>409</code>, no process starts, no command line holds the other session's ID, and the lost turn's record has <code>sessionId: null</code>. With the first fix removed 2 tests fail; with the second removed, 1.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:525</span></div>
+        <p><b>A request that is refused cancels a reply that was accepted, and the phase is then started again from its slash command.</b> <code>resolve</code> clears <code>pendingReply</code> as its first step (line 525), before it has checked that the run is halted (line 528). A reply is accepted with <code>200</code> and the run starts. Until the loop takes the reply (line 985, cleared at 1039), any other <code>POST /api/queue/resolve</code> clears it and is then refused with <code>409</code> “No halted queue run to resolve”. The loop finds no reply and does what the badge says.</p>
+        <p>Through the daemon in a scratch copy, on a refine halted as <code>NEEDS_OWNER_DECISION</code> with the badge at <code>Open</code>:</p>
+        <ul>
+          <li>Reply (<code>200</code>), then a <code>retry</code> sent at once (<code>409</code>). The call log holds two <code>/refine-report</code> commands and no <code>--resume</code>.</li>
+          <li>Reply (<code>200</code>), <code>POST /api/queue/pause</code>, a second reply 1.5 s later (<code>409</code>), <code>POST /api/queue/resume</code>. The same: <code>/refine-report</code> ran twice, nothing was resumed.</li>
+        </ul>
+        <p><b>Impact.</b> The owner's answer is dropped without a word, the phase runs again in a new session without it, and the run's record still lists the reply as an action that was applied. The first criterion says the halted phase's slash command is not run again. Without a pause the window is short (the loop's checks before a dispatch); a second click that lands just after the first request returns is enough. With a pause it stays open until the resume.</p>
+        <p><b>Required change.</b> Clear a reply that was never taken only once this resolution is known to act on a halted run (after the check at line 528), or when the run halts or ends. A refused request must leave an accepted reply alone. Add the pause case as a test: the reply turn still runs after the resume, and <code>/refine-report</code> is in the call log once. The sentence in this tour, “cleared … at the next resolve”, should then say what the code does.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed.</b> <code>resolve</code> no longer clears the reply. A reply the run never took is cleared when that run ends, whatever ends it (<code>.finally</code> on the run, line 677), and at a start. A request that is refused while the run goes on does not touch it.</p>
+          <p><b>Test.</b> “keeps an accepted reply when a later request is refused”: reply (<code>200</code>), pause, wait for <code>paused</code>, a second reply and a retry (<code>409</code> each), resume. One <code>--resume</code> call with the first reply's text, and <code>/refine-report</code> in the call log once. With the old clear put back it fails. The sentence in the tour now says what the code does.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:699–705 (prepareReply) · 1138–1141 (run)</span></div>
+        <p><b>A halt raised in finalize can be answered with a reply, which then goes to the reviewer.</b> The sixth criterion says a reply to a finalize halt returns <code>409</code>. <code>prepareReply</code> decides by the halt's reason alone, and a finalize failure that is not one of the Git classes takes the fallback reason <code>HARNESS_EXECUTION_FAILED</code> (line 1141), which is on the list. A failed <code>git fetch</code> at the start of finalize is such a failure.</p>
+        <p>Through the daemon in a scratch copy: the remote is made unreachable while the review runs, the review promotes to <code>QA</code>, and finalize halts with <code>haltReason: HARNESS_EXECUTION_FAILED</code>, <code>phase: finalize</code>, message “Command failed: git fetch --quiet --prune origin”. With the remote back, a reply returns <code>200</code> and the command is <code>codex exec resume … &lt;review session&gt; "Please try the push again."</code>. A new <code>review</code> execution is recorded with <code>continuesExecutionId</code>, and then finalize runs again.</p>
+        <p><b>Impact.</b> No agent halted, yet the reply is delivered to the newest harness execution, the review, which has finished and has nothing to do with the failure. The owner pays for a turn and hands a reviewer a message about a push. #M8.4·2 puts its reply box on “a halt that accepts a reply”, and by its reason this is one. A network failure at finalize is an ordinary event.</p>
+        <p><b>Required change.</b> Refuse a reply to a halt that finalize raised (the run's phase is <code>finalize</code> when it halts), with a daemon test for the failed fetch: <code>409</code>, nothing started, the halt in place. A wider rule would also cover a phase that fails before its process starts (by reading, not by a run: an error thrown in <code>executePhase</code> before the adapter runs takes the same fallback reason, and the newest execution is then the phase before it). The rule: continue the newest execution only when this halt was written onto it, or when the halt was read from the badge before a dispatch. See the assumption under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed with the wider rule.</b> <code>prepareReply</code> continues the newest execution only when this halt was written onto it (<code>haltReason</code> on the record equals the halt's reason), or when the halt is one the run reads from the report before a dispatch (<code>INTERRUPTED_IMPLEMENTATION</code>, <code>BLOCKED_SELF_CHECK</code>, <code>UNEXPECTED_STATUS</code>), names this task, and was not raised in finalize (line 756). Anything else answers <code>409</code>: “did not follow an agent's execution”. That covers a halt raised in finalize and a phase that failed before its process started, since neither is written onto an execution that ran.</p>
+          <p><b>Tests.</b> “refuses a reply to a halt raised in finalize, whatever its reason”: the remote is moved away while the review runs, finalize halts as <code>HARNESS_EXECUTION_FAILED</code> on <code>git fetch</code>, the reply answers <code>409</code>, nothing starts, no execution continues another, and a retry then finishes the task. With the rule removed it fails. The other half of the rule first had no test: with the read-from-the-report branch removed the suite stayed green. Added “answers a halt read from the report in the session of the last agent that worked on the task” (a retry that halts as <code>INTERRUPTED_IMPLEMENTATION</code>, then a reply that resumes implement's session); it fails without the branch. The report's Details now state the rule, since its list of reasons and its sixth criterion disagreed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:745–758</span></div>
+        <p>The third criterion names home-lab, and the daemon test pins <code>opencode</code> only. I set the halted record to <code>homelab</code> in a scratch copy: the reply is refused with <code>409</code>, nothing starts and the halt stays, so the criterion holds. The message is the adapter's own build error, though (“No static home-lab route for model …”), not “Reply is not available for … stages”, because the adapter is built before it is asked whether it can continue a session. Optional: decide from the harness first (<code>replyCommand</code> already returns <code>null</code> for these), and add <code>homelab</code> to the daemon test.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Taken.</b> <code>prepareReply</code> decides from the harness first (<code>replyCommand</code> returns null, line 790), before any adapter is built, so home-lab gets the same message as OpenCode. The daemon test now sets the record to <code>homelab</code> too. With that check removed the test fails on the message.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1078 · 1559</span></div>
+        <p>Two choices here are right and worth keeping through the rework. The repository checks run before any halt of a reply turn, so a commit made in a turn is named whatever the turn's own outcome was (the daemon test shows it with a <code>completed</code> report). And a review's verdict is recorded only when the badge moved, which keeps a review that failed a round and also asked from counting twice, without changing a review that starts at <code>In Review</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both are kept as they were.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:745–755 (prepareReply) · round 2</span></div>
+        <p><b>A halt raised in finalize still accepts a reply when the newest execution halted earlier under the same reason.</b> Line 745 takes a halt to have followed the newest execution when that record's <code>haltReason</code> equals the halt's reason. That is the same reason, not the same halt. A record keeps the reason of the halt it led to, also after a <code>retry</code> has taken the task past it. And <code>HARNESS_EXECUTION_FAILED</code> is both what a failed agent run is recorded with and what a failure outside any agent is named.</p>
+        <p>Through the daemon in a scratch copy of this working tree, with the default coordinator and adapters. The stand-in CLI was given one more key, in the copy only: <code>exitAfter</code>, which ends a run with that code after the phase's disk effects.</p>
+        <ol>
+          <li>The review writes a passing verdict (95), sets the badge to <code>QA</code> and exits 1. Halt: <code>HARNESS_EXECUTION_FAILED</code>, phase <code>review</code>. The review's record holds that reason and <code>reviewVerdict: promoted</code>.</li>
+          <li><code>retry</code> returns <code>200</code>. The run is paused, the remote is moved away, and the run is resumed. Finalize halts with <code>haltReason: HARNESS_EXECUTION_FAILED</code>, <code>phase: finalize</code>, “Command failed: git fetch --quiet --prune origin”.</li>
+          <li>With the remote back, a reply returns <code>200</code>, “Reply sent to the agent's session”. The command is <code>codex exec resume … -- &lt;review session&gt; "Please try the push again."</code>, and a new <code>review</code> execution is recorded with <code>continuesExecutionId</code>.</li>
+        </ol>
+        <p>The other half of the rule gives way in the same manner. Refine sets <code>Ready</code> and exits 1. After a <code>retry</code>, implement cannot be built (the item's snapshot was given a sandbox its harness does not list), so no process starts and the halt is <code>HARNESS_EXECUTION_FAILED</code>, phase <code>implement</code>. A reply returns <code>200</code>, and the command is <code>claude … --resume &lt;refine session&gt; -p -- …</code>.</p>
+        <p><b>Impact.</b> The sixth criterion, and the sentence the report gained in round 1: “A halt raised in finalize under one of these reasons …, or by a phase that failed before its process started, is refused too.” No agent halted, the reply goes to a reviewer that has finished, and its turn can change a report that had passed review. It takes two faults: an agent that does its work and then ends with an error (a CLI that fails on its last message, or reaches its time limit, after it set the badge), and then a failure outside the agent. So it is rare. It is also the case round 1 asked to rule out, and <code>README.md</code> and this tour both say the rule covers “every halt raised in finalize”. The test's own name says “whatever its reason”.</p>
+        <p><b>Required change.</b> Decide by which execution the halt was written onto, not by the reason the two share. Put the ID of that execution on the halt itself, in the three places that call <code>recordExecutionHalt</code> (a halt carries no such ID today), and take the first branch only when the newest execution is that one. A halt raised in finalize, or by a phase that never started a process, then names no execution that exists and is refused. Also refuse a reply whenever the run's phase is <code>finalize</code>, as round 1 asked: that condition is on the read-from-the-report branch only (line 749). Add both sequences above as daemon tests: <code>409</code>, nothing started, no execution that continues another. Then bring the sentences in <code>README.md</code> and in this tour in line.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed: the halt now names its execution.</b> <code>HaltEventPayload</code> gains <code>executionId</code>, set on the three halts that follow a harness execution (<code>drainCoordinator.ts</code>, the runner's halt at line 1156, the badge check and the catch), and <code>readFromReport</code>, set on the halt the run raises from the report before a dispatch (line 1044). <code>prepareReply</code> takes a halt to have followed the newest execution only when the halt's <code>executionId</code> is that record's ID (line 756), not when the reasons are equal. A halt raised in finalize names no execution. A phase that failed before its process started names an execution that has no record. Both are refused, whatever the newest record once halted for. Both fields are part of the stored halt, so the rule holds after a restart.</p>
+          <p><b>Test.</b> Your second case, which needs no timing: “refuses a reply when the newest execution halted earlier for the same reason as this halt”. Refine does its work and exits 1 (the stand-in takes <code>exitAfter</code>); the task's pipeline copy is given a sandbox Codex does not list; a retry halts with the same reason and no process; the reply answers <code>409</code>, nothing starts, and no call holds <code>--resume</code>. With the rule put back to equal reasons it fails. With the execution not named on the halt, 17 tests fail. I did not add your first case (finalize after a retry) as a test: it needs a pause to land between a retry and finalize. It is refused by the same line, since a finalize halt names no execution; the round-1 test of a finalize halt still passes.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:679–689 (resolve) · 979–1027 (run) · round 2</span></div>
+        <p><b>A reply that was accepted is dropped, and the phase is then started again from its slash command, when another task runs first.</b> The reply is held in memory until the loop reaches its task (line 1027), and is cleared when the run ends (line 687). The loop takes the queue in its order, from the top. The queue can be edited while a run is halted: <code>src/server/routes/queue.ts</code> (line 88) refuses an edit only while a run is running or paused, and nothing in <code>ui/src</code> locks a row of the queue table.</p>
+        <p>Through the daemon in a scratch copy, with two reports queued and refine scripted to ask:</p>
+        <ol>
+          <li><code>E2E·1</code> halts as <code>NEEDS_OWNER_DECISION</code>.</li>
+          <li><code>PUT /api/queue/reorder</code> puts <code>E2E·2</code> first (<code>200</code>).</li>
+          <li>A reply for <code>E2E·1</code> returns <code>200</code>, “Reply sent to the agent's session for task E2E·1”.</li>
+          <li>The run starts <code>E2E·2</code>. Its refine asks too, and the run halts on it. Nothing was resumed.</li>
+          <li><code>skip</code> for <code>E2E·2</code>. The run reaches <code>E2E·1</code> with no reply and runs <code>/refine-report</code> for it a second time, in a new session.</li>
+        </ol>
+        <p>At the end the call log holds no <code>--resume</code>, and the run's record lists the reply as an action that was applied.</p>
+        <p><b>Impact.</b> The first criterion: a reply “resumes the stored session ID with the reply text”, and “the halted phase's slash command is not run again”. This is what the second blocker of round 1 looked like, reached another way. It needs a reorder between the halt and the reply. If the other task halts, as above, the answer is gone and nothing says so. If the other task finishes, the reply is sent then, however long that took, and a daemon stop before it loses the reply (these two by reading, not by a run: the reply is kept only in memory).</p>
+        <p><b>Required change.</b> An accepted reply must be the next thing the run does, or be refused. The small way: in <code>prepareReply</code>, answer <code>409</code> when a task that is neither finished nor skipped is ahead of the halted one in the queue. Add the five steps as a daemon test that expects <code>409</code> at step 3, with the halt in place and nothing started. Clearing a reply the run never took is still right for what is left (a stop, an abort, a halt raised by a check before the turn). A log line there would say that the reply was never sent. The gap behind this one, a queue that can be edited while a run is halted, is older than this change and wider than a reply: see the <code>FINDING</code> under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Fixed the small way you describe.</b> <code>prepareReply</code> answers <code>409</code> when a task that is neither finished nor skipped is ahead of the halted one in the queue (line 725), by the conditions the run loop uses to pass over a task. An accepted reply is then the next thing the run does. A reply the run never took is still cleared when the run ends, and that now writes a line to the log saying the reply was not sent (line 680).</p>
+          <p><b>Test.</b> “refuses a reply while another unfinished task is ahead in the queue”: two reports queued, the first halts asking, the queue is reordered, the reply answers <code>409</code> naming the task ahead, nothing starts, no resolution is recorded and the halt stays. With the order put back the same reply is accepted, the session is continued once and the first task's <code>/refine-report</code> ran once. With the check removed it fails. The gap behind it, a queue that can be edited while a run is halted, is older than this change; your note says a <code>FINDING</code> records it, but the review was cut off before it was written. It is named in the callout of the Review section so that it is not lost.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:756–764 (prepareReply) · 1156 · 1181 · 1203 (run) · round 2, rerun</span></div>
+        <p><b>The halt names its execution, and that closes the note above on a halt judged by its reason, in both of its sequences.</b> The rule now rests on which execution a halt followed, not on a reason two halts can share. The second sequence of that note has a test. I ran the first, which has none, through the daemon in a scratch copy of this working tree:</p>
+        <ol>
+          <li>The review writes a passing verdict (95), sets the badge to <code>QA</code> and exits 1. Halt: <code>HARNESS_EXECUTION_FAILED</code>, and it names the review's execution.</li>
+          <li><code>retry</code> returns <code>200</code>. The run is paused, the remote is moved away, and the run is resumed. Finalize halts as <code>HARNESS_EXECUTION_FAILED</code> on <code>git fetch</code>. This halt names no execution.</li>
+          <li>With the remote back, a reply answers <code>409</code>: “This HARNESS_EXECUTION_FAILED halt did not follow an agent's execution (the newest is review …)”. No process starts, no command line holds <code>resume</code>, and no execution continues another.</li>
+          <li>A <code>retry</code> then finishes the task.</li>
+        </ol>
+        <p>Three mutations hold the rule in the tests: a halt taken to follow an execution by its reason (1 test fails), the rule removed (2), and a halt that does not name its execution (17). Both fields are kept across a restart: in a second daemon on the same database, a halt read from the report came back with <code>readFromReport</code>, and a reply to it continued implement's session.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:725–735 (prepareReply) · 677–684 (resolve) · round 2, rerun</span></div>
+        <p><b>Four mutations leave every test green. The code is right in all four.</b> No test sends a reply to a task that is not first in its queue, so the two ways a task ahead is passed over are not held: a skipped task (line 727) and a finished one (line 729). With either turned off, all 151 tests of the eight files I ran for the mutations pass (note on the tests), and a reply to any later task of a queue would be refused. I ran both flows through the daemon in a scratch copy: a reply to the second task after the first was skipped, and after the first went to <code>Done</code>. Each answered <code>200</code> and continued the second task's own session, and the first task's slash command did not run again.</p>
+        <p>The other two are the clear of a reply the run never took (line 683) and the refusal while the newest execution is still <code>running</code> (line 742). For the first I held an accepted reply with a pause, put a foreign file into the repository and resumed. The run halted as <code>FOREIGN_GIT_CONFLICT</code>, the log said that the reply was not sent, and a <code>retry</code> started <code>/refine-report</code> again with no <code>--resume</code>, as the README describes. Two refusals that the report's Details name are reached by no test either: a task with no execution at all (I ran it: <code>409</code>, “has no execution to reply to”, nothing started) and an execution that is still running. Nor is the refusal of a halt that is tied to no task.</p>
+        <p>Optional: two tests through the daemon, for the skipped and for the finished task ahead, would hold the lines that matter most. A reply to a task that is not the first of its queue is the ordinary case once a queue holds more than one report.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:707–708 (prepareReply) · round 2, rerun</span></div>
+        <p>A reply that holds a NUL character is accepted with <code>200</code> and can never be sent. Node refuses such an argument, so no process starts. Through the daemon in a scratch copy: the turn halts as <code>HARNESS_EXECUTION_FAILED</code> (“The argument 'args[13]' must be a string without null bytes”), its record holds no session, and the next reply answers <code>409</code> (“stored no session ID”). The agent's session is intact, and only a retry in a new session is left. This is one more cause of the round-1 <code>FINDING</code> on a turn that fails before its CLI names a session (under General comments), and like the hyphen it is one a check removes. Nothing reaches another session, and such a text can hardly be typed, so it does not block. Optional: answer <code>400</code> for it in <code>prepareReply</code>, beside the blank check. I did not measure a very long reply; an argument has a size limit as well.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/compatibility.ts</span></h3>
+      <p><code>replyCommand</code> (line 129) lists what a reply passes: for Claude the phase's flags
+         and <code>--resume</code>; for Codex the help of <code>exec resume</code> and
+         <code>--model</code>, <code>-c</code> when there is an effort or a sandbox,
+         <code>--output-schema</code> and <code>--json</code>. <code>checkReply</code> (line 220)
+         checks it with the code that checks a stage. It runs when a reply is sent, not at a start.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/executions.ts</span>, <span class="file">src/db/migrations/018_execution_continues.ts</span> <span class="badge badge--dark">new</span>, <span class="file">src/db/migrations/index.ts</span>, <span class="file">src/db/drainRuns.ts</span></h3>
+      <p>Migration 018 adds the nullable column <code>continues_execution_id</code>.
+         <code>start</code> (line 223) writes a row that continues nothing exactly as before; a reply
+         turn's link is written by a second statement in the same transaction, and only when the row
+         was inserted. The insert is kept unchanged because a test of an earlier migration uses the
+         store on its older schema. <code>latestForQueueItem</code> (line 316) is the execution a
+         reply continues; <code>sessionChain</code> (line 329) is a session's executions, oldest
+         first. <code>DrainRunResolution</code> gains <code>reply</code>.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/executions.ts:225 · 318 · 331 · round 2, rerun</span></div>
+        <p>Three line numbers in this entry are two behind, since the comment on <code>ExecutionStore</code> grew: <code>start</code> is at line 225, <code>latestForQueueItem</code> at 318 and <code>sessionChain</code> at 331. The other line numbers of the tour that I checked are right, in the text and in both diffs, and so are the header's counts (28 files, +2,390 / −86) and the test counts (21, 13 and 20). The migration is as described: one nullable column, and <code>down</code> drops it and keeps the rows.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/haltResolution.ts</span>, <span class="file">src/orchestrator/haltSupervisor.ts</span>, <span class="file">ui/src/components/HaltModal.tsx</span></h3>
+      <p>The route accepts <code>reply</code> as an action and as a string field, and answers
+         <code>409</code> when no queue coordinator exists. The halt supervisor has a message for the
+         action and treats it as a resume. The dialog gets one label, “Agent Session Lost”; the reply
+         box is #M8.4·2.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The resolve paragraph describes <code>reply</code>: the commands, what is sent again, where
+         it is valid, when it is refused, <code>SESSION_LOST</code>, the records and the cost of a
+         Codex turn. The execution record paragraph names <code>continuesExecutionId</code>.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:285</span></div>
+        <p>The paragraph covers what the report asks for, and I found nothing in it that the code does not do apart from what the blockers touch. Three of its sentences move with them: the two command lines (the separator before the message), “returns <code>409</code> for every other halt” (a halt raised in finalize is one, whatever its reason), and “It is never sent to a new session”, which is not true today after a <code>SESSION_LOST</code> and a retry. Bring them in line when the fixes land.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Brought in line.</b> The command lines show the separator; the paragraph says a reply goes only to the agent that halted, and names the finalize case; and it says a turn another session answered stores no session ID and is not continued, also after a retry, and that an accepted reply is kept until the run takes it or ends.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:249 · src/db/executions.ts:211–214 · round 2</span></div>
+        <p>One sentence is no longer true, apart from the one the first blocker of this round changes (“which covers every halt raised in finalize”, line 285). Line 249 says of the execution records: “One thing only is read from them to decide what to run: a task's failed review count.” The comment on <code>ExecutionStore</code> says the same (“Read to decide a dispatch in one place only”). A reply now reads the newest record to decide whether to run and with what: its session, harness, model, effort, sandbox and halt reason. A Codex turn's cost row reads the session's chain. Optional: say so in both places.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Both places now say it.</b> <code>README.md</code> and the comment on <code>ExecutionStore</code> name the two reads: the failed review count, and a reply's newest execution (with the session's earlier cost rows for a Codex turn). The README's sentence on finalize now says that the halt names the execution it followed.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span>, <span class="file">test/helpers/fakeHarnessCli.mjs</span></h3>
+      <p>The stand-in CLI learns both resume commands. A resumed turn belongs to the phase that
+         started its session, does that phase's disk effects, and reports the session it continues;
+         an unknown ID fails as the real CLIs do. <code>replies</code> scripts each turn, with
+         <code>session</code> (another session answers, and the stand-in then waits 20 s),
+         <code>noSession</code> and <code>exit</code>. Codex's usage is now the session's total.
+         <code>commit</code> may now commit with no change. Since review round 1: <code>badge</code> sets a status and does nothing else, and a message that starts with a hyphen is taken for an option unless <code>--</code> comes first. Since the second round: <code>exitAfter</code> ends a run with that code after its disk effects. Twenty tests through the daemon are
+         listed in the Test plan.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:677–1058</span></div>
+        <p>The tests hold what they say they hold. In a scratch copy I applied the seven mutations the eleventh criterion names, one at a time, and ran the eight test files this change touches (143 tests when unchanged). Each turned tests red, with the counts the Test plan gives: the session check removed, 5; the model, the effort and the sandbox taken from the pipeline, 1 each; a reply accepted without a session ID, 1; a reply accepted for every halt, 4; the Codex total stored as the turn's cost, 1. I did not repeat the other eighteen.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Nothing to change. Nine more mutations cover this round; they are in the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeHarnessCli.mjs:84</span></div>
+        <p>The four blockers above passed these tests because of what the tests and the stand-in do not do. No test resolves a <code>SESSION_LOST</code> halt and then replies. No test sends a second request while a reply is waiting. Every reply text starts with a letter, and the stand-in takes its last argument as the message whatever it looks like. No test fails finalize outside the Git classes. Each required change above names the test that would have caught it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Each gap now has its test:</b> a <code>SESSION_LOST</code> halt resolved and then replied to; a second request while a reply waits; a reply that begins with a hyphen, with a stand-in that refuses it without the separator; and a finalize failure outside the Git classes.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:686–1344 · round 2, rerun</span></div>
+        <p><b>The tests hold the change, also where the last two rounds changed it.</b> In a scratch copy I applied 27 mutations, one at a time, and ran eight of the nine test files this change touches, all but the test of the dialog's label (151 tests when unchanged). No other test file in the repository sends a reply. Each mutation was restored and the file's checksum checked. All 27 turned tests red, and only tests of the line that was changed: no other test failed in any of the 27 runs.</p>
+        <ul>
+          <li><b>The seven the eleventh criterion names:</b> the session check removed (6 tests fail); the model, the effort and the sandbox taken from the pipeline (1 each); a reply accepted without a session ID (2); a reply accepted for a review halt (2; for every halt, 4); the Codex total stored as the turn's cost (1).</li>
+          <li><b>The fixes of the two rounds:</b> the other session stored on the lost turn (2); a reply accepted after <code>SESSION_LOST</code> (1); an accepted reply cleared by a later request (1); no <code>--</code> before the message, for Claude (3) and for Codex (3); a halt judged by its reason (1); that rule removed (2); a halt that does not name its execution (17); a halt read from the report not marked (1); the task ahead not checked (1).</li>
+          <li><b>Nine more of the Test plan's list:</b> the phase started again from its slash command (14); a review's turn counted though the badge did not move (1); the checks not made before a turn's halt (1); the reply not checked against the CLI (2); a turn with no session let through (2); another session judged by its exit code (3); the oldest execution continued (9); a blank reply accepted (1); the link not stored (8).</li>
+        </ul>
+        <p>The counts are the Test plan's where no test was added since it was written, and higher where one was. One differs for another reason: for the reply without a session ID I took out both checks, the one in <code>prepareReply</code> and the one in the runner, so two tests fail and not one. Four further mutations stay green; they are in the note on <code>drainCoordinator.ts</code>, lines 725–735, above.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/reply-phase.test.ts</span> <span class="badge badge--dark">new</span>, <span class="file">test/session-guard.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Unit tests of the runner (21) and of the guard, alone and through both adapters with a small
+         script that prints each CLI's session event (13).</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/codex-adapter.test.ts</span>, <span class="file">test/claude-adapter.test.ts</span>, <span class="file">test/harness-compatibility.test.ts</span>, <span class="file">test/execution-store.test.ts</span>, <span class="file">test/halt-resolution-routes.test.ts</span>, <span class="file">test/ui-halt-modal.test.ts</span></h3>
+      <p>The exact resume command of each adapter; <code>replyCommand</code> and
+         <code>checkReply</code>; the link, the newest execution, the session chain and migration 018;
+         the route's validation and the supervisor's message; the label. Two existing expectations
+         changed: the route's list of valid actions now names <code>reply</code>, and the test of
+         migration 017 no longer says 017 is the newest migration.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Which execution, and which phase</h3>
+      <p>A reply continues the newest execution of the task's queue item, whatever run it belongs
+         to, and the turn is held to that execution's phase. For a halt raised before any dispatch
+         of this run (<code>INTERRUPTED_IMPLEMENTATION</code> after a restart) that is the execution
+         cut off earlier. The reply then goes ahead although the badge still shows the halt; the
+         turn's own checks decide what happens next. If the turn leaves the badge unchanged the run
+         halts as <code>STATUS_UNCHANGED</code>, not as the halt it had before.</p>
+    </div>
+    <div class="card">
+      <h3>② What the report said and the code does</h3>
+      <p><b>One clause of the report was corrected while implementing</b>, in its “After the turn”
+         item. It gave the order as the time limit and exit code, then the session, then HEAD. The
+         code checks HEAD first for every halt of a reply turn, then a session answered by another,
+         then the time limit and exit code, then a turn that named no session. The first order could
+         not hold: a process the guard stops never exits 0, so the exit code would always win over
+         <code>SESSION_LOST</code>. <b>Two more clauses were changed in review round 1</b>: “Commands” now shows the <code>--</code> before the message, and “Where reply is valid” now says that the reason alone does not decide (the halt must have followed the newest execution, or have been read from the report before a dispatch), which settles the disagreement between that list and the sixth criterion in the criterion's favour. After the first attempt at round 2 that clause also says that the halt names the execution it followed, and that a reply is refused while an unfinished task is ahead in the queue. The report's acceptance criteria are as refined. Not done: no
+         test in <code>test/halt-recovery-integration.test.ts</code>, which the report lists; the
+         release gate covers those cases through the daemon.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — a reply resumes the session</td><td>Through the daemon. Claude (refine): the exact command with <code>--resume &lt;stored id&gt;</code> and the reply text, <code>/refine-report</code> run once, the task goes on to Done on origin. Codex (implement): the exact <code>exec resume</code> command, <code>/implement-report</code> run once, the run completes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — a turn that changes nothing</td><td>A turn that leaves the badge halts as <code>STATUS_UNCHANGED</code> with the agent's summary. A second reply continues the first turn's execution with the same session ID; the phase's slash command still ran once.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — refused</td><td>No text, blank text and a non-string: <code>400</code>. An <code>opencode</code> execution: <code>409</code>. No stored session ID: <code>409</code>. After all of them: no process started, no resolution recorded, the halt and the badge as they were.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — <code>SESSION_LOST</code></td><td>Another session answers: the run halts in under 15 s (the stand-in would wait 20 s), the badge is unchanged, two processes ran in all, and a further reply is <code>409</code>. A turn that names no session halts the same way. The lost turn's record holds no session ID. After a retry that halts as <code>INTERRUPTED_IMPLEMENTATION</code>, a reply is still <code>409</code>, nothing starts, and no command line holds the other session's ID (review round 1). Both adapters stop a real child process that reports another session.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — model, effort, sandbox from the record</td><td>The record is set to a model, effort and sandbox unlike the pipeline's; the Codex command carries exactly those, the sandbox as <code>-c sandbox_mode="workspace-write"</code>. The Claude and Codex command lines are pinned in the adapter tests and through the daemon.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — halts a reply cannot answer</td><td>Through the daemon: <code>REWORK_CAP_EXCEEDED</code>, <code>UNAUTHORIZED_COMMITS_DETECTED</code> and <code>SESSION_LOST</code> answer <code>409</code>. The list is pinned whole: the seven reasons, and eleven others refused, <code>NEEDS_CLARIFICATION</code> and the finalize reasons among them. A halt raised in finalize under the fallback reason <code>HARNESS_EXECUTION_FAILED</code> (a failed <code>git fetch</code>) answers <code>409</code> too, and a retry then finishes the task; a halt read from the report before a dispatch is still answered, in the session of the last agent that worked on the task (review round 1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — after a restart</td><td>A second daemon on the same database takes the reply, resumes the stored session ID and completes; the slash command ran once.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — the turn's record</td><td><code>continuesExecutionId</code> names the halted execution; the transcript of the turn's own ID holds its output; a Claude turn's row is 1,000 / 500; a Codex turn whose CLI reported 2,400 / 600 for the session has a row of 1,200 / 300.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC9 — a commit in a turn</td><td>A turn that commits and leaves the badge alone, with a <code>completed</code> report, halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code> with the agent's summary. Before it, a turn that exits 3 halts as <code>HARNESS_EXECUTION_FAILED</code> and can be answered again.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC10 — the CLI cannot</td><td>With <code>--resume</code> missing from <code>claude --help</code>, and with <code>--output-schema</code> missing from <code>codex exec resume --help</code>: <code>409</code> naming the flag, and nothing started. A start is not refused for either.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC11 — mutations, 25 in all</td><td>Each turned at least one test red and was restored from a saved copy, the file's checksum checked. The ones the criterion names: the session check removed (5 tests fail); the model (1), the effort (1) and the sandbox (1) taken from the pipeline; a reply accepted without a session ID (1); a reply accepted for every halt (4); the Codex total stored as the turn's cost (1). Eighteen more, among them: the Codex sandbox dropped on resume (2); <code>--resume</code> not passed (8); the checks not made before a turn's halt (1); a review's turn counted though the badge did not move (1); the phase started again from its slash command (8); another session judged by its exit code (2); a turn with no session let through (2); the reply checked against the phase's command (4); the link not stored (7); the oldest execution continued (6); the reply not checked against the CLI (2); a blank reply accepted (1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1 — mutations, 9 more</td><td>Each turned at least one test red and was restored: the other session stored on the lost turn (2 tests fail); a reply accepted to an execution that halted as <code>SESSION_LOST</code> (1); an accepted reply dropped by any later request (1); no <code>--</code> before the message, for Claude (3) and for Codex (3); a reply accepted for a halt that followed no execution (1); a halt read from the report not answerable (1); home-lab decided by building its adapter (1). The halt read from the report first survived; its test was added for it. Also: a reply that begins with a hyphen, through the daemon for a Claude and a Codex stage; and an accepted reply kept across a pause while a second reply and a retry are refused.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 2, first attempt</td><td>Two more tests through the daemon, for the two blocking notes that attempt left: a reply refused when the newest execution halted earlier for the same reason as a halt no agent caused; and a reply refused while another unfinished task is ahead in the queue, then accepted with the order put back. Four mutations, each red and restored: a halt taken to follow an execution by its reason (1 test fails); the task ahead not checked (1); a halt read from the report not marked (1); a halt not naming its execution (17).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC12 — one real two-turn run per CLI</td><td>Run by the author on 2026-10-07 through the built adapters, in an empty repository, with the outcome schema. <code>claude</code> 2.1.293 (haiku, <code>--permission-mode acceptEdits</code>): the second turn reported the first turn's session ID, wrote the word the first turn was told into a file, and returned a <code>completed</code> report. <code>codex-cli</code> 0.159.3 (<code>gpt-6.1-sol</code>, effort low, <code>-c sandbox_mode="workspace-write"</code>): the same. Codex's second turn reported the session's totals, as measured while refining. Repeated after review round 1 with the separator and a reply whose lines begin <code>- </code> and <code>-- </code>: the same result on both CLIs. Not run: a real phase halted and answered through the daemon.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>AC13 — <code>npm run ci</code></td><td>Typecheck, lint, <code>prettier --check</code>, build and tests after the last mutation was restored: 119 files, 1,763 tests passed (2026-10-07, Node 25.2.1, after the first attempt at review round 2; 1,761 after round 1 and 1,755 before it; 117 files and 1,700 tests before this change).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review rounds</td><td>A review fails a round and asks; its reply turn fails it again. The turn's record holds no verdict, so the round is counted once.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-07 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Round 2, run again from the start. The six blocking notes so far are fixed in the code, and a test holds each fix: the four of round 1, and the two that the first attempt at this round left. One sequence of that attempt was given no test: a halt raised in finalize after a retry, when the review's own record holds the same reason. I ran it through the daemon. The reply answers <code>409</code>, nothing starts, and a retry finishes the task.</p>
+    <p>All thirteen acceptance criteria hold in the code and in the tests. <code>npm run ci</code> passed before my edits and again after them (119 files, 1,763 tests). Of 31 mutations, 27 turn a test red, the seven of the eleventh criterion among them, and in no run did a test fail that the mutation did not touch. The four that stay green are named inline; the code is right in all four. Sixteen scenarios through the daemon, and one on an export of <code>HEAD</code>, found no defect in the path of a reply.</p>
+    <p>I did not repeat the real two-turn runs of the twelfth criterion, because they spend tokens. I checked them against what they left on disk: for each CLI one session that holds both turns, with the model, effort and sandbox the Test plan records, and the word written by the second turn. The adapters have not changed since those runs. On the installed CLIs (<code>claude</code> 2.1.293, <code>codex-cli</code> 0.159.3) the project's own check of a reply finds no issue, and both read the command lines this build emits.</p>
+    <p>Four optional notes are inline: four mutations that no test catches, two of them on a reply to a task that is not first in its queue; a reply that holds a NUL character; a comment on <code>executionId</code> that says the opposite of the code; and three line numbers in the tour. Two praise notes hold the evidence. There is one new <code>FINDING</code> under General comments, <code>[ADJACENT]</code> and live on <code>main</code> with low severity: the queue can be edited while a run is halted, and a retry then acts on another task. It is the one the first attempt at this round meant to record. The two of round 1 stand as written.</p>
+    <p>For your QA, or for the first real run when QA is waived: no real phase has been halted and answered through the daemon, in this review or in the implementation. Watch the first real reply on each CLI. The turn's record should name the execution it continues and hold the same session ID, and a Codex turn's cost row should hold the turn's tokens, not the session total.</p>
+  </div>
+
+  <div class="callout callout--warn">
+    <b>Round 2 was started twice</b>
+    <p>The first attempt at the second review round was cut off by a network error on 2026-10-07 before it gave a verdict. It left four notes in the tour, each marked “round 2”: two blocking ones (a halt judged by its reason, not by which execution it followed; and a reply that waits behind another task after a reorder), one on the separator and one on the README. All four are answered above and the two blocking ones are fixed in the working tree. That attempt recorded no verdict, so it is not a review round of the report. It also meant to record a <code>FINDING</code> that it did not get to write: the queue can be edited while a run is halted (<code>src/server/routes/queue.ts</code> refuses an edit only while a run is running or paused), which is older than this change. The round is run again from the start.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-07</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-07 — confidence 60 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p>There are four blocking findings, each shown by running the code, and each small to fix:</p>
+    <ol>
+      <li><b>After <code>SESSION_LOST</code> and a retry, a reply is sent to the session that answered in place of the agent's</b> (<code>drainCoordinator.ts</code>, <code>prepareReply</code> and <code>recordingAdapter</code>). This is what the report says must never happen, and it is why the fourth criterion does not hold.</li>
+      <li><b>A request that is refused cancels a reply that was accepted, and the phase starts again from its slash command</b> (<code>drainCoordinator.ts</code> line 525).</li>
+      <li><b>A reply that starts with a hyphen is read as an option by both real CLIs, and the session can then no longer be answered</b> (<code>claude.ts</code>, <code>codex.ts</code>).</li>
+      <li><b>A halt raised in finalize under <code>HARNESS_EXECUTION_FAILED</code> accepts a reply, which goes to the reviewer</b> (<code>prepareReply</code>). The sixth criterion does not hold for it.</li>
+    </ol>
+    <p>The rest is sound. <code>npm run ci</code> passes (119 files, 1,755 tests). Of the thirteen criteria, ten hold in the code and in the tests; the fourth and the sixth do not, and the twelfth (the real two-turn runs) I did not repeat. The seven mutations the eleventh criterion names turn tests red with the counts given, and both CLIs on this machine are the versions the Test plan records. The design does not need to change: each fix is a few lines and one test.</p>
+    <p>Two notes marked <code>FINDING</code> are under General comments, both <code>[ADJACENT]</code>. One is live on <code>main</code> and of low severity: a failed fetch in finalize halts under a harness reason.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2. What I checked.</b> I started again from the files on disk: the report, this writeup with the notes and replies of round 1 and of the first attempt at this round, the diff of the 23 modified files and the five new ones. The callout on the first attempt was read as context. I took no claim as given, the claims of fixed blockers included. Nothing blocks. My six notes in the tour are marked “round 2, rerun”; the four marked “round 2” are the first attempt's.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck (backend and UI), lint, format and build are clean, and 119 files and 1,763 tests pass, the counts the Test plan gives. The files of the working tree had the same checksums after the run as before it. It passed again, with the same counts, after my edits to the report and to this file. A few wording changes to this file came after that run; the whole test suite was run once more after them, and passes.</li>
+      <li><b>The criteria.</b> All thirteen hold in the code and in the tests.
+        <ul>
+          <li><b>1 and 2:</b> through the daemon for a Claude stage and for a Codex stage, with the exact command lines pinned. My probes add three flows: a turn that moves the badge and asks again is answered in refine's own session, not by the phase the badge would start; and a reply to the second task of a queue, after the first was skipped and after the first went to <code>Done</code>.</li>
+          <li><b>3:</b> blank text <code>400</code>; no stored session <code>409</code>; OpenCode <code>409</code>, and home-lab now with the same message. A task with no execution at all also answers <code>409</code> (probe).</li>
+          <li><b>4:</b> holds now, also after a <code>retry</code>: the lost turn's record holds no session ID, and the reply after the retry answers <code>409</code>. Both adapters stop a real child process that reports another session.</li>
+          <li><b>5:</b> the record is set unlike the pipeline, so the command can only have come from the record.</li>
+          <li><b>6:</b> holds, also for a halt that finalize raises under the fallback reason, and also when the newest execution once halted for the same reason (note on <code>drainCoordinator.ts</code>, lines 756–764).</li>
+          <li><b>7:</b> a second daemon on the same database takes the reply. A halt read from the report keeps its mark across a restart too (probe).</li>
+          <li><b>8:</b> the link, the transcript and the cost row. Two Codex turns in a row each hold their own tokens: three rows of 1,200 / 300, against session totals of 2,400 / 600 and 3,600 / 900 (probe).</li>
+          <li><b>9:</b> the commit keeps its halt, with a <code>completed</code> report.</li>
+          <li><b>10:</b> <code>409</code> naming the flag for both CLIs, and a start is not refused. A reply turn is also held to the time limit of its phase's stage, and a turn stopped at the limit can be answered again (probe: with the limit at 1.5 s, the run halted 1.95 s after the reply was sent).</li>
+          <li><b>11:</b> the seven mutations it names, each red (note on the tests).</li>
+          <li><b>12:</b> not repeated; see the assumption below.</li>
+          <li><b>13:</b> the README describes the action, and I found no sentence in its paragraph that the code does not do. CI passes.</li>
+        </ul>
+      </li>
+      <li><b>The probes.</b> Sixteen scenarios through the daemon in a copy of this working tree outside the repository, and one on an export of <code>HEAD</code>. They use the release gate's own world: the daemon, the default coordinator and adapters, and the stand-in CLIs. The tests were added to the copies only. Besides those named in the notes and above: a reply after the halted task was taken off the queue and staged again (<code>409</code>); an abort while an accepted reply waits (nothing starts, and the log says that the reply was not sent); a review that promotes and asks (the reply goes to the review's session, the turn's record holds no verdict, and finalize runs).</li>
+      <li><b>The installed CLIs.</b> <code>claude</code> 2.1.293 and <code>codex-cli</code> 0.159.3, as the Test plan records. The project's own check of a reply (<code>checkReply</code>, with a model, an effort and a sandbox) finds no issue with either. I ran the command lines this build emits, through <code>execute</code>, with a session ID that does not exist and a message whose lines begin <code>- </code> and <code>-- </code>. No session is opened and no tokens are spent. Claude named the ID it was given on its first event and ended with “No conversation found with session ID” (exit 1, usage 0). Codex printed no event and ended with “no rollout found for thread id” (exit 1). Each adapter returned a failed run and not a lost session, as the report says it must.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2. Assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Node.</b> As in round 1: <code>.nvmrc</code> pins 22, only 25.2.1 and 24.11.1 are installed here, and CI ran on 25.2.1. I saw nothing in the change that needs a newer Node than 22.</li>
+      <li><b>The twelfth criterion was not repeated.</b> A real two-turn run spends tokens, and the project leaves such runs to the owner: the harness smoke is opt-in, and <code>npm run ci</code> never runs it (<code>README.md</code>). I checked the author's runs against what they left on disk:
+        <ul>
+          <li>The script, in the scratch directory of the implementing session, drives the built adapters with <code>execute</code>, the second time with <code>resumeSessionId</code> and a message whose two lines begin <code>- </code> and <code>-- </code>.</li>
+          <li>Claude: one session file of 17:42 local time under <code>~/.claude/projects/</code> (<code>35934bce…</code>), written by <code>claude</code> 2.1.293 in permission mode <code>acceptEdits</code>. All of its lines carry one session ID. It holds two turns; the second writes <code>claude-word.txt</code> and ends with a structured report.</li>
+          <li>Codex: one rollout file of 17:42 under <code>~/.codex/sessions/2026/10/07/</code> (<code>01a118bf…</code>), written by <code>codex_exec</code> 0.159.3. It holds two turns, both on <code>gpt-6.1-sol</code> with effort <code>low</code> and sandbox <code>workspace-write</code>. The session's input total is 19,506 after the first turn and 65,352 after the second, so Codex does report the session. By the rule of <code>turnUsage</code> the second turn's row would hold 3,862 input and 41,984 cache tokens, which is that turn's own usage.</li>
+          <li>Both word files hold the word the first turn was told.</li>
+          <li>The raw event streams of the probes made while the report was refined are on disk too, from the same two CLI versions. Each of three resumed Codex processes prints <code>thread.started</code> with the session's ID as its first line, and its <code>turn.completed</code> holds the session's totals (input 19,284, then 64,413, 109,826 and 132,838). The resumed Claude process carries the first turn's session ID from its first event on, and its <code>result</code> holds the turn's own tokens (313 output tokens, then 72). These are the two things the guard and the cost rule rest on.</li>
+          <li><code>claude.ts</code> and <code>codex.ts</code> were last changed at 17:36 and 17:37, before those runs, and not since. The session files of 16:18 show the same two turns for the runs made before review round 1.</li>
+        </ul>
+        That is what the criterion asks. What it does not show is in the verdict: a real phase, halted and answered through the daemon.</li>
+      <li><b>The first attempt at this round.</b> I read its four notes and their replies as context and adopted no conclusion from them. Each fix was checked again. Its second blocking note says that a <code>FINDING</code> records the queue that can be edited while a run is halted, and none was written. The <code>FINDING</code> below is that record, measured again.</li>
+      <li><b>The report's Details changed during the review rounds</b>, in three clauses: “Commands”, “Where reply is valid” and “After the turn”. Focus area ② says so plainly, and the diff of the report shows that the acceptance criteria are as refined, with only their boxes ticked. Accepted.</li>
+      <li><b>A halt from before this change.</b> A halt that a daemon without this change recorded names no execution, so a reply to it is refused and a retry resolves it. I take that as the report's own rule, not as a gap of the migration.</li>
+      <li><b>No test in <code>test/halt-recovery-integration.test.ts</code>.</b> As in round 1: the daemon tests are the stronger ones.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Live defect (low severity): the queue can be edited while a run is halted, and a retry for the halted task then starts another task (the <code>preHandler</code> of <code>queueRoutes</code>, <code>src/server/routes/queue.ts</code> line 88; <code>DrainCoordinator.resolve</code> and <code>run</code>, <code>src/orchestrator/drainCoordinator.ts</code> lines 540 and 988).</b><br>The queue routes refuse an edit only while <code>isRunning</code> is true, which covers a running and a paused run and not a halted one. <code>resolve</code> reads the queue again, and <code>run</code> takes it from the top. So after a reorder, a <code>retry</code> for the halted task starts whichever task is now first. I ran it through the daemon on an export of <code>HEAD</code> (<code>58acd82</code>), without this change. Two reports are queued. The first halts with its bundle in the working tree (implement did its work and asked). <code>PUT /api/queue/reorder</code> puts the second first (<code>200</code>). A <code>retry</code> for the first answers <code>200</code>, “Halt resolved via retry for task E2E·1”. The run takes the second task and halts on it as <code>FOREIGN_GIT_CONFLICT</code>, naming the first task's three files. On this working tree a <code>skip</code> of the second task is then refused, because the tree is not clean; and with a clean tree the second task's refine simply runs first, and the halt the owner retried is replaced by whatever that task does. Nothing is lost: the order put back, or an abort, recovers. This change does not make it worse, since a reply is refused while an unfinished task is ahead. One instance, by reading the five routes that change the queue (<code>queue.ts</code>, lines 102 to 183); a task taken off the queue while halted is already refused by <code>resolve</code> (“is no longer queued”, pinned in <code>test/halt-recovery-integration.test.ts</code>). The choice for a human: refuse queue edits while a run is halted, as while it runs; or let <code>resolve</code> refuse a <code>retry</code>, as it now refuses a reply, when the halted task is no longer the next one the run would take. Not recorded elsewhere: the task reports that name <code>routes/queue.ts</code> or <code>isRunning</code> do not speak of a halted run, and the nearest note (in #M7.1·2, a queue item deleted during a retry's preflight) is about another window.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the diff of the 23 modified files and the five new ones. I took no claim as given.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> passed on the working tree before my edits: typecheck (backend and UI), lint, format and build are clean, and 119 files and 1,755 tests pass, the counts the Test plan gives. It passed again, with the same counts, after my edits to the report and to this file. The last wording changes to this file came after that run; the five test files that read the live <code>docs/</code> tree were run once more after them, and pass.</li>
+      <li><b>The criteria.</b>
+        <ul>
+          <li><b>1, 2, 7, 8, 9, 10:</b> hold, each through the daemon (<code>test/release-gate-e2e.test.ts</code>, lines 677 to 1058). The first has one exception, the second blocker: an interleaving in which the slash command does run again.</li>
+          <li><b>3:</b> holds. Home-lab is not in the daemon test; I checked it by hand (nit on <code>drainCoordinator.ts</code>).</li>
+          <li><b>4:</b> does not hold. The turn is stopped and the run halts as <code>SESSION_LOST</code>, but “a further reply is refused” is true only while that halt stands (first blocker).</li>
+          <li><b>5:</b> holds: the command can only have come from the record. The pinned command lines must change for the third blocker.</li>
+          <li><b>6:</b> does not hold for a halt that finalize raises under the fallback reason (fourth blocker). It holds for every reason on the refused list.</li>
+          <li><b>11:</b> holds for the seven mutations it names; I ran them (note on the tests).</li>
+          <li><b>12:</b> not repeated, because it spends tokens. The CLIs on this machine are <code>claude</code> 2.1.293 and <code>codex-cli</code> 0.159.3, as recorded. With a session ID that does not exist, each gave the error the report describes, and <code>codex exec resume --help</code> lists <code>-m</code>, <code>-c</code>, <code>--output-schema</code> and <code>--json</code> and no <code>--sandbox</code>.</li>
+          <li><b>13:</b> holds: the README describes the action, and CI passes.</li>
+        </ul>
+      </li>
+      <li><b>How the blockers were shown.</b> In a copy of this working tree outside the repository, with tests added to the copy only. They use the release gate's own world: the daemon, the default coordinator and adapters, and the stand-in CLIs. Nothing in the repository was changed for them, and the working tree had the same checksum after CI as before it. The third blocker was also shown on the real CLIs, as its note says.</li>
+      <li><b>The numbers in this writeup.</b> 28 files, +1,983 / −74, the line numbers in the tour, and the test counts (21, 13 and 12) are right.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>The header, the line numbers in the tour and the test counts are refreshed for this round: 28 files, +2,223 / −82; 18 tests through the daemon for this task.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Node.</b> The README asks for <code>npm run ci</code> on Node 22 (<code>.nvmrc</code>). Only Node 25.2.1 and 24.11.1 are installed here, and <code>better-sqlite3</code> is built for 25, so CI ran on 25.2.1, as the Test plan's own run did. Installing another Node was not mine to do.</li>
+      <li><b>What “a finalize halt” is.</b> The report's Details list the halts a reply may answer by reason, and <code>HARNESS_EXECUTION_FAILED</code> is on the list. Its sixth criterion says a reply to a finalize halt returns <code>409</code>. The two disagree for a finalize failure that takes the fallback reason. I went by the criterion and by the report's own first line (“a halted agent can be answered in its own session”): no agent halted there, so no reply. That is why the fourth finding blocks. The code follows the Details to the letter, so the miss is as much the report's as the implementation's.</li>
+      <li><b>The clause of the report that was corrected while implementing.</b> I accept it. The order now written (the repository checks, then a session answered by another, then the time limit and the exit code, then a turn that named no session) is the only one that can hold, for the reason focus area ② gives, and the acceptance criteria were not touched. A change to a report during implementation should always be said as plainly as it is here.</li>
+      <li><b>No test in <code>test/halt-recovery-integration.test.ts</code>.</b> The report lists the file. The restart case is tested through the daemon, which is the stronger test, so I did not block on it.</li>
+      <li><b>The eighteen further mutations</b> in the Test plan are taken as stated; the seven I ran matched.</li>
+    </ul>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>“A finalize halt”:</b> I take your reading, and the report now says it: a reply goes to the agent that halted, and a halt that followed no agent's execution has none. Node 25.2.1 against the pinned 22 is unchanged. The eighteen further mutations were not repeated by you; they stand as run, and two of the commands they covered have since changed (the separator), which this round's mutations cover again.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] A reply turn that fails before its CLI names a session ends the reach of that session (<code>prepareReply</code>, <code>src/orchestrator/drainCoordinator.ts</code> lines 712 to 727; <code>latestForQueueItem</code>, <code>src/db/executions.ts</code> line 316).</b><br>The report's rule is that a reply continues the newest execution and is refused when that record holds no session ID. A reply turn is itself an execution. So a turn that dies before its CLI prints a session event becomes the newest execution, with no session, and every later reply is refused with <code>409</code>, although the session of the execution it continued was never touched. Through the daemon in a scratch copy: a turn scripted to exit 1 and name no session, then a reply: <code>409</code>, “stored no session ID”. Four kinds of turn end this way: a CLI argument error (the third blocker, until it is fixed), a process that cannot be started, a CLI that fails as it starts, and Codex's answer to a thread it cannot find, which prints no event. The code does what the report says, so this does not block. The choice for a human: keep the rule (it fails closed, and the owner retries in a new session), or let <code>prepareReply</code> step back along <code>continuesExecutionId</code> to the last execution whose turn named the session it was given. If the second, a turn that another session answered must still end the chain, or the first blocker comes back. Not recorded elsewhere: <code>docs/tasks</code> has no mention of <code>prepareReply</code> or <code>latestForQueueItem</code>, and #M8.4·2 says only that the UI offers a new retry when a reply is not possible.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>No code change; the rule is kept.</b> It fails closed, and this round removes the commonest cause (a message read as an option). One more kind of turn now ends the same way by design: a turn another session answered. The choice you set out is recorded for the owner in the report's Findings and in <code>docs/tasks/m8/notes.md</code> when the report ships.</p>
+        </div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Live defect (low severity): a failure in finalize that is not one of the Git classes halts as <code>HARNESS_EXECUTION_FAILED</code>, though no harness ran (<code>DrainCoordinator.run</code>, <code>src/orchestrator/drainCoordinator.ts</code> lines 1138 to 1141; <code>gitSafetyReason</code>, line 175).</b><br>The catch at the end of a loop iteration gives any error that is not an <code>UnsafeBundleError</code>, <code>UnauthorizedCommitError</code>, <code>RemoteDivergedError</code> or <code>FinalizeStepError</code> the harness reason. In finalize that includes a failed <code>git fetch</code> in <code>assertRemoteState</code> (<code>getRemoteDivergence</code>, <code>src/catalog/git.ts</code> line 193), which throws a plain <code>Error</code>. I ran it on an export of <code>HEAD</code> (<code>58acd82</code>), without this change: with the remote unreachable when finalize starts, the run halts with <code>haltReason: HARNESS_EXECUTION_FAILED</code>, <code>phase: finalize</code> and Git's message. So it is on <code>main</code> today: the owner is told a harness failed when the network did. Nothing is lost, and a retry works once the remote is back. One instance, found by reading the ways out of finalize; a failed push has its own reason (<code>GIT_PUSH_FAILED</code>), and a fetch that fails at a start or a resolve is refused before any run. This change is what makes the name matter, because the reason now decides whether a reply is accepted (fourth blocker). If that blocker is fixed in <code>prepareReply</code> alone, the name stays wrong; giving the fetch a reason of its own would fix both. Not recorded elsewhere: <code>docs/tasks</code> has no mention of <code>gitSafetyReason</code> or <code>assertRemoteState</code>.</p>
+    <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p><b>Not changed here.</b> The reply no longer depends on the name: the fourth blocker is fixed by where the halt came from, not by its reason. The wrong name itself is on <code>main</code> and outside this report; it is recorded for the owner when the report ships, and named in the loop's summary.</p>
+        </div>
+      </div>
+
+  <p>Committed to <code>main</code> 2026-10-07 via drain-task-catalog run (post-review; manual QA waived by loop policy). The three <code>FINDING</code> notes are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>. The code committed is the code the review passed, so the four optional notes of the last round are not acted on: the two tests for a reply to a task that is not first are not written, a reply that holds a NUL character is still accepted, the comment on <code>executionId</code> is as it was, and the three line numbers in the tour are two behind.</p>
+
+  <h2>Rollout</h2>
+  <ul class="timeline">
+    <li><span class="ts">Commit</span> Migration 018 adds one nullable column; older execution records continue nothing.</li>
+    <li class="fix"><span class="ts">After</span> Nothing in the UI sends a reply until #M8.4·2. Until then the action is reached through the API only.</li>
+    <li class="fix"><span class="ts">After</span> Watch the first real reply on each CLI: the turn's record should name the execution it continues and hold the same session ID, and a Codex turn's cost row should be far below the session total.</li>
+  </ul>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-07</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -11,6 +11,7 @@ import {
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
+import { withOperatorNote } from './operatorNote.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -19,9 +20,10 @@ import type { ImplementationPhaseOptions, ImplementationPhaseResult } from '../t
 
 /**
  * Builds the canonical implementation prompt for the target task document.
+ * `operatorNote` is the note of the retry that started the phase, when it had one.
  */
-export function buildImplementationPrompt(taskFilePath: string): string {
-  return `/implement-report ${taskFilePath}`;
+export function buildImplementationPrompt(taskFilePath: string, operatorNote?: string): string {
+  return withOperatorNote(`/implement-report ${taskFilePath}`, operatorNote);
 }
 
 /**
@@ -69,7 +71,7 @@ export async function runImplementationPhase(
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildImplementationPrompt(options.taskFilePath),
+    buildImplementationPrompt(options.taskFilePath, options.operatorNote),
     workingDirectory,
     options.outcomeSchemaDir,
   );
@@ -227,6 +229,7 @@ export async function runImplementationPhase(
         taskStatus: postDecision.taskStatus,
         shouldHalt: true,
         haltReason: postDecision.reason,
+        clarificationQuestions: postDecision.clarificationQuestions,
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,

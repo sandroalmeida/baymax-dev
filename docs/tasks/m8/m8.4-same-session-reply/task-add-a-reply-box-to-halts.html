@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the owner answers a halted agent from the cockpit and watches it continue.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.4·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -24,34 +24,54 @@
   </header>
 
   <h2>Summary</h2>
-  <p>With the <code>reply</code> resolution in place, the owner needs a place to type the answer. This
+  <p>With the <code>reply</code> resolution in place (#M8.4·1, shipped 2026-10-07), the owner needs a place to type the answer. This
      task adds a reply box to the halt modal and to the run details page, so a clarification never requires
-     leaving the UI.</p>
+     leaving the UI. It changes the UI only: the daemon already accepts
+     <code>{ "action": "reply", "taskId", "reply" }</code> on <code>POST /api/queue/resolve</code> and already sends
+     everything the UI needs to decide whether to offer the box.</p>
 
   <h2>Details</h2>
   <p>The transcript stays read-only; the reply box is a separate text field below it.</p>
   <ul>
-    <li><b>Area touched</b> — <code>ui/src/components/HaltModal.tsx</code>, <code>ui/src/haltResolution.ts</code>, the run details component from M8.2, and <code>ui/src/App.tsx</code>.</li>
-    <li><b>Halt modal</b> — for a halt that accepts a reply, it shows the agent's summary and questions, a reply field and a Send reply action next to the existing ones, plus a link to the run details page.</li>
-    <li><b>Run details</b> — the reply box sits under the halted execution's transcript. After sending, the reply appears as an operator entry and the new turn's output streams below it in the same view.</li>
-    <li><b>Reply unavailable</b> — the UI says why (no session recorded, or a harness without resume) and offers a fresh retry labelled as starting a new session without this conversation.</li>
-    <li><b>Session lost</b> — a <code>SESSION_LOST</code> halt explains that the agent's session could not be continued and that nothing further ran.</li>
-    <li><b>Constraint</b> — the existing Retry, Skip, Abort, Clarify and Approve actions keep their behavior. A refused or failed send keeps the typed text.</li>
+    <li><b>Area touched</b> — <code>ui/src/components/HaltModal.tsx</code> (the reply field, the two notices, the retry label, the link; <code>HaltResolutionAction</code> gains <code>reply</code>; <code>HaltModalData</code> gains <code>executionId</code> and <code>readFromReport</code>), <code>ui/src/haltResolution.ts</code> (the request gains <code>reply</code>), <code>ui/src/serverRunState.ts</code> (<code>ServerHalt</code> gains the same two fields), <code>ui/src/components/RunDetailsView.tsx</code> (the run details component from M8.2; <code>ExecutionView</code> gains <code>continuesExecutionId</code>), <code>ui/src/App.tsx</code>, <code>ui/src/theme.css</code>, a new <code>ui/src/replyAvailability.ts</code>, and <code>README.md</code> (the Run details paragraph and the halt paragraph). Tests: <code>test/ui-halt-modal.test.ts</code>, <code>test/ui-run-details.test.tsx</code>, <code>test/helpers/fakeDaemon.tsx</code>, and a new <code>test/ui-reply-availability.test.ts</code>.</li>
+    <li><b>Scope check</b> — the resolution actions are listed in one place in the UI. <code>grep -rn "HaltResolutionAction" ui/src</code> finds the type in <code>HaltModal.tsx</code> and its three uses (<code>HaltModal.tsx</code>, <code>haltResolution.ts</code>, <code>App.tsx</code>); <code>EmergencyControls.tsx</code> only opens the modal. So the reply has two surfaces to add, the modal and the run details page, and no third.</li>
+    <li><b>When a reply is offered</b> — one function, <code>replyAvailability(halt, newestExecution)</code> in <code>ui/src/replyAvailability.ts</code>, decides for both surfaces. It repeats the daemon's checks that need no CLI (<code>prepareReply</code>, <code>src/orchestrator/drainCoordinator.ts</code>), in the daemon's order, and gives the first one that fails as the reason:
+      <ol>
+        <li>the halt's reason is one of the seven the daemon answers with a reply (<code>REPLYABLE_HALT_REASONS</code>, <code>src/orchestrator/phases/reply.ts</code>); any other reason is not a reply halt, and the UI shows neither a field nor a notice for it;</li>
+        <li>the task has an execution, and its newest one is not running (the first record of <code>GET /api/executions?projectId=…&amp;taskId=…</code>, which lists newest first);</li>
+        <li>that execution did not halt as <code>SESSION_LOST</code>;</li>
+        <li>the halt followed that execution (<code>halt.executionId</code> is its ID) or was read from the report (<code>halt.readFromReport</code>);</li>
+        <li>the execution has a session ID;</li>
+        <li>its harness can continue a session: <code>claude</code>, <code>claude-code</code> or <code>codex</code> (<code>replyCommand</code>, <code>src/supervisor/compatibility.ts</code>).</li>
+      </ol>
+      Two things only the daemon knows: whether another unfinished task is ahead in the queue, and whether the installed CLI still lists the resume flags. For those the box is shown, the daemon refuses the send with <code>409</code>, and the UI shows its message. The daemon stays the authority in every case.</li>
+    <li><b>Halt modal</b> — for a halt that accepts a reply, it shows the agent's summary and questions (as today), a reply field and a Send reply action next to the existing ones, plus a link to the run details page. Send reply is disabled while the field is empty or holds only spaces. It posts <code>{ action: "reply", taskId, reply }</code>, with <code>note</code> when the note field is filled, as the other actions do. On success the modal closes, as for a retry. The link closes the modal and opens the task's run details with the output of the execution the reply would continue already open. <code>App.tsx</code> loads the task's newest execution when a halt with a reply reason is shown, and again when the halt changes; until the answer is there, the modal shows neither the field nor a notice. If that read fails, the field is absent and the notice says the check could not be made, with the daemon's own message.</li>
+    <li><b>Run details</b> — the reply box sits under the halted execution's transcript. After sending, the reply appears as an operator entry and the new turn's output streams below it in the same view. In detail: when an execution's output is open, the executions that continue it (<code>continuesExecutionId</code>, followed link by link) are shown below its transcript in order, each as an operator entry and then that turn's own transcript (<code>TranscriptView</code>, live while the turn runs). The operator entry shows the message Baymax sent: the last argument of the reply turn's stored command, which is the owner's text followed by the outcome instruction Baymax adds to every phase prompt. The entry is headed so that this is clear. The reply box is shown under the last of these transcripts when that turn is the task's newest execution, the run is halted on this task, and <code>replyAvailability</code> says a reply is possible. A reply turn keeps its own row in the list. <code>App.tsx</code> gives the page the current halt only while the run is halted, and a handler that posts the reply and refreshes the run state.</li>
+    <li><b>Reply unavailable</b> — the UI says why (no session recorded, or a harness without resume) and offers a fresh retry labelled as starting a new session without this conversation. This applies to a halt with one of the seven reply reasons that fails checks 2 to 6: the reply field is absent, a notice gives the reason in words (no run of this task yet; the run is still going; the last turn was answered by another session; this halt did not follow an agent's run; the run stored no session ID; <i>harness</i> sessions cannot be continued), and the retry button reads <b>Retry in a new session</b>. The run details page shows the same notice where the box would be. For halts that are not reply halts the retry button keeps its label, <b>Retry Task</b>.</li>
+    <li><b>Session lost</b> — a <code>SESSION_LOST</code> halt explains that the agent's session could not be continued and that nothing further ran. There is no reply field, and the retry button reads <b>Retry in a new session</b>.</li>
+    <li><b>Constraint</b> — the existing Retry, Skip, Abort, Clarify and Approve actions keep their behavior, their test IDs and what they post. A refused or failed send keeps the typed text, in both places. No file under <code>src/</code> changes: this task is the UI of a daemon action that exists.</li>
+    <li><b>Left out</b> — sending a retry's note to the agent, and the labels that go with it, are #M8.4·3. The open note on <code>checkFollowing</code> in <code>ui/src/components/TranscriptView.tsx</code> (<code>docs/tasks/m8/notes.md</code>, from #M8.2·2) is a different defect and is not part of this task.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">On a <code>NEEDS_OWNER_DECISION</code> halt, the owner reads the questions, types an answer and sends it without leaving the cockpit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After sending, the continued turn's output appears under the reply on the run details page.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">When a reply is not possible, the reply field is absent and the reason is shown.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A send that the daemon refuses shows the error and keeps the text.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the reply, unavailable and session-lost states.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">On a <code>NEEDS_OWNER_DECISION</code> halt, the owner reads the questions, types an answer and sends it without leaving the cockpit. Shown through the app against the fake daemon: the modal has the agent's summary and questions, the reply field and Send reply; the request to <code>/api/queue/resolve</code> is exactly <code>{ action: "reply", taskId, reply }</code> with the typed text; the modal then closes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After sending, the continued turn's output appears under the reply on the run details page: with the halted execution's output open, the reply turn's record (its <code>continuesExecutionId</code> names the halted execution) is shown below that transcript as an operator entry holding the message sent, followed by its own transcript, and a line that arrives on the socket for the running turn appears there.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The reply box on the run details page is shown only under the turn that is the task's newest execution, only while the run is halted on that task, and it sends the same request as the modal.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">When a reply is not possible, the reply field is absent and the reason is shown, in the modal and on the run details page, and the retry button reads “Retry in a new session”. One test for each of checks 2 to 6 (two for check 2: no execution, and one still running).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A <code>SESSION_LOST</code> halt shows its explanation, no reply field, and the retry button reads “Retry in a new session”.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A halt that is not a reply halt (<code>REVIEW_GATE_FAILED</code>, <code>FOREIGN_GIT_CONFLICT</code>, <code>NEEDS_CLARIFICATION</code>) shows no reply field and no notice, loads no execution for the check, and its retry button reads “Retry Task”. The existing tests of Retry, Skip, Abort, Clarify and Approve pass unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A send that the daemon refuses shows the error and keeps the text. So does a request that fails with no answer. Both hold in the modal and on the run details page.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The UI's two copies of daemon rules cannot drift unseen: a test compares the UI's list of reply reasons with <code>REPLYABLE_HALT_REASONS</code>, and the UI's answer for each harness (<code>claude</code>, <code>claude-code</code>, <code>codex</code>, <code>opencode</code>, <code>homelab</code> and an unknown name) with whether <code>replyCommand</code> gives a command.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the reply, unavailable and session-lost states, and are shown to hold the change. Each of these mutations turns at least one test red, and the files are byte-identical once restored: a reason removed from the UI's list; <code>replyAvailability</code> without the check that the halt followed the execution; without the check for a session ID; a send that clears the text when it is refused; a reply posted as <code>note</code> and not as <code>reply</code>; the continued turns chosen by time and not by <code>continuesExecutionId</code>; the box shown when the run is not halted on this task.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>README.md</code> describes the reply box in both places, <code>npm run ci</code> passes, and <code>git diff --stat HEAD -- src</code> is empty.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.4·1 — the <code>reply</code> resolution.</li>
-    <li>M8.2·2 — the transcript view that the reply box sits under.</li>
+    <li>M8.4·1 — the <code>reply</code> resolution. Done (2026-10-07).</li>
+    <li>M8.2·2 — the transcript view that the reply box sits under. Done (2026-10-07).</li>
+    <li>No open dependency.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -59,7 +79,8 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code>.</li>
+      <li><code>npm run ci</code> passes.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

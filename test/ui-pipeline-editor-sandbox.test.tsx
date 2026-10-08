@@ -299,8 +299,13 @@ describe('pipeline editor: stage sandbox (M8.1·4)', () => {
         harness: 'codex',
         model: 'gpt-6.1-sol',
         sandbox: 'workspace-write',
+        skill: 'review-report',
       });
-      expect(body.implement).toEqual({ harness: 'codex', model: 'gpt-6.1-sol' });
+      expect(body.implement).toEqual({
+        harness: 'codex',
+        model: 'gpt-6.1-sol',
+        skill: 'implement-report',
+      });
     });
   });
 });

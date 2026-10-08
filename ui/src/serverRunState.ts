@@ -30,6 +30,10 @@ export interface ServerHalt {
   /** The summary the agent ended its run with, and what it asked the owner. */
   agentSummary?: string;
   agentQuestions?: string[];
+  /** The harness execution the halt followed; unset when no agent ran for it. */
+  executionId?: string;
+  /** True when the run raised the halt from what the report shows, before any dispatch. */
+  readFromReport?: boolean;
   foreignFiles?: string[];
   timestamp?: string;
 }

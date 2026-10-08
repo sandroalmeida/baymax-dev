@@ -1,0 +1,150 @@
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  DatabaseManager,
+  DEFAULT_MIGRATIONS,
+  DEFAULT_SKILL_SEEDS,
+  MigrationRunner,
+  seedDefaultSkills,
+  SkillStore,
+} from '../src/db/index.js';
+import { OUTCOME_KINDS } from '../src/orchestrator/outcomeReport.js';
+import { PHASE_SKILLS } from '../src/supervisor/smoke.js';
+
+describe('Built-in skill seeding (#M8.5·1)', () => {
+  let dbManager: DatabaseManager;
+  let store: SkillStore;
+  const bodyOf = (key: string) => store.getSkill(key)!.body;
+  /** The text under one heading of a body, up to the next heading of the same or a higher level. */
+  const section = (body: string, heading: string) => {
+    const lines = body.split('\n');
+    const start = lines.indexOf(heading);
+    expect(start, `heading ${heading}`).toBeGreaterThanOrEqual(0);
+    const level = heading.match(/^#+/)![0].length;
+    const end = lines.findIndex(
+      (line, index) => index > start && new RegExp(`^#{1,${level}} `).test(line),
+    );
+    return lines.slice(start, end < 0 ? undefined : end).join('\n');
+  };
+
+  beforeEach(() => {
+    dbManager = new DatabaseManager({ dbPath: ':memory:' });
+    new MigrationRunner(dbManager.getDatabase(), DEFAULT_MIGRATIONS).runPendingMigrations();
+    store = new SkillStore(dbManager.getDatabase());
+    seedDefaultSkills(store);
+  });
+
+  afterEach(() => {
+    dbManager.close();
+  });
+
+  it('seeds the four phase skills, each built-in at version 1 with its hash', () => {
+    const listed = store.listSkills();
+    expect(listed.map((skill) => skill.key).sort()).toEqual([...PHASE_SKILLS].sort());
+    expect(DEFAULT_SKILL_SEEDS.map((seed) => seed.key)).toEqual(PHASE_SKILLS);
+    for (const skill of listed) {
+      const { name, description, body } = store.getSkill(skill.key)!;
+      expect(skill).toMatchObject({ version: 1, isBuiltin: true, name: skill.key });
+      expect(skill.contentHash).toBe(
+        createHash('sha256').update(`${name}\n${description}\n${body}\n`, 'utf8').digest('hex'),
+      );
+      expect(store.listVersions(skill.key)).toHaveLength(1);
+      expect(description).not.toContain('\n');
+    }
+    expect(new Set(listed.map((skill) => skill.contentHash)).size).toBe(4);
+  });
+
+  it('seeds once by key: an edited built-in keeps its edit, and seeding adds no version', () => {
+    const edited = store.updateSkill('review-report', { body: '# Review\n\nThe owner’s text.\n' });
+    expect(edited.version).toBe(2);
+
+    const again = seedDefaultSkills(dbManager.getDatabase());
+    expect(again.map((skill) => skill.key)).toEqual(PHASE_SKILLS);
+    expect(store.getSkill('review-report')).toEqual(edited);
+    expect(store.listVersions('review-report')).toHaveLength(2);
+    for (const key of PHASE_SKILLS.filter((name) => name !== 'review-report')) {
+      expect(store.listVersions(key)).toHaveLength(1);
+    }
+    expect(store.listSkills()).toHaveLength(4);
+  });
+
+  it('seeds a built-in that is missing beside the ones that are there', () => {
+    const db = dbManager.getDatabase();
+    db.prepare("DELETE FROM skill_versions WHERE skill_key = 'refine-report'").run();
+    db.prepare("DELETE FROM skills WHERE key = 'refine-report'").run();
+    const edited = store.updateSkill('implement-report', { name: 'Implement' });
+
+    seedDefaultSkills(store);
+    expect(store.getSkill('refine-report')).toMatchObject({ version: 1, isBuiltin: true });
+    expect(store.getSkill('implement-report')).toEqual(edited);
+  });
+
+  it.each(PHASE_SKILLS)('holds %s as agent-neutral text', (key) => {
+    const { body, description } = store.getSkill(key)!;
+    // No agent's front matter: the text starts with its title.
+    expect(body.startsWith('# ')).toBe(true);
+    expect(body).not.toMatch(/^---$/m);
+    expect(body.endsWith('\n')).toBe(true);
+    // Launching through an agent's own subagent is left out: Baymax starts each phase itself.
+    expect(body).not.toContain('report-reviewer');
+    expect(body.toLowerCase()).not.toContain('subagent');
+    // A skill is named in the neutral form, never with an agent's sigil.
+    const sigil = new RegExp(
+      `(^|[^A-Za-z0-9_./{:-])[/$](${[...PHASE_SKILLS, 'commit-push-task', 'vision'].join('|')})(?![A-Za-z0-9_-])`,
+    );
+    for (const text of [body, description]) expect(text).not.toMatch(sigil);
+    const references = [...body.matchAll(/\{\{skill:([^}]*)\}\}/g)].map((match) => match[1]);
+    expect(references.length).toBeGreaterThan(0);
+    for (const reference of references) expect(reference).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+    expect(body.replace(/\{\{skill:[a-z0-9-]+\}\}/g, '')).not.toContain('{{');
+  });
+
+  it('carries the rules of both installed copies into the merged texts', () => {
+    // From the Codex copies: the guard, first of the sections, in all four.
+    for (const key of PHASE_SKILLS) {
+      const headings = bodyOf(key)
+        .split('\n')
+        .filter((line) => line.startsWith('## '));
+      expect(headings[0]).toBe('## Repository boundary guard — run first');
+    }
+    // From the Claude copies.
+    expect(bodyOf('refine-report')).toContain(
+      '**Scope check — is this defect a property of a set?**',
+    );
+    expect(bodyOf('implement-report')).toContain("**Also run the project's formatter check");
+    expect(bodyOf('implement-report')).toContain('**Prove every assertion that locks a value.**');
+    expect(bodyOf('review-report')).toContain(
+      '### 2b) Out-of-scope findings — record them, never file them',
+    );
+    for (const key of PHASE_SKILLS) expect(bodyOf(key)).toContain('sub-pages');
+  });
+
+  it('tells a reviewer to stop, without scoring, when a required check cannot run', () => {
+    expect(OUTCOME_KINDS).toContain('needs_owner_decision');
+    const body = bodyOf('review-report');
+    const rule = section(body, "### 2c) A required check that cannot run — stop, don't score");
+    expect(rule).toContain('**not a finding about the code**');
+    expect(rule).toContain('**Do not score the review**');
+    expect(rule).toContain("**Leave the report's Status badge unchanged** (`In Review`)");
+    expect(rule).toContain('Do not send the report to rework');
+    expect(rule).toContain('**Report what access is missing**');
+    expect(rule).toContain('the outcome is `needs_owner_decision`');
+    // The rule is read before the score is made.
+    expect(body.indexOf('### 2c)')).toBeLessThan(body.indexOf('### 3) Score confidence'));
+    expect(section(body, '## Guardrails')).toContain(
+      '**A check that cannot run is not a finding.**',
+    );
+  });
+
+  it('tells the rework agent to stop when no review note asks for a code change', () => {
+    const body = bodyOf('address-report-review');
+    const rule = section(body, '### 1b) When no note asks for a code change — stop');
+    expect(rule).toContain('**Do not hand the report back for re-review.**');
+    expect(rule).toContain('Leave the Status badge unchanged (`In progress`)');
+    expect(rule).toContain('say that no review note asks for a code change');
+    expect(rule).toContain('the outcome is `needs_owner_decision`');
+    // The rule is read before any note is addressed.
+    expect(body.indexOf('### 1b)')).toBeLessThan(body.indexOf('### 2) Address every review note'));
+    expect(section(body, '## Guardrails')).toContain('**No code change asked for, no re-review.**');
+  });
+});

@@ -29,6 +29,12 @@ export interface PipelineStageConfig {
    * (`src/types/sandbox.ts`). Unset means no flag is passed and the CLI's own configuration applies.
    */
   sandbox?: string;
+  /**
+   * The key of the skill the stage runs. A stage read from the database always has one; only a
+   * pipeline copy taken before stages had a skill lacks it, and runs its phase's built-in
+   * (`stageSkill`, `src/types/phaseSkills.ts`).
+   */
+  skill?: string;
   parameters?: Record<string, unknown>;
 }
 
@@ -79,6 +85,10 @@ export interface PipelineRow {
   implement_sandbox?: string | null;
   review_sandbox?: string | null;
   rework_sandbox?: string | null;
+  refine_skill?: string | null;
+  implement_skill?: string | null;
+  review_skill?: string | null;
+  rework_skill?: string | null;
   stage_overrides: string | null;
   is_default: number;
   is_builtin: number;

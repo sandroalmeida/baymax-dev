@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
+import {
+  NEW_SESSION_RETRY_LABEL,
+  SESSION_LOST_TEXT,
+  isReplyHalt,
+  replyUnavailableText,
+  type ReplyAvailability,
+} from '../replyAvailability.js';
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve';
+export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply';
 
 /** Review halts the operator may approve past; mirrors the server's list. */
 const APPROVABLE_HALT_REASONS = [
@@ -30,6 +37,10 @@ export interface HaltModalData {
   agentQuestions?: string[];
   /** Heading of the report's newest review verdict, sent with halts that can be approved. */
   latestReview?: string;
+  /** The harness execution the halt followed; unset when no agent ran for it. */
+  executionId?: string;
+  /** True when the run raised the halt from what the report shows, before any dispatch. */
+  readFromReport?: boolean;
   foreignFiles?: string[];
   timestamp?: string;
   metadata?: Record<string, unknown>;
@@ -39,12 +50,24 @@ export interface HaltModalProps {
   isOpen: boolean;
   haltData?: HaltModalData | null;
   isResolving?: boolean;
-  /** Resolves `false` when the server refused the action; the note is then kept for a retry. */
+  /**
+   * Resolves `false` when the server refused the action; the note and the reply are then kept
+   * for another try.
+   */
   onResolve?: (
     action: HaltResolutionAction,
     note?: string,
     answers?: string[],
+    reply?: string,
   ) => Promise<boolean | void> | boolean | void;
+  /**
+   * Whether this halt can be answered in the agent's own session. Null or unset for a halt a
+   * reply does not answer, and until the check is made: the modal then shows no field and no
+   * notice.
+   */
+  reply?: ReplyAvailability | null;
+  /** Opens the halted task's run details page. */
+  onOpenRunDetails?: () => void;
   /** Why the server refused the last resolution; the halt stays open while this is shown. */
   resolveError?: string | null;
   onClose?: () => void;
@@ -93,6 +116,8 @@ export function HaltModal({
   isResolving = false,
   onResolve,
   resolveError = null,
+  reply = null,
+  onOpenRunDetails,
   onClose,
   className = '',
 }: HaltModalProps): React.JSX.Element | null {
@@ -125,9 +150,23 @@ export function HaltModal({
   const [confirmingApproval, setConfirmingApproval] = useState<boolean>(false);
   const hasNote = resolutionNote.trim().length > 0;
 
-  // A new halt never inherits the previous halt's answers or a half-made approval.
+  // The reply is the next message of the agent's own session. Without that session a retry is
+  // the way on, and it starts a new one.
+  const [replyText, setReplyText] = useState<string>('');
+  const sessionLost = haltData?.reason === 'SESSION_LOST';
+  const canReply = reply?.available === true;
+  const replyUnavailable = reply && !reply.available ? reply : null;
+  const retryStartsNewSession = sessionLost || replyUnavailable !== null;
+  const hasReply = replyText.trim().length > 0;
+  const showRunDetailsLink =
+    Boolean(onOpenRunDetails) &&
+    Boolean(haltData?.taskId) &&
+    (sessionLost || isReplyHalt(haltData?.reason));
+
+  // A new halt never inherits the previous halt's answers, its reply or a half-made approval.
   useEffect(() => {
     setAnswers([]);
+    setReplyText('');
     setConfirmingApproval(false);
   }, [haltData]);
   const answersComplete =
@@ -192,18 +231,25 @@ export function HaltModal({
     let applied: boolean | void = true;
     try {
       if (onResolve) {
-        applied = await onResolve(
-          action,
-          resolutionNote.trim() || undefined,
-          action === 'clarify'
-            ? questions.map((_q, idx) => (answers[idx] ?? '').trim())
-            : undefined,
-        );
+        const note = resolutionNote.trim() || undefined;
+        applied =
+          action === 'reply'
+            ? await onResolve(action, note, undefined, replyText.trim())
+            : await onResolve(
+                action,
+                note,
+                action === 'clarify'
+                  ? questions.map((_q, idx) => (answers[idx] ?? '').trim())
+                  : undefined,
+              );
       }
     } finally {
       setInternalResolving(false);
       setConfirmingApproval(false);
-      if (applied !== false) setResolutionNote('');
+      if (applied !== false) {
+        setResolutionNote('');
+        setReplyText('');
+      }
     }
   };
 
@@ -274,6 +320,50 @@ export function HaltModal({
                 </ul>
               )}
             </div>
+          )}
+
+          {/* A lost session: nothing ran after it, and no reply can reach it. */}
+          {sessionLost && (
+            <p className="halt-modal-reply-notice" data-testid="halt-modal-session-lost">
+              {SESSION_LOST_TEXT}
+            </p>
+          )}
+
+          {/* The owner's answer, sent as the next message of the agent's own session. */}
+          {canReply && (
+            <div className="halt-modal-section halt-modal-reply" data-testid="halt-modal-reply">
+              <label htmlFor="halt-reply-input" className="halt-modal-section-title">
+                Reply to the agent
+              </label>
+              <textarea
+                id="halt-reply-input"
+                className="baymax-input halt-modal-answer-input"
+                data-testid="halt-modal-reply-input"
+                placeholder="Your answer. It is sent as the next message of the agent's own session."
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                disabled={effectiveResolving}
+              />
+            </div>
+          )}
+          {replyUnavailable && (
+            <p className="halt-modal-reply-notice" data-testid="halt-modal-reply-unavailable">
+              {replyUnavailableText(replyUnavailable)}
+            </p>
+          )}
+          {showRunDetailsLink && (
+            <p className="halt-modal-run-details">
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--sm"
+                data-testid="halt-modal-run-details-link"
+                onClick={onOpenRunDetails}
+                disabled={effectiveResolving}
+              >
+                Open run details
+              </button>{' '}
+              to read what the agent did{canReply ? ', or to reply from there' : ''}.
+            </p>
           )}
 
           {/* Context Meta Pills */}
@@ -508,15 +598,34 @@ export function HaltModal({
               </button>
             )}
 
+            {canReply && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--primary"
+                data-testid="halt-resolve-reply-btn"
+                onClick={() => handleAction('reply')}
+                disabled={effectiveResolving || !hasReply}
+                title={
+                  hasReply ? "Send the reply to the agent's own session" : 'Write the reply first'
+                }
+              >
+                {effectiveResolving ? 'Sending...' : 'Send reply'}
+              </button>
+            )}
+
             <button
               type="button"
               className="baymax-btn baymax-btn--primary"
               data-testid="halt-resolve-retry-btn"
               onClick={() => handleAction('retry')}
               disabled={effectiveResolving}
-              title="Retry the halted task execution"
+              title={
+                retryStartsNewSession
+                  ? 'Start the phase again in a new session, without this conversation'
+                  : 'Retry the halted task execution'
+              }
             >
-              Retry Task
+              {retryStartsNewSession ? NEW_SESSION_RETRY_LABEL : 'Retry Task'}
             </button>
           </div>
         </div>

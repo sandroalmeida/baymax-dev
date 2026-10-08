@@ -6,6 +6,7 @@ import { staticDocsRoutes } from './routes/staticDocs.js';
 import { catalogsRoutes } from './routes/catalogs.js';
 import { tasksRoutes } from './routes/tasks.js';
 import { pipelinesRoutes } from './routes/pipelines.js';
+import { skillsRoutes } from './routes/skills.js';
 import { haltResolutionRoutes } from './routes/haltResolution.js';
 import { costsRoutes } from './routes/costs.js';
 import { executionsRoutes } from './routes/executions.js';
@@ -136,6 +137,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.register(catalogsRoutes, { docsRoot: options?.docsRoot });
   app.register(tasksRoutes, { docsRoot: options?.docsRoot });
   app.register(pipelinesRoutes);
+  app.register(skillsRoutes);
   app.register(haltResolutionRoutes);
   app.register(costsRoutes);
   app.register(executionsRoutes);

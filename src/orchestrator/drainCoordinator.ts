@@ -32,8 +32,13 @@ import { runFinalizeVerification } from './phases/finalize.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
 import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
-import { DrainStateMachine, readStatusBadge } from './stateMachine.js';
-import { applyClarification } from './clarification.js';
+import {
+  DrainStateMachine,
+  evaluateTaskContent,
+  extractClarificationQuestions,
+  readStatusBadge,
+} from './stateMachine.js';
+import { applyClarification, buildClarificationMessage } from './clarification.js';
 import {
   agentHaltFields,
   isReportHalt,
@@ -134,6 +139,21 @@ export class DrainResolveError extends Error {
   }
 }
 
+/**
+ * A session cannot be continued. The message is what a reply is refused with; `why` says the same
+ * to a clarify, which is not refused and goes on in a new session.
+ */
+class SessionUnavailableError extends DrainResolveError {
+  constructor(
+    message: string,
+    readonly why: string,
+    /** Set when the check that failed is a task ahead in the queue: the run takes that one first. */
+    readonly runsFirst = false,
+  ) {
+    super(message, 409);
+  }
+}
+
 export interface DrainResolveInput {
   action: HaltResolutionAction;
   taskId?: string;
@@ -143,15 +163,28 @@ export interface DrainResolveInput {
   reply?: string;
 }
 
-/** A reply the operator sent, held until the run reaches its task and continues the session. */
-interface PendingReply {
-  taskId: string;
-  text: string;
-  /** The execution whose session the reply continues. */
+/** The session a turn continues, and what that session ran with. */
+interface ContinuedSession {
+  /** The execution whose session is continued. */
   continued: ExecutionRecord & { sessionId: string };
   phase: HarnessPhase;
   /** That execution's own harness, model, effort and sandbox, with its stage's parameters. */
   stageConfig: PipelineStageConfig;
+}
+
+/**
+ * A message for a halted agent's own session, held until the run reaches its task: a reply the
+ * operator sent, or the answers of a clarification.
+ */
+interface PendingReply extends ContinuedSession {
+  taskId: string;
+  text: string;
+}
+
+/** A retry's note, held until the run starts the next harness phase of the task it was given for. */
+interface PendingNote {
+  taskId: string;
+  text: string;
 }
 
 export interface DrainResolveOutcome {
@@ -159,6 +192,11 @@ export interface DrainResolveOutcome {
   message: string;
   previousHalt: HaltEvent | null;
   status: DrainRunStatus;
+  /**
+   * On a `clarify` only: `continued` when the answers go to the refine session that asked, `new`
+   * when the task goes on in a new session.
+   */
+  session?: 'continued' | 'new';
 }
 
 class UnsafeBundleError extends Error {}
@@ -280,8 +318,13 @@ export class DrainCoordinator {
   private readonly finalizeProgress = new Map<string, FinalizeProgress>();
   private haltEvent: HaltEvent | null = null;
   private resolutions: DrainRunResolution[] = [];
-  /** Set by a `reply` resolution and taken by the run when it reaches that task. */
+  /**
+   * Set by a `reply`, or by a `clarify` that continues the refine session, and taken by the run
+   * when it reaches that task.
+   */
   private pendingReply: PendingReply | null = null;
+  /** Set by a `retry` that has a note, and taken by the first harness phase of that task. */
+  private pendingNote: PendingNote | null = null;
   /** Set while an abort or a daemon stop is taking the run down; the loop exits at its next check. */
   private interruption: 'abort' | 'shutdown' | null = null;
   /** Aborted with every interruption: kills in-flight fetches and pushes. */
@@ -565,6 +608,19 @@ export class DrainCoordinator {
             400,
           );
         }
+        if (input.answers.some((answer) => answer.includes('\0'))) {
+          throw new DrainResolveError(
+            'An answer cannot hold a NUL character: it cannot be passed to the agent',
+            400,
+          );
+        }
+      }
+      // A retry's note becomes part of a command argument, which cannot hold a NUL character.
+      if (input.action === 'retry' && input.note?.includes('\0')) {
+        throw new DrainResolveError(
+          'A retry note cannot hold a NUL character: it cannot be passed to the agent',
+          400,
+        );
       }
 
       if (input.action === 'approve') {
@@ -595,6 +651,18 @@ export class DrainCoordinator {
       const reply =
         input.action === 'reply'
           ? await this.prepareReply(input, item ?? null, repositoryPath, items)
+          : null;
+      // Decided before anything is written. Either way the clarify is applied: where the refine
+      // session that asked cannot be continued, the task goes on in a new one, as it always did.
+      const clarification =
+        input.action === 'clarify'
+          ? await this.prepareClarification(
+              input.answers!.map((answer) => answer.trim()),
+              item!,
+              taskFilePath!,
+              repositoryPath,
+              items,
+            )
           : null;
 
       // Skip leaves the halted task behind, so its bundle cannot ride along into the next task.
@@ -662,11 +730,22 @@ export class DrainCoordinator {
         action: input.action,
         taskId: haltedTaskId ?? undefined,
         note: input.note,
+        ...(clarification
+          ? {
+              detail: clarification.pending
+                ? `continuing the refine session ${clarification.pending.continued.sessionId}.`
+                : clarification.runsFirst
+                  ? `no session is continued: ${clarification.why}. The run takes that task first.`
+                  : `the task goes on in a new session: ${clarification.why}.`,
+            }
+          : {}),
       });
       this.haltEvent = null;
       this.status.state = 'running';
       this.status.message = null;
-      this.pendingReply = reply;
+      this.pendingReply = reply ?? clarification?.pending ?? null;
+      const note = input.action === 'retry' ? input.note?.trim() : undefined;
+      this.pendingNote = note && haltedTaskId ? { taskId: haltedTaskId, text: note } : null;
       this.persist();
       this.pending = this.run(items, repositoryPath)
         .catch((error: unknown) => {
@@ -677,16 +756,24 @@ export class DrainCoordinator {
         .finally(() => {
           if (this.pendingReply) {
             console.error(
-              `[baymax] the reply to task ${this.pendingReply.taskId} was not sent: the run ended before it reached the task`,
+              `[baymax] the message for the session of task ${this.pendingReply.taskId} was not sent: the run ended before it reached the task`,
             );
           }
           this.pendingReply = null;
+          // A note the run gave to no phase ends with the run too: it stays on the run's record.
+          if (this.pendingNote) {
+            console.error(
+              `[baymax] the retry note for task ${this.pendingNote.taskId} reached no agent: the run ended before it started a phase for the task`,
+            );
+          }
+          this.pendingNote = null;
         });
       return {
         action: input.action,
         message: resolution.message ?? '',
         previousHalt,
         status: this.getStatus(),
+        ...(clarification ? { session: clarification.pending ? 'continued' : 'new' } : {}),
       };
     } finally {
       this.resolving = false;
@@ -719,6 +806,67 @@ export class DrainCoordinator {
         409,
       );
     }
+    return {
+      taskId: item.id,
+      text,
+      ...(await this.sessionToContinue(item, repositoryPath, items)),
+    };
+  }
+
+  /**
+   * What a clarification does once its answers are in the report. The refine session that asked
+   * is continued with them when the report then calls for refine and that session passes every
+   * check a reply's session must pass. Otherwise `why` says which check failed, and the task
+   * goes on from the report in a new session.
+   */
+  private async prepareClarification(
+    answers: string[],
+    item: QueueItemRecord,
+    taskFilePath: string,
+    repositoryPath: string,
+    items: QueueItemRecord[],
+  ): Promise<{ pending: PendingReply } | { pending: null; why: string; runsFirst?: boolean }> {
+    const content = await fs.readFile(taskFilePath, 'utf8');
+    const next = evaluateTaskContent(
+      applyClarification(content, answers, new Date().toISOString().slice(0, 10)),
+    );
+    if (next.action !== 'dispatch' || next.phase !== 'refine') {
+      return {
+        pending: null,
+        why:
+          next.action === 'dispatch'
+            ? `with the answers written, the report calls for ${next.phase}, not refine`
+            : 'with the answers written, the report does not call for refine',
+      };
+    }
+    try {
+      return {
+        pending: {
+          taskId: item.id,
+          text: buildClarificationMessage(extractClarificationQuestions(content), answers),
+          ...(await this.sessionToContinue(item, repositoryPath, items, 'refine')),
+        },
+      };
+    } catch (error) {
+      if (error instanceof SessionUnavailableError) {
+        return { pending: null, why: error.why, runsFirst: error.runsFirst };
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The session of the task's newest execution, when a turn may continue it: a finished execution
+   * that this halt followed, with a stored session on a CLI that can continue one. `onlyPhase`
+   * narrows it to an execution of that phase. Anything else throws, and says why.
+   */
+  private async sessionToContinue(
+    item: QueueItemRecord,
+    repositoryPath: string,
+    items: QueueItemRecord[],
+    onlyPhase?: HarnessPhase,
+  ): Promise<ContinuedSession> {
+    const reason = this.haltEvent?.reason === undefined ? undefined : String(this.haltEvent.reason);
     // An accepted reply is the next thing the run does. The run takes the queue from the top, so
     // a task ahead of this one that is neither finished nor skipped would run first (the queue
     // can be reordered while a run is halted), and the reply would wait on it or be lost.
@@ -727,9 +875,10 @@ export class DrainCoordinator {
       if (this.status.skippedTaskIds.includes(earlier.id)) continue;
       const file = await resolveTaskFile(repositoryPath, earlier.href);
       if ((await new DrainStateMachine().evaluateFile(file)).action !== 'complete') {
-        throw new DrainResolveError(
+        throw new SessionUnavailableError(
           `Task ${earlier.id} is ahead of ${item.id} in the queue and is not finished, so the run would not send this reply next; finish, skip or reorder it first`,
-          409,
+          `task ${earlier.id} is ahead of ${item.id} in the queue and is not finished`,
+          true,
         );
       }
     }
@@ -737,15 +886,27 @@ export class DrainCoordinator {
       item.queueId,
     );
     if (!continued) {
-      throw new DrainResolveError(`Task ${item.id} has no execution to reply to`, 409);
+      throw new SessionUnavailableError(
+        `Task ${item.id} has no execution to reply to`,
+        `task ${item.id} has no execution`,
+      );
+    }
+    if (onlyPhase && continued.phase !== onlyPhase) {
+      throw new SessionUnavailableError(
+        `Execution ${continued.id} is a ${continued.phase} execution, not ${onlyPhase}`,
+        `the task's newest execution is a ${continued.phase} execution, not ${onlyPhase}`,
+      );
     }
     if (continued.state === 'running') {
-      throw new DrainResolveError(`Execution ${continued.id} is still running`, 409);
+      throw new SessionUnavailableError(
+        `Execution ${continued.id} is still running`,
+        `execution ${continued.id} is still running`,
+      );
     }
     if (continued.haltReason === 'SESSION_LOST') {
-      throw new DrainResolveError(
+      throw new SessionUnavailableError(
         `Execution ${continued.id} was answered by another session, so the agent's session cannot be continued from it; retry starts the phase again`,
-        409,
+        `execution ${continued.id} was answered by another session, so the agent's session cannot be continued from it`,
       );
     }
     // The reply goes to the agent that halted. That is the newest execution only when this very
@@ -757,23 +918,26 @@ export class DrainCoordinator {
     const readFromReport =
       this.haltEvent?.readFromReport === true && this.haltEvent.taskId === item.id;
     if (!followsExecution && !readFromReport) {
-      throw new DrainResolveError(
+      throw new SessionUnavailableError(
         `This ${reason} halt did not follow an agent's execution (the newest is ${continued.phase} ${continued.id}), so there is no session that halted with it`,
-        409,
+        `this halt did not follow the task's newest execution (${continued.phase} ${continued.id})`,
       );
     }
     const sessionId = continued.sessionId;
     if (!sessionId) {
-      throw new DrainResolveError(
+      throw new SessionUnavailableError(
         `Execution ${continued.id} stored no session ID, so there is no session to reply to; retry starts the phase again`,
-        409,
+        `execution ${continued.id} stored no session ID`,
       );
     }
     const phase = (['refine', 'implement', 'review', 'rework'] as const).find(
       (candidate) => candidate === continued.phase,
     );
     if (!phase) {
-      throw new DrainResolveError(`A ${continued.phase} execution cannot be replied to`, 409);
+      throw new SessionUnavailableError(
+        `A ${continued.phase} execution cannot be replied to`,
+        `a ${continued.phase} execution has no session to continue`,
+      );
     }
     // What the session ran with, not what the pipeline says now. The stage gives its parameters
     // (the time limit) when it is still a stage of the same harness.
@@ -788,9 +952,9 @@ export class DrainCoordinator {
     };
     // Decided from the harness first, before an adapter is built for it.
     if (!replyCommand(stageConfig)) {
-      throw new DrainResolveError(
+      throw new SessionUnavailableError(
         `Reply is not available for ${continued.harness} stages: their sessions cannot be continued`,
-        409,
+        `${continued.harness} sessions cannot be continued`,
       );
     }
     let adapter: HarnessAdapter;
@@ -799,22 +963,24 @@ export class DrainCoordinator {
         this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??
         resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor);
     } catch (error) {
-      throw new DrainResolveError(error instanceof Error ? error.message : String(error), 409);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new SessionUnavailableError(message, message);
     }
     if (!adapter.resumesSessions) {
-      throw new DrainResolveError(
+      throw new SessionUnavailableError(
         `Reply is not available for ${continued.harness} stages: ${adapter.name} cannot continue a session`,
-        409,
+        `${adapter.name} cannot continue a session`,
       );
     }
     const issues = (await this.compatibilityChecker()?.checkReply(phase, stageConfig)) ?? [];
     if (issues.length > 0) {
-      throw new DrainResolveError(
-        `Reply preflight failed: ${issues.map((issue) => issue.message).join('; ')}`,
-        409,
+      const found = issues.map((issue) => issue.message).join('; ');
+      throw new SessionUnavailableError(
+        `Reply preflight failed: ${found}`,
+        `the CLI check failed: ${found}`,
       );
     }
-    return { taskId: item.id, text, continued: { ...continued, sessionId }, phase, stageConfig };
+    return { continued: { ...continued, sessionId }, phase, stageConfig };
   }
 
   /** Retry and clarify keep the halted task's bundle; anything else must leave a clean tree. */
@@ -1034,6 +1200,8 @@ export class DrainCoordinator {
         // A reply continues the halted phase's own session: the phase is the one that halted,
         // not the one the badge would start, and the halt the badge still shows is not raised again.
         const reply = this.pendingReply?.taskId === item.id ? this.pendingReply : null;
+        // A retry's note is for this task alone, and for the first harness phase it starts.
+        const note = this.pendingNote?.taskId === item.id ? this.pendingNote.text : undefined;
         if (decision.action === 'halt' && !reply) {
           this.halt(decision.message ?? `Halted: ${decision.reason}`, decision.reason, item.id, {
             clarificationQuestions: decision.clarificationQuestions,
@@ -1090,6 +1258,8 @@ export class DrainCoordinator {
         });
         // Taken here, once: whatever the turn leads to, the next iteration is an ordinary one.
         if (reply) this.pendingReply = null;
+        // The note the same: this phase gets it, or it is finalize, which has no agent to tell.
+        if (note !== undefined) this.pendingNote = null;
         // Set once a harness phase starts, so a halt it leads to is written onto its record.
         let executionId: string | undefined;
         // What that execution's agent reported; every halt written onto its record carries it.
@@ -1112,6 +1282,7 @@ export class DrainCoordinator {
               executionId,
               item,
               reply,
+              note,
             );
             report = result.outcomeReport;
             // Every harness execution costs something, so it is recorded whatever its outcome.
@@ -1152,6 +1323,10 @@ export class DrainCoordinator {
                     }
                   : {}),
                 latestReview: await this.latestReview(taskFilePath, result.haltReason),
+                // The questions a clarification halt asks, as the runner read them from the report.
+                ...('clarificationQuestions' in result && result.clarificationQuestions
+                  ? { clarificationQuestions: result.clarificationQuestions }
+                  : {}),
                 ...agentHaltFields(report),
                 executionId,
               });
@@ -1261,6 +1436,8 @@ export class DrainCoordinator {
     executionId: string,
     item: QueueItemRecord,
     reply: PendingReply | null = null,
+    /** The note of the retry that starts this phase; a reply turn never has one. */
+    operatorNote?: string,
   ) {
     if (!stageConfig) throw new Error(`No pipeline stage configured for ${phase}`);
     await this.assertProjectStillRegistered(repositoryPath);
@@ -1306,15 +1483,16 @@ export class DrainCoordinator {
           sessionId: reply.continued.sessionId,
         });
       }
+      const started = { ...options, operatorNote };
       switch (phase) {
         case 'refine':
-          return runRefinementPhase(options);
+          return runRefinementPhase(started);
         case 'implement':
-          return runImplementationPhase(options);
+          return runImplementationPhase(started);
         case 'review':
-          return runReviewPhase(options);
+          return runReviewPhase(started);
         case 'rework':
-          return runReworkPhase(options);
+          return runReworkPhase(started);
       }
     };
     try {

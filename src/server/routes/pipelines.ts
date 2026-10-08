@@ -4,6 +4,7 @@ import { PipelineStore } from '../../db/pipelines.js';
 import { HarnessModelStore } from '../../db/harnessModels.js';
 import { ProjectStore } from '../../db/projects.js';
 import { QueueStore } from '../../db/queue.js';
+import { SkillStore } from '../../db/skills.js';
 import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator/phases/refine.js';
 import type { PipelineRecord } from '../../db/types.js';
 import { stageOverridesSchema, stageParametersSchema } from '../../orchestrator/stageParameters.js';
@@ -15,11 +16,18 @@ import { stageOverridesSchema, stageParametersSchema } from '../../orchestrator/
  */
 const sandboxSchema = z.string().trim().min(1).nullable().optional();
 
+/** A stage's skill: the key of a stored skill. Whether the key exists is checked on the save. */
+const skillSchema = z
+  .string({ required_error: 'Skill is required' })
+  .trim()
+  .min(1, 'Skill is required');
+
 export const stageConfigSchema = z.object({
   harness: z.string().trim().min(1, 'Harness is required'),
   model: z.string().trim().min(1, 'Model is required'),
   effort: z.string().trim().min(1).optional(),
   sandbox: sandboxSchema.transform((value) => value ?? undefined),
+  skill: skillSchema,
   parameters: stageParametersSchema.optional(),
 });
 
@@ -28,6 +36,8 @@ export const updateStageConfigSchema = z.object({
   model: z.string().trim().min(1).optional(),
   effort: z.string().trim().min(1).optional(),
   sandbox: sandboxSchema,
+  // Left out, the stage keeps its skill; a stage cannot be saved without one.
+  skill: skillSchema.optional(),
   parameters: stageParametersSchema.optional(),
 });
 
@@ -98,6 +108,23 @@ export function catalogModelProblem(
     }
     if (entry.verificationStatus === 'failed') {
       return `Stage "${stage}": model "${model}" failed its ${harness} verification${entry.verificationError ? `: ${entry.verificationError}` : ''}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * A stage may only name a skill the registry holds. Only the stages a request sets a skill for
+ * are checked: no skill can be deleted, so a saved key is one that exists.
+ */
+export function stageSkillProblem(
+  skills: SkillStore,
+  requested: Partial<Record<StageName, { skill?: string } | undefined>>,
+): string | null {
+  for (const stage of STAGES) {
+    const key = requested[stage]?.skill;
+    if (key !== undefined && !skills.getSkill(key)) {
+      return `Stage "${stage}": no skill with key "${key}"`;
     }
   }
   return null;
@@ -302,10 +329,9 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       });
     }
 
-    const problem = catalogModelProblem(
-      new HarnessModelStore(app.db!.getDatabase()),
-      parseResult.data,
-    );
+    const problem =
+      catalogModelProblem(new HarnessModelStore(app.db!.getDatabase()), parseResult.data) ??
+      stageSkillProblem(new SkillStore(app.db!.getDatabase()), parseResult.data);
     if (problem) {
       return reply.status(400).send({
         error: { code: 'BAD_REQUEST', message: problem, statusCode: 400 },
@@ -363,11 +389,12 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         });
       }
 
-      const problem = catalogModelProblem(
-        new HarnessModelStore(app.db!.getDatabase()),
-        parseResult.data,
-        existing,
-      );
+      const problem =
+        catalogModelProblem(
+          new HarnessModelStore(app.db!.getDatabase()),
+          parseResult.data,
+          existing,
+        ) ?? stageSkillProblem(new SkillStore(app.db!.getDatabase()), parseResult.data);
       if (problem) {
         return reply.status(400).send({
           error: { code: 'BAD_REQUEST', message: problem, statusCode: 400 },

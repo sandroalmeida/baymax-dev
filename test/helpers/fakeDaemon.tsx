@@ -116,6 +116,11 @@ export interface FakeDaemon {
   rejectPipelineWrite: string | null;
   /** `GET /api/pipelines/:id/archive-preview` answers, keyed by pipeline id. */
   archivePreviews: Record<string, unknown>;
+  /**
+   * What `POST /api/queue/resolve` answers to a `retry` or a `reply`. Unset: unsupported, as
+   * before. A refusal answers 409 with its message; an accepted one sets the run going.
+   */
+  resolve: { refuse: string } | { accept: true } | null;
   /** Every request fails as if the daemon were down. */
   down: boolean;
   /** Requests whose URL starts with a held prefix wait until `release(prefix)`. */
@@ -166,6 +171,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     transcripts: {},
     transcriptError: null,
     rateCards: [],
+    resolve: null,
     down: false,
     hold(prefix) {
       let resolve = () => {};
@@ -298,6 +304,14 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
           daemon.halt = null;
           return json({ data: { message: 'aborted', run: daemon.run } });
         }
+        if (daemon.resolve && 'refuse' in daemon.resolve) {
+          return json({ error: { message: daemon.resolve.refuse } }, 409);
+        }
+        if (daemon.resolve && (body.action === 'retry' || body.action === 'reply')) {
+          daemon.run = { ...daemon.run, state: 'running' };
+          daemon.halt = null;
+          return json({ data: { message: `resolved via ${body.action}`, run: daemon.run } });
+        }
         return json({ error: { message: 'unsupported in fake' } }, 409);
       }
       if (url === '/api/harnesses/models' && method === 'POST') {
@@ -354,12 +368,15 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
           await new Promise((resolve) => setTimeout(resolve, daemon.executionsDelayMs));
         }
         if (failure) return json({ error: { message: failure.message } }, failure.status);
+        const limit = Number(query.get('limit') ?? snapshot.length);
         return json({
-          data: snapshot.filter(
-            (execution) =>
-              (!query.get('taskId') || execution.taskId === query.get('taskId')) &&
-              (!query.get('projectId') || execution.projectId === query.get('projectId')),
-          ),
+          data: snapshot
+            .filter(
+              (execution) =>
+                (!query.get('taskId') || execution.taskId === query.get('taskId')) &&
+                (!query.get('projectId') || execution.projectId === query.get('projectId')),
+            )
+            .slice(0, limit),
         });
       }
       const transcript = /^\/api\/executions\/([^/?]+)\/transcript(?:\?(.*))?$/.exec(url);

@@ -122,6 +122,32 @@ export function stageCommand(stage: PipelineStageConfig): StageCommand | null {
   return null;
 }
 
+/**
+ * The command line an adapter emits to continue a session with a reply, reduced to what is
+ * checked before one is sent. Null for a harness whose adapter cannot continue a session.
+ */
+export function replyCommand(stage: PipelineStageConfig): StageCommand | null {
+  const harness = stage.harness.toLowerCase();
+  if (harness === 'claude' || harness === 'claude-code') {
+    const command = stageCommand(stage)!;
+    return {
+      ...command,
+      flags: [...command.flags.filter((flag) => flag !== '-p'), '--resume', '-p'],
+    };
+  }
+  if (harness === 'codex') {
+    // `exec resume` takes the sandbox as a config override, as it takes the effort.
+    const flags = ['--model'];
+    if (stage.effort || stage.sandbox) flags.push('-c');
+    return {
+      binary: 'codex',
+      helpArgs: ['exec', 'resume', '--help'],
+      flags: [...flags, '--output-schema', '--json'],
+    };
+  }
+  return null;
+}
+
 function listsFlag(help: string, flag: string): boolean {
   const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(^|[\\s,\\[])${escaped}([\\s,=\\]<]|$)`, 'm').test(help);
@@ -187,7 +213,20 @@ export class HarnessCompatibilityChecker {
     stage: PipelineStageConfig,
     versions: Map<string, Promise<string>> = new Map(),
   ): Promise<CompatibilityIssue[]> {
-    const command = stageCommand(stage);
+    return this.checkCommand(phase, stage, stageCommand(stage), versions);
+  }
+
+  /** Checks the command that continues one of this stage's sessions with a reply. */
+  async checkReply(phase: string, stage: PipelineStageConfig): Promise<CompatibilityIssue[]> {
+    return this.checkCommand(phase, stage, replyCommand(stage), new Map());
+  }
+
+  private async checkCommand(
+    phase: string,
+    stage: PipelineStageConfig,
+    command: StageCommand | null,
+    versions: Map<string, Promise<string>>,
+  ): Promise<CompatibilityIssue[]> {
     if (!command) {
       return [
         {

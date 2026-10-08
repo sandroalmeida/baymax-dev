@@ -26,6 +26,7 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
 
     it('formats canonical halt reason codes into user-friendly badge labels', () => {
       expect(formatHaltReasonLabel('REWORK_LIMIT_EXCEEDED')).toBe('Rework Cap Exceeded');
+      expect(formatHaltReasonLabel('SESSION_LOST')).toBe('Agent Session Lost');
       expect(formatHaltReasonLabel('PROCESS_CRASH')).toBe('CLI Subprocess Crash');
       expect(formatHaltReasonLabel('NON_ZERO_EXIT')).toBe('Non-Zero Exit Code');
       expect(formatHaltReasonLabel('UNCAUGHT_EXCEPTION')).toBe('Uncaught Exception');

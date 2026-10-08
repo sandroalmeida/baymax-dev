@@ -254,3 +254,42 @@ export interface UpdateDeveloperSubscriptionInput {
   renewalDay?: number;
   isActive?: boolean;
 }
+
+/** One saved state of a skill: its name, description and body, as they were at that version. */
+export interface SkillVersionSummary {
+  version: number;
+  name: string;
+  description: string;
+  /** SHA-256, in hex, of the name, the description and the body, each followed by a newline. */
+  contentHash: string;
+  createdAt: string;
+}
+
+/** A skill at one version, without its body. In a list, the version is the current one. */
+export interface SkillSummary extends SkillVersionSummary {
+  /** Stable identity, kebab-case; it names the skill in a pipeline stage and in an agent's folder. */
+  key: string;
+  /** True for the skills Baymax seeds; an edited built-in stays built-in. */
+  isBuiltin: boolean;
+  /** When the skill was last saved; `createdAt` is when the version shown was. */
+  updatedAt: string;
+}
+
+/** A skill at one version with its body: agent-neutral Markdown, with no agent's front matter. */
+export interface SkillRecord extends SkillSummary {
+  body: string;
+}
+
+export interface CreateSkillInput {
+  key: string;
+  name: string;
+  description: string;
+  body: string;
+  isBuiltin?: boolean;
+}
+
+export interface UpdateSkillInput {
+  name?: string;
+  description?: string;
+  body?: string;
+}

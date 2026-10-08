@@ -72,6 +72,54 @@ if (prompt === 'failing task') {
     ]);
   });
 
+  it('continues a session with --resume, and keeps every other flag (M8.4·1)', () => {
+    const adapter = new ClaudeCodeAdapter({
+      model: 'claude-opus-5-5',
+      reasoningEffort: 'high',
+      sandbox: 'acceptEdits',
+    });
+    expect(adapter.resumesSessions).toBe(true);
+    // Claude's usage on a continued turn is the turn's own.
+    expect((adapter as { reportsSessionUsage?: boolean }).reportsSessionUsage).toBeUndefined();
+    const schema = { type: 'object' };
+    expect(
+      adapter.buildArgs('Use the executions table.', {
+        outputSchema: schema,
+        resumeSessionId: 'session-1',
+      }),
+    ).toEqual([
+      '--model',
+      'claude-opus-5-5',
+      '--effort',
+      'high',
+      '--permission-mode',
+      'acceptEdits',
+      '--json-schema',
+      JSON.stringify(schema),
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--resume',
+      'session-1',
+      '-p',
+      // The options end here: the message is free text and may begin with a hyphen.
+      '--',
+      'Use the executions table.',
+    ]);
+    expect(adapter.buildArgs('--model x', { resumeSessionId: 'session-1' }).slice(-3)).toEqual([
+      '-p',
+      '--',
+      '--model x',
+    ]);
+    // A phase prompt is a slash command, and is built as before.
+    expect(adapter.buildArgs('/refine-report a.html').slice(-2)).toEqual([
+      '-p',
+      '/refine-report a.html',
+    ]);
+    expect(adapter.buildArgs('/refine-report a.html')).not.toContain('--resume');
+    adapter.dispose();
+  });
+
   it('formats --model parameter when configured in constructor', () => {
     const adapter = new ClaudeCodeAdapter({ model: 'claude-3-5-sonnet-20241022' });
     const args = adapter.buildArgs('Refactor database query');

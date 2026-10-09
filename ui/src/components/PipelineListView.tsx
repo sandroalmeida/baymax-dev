@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { readAlignment, stageStanding, type AgentAlignmentView } from './SkillAlignment.js';
 import { PipelineEditor } from './PipelineEditor.js';
 
 export const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
@@ -103,6 +104,8 @@ export function PipelineListView({
   const [catalog, setCatalog] = useState<CatalogHarness[]>([]);
   /** The stored skills a stage can name: undefined until they are read, null when they cannot be. */
   const [skills, setSkills] = useState<SkillOption[] | null | undefined>(undefined);
+  /** How each skill stands in each agent's folder; null until it is read or when it cannot be. */
+  const [alignment, setAlignment] = useState<AgentAlignmentView[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -155,6 +158,12 @@ export function PipelineListView({
       setSkills(response.ok ? ((await response.json()) as { data: SkillOption[] }).data : null);
     } catch {
       setSkills(null);
+    }
+    // Whether a run would start on each stage's skill. Without it a stage shows its skill alone.
+    try {
+      setAlignment(await readAlignment());
+    } catch {
+      setAlignment(null);
     }
   }, []);
 
@@ -243,12 +252,21 @@ export function PipelineListView({
           const config = pipeline[stage];
           if (!config) return null;
           const warning = stageModelWarning(config, catalog);
+          const standing = config.skill
+            ? stageStanding(alignment, config.harness, config.skill)
+            : null;
           return (
             <li key={stage} data-testid={`pipeline-stage-${pipeline.id}-${stage}`}>
               {stage}: {config.harness} · {config.model}
               {config.effort ? ` · ${config.effort}` : ''}
               {config.sandbox ? ` · sandbox: ${config.sandbox}` : ''}
               {config.skill ? ` · skill: ${config.skill}` : ''}
+              {standing && (
+                <span data-testid={`pipeline-stage-skill-${pipeline.id}-${stage}`}>
+                  {' '}
+                  ({standing})
+                </span>
+              )}
               {warning && (
                 <span
                   role="note"

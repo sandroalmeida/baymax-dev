@@ -84,6 +84,19 @@ export interface FakeSkillVersion {
   createdAt: string;
 }
 
+/** How the installed copy of one skill stands for one agent in the stand-in daemon. */
+export interface FakeStanding {
+  status: 'aligned' | 'differs' | 'missing' | 'refused';
+  /** The version the copy's marker names; the stored one for an aligned copy, none when left out. */
+  installedVersion?: number | null;
+  /** For `differs`: the lines the preview answers with. */
+  diff?: Array<{ kind: 'same' | 'removed' | 'added'; text: string }>;
+  /** For `missing`: the text that would be written. */
+  rendered?: string;
+  /** For `refused`: why. */
+  reason?: string;
+}
+
 export interface FakeDaemon {
   projects: Array<{ id: string; name: string; path: string; isActive: boolean }>;
   activeProjectId: string | null;
@@ -104,6 +117,19 @@ export interface FakeDaemon {
   skillVersions: Record<string, FakeSkillVersion[]>;
   /** When set, `POST /api/skills` and `PUT /api/skills/:key` answer with this status and message. */
   rejectSkillWrite: { status: number; message: string } | null;
+  /**
+   * The installed copies, by agent (`claude`, `codex`) and skill key; a skill not named here is
+   * aligned. A save of a new version leaves an aligned copy behind, as `differs`. null answers
+   * 500 to `GET /api/skill-alignment`, as a daemon that cannot read the folders.
+   */
+  alignment: Record<string, Record<string, FakeStanding>> | null;
+  /** When set, `POST /api/skill-alignment/apply` answers with this status and message. */
+  rejectAlign: { status: number; message: string } | null;
+  /**
+   * When set, `POST /api/queue/start` answers 409 with this message and, in `error.skills`, this
+   * list. Unset, a start sets the run going.
+   */
+  startRefusal: { message: string; skills?: Array<Record<string, string>> } | null;
   /** `GET /api/harnesses/models` harness entries. */
   modelCatalog: Array<{
     harness: string;
@@ -191,6 +217,9 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     registerFailures: {},
     skillVersions: {},
     rejectSkillWrite: null,
+    alignment: {},
+    rejectAlign: null,
+    startRefusal: null,
     rejectPipelineWrite: null,
     rejectActivation: null,
     executionsError: null,
@@ -481,7 +510,127 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
           return json({ data: skillAt(key, current, true) });
         }
         versions.push(next);
+        // The copies installed from the version before are now behind the stored skill.
+        for (const agent of ['claude', 'codex']) {
+          const copies = ((daemon.alignment ??= {})[agent] ??= {});
+          if ((copies[key]?.status ?? 'aligned') === 'aligned') {
+            copies[key] = {
+              status: 'differs',
+              installedVersion: current.version,
+              diff: [
+                { kind: 'removed', text: `description: "${current.description}"` },
+                { kind: 'added', text: `description: "${next.description}"` },
+                { kind: 'same', text: '---' },
+              ],
+            };
+          }
+        }
         return json({ data: skillAt(key, next, true) });
+      }
+      if (url.split('?')[0] === '/api/skill-alignment' && method === 'GET') {
+        if (!daemon.alignment) {
+          return json({ error: { message: 'the agents’ folders could not be read' } }, 500);
+        }
+        const query = new URLSearchParams(url.split('?')[1] ?? '');
+        const keys = (daemon.skills ?? [])
+          .map((skill) => skill.key)
+          .filter((key) => !query.get('key') || key === query.get('key'));
+        const stored = (key: string) => daemon.skillVersions[key]?.at(-1)?.version ?? 1;
+        const agents = ['claude', 'codex', 'opencode', 'homelab']
+          .filter((agent) => !query.get('agent') || agent === query.get('agent'))
+          .map((agent) => {
+            if (agent !== 'claude' && agent !== 'codex') {
+              return {
+                agent,
+                supported: false,
+                reason: `Nothing is written for ${agent}`,
+                files: [],
+                skills: [],
+              };
+            }
+            const standings = keys.map((key) => {
+              const copy = daemon.alignment![agent]?.[key] ?? { status: 'aligned' as const };
+              const installedVersion =
+                copy.installedVersion !== undefined
+                  ? copy.installedVersion
+                  : copy.status === 'aligned'
+                    ? stored(key)
+                    : null;
+              return { key, copy, registryVersion: stored(key), installedVersion };
+            });
+            return {
+              agent,
+              supported: true,
+              skillsDir: `/home/.${agent}/skills`,
+              files: standings.map(({ key, copy, registryVersion, installedVersion }) => ({
+                key,
+                file: 'SKILL.md',
+                path: `/home/.${agent}/skills/${key}/SKILL.md`,
+                status: copy.status === 'aligned' ? 'same' : copy.status,
+                registryVersion,
+                installedVersion,
+                ...(copy.diff ? { diff: copy.diff } : {}),
+                ...(copy.rendered !== undefined ? { rendered: copy.rendered } : {}),
+                ...(copy.reason ? { reason: copy.reason } : {}),
+              })),
+              skills: standings.map(({ key, copy, registryVersion, installedVersion }) => ({
+                key,
+                status: copy.status,
+                registryVersion,
+                installedVersion,
+                ...(copy.reason ? { reason: copy.reason } : {}),
+              })),
+            };
+          });
+        return json({ data: { agents } });
+      }
+      if (url === '/api/skill-alignment/apply' && method === 'POST') {
+        if (daemon.rejectAlign) {
+          return json(
+            { error: { message: daemon.rejectAlign.message } },
+            daemon.rejectAlign.status,
+          );
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { agents: string[]; keys: string[] };
+        const files = body.agents.flatMap((agent) =>
+          body.keys.map((key) => {
+            const copies = ((daemon.alignment ??= {})[agent] ??= {});
+            const was = copies[key]?.status ?? 'aligned';
+            copies[key] = { status: 'aligned' };
+            return {
+              agent,
+              key,
+              file: 'SKILL.md',
+              path: `/home/.${agent}/skills/${key}/SKILL.md`,
+              action: was === 'aligned' ? 'unchanged' : was === 'missing' ? 'created' : 'replaced',
+            };
+          }),
+        );
+        return json({
+          data: {
+            files,
+            backupDir: files.some((file) => file.action === 'replaced')
+              ? '/home/.baymax/skill-backups/20261009T120000Z'
+              : null,
+          },
+        });
+      }
+      if (url === '/api/queue/start' && method === 'POST') {
+        if (daemon.startRefusal) {
+          return json(
+            {
+              error: {
+                code: 'CONFLICT',
+                message: daemon.startRefusal.message,
+                statusCode: 409,
+                ...(daemon.startRefusal.skills ? { skills: daemon.startRefusal.skills } : {}),
+              },
+            },
+            409,
+          );
+        }
+        daemon.run = { ...daemon.run, state: 'running', runId: 'run-1' };
+        return json({ data: daemon.run }, 202);
       }
       if (url === '/api/pipelines' && method === 'POST') {
         if (daemon.rejectPipelineWrite)

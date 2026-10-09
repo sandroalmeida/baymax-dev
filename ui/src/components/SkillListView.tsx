@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { daemonAnswer, describeReadFailure } from '../daemonAnswer.js';
 import { PIPELINE_STAGES, type PipelineStageName } from './PipelineListView.js';
+import { readAlignment, SkillStandings, type AgentAlignmentView } from './SkillAlignment.js';
 import {
   NewSkillForm,
   savedAt,
@@ -48,13 +49,32 @@ export interface SkillListViewProps {
    * going to do: that runs at once, or after the owner agreed to discard a changed form.
    */
   leaveGuard?: React.MutableRefObject<SkillsLeaveGuard | null>;
+  /**
+   * A skill to open, asked for from outside the tab (a refused start names it). A new `id` asks
+   * again for the same key.
+   */
+  openRequest?: { key: string; id: number } | null;
+  /**
+   * The request was taken: it is asked for once, so the caller drops it. The tab is mounted anew
+   * on each visit, and a request left standing would open the skill again each time.
+   */
+  onOpenRequestTaken?: () => void;
 }
 
 /** The Skills tab: every stored skill with where it is used; one skill, or a new one, opens above. */
-export function SkillListView({ leaveGuard }: SkillListViewProps): React.JSX.Element {
+export function SkillListView({
+  leaveGuard,
+  openRequest,
+  onOpenRequestTaken,
+}: SkillListViewProps): React.JSX.Element {
   const [skills, setSkills] = useState<SkillListEntry[]>([]);
   /** Where the skills are used: undefined until the pipelines are read, null when they cannot be. */
   const [usage, setUsage] = useState<Record<string, SkillUse[]> | null | undefined>(undefined);
+  /**
+   * How each skill stands in each agent's folder: undefined until it is read, null when it
+   * cannot be.
+   */
+  const [alignment, setAlignment] = useState<AgentAlignmentView[] | null | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   /** What is open above the list: a skill by its key, the form of a new one, or nothing. */
@@ -68,6 +88,15 @@ export function SkillListView({ leaveGuard }: SkillListViewProps): React.JSX.Ele
   const markDirty = useCallback((value: boolean) => {
     dirtyRef.current = value;
     setDirty(value);
+  }, []);
+
+  // The installed copies only add to the list; the list stands without them.
+  const loadAlignment = useCallback(async () => {
+    try {
+      setAlignment(await readAlignment());
+    } catch {
+      setAlignment(null);
+    }
   }, []);
 
   const load = useCallback(async () => {
@@ -92,7 +121,8 @@ export function SkillListView({ leaveGuard }: SkillListViewProps): React.JSX.Ele
     } catch {
       setUsage(null);
     }
-  }, []);
+    await loadAlignment();
+  }, [loadAlignment]);
 
   useEffect(() => {
     void load();
@@ -139,6 +169,20 @@ export function SkillListView({ leaveGuard }: SkillListViewProps): React.JSX.Ele
     setOpen(next);
   };
 
+  // A skill asked for from outside opens as one chosen in the list does: a changed form is asked about.
+  const requestedId = openRequest?.id;
+  const requestedKey = openRequest?.key;
+  const requestTaken = useRef(onOpenRequestTaken);
+  requestTaken.current = onOpenRequestTaken;
+  useEffect(() => {
+    if (requestedKey === undefined) return;
+    guard(() => {
+      markDirty(false);
+      setOpen({ key: requestedKey });
+    });
+    requestTaken.current?.();
+  }, [requestedId, requestedKey, guard, markDirty]);
+
   const discard = () => {
     const go = pending?.go;
     setPending(null);
@@ -173,6 +217,7 @@ export function SkillListView({ leaveGuard }: SkillListViewProps): React.JSX.Ele
           guard={guard}
           onDirtyChange={markDirty}
           onSaved={() => void load()}
+          onAligned={() => void loadAlignment()}
           onClose={() => guard(() => show(null))}
         />
       )}
@@ -194,6 +239,11 @@ export function SkillListView({ leaveGuard }: SkillListViewProps): React.JSX.Ele
       {usage === null && skills.length > 0 && (
         <p role="note" data-testid="skills-usage-unread">
           Where the skills are used could not be read: the pipelines did not load.
+        </p>
+      )}
+      {alignment === null && skills.length > 0 && (
+        <p role="note" data-testid="skills-alignment-unread">
+          How the skills stand in the agents’ folders could not be read.
         </p>
       )}
       <div className="cockpit-grid">
@@ -228,6 +278,7 @@ export function SkillListView({ leaveGuard }: SkillListViewProps): React.JSX.Ele
                   ))}
                 </ul>
               )}
+              {alignment && <SkillStandings agents={alignment} skillKey={skill.key} />}
               <div className="pipeline-actions">
                 <button
                   type="button"

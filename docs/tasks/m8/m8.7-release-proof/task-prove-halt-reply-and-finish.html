@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the release gate takes one report through an agent question, an owner reply and on to Done.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.7·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — L</span>
+      <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -27,31 +27,72 @@
   <p>The release gate (<code>test/release-gate-e2e.test.ts</code>) proves the unattended path. This
      task extends it to the M8 behavior: an agent that asks, a reply in the same session, Baymax's own round
      count, and the skill drift check.</p>
+  <p>Refined 2026-10-09: the tasks of M8.1 to M8.6 each added tests to the gate as they landed, so it
+     already holds most of the four scenarios in pieces (64 tests today). What is left is to close the
+     gaps named below, to make the gate fail when a default would resolve under the real home directory,
+     and to bring the README's Testing Guide up to date. The outcome: each of the four scenarios is one
+     test a reader can name, and the README names them.</p>
 
   <h2>Details</h2>
   <p>As today, the only stand-in is the harness executable, and the suite reaches no real remote and
      no installed agent CLI.</p>
   <ul>
-    <li><b>Area touched</b> — <code>test/release-gate-e2e.test.ts</code>, <code>test/helpers/fakeHarnessCli.mjs</code>, and the Testing Guide in <code>README.md</code>.</li>
-    <li><b>Fake CLI</b> — emits each CLI's event stream with session IDs, honors the resume and schema flags, and records the arguments of every call.</li>
-    <li><b>Scenario 1</b> — implement ends with <code>needs_owner_decision</code>; the run halts; a reply resumes the same session ID; the report reaches Done on <code>origin</code>. Every turn has an execution record and a transcript.</li>
-    <li><b>Scenario 2</b> — a resumed turn reports a different session ID; the run halts as <code>SESSION_LOST</code> with nothing committed or pushed.</li>
-    <li><b>Scenario 3</b> — a reviewer that heads its failed rounds <code>Re-review …</code> still halts with <code>REWORK_CAP_EXCEEDED</code> at the limit.</li>
-    <li><b>Scenario 4</b> — an installed skill that differs from the stored one refuses the start; after align, the start succeeds.</li>
-    <li><b>Constraint</b> — the suite uses a temporary home directory and never touches the real <code>~/.claude</code> or <code>~/.codex</code>. It keeps asserting that <code>origin</code> is the local bare repository and that the CLIs resolve to the fakes.</li>
+    <li><b>Area touched</b> — <code>test/release-gate-e2e.test.ts</code>, <code>test/helpers/fakeHarnessCli.mjs</code>, and the Testing Guide in <code>README.md</code> (the section from line 325, with the Release gate part from line 344, and the test count in the Available Scripts table, line 369). The fake CLI is changed only if a scenario needs a control key it does not have; see the next point.</li>
+    <li><b>Fake CLI</b> — emits each CLI's event stream with session IDs, honors the resume and schema flags, and records the arguments of every call. It does all of this today: it prints the session with each stream (M8.1·2), reports through the schema it is given (M8.3·1), continues a session by <code>--resume</code> and <code>exec resume</code> and can let another session answer (<code>replies</code> with <code>session</code>, M8.4·1), and writes each call's arguments to <code>calls.log</code> in the control folder.</li>
+    <li><b>Scenario 1</b> — implement ends with <code>needs_owner_decision</code>; the run halts; a reply resumes the same session ID; the report reaches Done on <code>origin</code>. Every turn has an execution record and a transcript.
+      <ul>
+        <li>Held today, in two tests. “resumes a Codex session with what its record holds…” (line 816): implement asks, and the reply's command carries the session ID, model, effort and sandbox of the asking execution's record, which the test first makes unlike the pipeline's. “resumes a Claude session with the reply, and the task goes on to Done” (line 757): refine asks, the report is Done on <code>origin</code>, and the reply turn has its own transcript.</li>
+        <li>The gap: no one test takes an implement that asks all the way to Done on <code>origin</code>, and none shows that every execution of the task has a record and a transcript. The Codex test stops at <code>completed</code> and reads one record.</li>
+      </ul>
+    </li>
+    <li><b>Scenario 2</b> — a resumed turn reports a different session ID; the run halts as <code>SESSION_LOST</code> with nothing committed or pushed.
+      <ul>
+        <li>Held today: “halts as SESSION_LOST when another session answers, and runs nothing after it” (the <code>it.each</code> at line 940) shows the halt, the record with no session, that no further CLI call is made, and the report still Open.</li>
+        <li>The gap: it does not compare <code>HEAD</code> or <code>origin</code>'s <code>main</code> with what they were before the start.</li>
+      </ul>
+    </li>
+    <li><b>Scenario 3</b> — a reviewer that heads its failed rounds <code>Re-review …</code> still halts with <code>REWORK_CAP_EXCEEDED</code> at the limit.
+      <ul>
+        <li>Held today, whole: “halts at the review limit after three failed reviews headed Re-review, and again after a restart (M8.3·2)” (the <code>it.each</code> at line 655, <code>failedHeading: 'Re-review {date} — confidence {n}'</code>). Nothing to add in the test; the README is to name it.</li>
+      </ul>
+    </li>
+    <li><b>Scenario 4</b> — an installed skill that differs from the stored one refuses the start; after align, the start succeeds.
+      <ul>
+        <li>Held today in parts: the gate refuses a start on copies that are <b>missing</b> and runs to the end once they are installed (line 1638), and refuses a <b>reply</b> on a copy that differs (line 1581). A start refused for a copy that <b>differs</b> is shown only in <code>test/skill-start-check.test.ts</code>, on a coordinator with test adapters.</li>
+        <li>The gap: in the gate, with the real adapters, no start is refused for a copy that differs and then taken after Align.</li>
+      </ul>
+    </li>
+    <li><b>Approach</b>
+      <ol>
+        <li>Scenario 1: one test in the M8.4·1 group, built on <code>haltedAsking('implement')</code>. After the reply: the command as the Codex test compares it, then <code>completed</code>, the report Done on <code>origin</code>'s <code>main</code>, a clean tree, and local <code>main</code> equal to <code>origin</code>'s. Then every execution <code>GET /api/executions</code> lists for the task: its phase, a session ID, and <code>GET /api/executions/:id/transcript</code> answering <code>200</code> with at least one entry. Either extend the Codex test or add one beside it; the existing assertions stay.</li>
+        <li>Scenario 2: in the <code>SESSION_LOST</code> test for “another session answers”, read <code>HEAD</code> and <code>origin</code>'s <code>main</code> before the start and compare them after the halt.</li>
+        <li>Scenario 4: one test in the M8.6·2 group. Start from aligned copies, save a new version of one phase's skill through <code>PUT /api/skills/:key</code>, and post the start without the helper's Align (<code>rawStart</code>, as line 1645 does): <code>409</code>, <code>error.skills</code> naming that skill's stages as <code>differs</code>, the run idle, no call in <code>calls.log</code>. Then Align and the same start: <code>202</code>, and the report Done on <code>origin</code>.</li>
+        <li>The home: <code>world()</code> moves <code>HOME</code> to a folder under the test's own temporary directory (<code>vi.stubEnv</code>, which <code>afterEach</code> already undoes once every daemon is stopped), and asserts, beside the two guards it has (<code>origin</code>, the CLIs), that none of the places a daemon writes by default resolves under the real home: <code>os.homedir()</code>, <code>getDefaultBaymaxDir()</code>, <code>getAgentsHomeDir()</code> and <code>getSkillBackupsDir()</code> (<code>src/db/paths.ts</code>). The real home is read once, when the test file is loaded, before anything is stubbed.</li>
+        <li>README: the Release gate part lists the scenarios the gate holds, the four of this task among them, each by what it shows; the two test counts (lines 330 and 369) and the time the gate takes alone (“about 10 s”, line 358) are the ones measured on the final tree.</li>
+      </ol>
+    </li>
+    <li><b>Scope</b> — “the suite” in this report is the release gate, <code>test/release-gate-e2e.test.ts</code>. Three other files start a daemon or a coordinator that runs stand-in CLIs (<code>test/halt-recovery-integration.test.ts</code>, <code>test/pipeline-edits-live-drain-e2e.test.ts</code>, <code>test/skill-start-check.test.ts</code>; found with <code>grep -rn "process.env.PATH = \|stubEnv(.PATH" test</code>). They are not given the home check here: each already gives its daemon a home of its own, and <code>vitest.config.ts</code> sets <code>BAYMAX_HOME</code> and <code>BAYMAX_AGENTS_HOME</code> for every test file, so a default taken anywhere in <code>npm test</code> resolves under the temporary folder.</li>
+    <li><b>Constraint</b> — the suite uses a temporary home directory and never touches the real <code>~/.claude</code> or <code>~/.codex</code>. It keeps asserting that <code>origin</code> is the local bare repository and that the CLIs resolve to the fakes. The only stand-in stays the harness executable. No test that is there today is removed or weakened, and <code>afterEach</code> keeps restoring the environment only once every daemon is stopped (the order M8.6·2's second review fixed in two other files).</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">The four scenarios pass inside <code>npm test</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Scenario 1 asserts that the reply was issued with the stored session ID, model and effort.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The suite fails if it would write under the real home directory.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The README's Testing Guide lists the new scenarios and the current test counts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The four scenarios pass inside <code>npm test</code>. Each is one test of <code>test/release-gate-e2e.test.ts</code> that the PR writeup names by its title, and <code>npm run ci</code> passes on the final tree.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Scenario 1, in one test: implement ends with <code>needs_owner_decision</code>, the run halts as <code>NEEDS_OWNER_DECISION</code>, the reply is accepted, and the report is Done on <code>origin</code>'s <code>main</code> with a clean tree and local <code>main</code> equal to <code>origin</code>'s. The <code>/implement-report</code> command was sent once: the phase was not started again.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Scenario 1 asserts that the reply was issued with the stored session ID, model and effort: the test makes the asking execution's record unlike the pipeline's before it replies, and compares the whole command. Proven to bite: with the code that builds the reply turn (<code>prepareReply</code>, <code>src/orchestrator/drainCoordinator.ts</code>) changed to send another model, effort or session, that test fails; the file is restored and the test passes again. Both runs are in the writeup's test plan.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Scenario 1 asserts that every execution of the task (refine, implement, the reply turn and review) has a record with a session ID, that the reply turn's record names the execution it continues and the same session ID, and that the transcript route answers <code>200</code> with at least one entry for each of them.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Scenario 2: after a reply turn that another session answers, the run is halted as <code>SESSION_LOST</code>, and <code>HEAD</code> and <code>origin</code>'s <code>main</code> are the commits they were before the start.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Scenario 3: the test of three failed reviews headed <code>Re-review …</code> is there as it is today and passes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Scenario 4, through the daemon with the real adapters: with one phase's installed copy behind the stored skill, the start answers <code>409</code> and names that skill's stages as <code>differs</code>, the run stays idle and no CLI is called; after Align the same start answers <code>202</code> and the report is Done on <code>origin</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The suite fails if it would write under the real home directory: before any daemon starts, each test of the gate asserts that <code>os.homedir()</code> and the three default folders of <code>src/db/paths.ts</code> (data, agents' home, skill backups) do not resolve under the real home. Proven to bite: with the line that moves <code>HOME</code> taken out, the gate fails on that assertion before a daemon starts; restored, it passes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The gate still asserts that <code>origin</code> is the local bare repository and that <code>claude</code> and <code>codex</code> resolve to the fakes, and no assertion that is in the file today is removed.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The README's Testing Guide lists the new scenarios and the current test counts: the Release gate part names each of the four scenarios, and the two counts (the comment above <code>npm test</code> and the <code>npm run ci</code> row) are the files and tests <code>npm test</code> prints on the final tree.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">No file under <code>src/</code> or <code>ui/</code> changes. If a scenario shows a defect there, the fix is the smallest that lets the scenario pass, and the writeup names it.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>Every task in M8.1 to M8.6.</li>
+    <li>Every task in M8.1 to M8.6. All sixteen are Done (checked 2026-10-09 against each report's own status), the last being #M8.6·2, which the fourth scenario rests on.</li>
   </ul>
 
   <h2>Definition of done</h2>

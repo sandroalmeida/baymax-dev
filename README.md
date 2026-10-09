@@ -129,7 +129,7 @@ phase prompt, and the start preflight refuses a start (`409`) when the installed
 The report never promotes a task: the Status badge still decides, so `completed` with the badge unchanged
 halts as `STATUS_UNCHANGED`. An agent that reports `needs_owner_decision` halts the run as
 `NEEDS_OWNER_DECISION`, and one that reports `halted` halts it as `AGENT_HALTED`, even on exit code 0
-and whatever the badge says; both are resolved with `retry`, `skip` or `abort`. The halts that existed
+and whatever the badge says; both are resolved with `retry`, `skip` or `abort`, or answered with `reply`. The halts that existed
 before keep their reasons (a failed or timed-out run, `NEEDS_CLARIFICATION`, a commit made by the
 agent, the review halts). Every halt that follows a harness run carries what the agent said, as
 `agentSummary` and `agentQuestions` on the halt (`GET /api/queue/halt-status` and the `task:halt`
@@ -204,7 +204,7 @@ When you navigate to **`http://127.0.0.1:4000`**, you have access to the complet
 3. **Live Integrated Terminal Console**:
    - Shows the active task's harness stdout and stderr, streamed over `/ws/terminal`. The socket survives React StrictMode and reconnects after drops or a daemon restart (retrying again on a network or visibility change once its attempts run out). It refreshes the run on every reconnect (re-sending any subscription), shows only the active task's output, and keeps at most 1,000 frames. The server pings clients every 30 s and drops any that stop answering. A closed browser never stops a harness.
    - High-performance terminal emulator built with Xterm.js and the Fit addon.
-   - Multiplexes bidirectional child process stdout, stderr, and user input over `ws://127.0.0.1:4000/ws/terminal`.
+   - Carries the child process's stdout, stderr and events from the daemon to the browser over `ws://127.0.0.1:4000/ws/terminal`. The console is display only: it takes no keyboard input, and nothing a client sends reaches a harness process. An answer to a halted agent goes through **Send reply** in the halt dialog.
 4. **Cost Attribution & Analytics**:
    - Every harness execution in a queue run writes one `cost_ledger` row, including failed or aborted ones, since they still cost tokens. Tokens are parsed from the harness output when it carries a usage line the parser recognizes; otherwise the row holds a character-count estimate, which the ledger does not flag. Each row is attributed to the report file, milestone, project, phase, harness and model. Home-lab runs are kept at $0.00. Each row's ID is its execution ID, so writing the same execution again never duplicates it. A retry adds rows only for the phases it actually re-runs. A failed ledger write is logged and broadcast (`task:cost_error`) and never stops the run.
    - Real-time token consumption parsed across all agent CLI runs.
@@ -213,7 +213,7 @@ When you navigate to **`http://127.0.0.1:4000`**, you have access to the complet
      - **Total Effective Cost (Amortized)**: Incorporates monthly developer subscription seats (ChatGPT Plus, Claude Pro, etc.) amortized across active coding sessions.
 5. **Halt Resolution Modal**:
    - Triggers when an agent run encounters a blocking defect, branch conflict, or review confidence below 90%.
-   - Interactive options to **Retry** with guidance, **Abort** run, or **Skip** with documented reviewer rationale.
+   - Interactive options to **Retry** with guidance, **Abort** run, or **Skip** with documented reviewer rationale, and **Send reply** to answer the agent in its own session (see *Reply to a halted agent* above).
 
 ---
 
@@ -317,7 +317,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
   ```
   The **Skills** tab does the same for one skill and one agent at a time, with the diff shown first.
 - **WebSocket Terminal Stream**:
-  Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.
+  Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for the terminal stream. The daemon sends output and events; a client sends only `subscribe` and `unsubscribe` messages (`{ "action": "subscribe", "taskId"?, "processId"? }`) and a `ping`, which is answered with a `pong`.
   `task:stdout` frames carry a phase's readable output. For Claude and Codex phases, each step also arrives as a `task:event` frame whose `data.event` has a `kind` (`session`, `text`, `tool_call`, `tool_result`, `error`, `turn_completed`, or `unknown` for an event Baymax does not interpret) and the CLI's own object in `raw`. A stdout line that is not an event at all arrives with `kind: "raw_text"`, the line in `text`, and no `raw`. Output frames also carry `executionId`, and a frame that is a transcript line carries that line's `seq`: `task:event` and `task:stderr` for Claude and Codex, `task:stdout` and `task:stderr` for the others. A client connects to the socket first, then loads the execution's saved transcript, notes its `lastSeq`, and keeps only the socket frames whose `seq` is greater. For a Claude message, `raw` is one content block; the first event from each message line also carries `envelope`, the rest of that line (`parent_tool_use_id`, `uuid`, `timestamp`, `tool_use_result`, …), so the CLI's line can be rebuilt from the two. The readable `task:stdout` frames of a Claude or Codex phase have no `seq`: each repeats an event.
 
 ---

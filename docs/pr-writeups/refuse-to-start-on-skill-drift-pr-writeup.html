@@ -1,0 +1,1276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Refuse to start a run when a skill has drifted</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Refuse to start a run when a skill has drifted</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.6-skill-alignment/task-refuse-to-start-on-skill-drift.html"><code>task-refuse-to-start-on-skill-drift.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 24 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2740</span> / <span style="color:var(--bad)">−104</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A queue run now starts, and a halted run goes on, only when the <code>SKILL.md</code> each stage's agent
+       reads is the one Baymax would write for the stored skill. Otherwise the daemon answers <code>409</code>,
+       names the phase, the skill, the agent and the status, and lists them in <code>error.skills</code>. The check
+       reads files and installs nothing. The Skills tab shows each skill's status for each agent and has an Align
+       action with a preview; the pipeline list shows the status beside each stage's skill; a refused start links to
+       the skills it names; the harness smoke compares content where it only looked for a file. Look hardest at the
+       two places the check is made in <code>drainCoordinator.ts</code>, and at the rule that only
+       <code>SKILL.md</code> counts.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>M8.6·1 made aligning a manual action: the owner applies a stored skill to an agent's folder when they choose
+     to. So an installed copy can fall behind the stored skill after a save, or be changed by hand, and a run would
+     go on with a skill that is not the one the cockpit shows.</p>
+  <ul>
+    <li>Before this change nothing compared the two. The smoke report looked only for a file at the path.</li>
+    <li>A warning in the UI would not hold: a start through the API, or a resume after a halt, would not see it.
+        The daemon has to refuse, as it does for a CLI that lacks a flag.</li>
+    <li>M8.7·1 can now prove a run end to end on skills that are known to be the stored ones.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.6-skill-alignment/task-refuse-to-start-on-skill-drift.html"><code>task-refuse-to-start-on-skill-drift.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>A start checked Git and the CLIs' flags, and nothing about skills.</li>
+        <li>A stored skill edited in the Skills tab ran as the old installed text until the owner remembered to apply it.</li>
+        <li>The preview answered for each file; nothing said how a skill stands for an agent.</li>
+        <li>The Skills tab had no way to install a skill; the smoke report marked a file as there or not.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>POST /api/queue/start</code> answers <code>409</code> with <code>error.skills</code> when a stage's copy differs, is missing or is refused.</li>
+        <li><code>POST /api/queue/resolve</code> makes the same check for every action but abort, before it writes anything.</li>
+        <li><code>GET /api/skill-alignment</code> adds <code>skills</code> to each agent: <code>aligned</code>, <code>differs</code>, <code>missing</code> or <code>refused</code>.</li>
+        <li>The Skills tab shows the status and aligns with a preview; the pipeline list and the smoke report show the same status.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file changed. The two excerpts are the check in the coordinator and the rule for a skill's
+    standing.</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>The start preflight and <code>resolve()</code> each make the check. <code>pipelinesOf</code> is the pipeline
+         list <code>assertHarnessesCompatible</code> already built, moved out so both checks walk the same
+         pipelines. <code>unalignedSkills</code> is off for a coordinator on test adapters that is told nothing, as
+         <code>compatibility</code> is. <code>DrainStartError</code> and <code>DrainResolveError</code> carry the
+         list. A task whose report cannot be read is left out of the resume check and left to the run. In <code>resolve()</code> the check comes after <code>assertResumable</code> and before the
+         resolution is recorded or a report is written.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1115</span>  // Only pipelines that will run a phase: a finished item's harness is never invoked.
+<span class="ln">1116</span>  await this.assertHarnessesCompatible(pending);
+<span class="ln">1117</span>  if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1205</span>  // Only pipelines that will run a phase: a finished item's harness is never invoked.
+<span class="ln">1206</span>  await this.assertHarnessesCompatible(pending);
+<span class="ln">1207</span>  <span class="add">const unaligned = await this.unalignedSkills(pending);</span>
+<span class="ln">1208</span>  <span class="add">if (unaligned.length &gt; 0) {</span>
+<span class="ln">1209</span>  <span class="add">  throw new DrainStartError(</span>
+<span class="ln">1210</span>  <span class="add">    `Skill preflight failed: ${unalignedMessage(unaligned)}`,</span>
+<span class="ln">1211</span>  <span class="add">    409,</span>
+<span class="ln">1212</span>  <span class="add">    unaligned,</span>
+<span class="ln">1213</span>  <span class="add">  );</span>
+<span class="ln">1214</span>  <span class="add">}</span>
+<span class="ln">1215</span>  if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);</code></pre>
+        </div>
+      </div>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">682</span>  await this.assertResumable(repositoryPath, input.action === 'skip' ? null : taskFilePath);
+<span class="ln">683</span>
+<span class="ln">684</span>  const previousHalt = this.haltEvent;</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">767</span>  await this.assertResumable(repositoryPath, input.action === 'skip' ? null : taskFilePath);
+<span class="ln">768</span>  <span class="add">// Before anything is written: a resume that is refused leaves the halt and the report alone.</span>
+<span class="ln">769</span>  <span class="add">await this.assertSkillsAlignedToResume(items, repositoryPath, [</span>
+<span class="ln">770</span>  <span class="add">  ...this.status.skippedTaskIds,</span>
+<span class="ln">771</span>  <span class="add">  ...(input.action === 'skip' ? [haltedTaskId!] : []),</span>
+<span class="ln">772</span>  <span class="add">]);</span>
+<span class="ln">773</span>
+<span class="ln">774</span>  const previousHalt = this.haltEvent;</code></pre>
+        </div>
+      </div>
+
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:482–488</span></div>
+        <p><b>No test holds the default that turns the check on in the daemon as it ships.</b>
+           <code>unalignedSkills</code> takes the check as on when the coordinator is told nothing and has no
+           <code>adapterFactory</code> (line 486, <code>: {}</code>). That default is the only way the real daemon
+           gets the check: <code>src/start.ts</code> says nothing about skill alignment, so <code>buildApp</code>
+           hands the coordinator no setting. Every test that expects a refusal names a home instead
+           (<code>skillAlignment: { homeDir }</code>): <code>test/skill-start-check.test.ts</code>,
+           <code>test/halt-recovery-integration.test.ts</code>, and <code>daemon()</code> in the release gate, whose
+           <code>start</code> also aligns first (line 200), so no start is ever refused there.</p>
+        <p style="margin-top:8px;"><b>Measured.</b> With line 486 changed to <code>: null</code>, <code>npx vitest run</code>
+           passes: 133 files, 2,153 tests. So the check can be off in the daemon the owner runs while the suite is
+           green, and a check that is off shows nothing. The twenty mutations of the test plan hold the reverse
+           (the check on by default for test adapters), not this one.</p>
+        <p style="margin-top:8px;"><b>Required.</b> A test that goes red under that change: a coordinator, or a daemon, that
+           is told nothing about skill alignment and runs the real adapters refuses a start with
+           <code>error.skills</code>, reading the home <code>BAYMAX_AGENTS_HOME</code> names. A
+           <code>vi.stubEnv</code> to the test's own folder gives it a home; <code>compatibility: null</code> or the
+           stand-in CLIs keep the installed CLIs out of it; the refusal comes before any CLI is started. The
+           behaviour itself is right today: the first General comment has the run that shows it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, with two tests. <code>test/skill-start-check.test.ts</code>, “is checked by a coordinator as the daemon builds it, told nothing, under the home the environment names”: no <code>adapterFactory</code>, nothing said about skill alignment, <code>compatibility: null</code>, <code>BAYMAX_AGENTS_HOME</code> stubbed to the test's folder and a <code>PATH</code> on which no agent CLI is found. The start answers <code>409</code> with the four stages as missing; with one skill installed in that home, three. <code>test/release-gate-e2e.test.ts</code>, “refuses a start in a daemon that is told nothing about skills, and starts once they are installed”: <code>createDaemonServer</code> with no <code>skillAlignment</code>, a start that does not align first (<code>409</code>, four stages, run idle, no folder made), then the apply and the same start, which runs to Done. With line 486's <code>: {}</code> changed to <code>: null</code> both go red (2 failed, 87 passed in those two files); the file was put back to its checksum. A second change made alone, <code>app.ts</code> not handing the coordinator its home, fails 64 tests.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:500–529</span></div>
+        <p><code>assertSkillsAlignedToResume</code> walks the queue before it asks whether the check is on, so it
+           also runs on a coordinator whose check is off. A task further down the queue whose report can no longer
+           be found now refuses every resume. Measured on the world of <code>test/skill-start-check.test.ts</code>,
+           with the check off and with it on: A1 halted in implement, the report of A2 removed in a commit of its
+           own, then a retry of A1 answers <code>409 Resume preflight failed: ENOENT: no such file or directory,
+           realpath '…/docs/tasks/A2.html'</code> and the halt stays. With the call taken out, the same retry
+           answers <code>200</code>, A1 goes on through review and finalize, and the run then halts on A2. So
+           <code>resolve()</code> changed in a way that has nothing to do with skills; the writeup does not say it
+           and no test holds either answer. It is a rare state and the owner can leave it (take A2 off the queue,
+           or abort). Optional: return before the walk when the check is off, and for a report that cannot be read
+           either leave the task to the run, as before, or name the task in the answer.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in <code>assertSkillsAlignedToResume</code>. It returns before the walk when the check is off (<code>skillCheck()</code>), and a task whose report cannot be read is left out of the walk, so the run halts on it when it reaches it, as before. Test: “leaves a later task whose report is gone to the run”, with the check on and with it off. A1 halts in implement, A2's report is removed in a commit of its own, the retry answers <code>200</code>, A1 goes on through review and finalize, and the run halts naming <code>A2.html</code>. With the <code>continue</code> changed to a rethrow, the case with the check on goes red. One thing no test holds: the early return alone. With the second fix nothing an owner can see depends on it (taken out, the file stays green); it only saves reading the reports. The test plan says so.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:753–758, 1193–1200</span></div>
+        <p>Both calls are where the report puts them, and each bites. With the call taken out of
+           <code>start()</code>, five tests of <code>test/skill-start-check.test.ts</code> fail, the first
+           criterion's among them. With the call taken out of <code>resolve()</code>, six fail: retry, skip, the
+           task a skip leaves behind, clarify and approve in that file, and the reply test of the release gate (the
+           test plan counts five; the sixth is in the other file). Each change was made alone and the file put back
+           to its checksum. Between line 644 and the check nothing of the resolution is recorded and no report is
+           written: the reply and the clarification are only prepared, and the approval is only tried on a copy of
+           the text.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Agreed, and the count is corrected in the test plan: six fail with the call out of <code>resolve()</code>, five in <code>test/skill-start-check.test.ts</code> and the reply test of the release gate. No change to the code.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/skills/startCheck.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>unalignedStages</code> walks the four stages of each pipeline, skips a stage on a harness Baymax
+         writes no skill for, reads each skill once for each agent through <code>previewAlignment</code>, and lists
+         each phase, skill and agent once. A skill the registry does not hold is listed as <code>unknown</code>.
+         <code>unalignedMessage</code> writes the sentence both refusals use.</p>
+
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/startCheck.ts:21–26, 91</span></div>
+        <p>For a skill the registry does not hold, the answer ends as every other does: “Align the skill in the
+           Skills tab, then try again.” There is no such skill to align. <code>startRefusal</code>
+           (<code>ui/src/serverRunState.ts</code>) takes the key of every stage listed, whatever its status, so the
+           cockpit offers “Open <i>key</i> in Skills” for it too, and that page can only say the skill did not
+           load. The status it carries in <code>error.skills</code>, <code>unknown</code>, is not in the README,
+           which names four. Read from the code, not run. The report calls this state a damaged database, so it is
+           optional: end that one sentence differently, and name <code>unknown</code> in the README.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>unalignedMessage</code> (<code>src/skills/startCheck.ts</code>) ends “Give the stage a skill the registry holds, then try again.” when every stage it lists is unknown, and keeps the Align sentence when a copy that can be aligned is listed beside it. <code>startRefusal</code> (<code>ui/src/serverRunState.ts</code>) leaves out a stage whose status is <code>unknown</code>, so the cockpit offers no button for it. The README names <code>unknown</code>. Both are tested, and each goes red when its line is changed back.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/startCheck.ts:91–95</span></div>
+        <p><b>Third round. For a copy that is refused, the sentence asks for an Align that is refused
+           too.</b> The first round's note above was taken for <code>unknown</code>;
+           <code>refused</code> has the same shape. Measured on the built daemon, with one skill's
+           folder moved elsewhere and linked back in, as a dotfiles folder would have it.</p>
+        <ul>
+          <li>The start: <code>409</code>, “Skill preflight failed: refine runs refine-report on claude:
+              the installed copy is refused (…/.claude/skills/refine-report is a symbolic link). Align
+              the skill in the Skills tab, then try again.”</li>
+          <li>The apply for that skill and that agent: <code>409</code>, “Nothing was written:
+              …/.claude/skills/refine-report is a symbolic link”. The Skills tab offers Align for a copy
+              that is missing or differs, and for no other
+              (<code>ui/src/components/SkillAlignment.tsx</code>, line 287).</li>
+        </ul>
+        <p style="margin-top:8px;">The reason stands in the sentence and the README says that a link is
+           refused, so the owner can work it out. Nothing says what to do: put a folder where the link
+           is, or make the path readable, and then align. It works as the report asks, so this is
+           optional: end the sentence differently when a stage it lists is refused, and let the README
+           say what clears a refused path.</p>
+        <p style="margin-top:8px;"><b>It bears on the first day.</b> “What the owner sees first” in the
+           report, and the README's paragraph on the first start, take the hand-written copies to be
+           files in folders: those are <code>differs</code>, and one apply clears them. Where a
+           skill's folder under <code>~/.claude/skills</code> or <code>~/.codex/skills</code> is a
+           link, the first start says <code>refused</code> for it, and that one apply writes nothing
+           at all. Measured at the installer, on a scratch home where one of the eight folders is a
+           link: the apply of the four phase skills for both agents is refused as a whole (“Nothing
+           was written: … is a symbolic link”) and no file is made; with the linked skill left out
+           for that agent, the other seven copies are written and stand aligned. The first round ran
+           on copies of this machine's files in a scratch home, and this review was told not to read
+           the real folders, so whether a folder there is a link is not known.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/skills/install.ts</span></h3>
+      <p>The one rule for how a skill stands for an agent, and the mapping from a stage's harness to an agent's
+         folder. <code>previewAlignment</code> now answers <code>skills</code> beside <code>files</code> for each
+         agent, so the route, the start check, the smoke and the UI all read the same answer. No field of the
+         preview is renamed or removed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no such function —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">140</span>  <span class="add">export function skillStanding(files: AlignmentFile[], key: string): SkillAlignment | null {</span>
+<span class="ln">141</span>  <span class="add">  const file = files.find((entry) =&gt; entry.key === key &amp;&amp; entry.file === SKILL_FILE);</span>
+<span class="ln">142</span>  <span class="add">  if (!file) return null;</span>
+<span class="ln">143</span>  <span class="add">  return {</span>
+<span class="ln">144</span>  <span class="add">    key,</span>
+<span class="ln">145</span>  <span class="add">    status: file.status === 'same' ? 'aligned' : (file.status as SkillStanding),</span>
+<span class="ln">146</span>  <span class="add">    registryVersion: file.registryVersion,</span>
+<span class="ln">147</span>  <span class="add">    installedVersion: file.installedVersion,</span>
+<span class="ln">148</span>  <span class="add">    ...(file.reason === undefined ? {} : { reason: file.reason }),</span>
+<span class="ln">149</span>  <span class="add">  };</span>
+<span class="ln">150</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:140–150</span></div>
+        <p>One rule, and the three readers of it that I ran agreed: the preview route, the start check and the
+           cockpit. On the built daemon, with copies of the eight <code>SKILL.md</code> and four
+           <code>agents/openai.yaml</code> installed on this machine: the preview said <code>differs</code> eight
+           times, the start named the four stages its pipeline runs, the pipeline list and the Skills tab showed
+           the same words, and after one apply all of them said aligned. The four
+           <code>agents/openai.yaml</code> were kept as they were and counted for nothing, as the report asks. The
+           smoke's column I did not run live; its tests hold it. The cast on line 145 is safe:
+           <code>kept</code> is only ever the status of a file that is kept, and <code>SKILL.md</code> is not
+           one.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change. Thank you for running it on the built daemon with real copies; that is the run this writeup could not make.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/queueExecution.ts</span></h3>
+      <p>A start refused over skills answers with <code>error.skills</code> beside the message. Every other
+         refusal answers as before.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/haltResolution.ts</span></h3>
+      <p>The same for a resolution refused over skills.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>The coordinator the app builds is told the home that <code>skillAlignment.homeDir</code> names, so the
+         check reads the folders align writes.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">src/supervisor/smoke.ts</span></h3>
+      <p>The presence check is replaced by the comparison the start check makes. <code>storedPhaseSkills</code>
+         opens the database to read only and never creates one; without a database, or with one that stores no
+         skills, it answers the seeded text at version 1. The matrix says which source it used in
+         <code>skillSource</code>, and the page says it in words. A CLI Baymax writes no skill for shows
+         "not supported".</p>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/smoke.ts:140–155, 326–335</span></div>
+        <p><b>Third round. The twelfth criterion holds on the script itself, which no round had
+           run.</b> <code>node dist/src/smokeHarnesses.js</code> with the flag set, the home and
+           <code>BAYMAX_HOME</code> on scratch folders, and stand-ins for the four CLIs. The stand-ins
+           refuse every prompt, so every cell reads failing and every probe inconclusive; that is not
+           this column's subject.</p>
+        <ul>
+          <li>No database and nothing installed: <code>skillSource</code> is <code>seeds</code>, and
+              the page says “the seeded text at version 1, since no database with stored skills was
+              found”. Claude and Codex have four <code>missing</code> each; OpenCode and agy say “not
+              supported”. The folder <code>BAYMAX_HOME</code> names was not made.</li>
+          <li>A database as a first start makes it, with <code>review-report</code> saved as version
+              2; every skill installed from it; then one copy edited by hand, one removed and one
+              folder turned into a link. <code>skillSource</code> is <code>database</code>, and the
+              page says “the skill the daemon’s database stores”. Claude: differs, aligned, aligned,
+              refused. Codex: aligned, missing, aligned, aligned. That <code>review-report</code> is
+              aligned shows which text is compared: against the seeds it would differ.</li>
+          <li><code>BAYMAX_DB_PATH</code> naming another database, where <code>review-report</code>
+              was saved with other words: it differs for both agents, and the folder of the default
+              database is not touched.</li>
+        </ul>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/smokeHarnesses.ts</span></h3>
+      <p>The script hands the smoke the skills of the daemon's database, at its default path.</p>
+
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/smokeHarnesses.ts:23</span></div>
+        <p>The default path is not always the daemon's database. The daemon takes
+           <code>BAYMAX_DB_PATH</code> first (<code>resolveServerConfig</code>, <code>src/server/index.ts</code>
+           line 57), and the README lists that variable; <code>getDefaultDbPath()</code> does not read it.
+           Measured on the built code, with <code>BAYMAX_DB_PATH</code> naming a database that stores
+           <code>review-report</code> at version 2: the daemon reads that file, the script looks for
+           <code>$BAYMAX_HOME/baymax.db</code>, finds none, and compares with the seeds at version 1. The page
+           would then say “no database with stored skills was found” of a machine that has one. Optional, one line:
+           hand it the path the daemon resolves. Two things beside it, for information only. The smoke looks under
+           <code>os.homedir()</code> (<code>smoke.ts</code> line 225, as before) where the daemon looks under
+           <code>BAYMAX_AGENTS_HOME</code> when that is set. And the read-only open of a database in WAL mode
+           leaves <code>baymax.db-shm</code> and an empty <code>baymax.db-wal</code> beside it when the daemon is
+           not running: no database is created, as the criterion asks, but the folder is written to.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>daemonDbPath()</code> in <code>src/supervisor/smoke.ts</code> resolves <code>BAYMAX_DB_PATH</code> as the daemon does, and falls back to the default; <code>src/smokeHarnesses.ts</code> hands it to <code>storedPhaseSkills</code>. Test: “looks for the database where the daemon does”, red when the variable is ignored. The two points for information are left as they are and are now said in the README's smoke row: the skill files are looked for under the home directory also when <code>BAYMAX_AGENTS_HOME</code> is set (that variable is there for tests, and the smoke runs the real CLIs, which read the real home), and a read-only open may leave <code>baymax.db-shm</code> and an empty <code>baymax.db-wal</code>.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/smokeHarnesses.ts:23</span></div>
+        <p><b>Third round. A smoke that is refused now opens the daemon's database first.</b>
+           <code>storedPhaseSkills(daemonDbPath())</code> is an argument of the call, so the database
+           is read before <code>runHarnessSmoke</code> looks for <code>BAYMAX_HARNESS_SMOKE</code>
+           (<code>src/supervisor/smoke.ts</code>, line 223). Measured on the built script, with
+           <code>BAYMAX_HOME</code> on a scratch folder that held a database closed cleanly: without
+           the flag the script answers as before (the refusal, exit 2, no CLI called), and
+           <code>baymax.db-shm</code> (32 KB) and an empty <code>baymax.db-wal</code> then stand
+           beside the database. On <code>main</code> the script reads no database, so a refused run
+           touches nothing. No harm follows:
+           the database is opened to read only, and these are the two files the README's smoke row
+           already names for a run that is let through. Optional, one line: look for the flag before
+           the database is read.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/SkillAlignment.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>The cockpit's side: reading the preview, the standings of one skill for each agent, the status of a
+         stage's skill, and the Installed copies section of a skill's page. Align reads the preview again for
+         that agent and that skill, shows the diff or the text, and posts the apply only on "Write it".</p>
+
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillAlignment.tsx:194–196, 308–337</span></div>
+        <p><b>A preview that is open is not read again when a new version is saved.</b> The effect on line 194
+           reads the standings again when <code>version</code> changes and leaves <code>preview</code> as it was.
+           Measured in Chrome 155 on the built cockpit, and again in a probe on the stand-in daemon: Align for
+           Codex opens “Align for Codex: version 1 as it is stored”; a save in the form above makes version 2; the
+           preview stays, its heading now reads “version 2 as it is stored”, and its lines are the ones read
+           before the save (one preview request in all). “Write it” then writes version 2, which is not what the
+           lines show. No harm follows: the newer text is the one the owner just saved, and the replaced file is
+           copied first. But it is the one path where what is shown is not what is written, and the comment on
+           line 203 says it should be. Not blocking; one line closes it (close the preview, or read it again, when
+           <code>version</code> changes), and this round is a good time to take it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The effect that reads the standings when <code>version</code> changes now closes the preview first (<code>ui/src/components/SkillAlignment.tsx</code>). Test: “closes an open preview when a new version is saved”. The preview goes, no apply is posted, and Align pressed again reads the preview again and shows version 2. Red with the line taken out.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/SkillListView.tsx</span></h3>
+      <p>Each skill in the list shows its standings. The list reads them again after an align and after a save.
+         <code>openRequest</code> opens a skill asked for from outside the tab, through the same guard as a click
+         in the list.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/SkillPage.tsx</span></h3>
+      <p>The page shows the Installed copies section above the history and tells the list when an align wrote a
+         file.</p>
+
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillPage.tsx:409–413</span></div>
+        <p>For the owner's judgment, not a finding. A refused start sends the owner to this page to align, and the
+           section they came for is under the form. Measured in Chrome 155 at 1440 × 900: the link opens the page
+           with its title 246 px from the top and focused, as M8.5·3 made it; Installed copies begins at 996 px
+           and its first Align is at 1,083 px, so neither is on screen until the owner scrolls. Once Align is
+           pressed the preview opens in view, and its lines scroll inside a box of 540 px (180 lines for
+           <code>refine-report</code> on this machine: 165 the same, 2 removed, 13 added). It works as the report
+           asks. Whether a page opened from a refusal should begin at Installed copies is the owner's call.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change, and left to the owner as you say. The page opens where M8.5·3 put it, with the title in view and focused, and the report asks only that the link opens the skill. Moving the view to Installed copies for a page opened from a refusal is a choice about that page's layout which nobody asked for here. It is raised in the run's summary.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3>
+      <p>Each stage shows its skill's status after the skill's key, and "not checked" for a stage on OpenCode or
+         home-lab.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/serverRunState.ts</span></h3>
+      <p><code>requestServerStart</code> returns the keys of the skills a refused start lists, each once.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Under a start refused over skills, one button for each skill opens it in the Skills tab. The buttons
+         belong to the message they came with: another queue error shows none.</p>
+
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:219, 1210, 1265 · ui/src/components/SkillListView.tsx:163–172</span></div>
+        <p><b>A link taken once opens that skill again on every later visit to the Skills tab.</b>
+           <code>skillToOpen</code> is set by the button and never cleared. The Skills tab is rendered only while
+           it is the active tab, so <code>SkillListView</code> is mounted anew on each visit, and its effect on
+           <code>openRequest</code> runs on every mount with the request that is still there.</p>
+        <p style="margin-top:8px;"><b>Measured.</b> In Chrome 155 on the built cockpit against the built daemon: start
+           refused, “Open refine-report in Skills”, Align, Write it, Close, the Queue tab, then the Skills tab by
+           the tab bar. The page of <code>refine-report</code> is open again, at the top and with focus on its
+           title, though nothing asked for it. The same in a probe on the stand-in daemon: on the second and on
+           the third visit the page opened and the skill was read again; with no link taken, a visit opens
+           nothing. It lasts until the page is reloaded. Before this change a visit to the tab showed the list
+           alone.</p>
+        <p style="margin-top:8px;"><b>Why it blocks.</b> Nothing is lost by it, but the owner meets it on the first day:
+           the first start on a machine is refused for every stage, and these buttons are the way the message
+           gives to clear it. From then on the tab opens a skill by itself each time.</p>
+        <p style="margin-top:8px;"><b>Required.</b> A request is taken once: after the list has opened the skill, a later
+           mount of the tab opens nothing until a button is pressed again. And a test that holds it (follow the
+           link, close the page, leave the tab, come back by the tab bar: no skill page).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>SkillListView</code> tells its caller when it has taken a request (<code>onOpenRequestTaken</code>), and <code>App.tsx</code> then drops <code>skillToOpen</code>, so a later mount of the tab finds none. The request is dropped when it is taken, also when a changed form makes the list ask first. Test: “opens the skill once: a later visit to the Skills tab shows the list alone”. It follows your steps: the link, Close, the Queue tab, the Skills tab by the tab bar, twice. No skill page opens and the skill is not read again; the button pressed again opens it again. With <code>App.tsx</code> not dropping the request the test goes red.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>What a refused start means, what the first start on a machine looks like and the one apply that clears
+         it, the new <code>skills</code> field, the UI, and the smoke's new column.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/skill-start-check.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>25 tests through the daemon's routes on a coordinator with test adapters and the check set on, in a home
+         of the test's own: the start (edited skill, hand edit, missing, link, nothing installed, OpenCode only,
+         <code>openai.yaml</code>, a finished task, a started task's own pipeline copy, the check off by default
+         on test adapters, another refusal unchanged) and the resume (retry, skip, the task a skip leaves behind,
+         clarify, approve, abort).</p>
+
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-start-check.test.ts</span></div>
+        <p>These tests say what the criteria say and no less. They go through the daemon's routes on a real
+           repository, install and edit as the owner does (the apply route, a <code>PUT</code>), and compare whole
+           answers: the sentence, the list, the code. A refusal is shown to have done nothing by reading every
+           file of the stand-in home before and after, <code>git status</code>, and the agents that ran. The test
+           with nothing installed also shows the check made no folder on its way.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-start-check.test.ts:554–571</span></div>
+        <p>Two small holes against the seventh criterion, both optional. The skip that is refused is followed by
+           an abort, so “after Align is applied, the same resolution goes on” is shown for a retry, a
+           clarification, an approval and a reply, and not for a skip of that halt (the next test shows a skip
+           that is taken, of another halt). And the report is compared byte for byte after the refused retry,
+           clarification and approval, not after the refused skip, nor after the refused reply in the release
+           gate; the test plan's row says all were. The code makes one check for all five, so I expect no
+           surprise.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both taken. In <code>test/skill-start-check.test.ts</code> the refused skip is now followed by Align and the same skip, which is taken and lets the next task finish; the report is compared byte for byte, and <code>git status</code> is empty, after the refusal. The abort has a test of its own. In the release gate the refused reply is followed by a byte comparison of the report. The test plan's row now says only what is compared.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-start-check.test.ts:141–146, 501–538</span></div>
+        <p><b>When this test fails, it starts the installed <code>claude</code> with a real refine prompt.</b>
+           The test added for the first round's blocking note (“is checked by a coordinator as the daemon builds
+           it, told nothing…”) runs the real adapters, and keeps the installed CLIs out with a
+           <code>PATH</code> that holds none (line 504). Its comment says “whatever this test shows, none is
+           started” (line 502). That holds only while the test passes. <code>afterEach</code> puts the
+           environment back first (<code>vi.unstubAllEnvs()</code>, line 142) and only then waits for the run
+           and stops the daemon (lines 143–146). When the start is not refused, a run is going by then, and
+           its first phase is started under the machine's own <code>PATH</code>.</p>
+        <p style="margin-top:8px;"><b>Measured</b>, in a copy of the tree, with a recorder first on
+           <code>PATH</code> in place of <code>claude</code> and <code>codex</code>. It writes down each call
+           and refuses all but <code>--help</code> and <code>--version</code>.</p>
+        <ul>
+          <li>The default switched off (<code>skillCheck()</code>, <code>drainCoordinator.ts</code> line 485,
+              <code>: {}</code> to <code>: null</code>), which is the change this test is there to catch.
+              The test fails as it should, and the recorder holds <code>claude --model claude-opus-5-5
+              --effort high --json-schema … --output-format stream-json --verbose -p /refine-report
+              …/repo/docs/tasks/A1.html</code>. Two runs of two.</li>
+          <li>The check taken out of <code>start()</code> (line 1207), which is what the thirteenth criterion
+              asks of whoever verifies it. Seven tests fail, and the recorder holds the same call.</li>
+          <li>The default switched off again, now with a stand-in that only waits 40 s where the agent would
+              work. <code>afterEach</code> gives up (<code>Hook timed out in 10000ms</code>), vitest ends
+              after 11 s, and the stand-in goes on with no parent to its end 31 s later, in a temporary
+              repository that is left behind.</li>
+          <li>The suite as it is, green: 20 calls, all <code>--version</code>, which the note of 2026-10-08
+              in <code>docs/tasks/m8/notes.md</code> covers. No other.</li>
+        </ul>
+        <p style="margin-top:8px;"><b>Why it blocks.</b> On the owner's machine <code>claude</code> is
+           installed, and the README has <code>npm run ci</code> run as it is. There, any change that lets
+           this start through sets a real agent to work from <code>npm test</code>:
+           <code>claude-opus-5-5</code> at high effort, on the owner's account, under a prompt that calls
+           the owner's own <code>refine-report</code>, and still at work after the suite has ended. That is
+           the very case the test was written for, and the thirteenth criterion asks each verifier to bring
+           it about. The first round ran the suite with the installed CLIs on <code>PATH</code> and made
+           this very change by hand; the test did not exist then. The author's runs had stand-ins first on
+           <code>PATH</code>: there a stand-in is started in the agent's place, and nothing shows. The suite
+           has the rule in writing twice: in
+           <code>afterEach</code> of <code>test/release-gate-e2e.test.ts</code> (line 61, “Restored only once
+           every daemon is stopped, so no harness can spawn under the real PATH”) and in
+           <code>test/halt-recovery-integration.test.ts</code> (line 1644). It also means that the report's
+           constraint, that no run of the suite reads or writes the real <code>~/.claude</code>, holds for a
+           green run only, and so does the row “The real folders” of the test plan.</p>
+        <p style="margin-top:8px;"><b>Required.</b> The environment is put back only once every daemon of
+           the test is stopped, as the release gate does. Measured in the copy: with
+           <code>vi.unstubAllEnvs()</code> moved below the loop and the default off, the test still fails on
+           its assertion (<code>expected 202 to be 409</code>) and the recorder holds no call; with the
+           source as it is, the file passes, 25 tests. In the reply, say what a recorder on the outer
+           <code>PATH</code> holds once the default is switched off: it should be nothing. And let the test
+           plan's row say what holds for a red run.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed as asked. In <code>afterEach</code> of <code>test/skill-start-check.test.ts</code>,
+             <code>vi.unstubAllEnvs()</code> now comes after the loop that waits for each run and stops each
+             daemon, with the release gate's comment above it. Measured in this tree with a recorder first on
+             the outer <code>PATH</code> in place of <code>claude</code>, <code>codex</code>,
+             <code>opencode</code> and <code>agy</code>; each change made alone and the file restored with its
+             checksum compared.</p>
+          <ul>
+            <li>Before the fix, the default switched off: 1 test fails, and the recorder holds 8 calls, one of
+                them <code>claude --model claude-opus-5-5 --effort high … -p /refine-report …</code>. The
+                check taken out of <code>start()</code>: 6 tests fail in this file, and the recorder holds
+                the same call. So the finding is reproduced here.</li>
+            <li>After the fix, the same two changes: the same 1 and 6 tests fail on their assertions, and the
+                recorder holds nothing, not even a <code>--version</code>.</li>
+            <li>The source as it is: the file passes, 25 tests, and the recorder holds nothing.</li>
+          </ul>
+          <p style="margin-top:8px;">The row “The real folders” of the test plan now says what holds for a red
+             run, and the test plan has a row for these measurements. The older test with the same order is
+             fixed too; see the finding under General comments.</p>
+        </div>
+      </div>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-start-check.test.ts:141–150</span></div>
+        <p><b>Third round. The blocking note above is closed.</b> <code>vi.unstubAllEnvs()</code> stands
+           below the loop that waits for each run and stops each daemon (line 147). Measured in a copy
+           of the tree, with a stand-in first on the outer <code>PATH</code> for each of the four agent
+           CLIs; a stand-in writes down every call, answers <code>--version</code> and
+           <code>--help</code> itself, refuses the rest, and calls nothing.</p>
+        <ul>
+          <li>The daemon's default switched off (<code>drainCoordinator.ts</code> line 485,
+              <code>: {}</code> to <code>: null</code>), the whole suite: 2 tests fail and 2,159 pass,
+              both on <code>expected 202 to be 409</code>. The stand-ins hold 40 calls, all
+              <code>--version</code> (those the note of 2026-10-08 covers), and no call with a
+              prompt.</li>
+          <li>The same switch with <code>vi.unstubAllEnvs()</code> put back above the loop, as it
+              was, this file alone: the test fails the same way, and the stand-in holds <code>claude
+              --model claude-opus-5-5 --effort high --json-schema … --output-format stream-json
+              --verbose -p /refine-report …/repo/docs/tasks/A1.html</code>. So the stand-ins see the
+              defect when it is there, and they do not see it in the file as it is.</li>
+          <li>The check taken out of <code>start()</code>, the whole suite: 7 tests fail, six of them
+              here, all on <code>expected 202 to be 409</code>. Taken out of <code>resolve()</code>:
+              6 fail, five of them here, all on <code>expected 200 to be 409</code>. In both the
+              stand-ins hold the same 40 <code>--version</code> calls and nothing else.</li>
+        </ul>
+        <p style="margin-top:8px;">The author's figures for this file agree with these in every count
+           I took again.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-skill-alignment.test.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>19 tests of the Skills tab, the pipeline list and the refused start, against the stand-in daemon.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p>These 64 tests run the real adapters on stand-in CLIs, so the check is on. Each daemon gets a home of its
+         own and <code>start</code> aligns first, through the apply route. The two M8.6·1 tests that apply during
+         a run now make the copy differ by a save after the start, since a start needs it aligned. The reply test
+         that saves the skill before replying now shows the refusal first: <code>409</code> with
+         <code>error.skills</code>, the halt unchanged, and the reply taken once the skill is aligned.</p>
+
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1580–1634, 1637–1769</span></div>
+        <p><b>“No assertion was dropped” is not exact.</b> The first M8.6·1 test lost two lines: an apply before
+           the run answered <code>200</code>, and the stand-in home then held the one skill's four paths and
+           nothing else (<code>ONE_SKILL</code>). What they held is still held elsewhere: <code>align</code>
+           (line 186) expects <code>200</code> of an apply with no run, and the apply made while paused is still
+           shown to have written the named file and no other, now by text. So nothing is weaker. Please correct
+           the sentence here and in the report's fourteenth criterion. I take the three changes themselves as
+           right, and as forced: the first and sixth criteria refuse a start on a copy that is missing, and the
+           seventh refuses the reply that the old test sent. See the assumptions under General comments.</p>
+        <p style="margin-top:8px;">One more, optional: the refused reply expects the agent to match
+           <code>/^(claude|codex)$/</code> (line 1613). The default pipeline reviews on Codex, so the test can say
+           <code>codex</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Corrected in the test plan and in the report's fourteenth criterion: two lines of the first M8.6·1 test were dropped (an apply before the run answering <code>200</code>, and the <code>ONE_SKILL</code> listing), and what they held is held by <code>align</code> and by the text comparison after the apply made while paused. The refused reply now expects <code>codex</code>.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/halt-recovery-integration.test.ts</span></h3>
+      <p>The three tests that spawn stand-in CLIs through a coordinator of their own install the skills first, in
+         the test's folder. The one test that put <code>PATH</code> back itself, in a <code>finally</code>, now
+         leaves that to <code>afterEach</code>, which restores it once the daemon is stopped (review round 2).</p>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-recovery-integration.test.ts:1588–1590</span></div>
+        <p><b>Third round. The finding of the second round is closed too.</b> The test keeps the path
+           in <code>fakePathSaved</code> and has no <code>finally</code> of its own, so
+           <code>afterEach</code> (line 96) puts <code>PATH</code> back after the daemon is stopped.
+           Measured in the copy, this file alone. Forced to fail right after its start, the test
+           fails on the forced error, the other 53 pass, and the stand-ins on the outer
+           <code>PATH</code> hold nothing. With the lines that set and restore <code>PATH</code> as
+           they are on <code>main</code> (the <code>finally</code>) and the same forced error, the
+           stand-in holds the <code>claude …
+           -p /refine-report …</code> call. What the author's reply says of a test that fails with
+           its stand-in at work is what happened: <code>afterEach</code> gave up after 10 s, the
+           test's own <code>sleep 30</code> ran to its end, and the test's temporary folder stayed
+           (I removed it).</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/pipeline-edits-live-drain-e2e.test.ts</span></h3>
+      <p>The daemon gets a home of its own and aligns before the start.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/harness-smoke.test.ts</span></h3>
+      <p>The statuses replace <code>present</code>. Five new tests: aligned and refused, the database against
+         the seeds, a file that is no database, the page, and the database path taken from
+         <code>BAYMAX_DB_PATH</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/skill-alignment.test.ts</span></h3>
+      <p>The answer for an agent that is not supported now has <code>skills: []</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-pipeline-skill.test.tsx</span></h3>
+      <p>The stage text it asserts now ends with the skill's status.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>The stand-in daemon answers the preview, the apply and the start, and leaves a copy behind when a new
+         version is saved.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Where the check is made, and where it is not</h3>
+      <p>It is made at a start and in <code>resolve()</code>, as the report says. It is not made when a pause ends
+         or between two phases, so a skill saved during a run is caught at the next start or resume. The report
+         states this under "Not covered, and why". In <code>resolve()</code> it runs after the reply and the
+         clarification are prepared and before anything is recorded or written; the tests compare the report
+         file byte for byte.</p>
+    </div>
+    <div class="card">
+      <h3>② Two places where the code differs from the report's list of files</h3>
+      <p><code>src/server/routes/skills.ts</code> is not changed: the route already answers what
+         <code>previewAlignment</code> returns, so the new <code>skills</code> field reaches it from
+         <code>install.ts</code>. A refused start is shown by <code>ui/src/App.tsx</code>, not by
+         <code>QueueControls.tsx</code>, so the links are there. Also worth a look: the smoke compares with the
+         seeds when it finds no database, and says so on the page.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>A stored skill is edited and not aligned</td><td>The start answers <code>409</code>, names review, <code>review-report</code>, codex and differs, lists the same in <code>error.skills</code>, starts no run and writes no file.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Align is applied</td><td>The same start answers <code>202</code> and the run completes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>A hand edit to an installed copy</td><td>The preview says differs and its diff marks the one line that was added; the start is refused.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>A pipeline on OpenCode only, nothing installed</td><td>It starts and completes; the preview marks the agent as not supported, the pipeline list as not checked.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The Skills tab</td><td>Shows the status for each agent, and the copy as aligned after an align; reads again after a save.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Missing copy, link, two stages</td><td>Each is refused with its status; one answer names both stages. With nothing installed all four stages are named and no folder is made.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>A halted run, skill edited</td><td>Retry, skip, clarify and approve answer <code>409</code> (test adapters); reply answers <code>409</code> (stand-in CLIs, release gate). The halt stays, and the report is byte-identical after each of the five (the writeup too after the approval). After Align each of the five goes on. Abort answers <code>200</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The task a skip leaves behind</td><td>Its skill differs; a retry is refused, a skip is taken and the next task completes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Codex <code>agents/openai.yaml</code> missing or written by hand</td><td>All four skills are aligned and the run starts.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>A refused start in the cockpit</td><td>One button for each skill named, each once; it opens that skill's page in the Skills tab. Another refusal shows no button.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Align in the Skills tab</td><td>Shows the diff or the text first; Cancel posts nothing; a refused apply shows the daemon's message and the copy stays as it was.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The pipeline list</td><td>Each stage's status; <code>claude-code</code> reads Claude's folder; not checked for OpenCode and home-lab.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The smoke report</td><td>aligned, differs, missing and refused for Claude and Codex; not supported for OpenCode and agy; database or seeds named; no database created, and a file that is no database left as it is.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutations, each alone, file restored and its checksum compared</td><td>20 of 20 red. With the check removed from <code>start()</code>: 5 tests fail, among them the first criterion's. Removed from <code>resolve()</code>: 6 fail, the retry, skip, clarify and approve tests among them, and the reply test of the release gate. The other 18: the skipped task still checked, finished tasks checked, the check on by default for test adapters, any file counting, a missing <code>openai.yaml</code> counting, <code>claude-code</code> not Claude, each route dropping the list, no dedupe, three in the smoke, six in the UI.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Tests that start a run today</td><td>The files on test adapters are unchanged. Three files that spawn stand-in CLIs changed only to install the skills first; in the release gate two M8.6·1 tests and one reply test were changed further, as the tour says, because their premise was a start on a copy that was not aligned. That is more than the criterion allows as it was written; the report marks it. Two lines of the first M8.6·1 test were dropped: an apply before the run answering <code>200</code>, and the listing of the one skill's four paths. What they held is held by <code>align</code>, which expects <code>200</code> of an apply with no run, and by the comparison of every file's text after the apply made while paused. The rest keep their assertions with <code>differs</code> in place of <code>missing</code>, and the reply test gained the refusal.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>Typecheck, lint, format, build and 133 test files with 2,153 tests pass, with stand-ins for the agent CLIs first on <code>PATH</code>. An earlier run was red on one test this change made stale (<code>test/ui-pipeline-skill.test.tsx</code>, the stage text); it is updated.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The real folders</td><td>No test and no run of the suite read or wrote <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>: every daemon and coordinator that checks is given a home under the test's own temporary folder. Since review round 2 this holds for a red run too: each test that changes <code>PATH</code> and starts a run puts it back only once its daemon is stopped, so a run a failing test let through cannot reach an installed agent CLI.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1, 2026-10-09: the daemon's default</td><td>A coordinator and a daemon that are told nothing about skill alignment refuse a start, reading the home <code>BAYMAX_AGENTS_HOME</code> names. With the default switched off both tests go red (2 failed, 87 passed in the two files); before, the whole suite stayed green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1: the link opens a skill once</td><td>Link, Close, another tab, back by the tab bar, twice: the list alone, and the skill is not read again. The button pressed again opens it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1: optional notes taken</td><td>A preview closes when a version is saved. A later task whose report is gone no longer refuses a resume, with the check on or off. A skill the registry does not hold gets its own sentence and no button. The smoke looks for the database where the daemon does. The refused skip goes on after Align; the report is compared after the refused skip and reply.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1: mutations, each alone, file restored and its checksum compared</td><td>8 of 9 red: the default off, <code>app.ts</code> not handing over its home, the request never dropped, the preview kept across a save, a button for an unknown skill, a missing report refusing the resume, the Align sentence for an unknown skill, <code>BAYMAX_DB_PATH</code> ignored. One stays green: the early return in <code>assertSkillsAlignedToResume</code> when the check is off. Once a missing report no longer refuses, that line changes nothing an owner can see; it only saves reading the reports.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1: <code>npm run ci</code></td><td>133 test files, 2,161 tests, with typecheck, lint, format and build, stand-ins for the agent CLIs first on <code>PATH</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 2, 2026-10-09: a failing test reaches no agent</td><td>A recorder first on the outer <code>PATH</code> in place of the four agent CLIs; each change made alone, the file restored and its checksum compared. Before the fix, with the daemon's default switched off (1 test fails) and with the check taken out of <code>start()</code> (6 fail in <code>test/skill-start-check.test.ts</code>), the recorder holds <code>claude … -p /refine-report …</code>. After the fix the same tests fail and the recorder holds nothing. The older test in <code>test/halt-recovery-integration.test.ts</code>, forced to fail right after its start, after the fix: the recorder holds nothing; its own stand-in (<code>sleep 30</code>) is what was started.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 2: <code>npm run ci</code></td><td>133 test files, 2,161 tests, with typecheck, lint, format and build, on Node 25.2.1, the recorder first on <code>PATH</code>. It held 40 calls, all <code>--version</code>, ten for each of the four CLIs.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run</td><td>The live smoke (<code>npm run smoke:harnesses</code>) was not run: it spends tokens and reads the real home. <code>docs/harness-compatibility.html</code> and <code>.json</code> keep the old column until the owner runs it. The author did not open the UI in a browser; the first review did, in Chrome 155, and the two UI fixes made after it are held by tests only. The suite ran on Node 25.2.1; <code>.nvmrc</code> pins 22.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-09 — confidence 85 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>Two blocking findings, both small.</b> Under <code>src/orchestrator/drainCoordinator.ts</code>: no test
+       holds the default that turns the check on in the daemon as it ships. With that default switched off, the
+       whole suite is green (133 files, 2,153 tests). Under <code>ui/src/App.tsx</code>: a link taken once from a
+       refused start opens that skill again on every later visit to the Skills tab, measured in Chrome and in a
+       probe. Each needs a few lines and one test.</p>
+    <p><b>What holds, and need not be done again.</b> All fifteen acceptance criteria, read against the code.
+       <code>npm run ci</code> on the tree as I found it (133 files, 2,153 tests). The check itself: on the built
+       daemon, told nothing about skill alignment, with copies of this machine's own skill files, the first start
+       was refused for the four stages, the apply the README gives cleared it with every replaced file backed up
+       byte for byte, and the same start then ran to its end. The two mutations the thirteenth criterion names
+       (five tests fail, and six). The whole cockpit flow in Chrome 155, which the test plan lists as not run. The
+       README says what a refused start means and how to clear it, and the command it gives works.</p>
+    <p><b>Optional.</b> Six more notes inline, none blocking: a preview that is not read again after a save
+       (<code>SkillAlignment.tsx</code>, worth taking in this round); the smoke script and
+       <code>BAYMAX_DB_PATH</code> (<code>smokeHarnesses.ts</code>); a resume that a later task's missing report
+       now refuses (<code>drainCoordinator.ts</code>); the answer for a skill the registry does not hold
+       (<code>startCheck.ts</code>); two small holes in the tests of the seventh criterion; and one sentence of
+       this writeup that is not exact (the release gate). One more is for the owner's judgment
+       (<code>SkillPage.tsx</code>). Three notes say what was checked and found right.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-09</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Both blocking notes are
+       fixed, each with a test that goes red without the fix. Of the thirteen other notes, six led to a change in the code or the tests, one to a correction of this
+       writeup, and six are answered without a change: two that say what was found right, the three general
+       notes, and the one left to the owner's judgment.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-09 — confidence 88 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>Second round. One blocking finding, small, and new in this round.</b> Under
+       <code>test/skill-start-check.test.ts</code>: the test added to hold the daemon's default starts the
+       installed <code>claude</code> with a real refine prompt whenever it fails, because
+       <code>afterEach</code> puts <code>PATH</code> back before the daemon is stopped. Measured with a
+       recorder in place of the CLI, with the default switched off and with the check taken out of
+       <code>start()</code> as the thirteenth criterion asks. One line moved closes it, and that was measured
+       too.</p>
+    <p><b>Both blocking notes of the first round are closed, and need not be looked at again.</b> With the
+       daemon's default switched off, two tests now fail where the whole suite was green. In Chrome 155 on the
+       built cockpit, a link taken from a refused start opens its skill once: three later visits to the Skills
+       tab by the tab bar, and one by way of Pipelines, show the list alone, and the skill is read once in all;
+       the test for it fails when <code>App.tsx</code> keeps the request.</p>
+    <p><b>What else holds.</b> All fifteen acceptance criteria, read against the code. <code>npm run ci</code>:
+       133 files, 2,161 tests. The two changes the thirteenth criterion names: seven tests fail, and six. Each
+       change the author made to the code for the optional notes has a test that fails without it (five
+       changes, one test each), and the one line the author says no test holds is indeed held by none. On the
+       built daemon, told nothing about skills: the first
+       start refused for four stages, the apply the README gives, and the same start from the cockpit run to
+       Done. New in this round, a halted run in the cockpit: a retry and a reply are refused in the halt's
+       dialog with the daemon's sentence, the halt and the report stay as they were, and after Align in the
+       Skills tab the same retry is taken and the run ends.</p>
+    <p><b>Besides.</b> Under General comments: one optional note on the counts in the tour, and one finding
+       of the same kind as the blocking one in an older test, worth taking with it.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-09</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Second round: the blocking
+       note is fixed by putting the environment back only once every daemon is stopped, and measured with a
+       recorder before and after. The finding of the same kind in the older test is fixed with it, which
+       closes the set of two. The optional note on the tour's counts is taken. The three other notes are
+       answered without a change. Two test files changed, no source file, and no test was added.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-09 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>Third round.</b> It read the whole bundle as it is on disk: the report, this writeup, the diff
+       of the twenty changed code files and the four new ones. The two earlier verdicts and the
+       author's answers stand above, as they were.</p>
+    <p><b>The blocking note of the second round is closed, and so is its finding.</b> Both test files
+       put <code>PATH</code> back only once their daemon is stopped. Measured with stand-ins for all four
+       agent CLIs first on the outer <code>PATH</code>: with the daemon's default switched off, and
+       with the check taken out of <code>start()</code> and of <code>resolve()</code>, the tests fail
+       on their assertions and no call with a prompt reaches the outer <code>PATH</code>. With each
+       file's cleanup put back as it was, the same failure sends <code>claude … -p /refine-report
+       …</code> there, so the measurement sees the defect when it is there. Nothing else changed
+       since the second round: two test files, and no source file.</p>
+    <p><b>What else holds.</b> All fifteen acceptance criteria, read against the code.
+       <code>npm run ci</code>: typecheck, lint, format, build, 133 files and 2,161 tests, on
+       Node 25.2.1. The thirteenth criterion: 7 tests fail with the check out of <code>start()</code>
+       and 6 with it out of <code>resolve()</code>. New in this round: the smoke script itself, run on
+       stand-ins, shows the column the twelfth criterion asks for, from the seeds and from a
+       database. And the built daemon, over HTTP: a first start is refused for four stages, the
+       README's apply clears it, a retry of a halted run is refused after a save and taken after
+       Align, and an abort is taken while a copy differs.</p>
+    <p><b>For your QA.</b> Two optional notes are inline, both new. A copy that is refused is told to
+       align, which is refused too (<code>src/skills/startCheck.ts</code>); it bears on the first
+       start if a skill's folder on this machine is a link. And a smoke that is refused now opens the
+       database first (<code>src/smokeHarnesses.ts</code>). Three more inline notes say what was
+       checked and found right. The dated note in the fourteenth criterion is still yours to read.
+       Not run by this review: a browser (the cockpit's code is as the second round saw it in
+       Chrome), the suite on Node 22, and the live smoke with the real CLIs.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran.</b> Everything below was run on the working tree as it is on disk, 2026-10-09,
+       Node 25.2.1.</p>
+    <ul>
+      <li><code>npm run ci</code>: typecheck, lint, <code>prettier --check</code>, build, and 133 test files with
+          2,153 tests, all green, on the tree as I found it and again after my edits to the report and to this
+          writeup. The installed <code>claude</code> and <code>codex</code> were on <code>PATH</code>, not
+          stand-ins as in the author's run; the result is the same.</li>
+      <li>Three changes to <code>drainCoordinator.ts</code>, each alone, the file put back to its checksum after
+          each. The check taken out of <code>start()</code>: 5 tests fail. Taken out of <code>resolve()</code>:
+          6 fail. The default for a coordinator that is told nothing switched to off: none fails, in the whole
+          suite. That last one is the blocking note.</li>
+      <li>The built daemon as <code>npm start</code> builds it: the default coordinator, nothing said about skill
+          alignment, <code>BAYMAX_HOME</code> and <code>BAYMAX_AGENTS_HOME</code> on scratch folders. The home
+          held copies of the eight <code>SKILL.md</code> and four <code>agents/openai.yaml</code> installed on
+          this machine. The release gate's stand-in CLIs were first on <code>PATH</code>, so no real agent could
+          start.
+        <ul>
+          <li>The preview: <code>differs</code> eight times, each with no marker.</li>
+          <li>The first start: <code>409</code>. The sentence and <code>error.skills</code> name refine on
+              Claude, implement and review on Codex, rework on Claude. The run stayed idle, and every file of the
+              home and of the repository was as before.</li>
+          <li>The apply the README gives: <code>200</code>. Eight <code>SKILL.md</code> replaced, each backup the
+              original byte for byte. Four <code>agents/openai.yaml</code> kept and unchanged. No other file
+              changed and none was added.</li>
+          <li>The preview again: <code>aligned</code> eight times, version 1. The same start: <code>202</code>,
+              and the run completed (refine on Claude, implement and review on Codex, then finalize).</li>
+          <li>A save of <code>review-report</code>: <code>differs</code> for both agents.</li>
+        </ul>
+        This is “What the owner sees first” of the report, shown on the owner's own files.</li>
+      <li>The built cockpit in headless Chrome 155 at 1440 × 900 against that daemon, with real mouse and keyboard
+          input: the refused start with its four buttons, on screen under the queue table; the link; Installed
+          copies with the reason a copy differs and the reason an agent is not supported; Align and its preview,
+          with no apply request before “Write it”; then the notice naming the backup folder, the copy aligned and
+          the list below read again; the pipeline list with a status at each stage and “not checked” on Economy
+          Local; the Skills list. With everything aligned the start went through and the run completed. The
+          console held nothing but the refused start itself. This covers the “Not run” row of the test plan for
+          the browser. It found the blocking note under <code>App.tsx</code> and the optional one under
+          <code>SkillAlignment.tsx</code>.</li>
+      <li><code>storedPhaseSkills</code> on the built code: <code>database</code> for the daemon's file,
+          <code>seeds</code> for a path with no file, and no folder made for it.</li>
+      <li>The real folders. After each run nothing under the four phase skills of
+          <code>~/.claude/skills</code>, the four of <code>~/.codex/skills</code>, or <code>~/.baymax</code> was
+          newer than the start of this review. The home the suite takes by default
+          (<code>baymax-test-agents-home</code> under the system's temporary folder) did not exist after two full
+          runs, so no test writes there either.</li>
+    </ul>
+    <p style="margin-top:8px;">Not run: the live smoke, which spends tokens; Firefox and Safari; any viewport but
+       1440 × 900; the suite on Node 22.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Noted; nothing to change. The rework was run the same way: <code>npm run ci</code> on Node 25.2.1 with stand-ins for the agent CLIs first on <code>PATH</code>, 133 files and 2,161 tests. The suite is still not run on Node 22, and the cockpit was not opened in a browser again after the two UI fixes; their tests are what holds them.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li><code>.nvmrc</code> pins Node 22 and the README asks for it. This machine has 25.2.1 only, as the
+          author's run had. I took a green run there as meeting the fifteenth criterion.</li>
+      <li>The fourteenth criterion, as it was written, cannot hold together with the first, the sixth and the
+          seventh. Two M8.6·1 tests started a run on a copy that was missing, which the first and sixth now
+          refuse. One M8.5·2 test saved a skill and then replied, which the seventh now refuses. I took the
+          criteria that say what the daemon does as the ones that rule, and the author's dated note inside the
+          criterion as the right way to say so: the first sentence of the criterion is as it was, and the
+          addition is marked. The owner may want to read that note at QA.</li>
+      <li>The report names <code>QueueControls.tsx</code> as the place a refused start is shown, and speaks of a
+          link. The message is shown by <code>App.tsx</code>, under the queue table, where every queue error was
+          shown before, and each link is a button. I took both as meeting the ninth criterion.</li>
+      <li>A skill the registry does not hold is listed with a status of its own, <code>unknown</code>, beside
+          the four the report names. The report asks that the answer say so; I took a fifth status as saying
+          so.</li>
+      <li>A reply continues a session that has read its skill already, and it is checked all the same. The
+          report asks for exactly that, so I did not weigh whether it should be.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on all five, and none needs a change. The dated note in the fourteenth criterion stays for the owner to read at QA; it is raised in the run's summary.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Out of scope: nothing new to record.</b> Two things this change touches are recorded already in
+       <code>docs/tasks/m8/notes.md</code>, and I do not restate them. The note of 2026-10-07 on
+       <code>assertHarnessesCompatible</code>, which a resume still does not call, names this task's resume check
+       as the place to add it; it was not added, the report does not ask for it, and it is still open. The note
+       of 2026-10-08 on the README's test counts stands too: the suite now has 133 files and 2,153 tests.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed. Nothing is added to the notes. The 2026-10-07 note on <code>assertHarnessesCompatible</code> at a resume is still open: the report does not ask for it, so it was not added here.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran, second round.</b> On the working tree as it is on disk, 2026-10-09,
+       Node 25.2.1. Every change was made in a copy of the tree, equal to it file for file by checksum (579
+       files) before the first change and after the last, so the tree under review was only read. For every
+       run a recorder stood first on <code>PATH</code> in place of the installed <code>claude</code> and
+       <code>codex</code>: it writes down each call and lets only <code>--help</code> and
+       <code>--version</code> through.</p>
+    <ul>
+      <li><code>npm run ci</code>: typecheck, lint, <code>prettier --check</code>, build, and 133 test files
+          with 2,161 tests, all green, on the tree as I found it and again after my edits to the report and to
+          this writeup. The recorder held 20 calls in each run, all <code>--version</code>.</li>
+      <li>Eleven changes to the source, each alone, the file put back and its checksum compared after each.
+        <ul>
+          <li>The default for a coordinator that is told nothing switched off: 2 tests fail and 87 pass in
+              <code>test/skill-start-check.test.ts</code> and the release gate. In the first round none
+              failed in the whole suite.</li>
+          <li>The check taken out of <code>start()</code>: 7 fail, the first criterion's among them. Taken
+              out of <code>resolve()</code>: 6 fail, the retry, skip, clarify, approve and reply tests among
+              them. So the thirteenth criterion holds.</li>
+          <li><code>app.ts</code> not handing the coordinator its home: 64 fail, 63 in the release gate and
+              1 in <code>test/pipeline-edits-live-drain-e2e.test.ts</code>.</li>
+          <li><code>App.tsx</code> keeping the request; the preview kept across a save; a button for a skill
+              the registry does not hold; a missing report refusing the resume; the Align sentence for an
+              unknown skill; <code>BAYMAX_DB_PATH</code> not read by the smoke: one test fails for each.</li>
+          <li>The early return of <code>assertSkillsAlignedToResume</code> taken out: none fails, as the
+              author says.</li>
+        </ul>
+      </li>
+      <li>The built daemon and the built cockpit in headless Chrome 155 at 1440 × 900, with real mouse and
+          keyboard input. <code>BAYMAX_HOME</code>, <code>BAYMAX_AGENTS_HOME</code> and <code>HOME</code>
+          were scratch folders, the release gate's stand-ins were the only agent CLIs on <code>PATH</code>,
+          and the coordinator was the one <code>buildApp</code> makes, told nothing about skills. 37 checks
+          in three passes, all met.
+        <ul>
+          <li>Nothing installed: the preview says <code>missing</code> eight times, and the start answers
+              <code>409</code> for four stages with the run idle and the home empty. In the cockpit the
+              refusal has four buttons. The link opens <code>refine-report</code>; Align shows the text
+              first and posts no apply before “Write it”; then the copy is aligned and the list below is read
+              again. After Close: the Queue tab and back by the tab bar three times, and once by way of
+              Pipelines. The list alone each time, and the skill read once in all. Pressed again, the button
+              opens the skill again, and another button opens another skill.</li>
+          <li>A preview open while a new version is saved: the save closes it and posts no apply. Align
+              pressed again reads the preview again, and its heading and lines are those of version 2.</li>
+          <li>The pipeline list: aligned or missing at each stage on Claude or Codex, not checked on Economy
+              Local. Then the apply the README gives (11 files created, 1 unchanged), and the same start
+              from the cockpit: no error, the run completed, the report Done and pushed to the scratch
+              remote.</li>
+          <li>A halted run, which no round had looked at in a browser. The review asks the owner, and
+              <code>review-report</code> is saved while the run is halted. Retry in the halt's dialog: the
+              dialog shows “Resume preflight failed: review runs review-report on codex: the installed copy
+              differs from the stored skill. Align the skill in the Skills tab, then try again.” and stays
+              open; the halt is the one that was there, the report is the same byte for byte, and so is
+              <code>git status</code>. A reply is refused the same way. The dialog can be closed and the
+              Skills tab reached; the diff marks four lines, the description and the marker, old and new; it
+              is written, and the notice names the backup folder. The same retry is then taken, with
+              Claude's copy of that skill still behind, since no stage runs it on Claude. The run
+              completed.</li>
+          <li>The console held nothing but the refused requests themselves.</li>
+        </ul>
+      </li>
+      <li>The real folders. Nothing under the four phase skills of <code>~/.claude/skills</code>, the four of
+          <code>~/.codex/skills</code>, or <code>~/.baymax</code> is newer than the start of this review, and
+          the home the suite takes by default (<code>baymax-test-agents-home</code>) was not made.</li>
+      <li>One thing of my own doing, so that nobody wonders at it. While I built the recorder, a mistake of
+          mine ran the installed <code>claude -p "hello"</code> once in this repository, at 11:34. It answered
+          with a greeting and changed nothing here: all 579 checksums were as before. Claude Code rewrote its
+          own files under <code>~/.claude/skills/synced/</code> in that minute. No test did that. The first
+          form of the recorder was called back by the <code>claude</code> wrapper that is first on this
+          machine's <code>PATH</code>; the one used for every run above calls the real binary by its full
+          path.</li>
+    </ul>
+    <p style="margin-top:8px;">Not run: the live smoke, which spends tokens; Firefox and Safari; any viewport
+       but 1440 × 900; the suite on Node 22.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Noted; no change asked. The one real call of <code>claude -p "hello"</code> at 11:34 is the
+         reviewer's own and is named in the run's summary for the owner, so that the rewritten files under
+         <code>~/.claude/skills/synced/</code> are not a surprise. The live smoke and Node 22 are still not
+         run, and the test plan says so.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li>This machine has Node 25.2.1 and 24.11.1, not the 22 that <code>.nvmrc</code> pins. As in the first
+          round, a green run on 25.2.1 is taken as meeting the fifteenth criterion.</li>
+      <li>A defect that shows only when a test fails is taken as blocking here, for two reasons the note
+          gives: the thirteenth criterion makes failing that test part of accepting this task, and what it
+          then does is the one thing the suite says it never does.</li>
+      <li>A change made in a copy that is equal to the tree by checksum is taken as a change made in the
+          tree.</li>
+      <li>The five assumptions of the first round stand as they were. The dated note inside the fourteenth
+          criterion is still for the owner to read at QA.</li>
+      <li>This verdict stands below the first one and its answer, so that the section reads in order of
+          time. Its heading has the form the skill gives, with no round number in it.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on each. The second is the one that matters: a test that sets a real agent to work when it
+         fails is a defect of the test, whether or not the suite is green today, and it is fixed as one. The
+         answer to this round stands below this round's verdict, in the same order of time.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--nit review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>The counts in the tour are those of the first round. <code>test/skill-start-check.test.ts</code> has
+       25 tests where the tour says 21, <code>test/ui-skill-alignment.test.tsx</code> 19 where it says 17, the
+       release gate 64 where it says 63, and <code>test/harness-smoke.test.ts</code> has five new tests where
+       it names four (the one on <code>BAYMAX_DB_PATH</code> is not named). The totals in the test plan are
+       right. Optional.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Taken. The tour now says 25, 19 and 64, and names the five new smoke tests, the one on
+         <code>BAYMAX_DB_PATH</code> among them. No test was added in this round, so these are the counts
+         this note gives.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] One older test also puts <code>PATH</code> back before its daemon is
+       stopped</b></p>
+    <p style="margin-top:8px;">“runs default harness adapters under the coordinator supervisor” in
+       <code>test/halt-recovery-integration.test.ts</code> (line 1576, from 2026-09-28) restores
+       <code>PATH</code> in its own <code>finally</code> (line 1621) while the run it started may still be
+       going; <code>afterEach</code> stops the daemon only afterwards. Made to fail right after its start,
+       by one line in a copy, it reached the first <code>claude</code> on the machine's <code>PATH</code>
+       with the same refine prompt: one run of one. As the test is written, that needs its
+       <code>waitFor</code> (5 s, line 77) to give up before the first phase has started, so it takes a
+       stalled machine, and it has not been seen. It is on <code>main</code> today, and of low weight. One
+       further instance in all, counted by reading the six test files that set <code>PATH</code>
+       (<code>release-gate-e2e</code>, <code>pipeline-edits-live-drain-e2e</code>,
+       <code>halt-recovery-integration</code>, <code>model-verification</code>,
+       <code>harness-compatibility</code>, <code>skill-start-check</code>): everywhere else the restore comes
+       after the daemon is stopped, or no run is started. It is worth fixing, and with the blocking note
+       rather than later: three lines, by keeping the path in <code>fakePathSaved</code> as the next test in
+       that file does (line 1645), so that <code>afterEach</code> restores it (line 96). That closes the set
+       as it is counted here. Not recorded before: I searched
+       <code>docs/tasks/**</code> and the notes for <code>halt-recovery-integration</code>,
+       <code>originalPath</code>, <code>unstubAllEnvs</code> and the test's name.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed with the blocking note, as recommended, since it is the same defect and the last of the set.
+         “runs default harness adapters under the coordinator supervisor” in
+         <code>test/halt-recovery-integration.test.ts</code> now keeps the path in
+         <code>fakePathSaved</code>, as the next test in that file does, and has no <code>finally</code> of
+         its own; <code>afterEach</code> restores it once the daemon is stopped. Measured after the fix:
+         forced to fail right after its start, with the recorder on the outer <code>PATH</code>, the test
+         fails on the forced error and the recorder holds nothing. The state before the fix I did not
+         measure again; this note has it. One thing stays as it was for every test of that file: when such
+         a test fails with its stand-in still at work, <code>afterEach</code> waits for the run, gives up
+         after 10 s, and the stand-in (<code>sleep 30</code>, from the test's own folder) ends by itself.
+         That is the test's own stand-in and no agent, so I left it.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Out of scope: nothing else to record.</b> Three things I met again are in
+       <code>docs/tasks/m8/notes.md</code> already, and I do not restate them: the temporary folder each run
+       of the release gate leaves (2026-10-08; my runs left five, which I removed, with the one from the
+       measurement above); the suite's own <code>--version</code> calls of the installed CLIs (2026-10-08;
+       the recorder stood for <code>claude</code> and <code>codex</code> only and held 20, so those of
+       <code>agy</code>, which is installed here and which no stage can run, were not counted); and
+       <code>assertHarnessesCompatible</code>, which a resume still does not call (2026-10-07).</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed. Nothing is added to the notes for these three.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran, third round.</b> On the working tree as it is on disk, 2026-10-09,
+       Node 25.2.1. Every figure is from my own runs.</p>
+    <ul>
+      <li><b>How it was run.</b> Every run of the suite, of the smoke and of the daemon had an
+          environment of its own: stand-ins for <code>claude</code>, <code>codex</code>,
+          <code>opencode</code> and <code>agy</code> first on <code>PATH</code>; no folder that holds
+          one of the real CLIs on <code>PATH</code> at all; a scratch <code>HOME</code>; and none of
+          the shell's own variables, so no key of the owner's. A stand-in writes down each call,
+          answers <code>--version</code> and <code>--help</code> itself, refuses everything else, and
+          calls nothing. Git read the owner's global settings.</li>
+      <li><b><code>npm run ci</code></b>, on the tree as I found it, before any edit of mine:
+          typecheck, lint, <code>prettier --check</code>, build, and 133 test files with 2,161 tests,
+          all green, in 3 min 16 s. The stand-ins held 40 calls, all <code>--version</code>, ten for
+          each of the four CLIs. And again after my edits to the report and to this writeup: the
+          same.</li>
+      <li><b>Six runs on changed code,</b> in a copy of the tree that was equal to it file for file
+          (579 files by SHA-256) before the first and after the last; each file was put back and its
+          checksum compared. Four changes, each alone: the daemon's default off; the check out of
+          <code>start()</code>; the check out of <code>resolve()</code> (the whole suite each time:
+          2, 7 and 6 tests fail); and the older test forced to fail after its start. Then two
+          controls: the cleanup of each of the two test files put back as it was, together with the
+          same failure. The inline notes under the two test files have the figures.</li>
+      <li><b>The smoke script,</b> four times on stand-ins: three with the flag (the note under
+          <code>src/supervisor/smoke.ts</code>) and one without (the note under
+          <code>src/smokeHarnesses.ts</code>). It wrote its two pages into the copy, not into the
+          tree.</li>
+      <li><b>The built daemon, over HTTP.</b> The coordinator <code>buildApp</code> makes, told
+          nothing about skill alignment, started as <code>src/start.ts</code> starts it less the
+          model discovery, which would call the home-lab hosts. <code>BAYMAX_HOME</code> and
+          <code>BAYMAX_AGENTS_HOME</code> were scratch folders, and the project a disposable
+          repository with a bare origin.
+        <ul>
+          <li>Nothing installed: the preview says <code>missing</code> eight times. The start
+              answers <code>409</code> with the sentence and <code>error.skills</code> for the four
+              stages; the run stays idle and the agents' home is not made.</li>
+          <li>The apply the README gives, with its header and its body as printed and the scratch
+              daemon's port: <code>200</code>, twelve files created.
+              The preview says <code>aligned</code> eight times, and the same start answers
+              <code>202</code>. The first phase then started on the stand-in, which refused, so the
+              run halted there.</li>
+          <li><code>review-report</code> saved while the run is halted: <code>differs</code> for
+              both agents. A retry answers <code>409</code>, “Resume preflight failed: review runs
+              review-report on codex: the installed copy differs from the stored skill. Align the
+              skill in the Skills tab, then try again.”, with the stage in <code>error.skills</code>.
+              The halt is the one that was there, the report and <code>git status</code> are as
+              before, and no CLI was called.</li>
+          <li>Align for Codex alone, since no stage runs that skill on Claude: <code>200</code>, the
+              file replaced and the old one copied to the backup folder. The same retry:
+              <code>200</code>.</li>
+          <li>The skill saved once more, then an abort: <code>200</code>, and the run is
+              aborted.</li>
+        </ul>
+      </li>
+      <li><b>The author's answers to the second round, each checked.</b> The fix is the one line
+          moved. The older test is as the reply says. The tour's counts are right: 25, 19 and 64
+          tests, and five new ones for the smoke. The header's 24 files and +2740 / −104 are exact.
+          “Two test files changed, no source file” holds by the files' times: every file of
+          <code>src</code> and <code>ui/src</code> but one was last written by 11:23, before the
+          second round. <code>drainCoordinator.ts</code> has a later time, from a change made and put
+          back; by checksum it is the file a listing of the second round holds, which an earlier
+          session left in the scratch folder.</li>
+      <li><b>The real folders.</b> After the suite the scratch <code>HOME</code> held nothing but
+          npm's own logs: no <code>.claude</code>, <code>.codex</code> or <code>.baymax</code> was
+          made under the home, and the home the suite takes by default
+          (<code>baymax-test-agents-home</code>) was not made either. The real folders I did not
+          look at, before or after: nothing I ran could name them. One file was read there, and it
+          is no part of this bundle: the installed <code>review-report</code> skill, which this
+          review was told to follow.</li>
+    </ul>
+    <p style="margin-top:8px;">Not run: a browser; the suite on Node 22; the live smoke with the real
+       CLIs; anything on the real folders.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions made in the third round, since nobody could be asked.</b></p>
+    <ul>
+      <li>This machine has Node 25.2.1 and 24.11.1, not the 22 that <code>.nvmrc</code> pins. As in
+          both earlier rounds, a green run on 25.2.1 is taken as meeting the fifteenth criterion. I
+          read the new code for anything that needs more than Node 22 and found nothing.</li>
+      <li>The cockpit was not opened in a browser again. Its source files were last written at
+          11:22, before the second round looked at them in Chrome, and their tests are green.</li>
+      <li>The report's Details ask that a test on stand-in CLIs installs the skills through the
+          apply route. The release gate and <code>test/pipeline-edits-live-drain-e2e.test.ts</code>
+          do. <code>test/halt-recovery-integration.test.ts</code> calls <code>applyAlignment</code>
+          itself, into the test's own folder, since its daemon is given a coordinator and no home. I
+          took that as meeting it.</li>
+      <li>The stand-ins answer <code>--help</code> with every flag the adapters pass, so that a
+          start is not refused over a flag before it comes to the point this review looks at.</li>
+      <li>A change made in a copy that is equal to the tree by checksum is taken as a change made
+          in the tree, as in the second round.</li>
+      <li>The finalize gate reads the first verdict heading of the report as the newest
+          (<code>evaluateReportReviewGate</code>, <code>src/orchestrator/evaluator.ts</code>), so
+          this round's verdict stands first there. In this writeup the verdicts stay in order of
+          time, as the second round left them.</li>
+      <li>The assumptions of the first two rounds stand as they were. The dated note inside the
+          fourteenth criterion is still for the owner to read at QA.</li>
+      <li>One thing of my own doing, outside the repository. In the scratch folder this session
+          shares with earlier ones, I first wrote my four stand-ins into a folder named
+          <code>standins</code> that was there already, with a call log of 2026-10-08 in it. If it
+          held stand-ins of those names, mine took their place; mine call nothing. Everything else
+          of mine is in a folder of its own.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Out of scope: nothing new to record in the third round.</b> Three things I met again are
+       in <code>docs/tasks/m8/notes.md</code> already, and I do not restate them: the suite's own
+       <code>--version</code> calls of the CLIs on <code>PATH</code> (2026-10-08; with stand-ins for
+       all four the count is 40 a run); the temporary folder each run of the release gate leaves
+       (2026-10-08; my six full runs left six, which I removed); and
+       <code>assertHarnessesCompatible</code>, which a resume still does not call (2026-10-07).</p>
+    <p style="margin-top:8px;">One more is said already, in the author's reply to the second round's
+       finding, and is of the kind the note of 2026-10-08 on the release gate's cleanup records: when
+       a test of <code>test/halt-recovery-integration.test.ts</code> fails with its stand-in at work,
+       <code>afterEach</code> gives up after 10 s and the test's temporary folder stays. I saw it once,
+       in the forced failure, and it reached no agent. It is not a finding of its own.</p>
+    <p style="margin-top:8px;">The two optional notes of this round are in scope and stand inline. I
+       searched <code>docs/tasks/**</code>, the notes and the writeups for
+       <code>smokeHarnesses</code>, <code>storedPhaseSkills</code>,
+       <code>BAYMAX_HARNESS_SMOKE</code>, <code>unalignedMessage</code> and “symbolic link”: neither is
+       recorded elsewhere.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-09 via drain-task-catalog run (post-review; manual QA waived by loop policy). The code committed is the code the third review passed, so its two optional notes shipped as they were; both are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>. The third review recorded no <code>FINDING</code> note, and the second round's one was fixed in this task.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. One thing changes for the owner on the day it lands: on a machine where Align
+     was never applied, the first start is refused for every stage on Claude or Codex, because the hand-written
+     skill files are not the text Baymax writes. One apply of the four phase skills for both agents clears it and
+     copies each replaced file to <code>$BAYMAX_HOME/skill-backups</code> first; the README gives the command.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-09</span>
+  </footer>
+</main>
+</body>
+</html>

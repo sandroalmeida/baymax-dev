@@ -89,18 +89,47 @@ export async function fetchRunSnapshot(
   return { run, halt };
 }
 
+/**
+ * Why a start was refused. A start refused over skills lists the stages in `error.skills`; the
+ * keys of those skills, each once, are what the cockpit links to.
+ */
+async function startRefusal(response: Response): Promise<{ message: string; skills?: string[] }> {
+  try {
+    const body = (await response.json()) as {
+      error?: { message?: string; skills?: Array<{ skill?: unknown; status?: unknown }> };
+    };
+    const message = body.error?.message ?? `Request failed (${response.status})`;
+    const listed = Array.isArray(body.error?.skills) ? body.error.skills : [];
+    const keys = [
+      ...new Set(
+        listed
+          // A skill the registry does not hold has no page to open.
+          .filter((stage) => stage?.status !== 'unknown')
+          .map((stage) => stage?.skill)
+          .filter((key): key is string => typeof key === 'string'),
+      ),
+    ];
+    return keys.length > 0 ? { message, skills: keys } : { message };
+  } catch {
+    return { message: `Request failed (${response.status})` };
+  }
+}
+
 /** Asks the daemon to start a run; the cockpit shows it only once a snapshot reports it. */
 export async function requestServerStart(
   projectId: string,
   fetchImpl: typeof fetch,
-): Promise<{ ok: true } | { ok: false; message: string }> {
+): Promise<{ ok: true } | { ok: false; message: string; skills?: string[] }> {
   try {
     const response = await fetchImpl('/api/queue/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ projectId }),
     });
-    if (!response.ok) return { ok: false, message: await errorMessage(response) };
+    if (!response.ok) {
+      const refusal = await startRefusal(response);
+      return { ok: false, ...refusal };
+    }
     return { ok: true };
   } catch (error) {
     return {

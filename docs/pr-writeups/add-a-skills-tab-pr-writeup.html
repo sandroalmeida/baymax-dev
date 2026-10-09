@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Add a Skills tab to view and edit skills</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Add a Skills tab to view and edit skills</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.5-skill-registry/task-add-a-skills-tab.html"><code>task-add-a-skills-tab.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 11 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2197</span> / <span style="color:var(--bad)">−11</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The cockpit has a Skills tab between Pipelines and Costs. It lists every stored skill with its version and the pipeline stages that name it, opens a skill to edit its name, description and body, keeps every version in a history where any two can be compared line by line, and creates a new skill. It uses the API that M8.5·1 and M8.5·2 shipped: no file under <code>src/</code> changes, and no dependency is added.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The skills are in the database since M8.5·1 and each pipeline stage names one since M8.5·2, but the only way to read or change a skill was <code>curl</code>.</p>
+  <ul>
+    <li>The owner could not see from the cockpit which text a stage runs, or which pipelines a change to a skill reaches.</li>
+    <li>A new version could be saved only by sending the whole body in a request by hand, and two versions could not be compared.</li>
+  </ul>
+  <p>Implements: <a href="../tasks/m8/m8.5-skill-registry/task-add-a-skills-tab.html">#M8.5·3 — Add a Skills tab to view and edit skills</a>.</p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Five tabs: Cockpit, Queue, Pipelines, Costs, Settings.</li>
+        <li>A skill is read and saved with <code>curl</code> against <code>/api/skills</code>.</li>
+        <li>Nothing shows where a skill is used.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A sixth tab, Skills, after Pipelines.</li>
+        <li>A skill is read, edited and saved as a new version in the cockpit; a save sends only what changed.</li>
+        <li>Each skill lists the pipeline and phase of every stage that names it, an archived pipeline marked.</li>
+        <li>Any two versions are compared line by line; a changed form is not dropped without a question.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="file-tour">
+    <li>
+      <h3><span class="file">ui/src/components/Header.tsx</span></h3>
+      <p><code>NavigationTab</code> gains <code>'skills'</code>, and <code>NAV_TABS</code> gains the Skills tab between Pipelines and Costs.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>The tab's view, and the question before the tab is taken away: a click on another tab, and a refused project switch (which shows its refusal on Settings), now go through <code>leavingSkills</code>, which asks the Skills tab first. With no changed form it runs at once, as before.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">948</span>        onTabChange={(tab) =&gt; {
+<span class="ln">949</span>          // Choosing a tab leaves the run details page.
+<span class="ln">950</span>          setRunDetailsTask(null);
+<span class="ln">951</span>          setActiveTab(tab);
+<span class="ln">952</span>        }}</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">961</span>        onTabChange={(tab) =&gt; {
+<span class="ln">962</span>  <span class="add">        const change = () =&gt; {</span>
+<span class="ln">963</span>            // Choosing a tab leaves the run details page.
+<span class="ln">964</span>            setRunDetailsTask(null);
+<span class="ln">965</span>            setActiveTab(tab);
+<span class="ln">966</span>  <span class="add">        };</span>
+<span class="ln">967</span>  <span class="add">        // A changed skill form is not dropped by a click on another tab without a question.</span>
+<span class="ln">968</span>  <span class="add">        if (tab === &#x27;skills&#x27;) change();</span>
+<span class="ln">969</span>  <span class="add">        else leavingSkills(change);</span>
+<span class="ln">970</span>        }}</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:180</span></div>
+        <p>Optional. <code>leavingSkills</code> reads <code>activeTab</code> from the render it was made in, and <code>activateProject</code> is <code>async</code>: its <code>catch</code> (line 694) runs with the tab the owner was on when the project was chosen. If the owner chooses a project from another tab, goes to Skills and types while that request is still open, and the request then fails, <code>guard</code> is null and the tab is taken away without the question. The ref alone says whether the tab is shown, since the effect in <code>SkillListView</code> clears it on unmount, so <code>const guard = skillsLeaveGuard.current</code> is enough and cannot be stale. It needs a request that stays open for seconds, so it is narrow. The case the tests hold, a switch refused while Skills is shown, also held in Chrome.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. <code>leavingSkills</code> now reads the ref alone (<code>ui/src/App.tsx:183</code>): the tab sets it while it is shown and clears it when it goes, so it cannot be stale. A new test holds the case described (<code>test/ui-skills-tab.test.tsx:825</code>): the switch is started on the Queue tab and held back, the owner goes to Skills and types, the refusal arrives, and the question is asked. With the old line put back that test fails (1).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:674</span></div>
+        <p>Second review. Optional. The reply above is true of the code: <code>leavingSkills</code> reads the ref alone (line 183), and with the old line put back the test at line 825 fails, and no other. One of the two refusals it guards has no test, though. With <code>leavingSkills</code> taken off line 674, the switch refused because a queue is running or paused, all 55 tests of the two new files pass: both tests of a refused switch go through the daemon's own refusal (line 697). The code is right. In a scratch copy I ran a test with a running queue, a changed skill form and the project selector: the question came, “Keep editing” kept the tab and the text, and “Discard the changes” showed the refusal on Settings. It is also the likelier of the two cases, since a skill is edited while a drain runs. One test with <code>run: { ...IDLE_RUN, state: 'running' }</code> would hold it.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/SkillListView.tsx</span> (new)</h3>
+      <p>The tab. It reads the skills and, apart from them, the pipelines for the use of each skill (<code>skillUsage</code>). One skill or the form of a new one opens above the list, as the pipeline editor does on its tab. It holds the one question “Discard the changes?” for every way of leaving a changed form, and the <code>beforeunload</code> listener while a form has changed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After · the one question</div>
+<pre><code><span class="ln">101</span>  <span class="add">  const guard = useCallback&lt;SkillsLeaveGuard&gt;((go) =&gt; {</span>
+<span class="ln">102</span>  <span class="add">    if (dirtyRef.current) setPending({ go });</span>
+<span class="ln">103</span>  <span class="add">    else go();</span>
+<span class="ln">104</span>  <span class="add">  }, []);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillListView.tsx:159</span></div>
+        <p><b>Blocking.</b> A skill opened from the second row of the list, or from any lower row, is put outside the viewport, and focus is lost on every Open. On screen the only change is that the clicked Open button turns grey, so the button looks as if it did nothing.</p>
+        <p>The page is rendered above the list (lines 159 to 178), and nothing brings it into view or moves focus to it. When content is added above what is on screen, Chrome keeps what is on screen where it is, so the page is added above the cards the owner is looking at. Measured in headless Chrome 155, on the built cockpit against the real daemon with the four built-in skills and two more. Each Open button was reached with the mouse wheel and clicked with the mouse. The figures are the top and the bottom of the opened page, counted from the top of the viewport:</p>
+        <ul>
+          <li>1320 × 1000, a card of the first row, not scrolled: 266 to 1,149 px. In view.</li>
+          <li>1320 × 1000, a card of the second row, scrolled 360 px: −1,137 to −118 px. All of it is above the viewport.</li>
+          <li>1440 × 800, second row, scrolled 480 px: −1,303 to −284 px. All of it above.</li>
+          <li>1280 × 650, second row, scrolled 720 px: −1,498 to −479 px. All of it above.</li>
+        </ul>
+        <p>This is not a rare case. The grid has at most three columns (<code>minmax(320px, 1fr)</code> in a main column of 1,200 px), and the card of a built-in skill is about 670 px high, because its description is 440 to 630 characters long. So the fourth built-in skill, <code>review-report</code>, and every skill the owner creates stand in a row that is reached only by scrolling, and none of them opens into view. The Open button of the open skill is <code>disabled</code> (line 235), so focus also falls to <code>&lt;body&gt;</code> on every Open, the first row included: a keyboard user is put back at the start of the document.</p>
+        <p>Required: when a skill's page or the new-skill form opens, bring it into view and move focus into it (for example, focus its heading, made focusable with <code>tabIndex={-1}</code>, which also scrolls to it), and hold the focus in a UI test. happy-dom has no layout, so a test can hold where focus is but not where the page is: say in the writeup how the position was checked. The next review measures it in Chrome with the same steps.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. What opens above the list is now brought to the top of the view and takes focus on its heading: <code>useOpenedInView</code> (<code>ui/src/components/SkillPage.tsx:70</code>) scrolls the card with <code>scrollIntoView({ block: &#x27;start&#x27; })</code> and then focuses its <code>h3</code>, which has <code>tabIndex={-1}</code>, with <code>preventScroll</code>. The skill&#x27;s page uses it and so does the new-skill form; the heading is there from the first render (it shows the key until the skill is read), so focus is placed at once and stays when the form arrives. <code>.skill-page</code> has a <code>scroll-margin-top</code> of 16 px. <b>Held in a test</b> (<code>test/ui-skills-tab.test.tsx:310</code>): after Open, <code>document.activeElement</code> is the page&#x27;s heading and the card was asked into view once with <code>block: &#x27;start&#x27;</code>; the same for a second skill and for the new-skill form. Without the focus call the test fails, and without the scroll call it fails (1 each). <b>Where the page then stands</b> was measured in headless Chrome 154 on the built cockpit against the built daemon (scratch database, the four built-in skills and two more, three cards a row), the Open button reached with the mouse wheel and clicked with the mouse. Top and bottom of the opened page from the top of the viewport: at 1320 × 1000, 1440 × 800 and 1280 × 650 alike, <b>16 to 899 px</b>, for a card of the first row, for a card of the second row (the page scrolled 240, 360 and 600 px when the button was clicked), and for a second skill opened while another was open. The new-skill form, clicked with the page at its very bottom: 16 to 786 px. Focus was on the heading each time, and the console held no error. Before the fix the second-row figures were the ones in this note.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillListView.tsx:101</span></div>
+        <p>One function for every way of leaving, and one flag behind it, is the right shape: there is no second place that can forget to ask. It held in Chrome on each way (the list is under General comments), and a project switch that succeeds leaves the form alone, as Focus area ① says.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept as it is.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillPage.tsx:70</span></div>
+        <p><b>Second review: the blocking note is closed.</b> Measured again, with my own driver and probes, in headless Chrome 155.0.8059.40 on the cockpit built from this tree, against the built daemon on a scratch database with the four built-in skills and two more (three cards a row). Each button was reached with the mouse wheel and clicked with the mouse. Top and bottom of what opened, from the top of the viewport:</p>
+        <ul>
+          <li>1320 × 1000: a card of the first row, not scrolled, 16 to 899 px. A card of the second row, scrolled 360 px, 16 to 979 px (that skill has a longer history). Another skill of the second row while that one was open, 16 to 899 px.</li>
+          <li>1440 × 800: first row, 16 to 899 px. Second row, scrolled 600 px, 16 to 979 px. Another while one was open, 16 to 899 px.</li>
+          <li>1280 × 650: first row, 16 to 899 px. Second row, scrolled 720 px, 16 to 979 px. Another while one was open, 16 to 899 px.</li>
+          <li>The new-skill form, its button reached with the wheel while a skill was open: 16 to 786 px at all three sizes. A skill just created: its page at 16 to 899 px, at version 1, with its card in the list.</li>
+          <li>With the keyboard alone (Tab to the Open button of a second-row card, then Enter): 16 to 979 px at all three sizes, and the heading shows the browser's focus ring. The next Tab goes to the Name field. After a mouse click the heading has focus and no ring.</li>
+          <li>Through the question (a changed form, Open on another skill of the lowest row, “Discard the changes”), at 1440 × 800 and 1280 × 650: the other skill at 16 to 1,007 px. The same for New skill: 16 to 786 px.</li>
+        </ul>
+        <p>Focus was on the heading of what opened every time (<code>skill-page-title</code> or <code>skill-new-title</code>), nothing lay over the heading, and the console held no error. The page is in place 30 ms after the click and does not move when the skill arrives. At 1320 × 2000, where the whole list fits and the page cannot scroll, the page opened at 266 px, in view. In the first review the second-row tops were −1,137, −1,303 and −1,498 px. The author's figures are right.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillListView.tsx:251</span></div>
+        <p>Second review. Optional, and new: the first review did not look at it. When the question is answered with “Keep editing”, or closed with Escape, keyboard focus is dropped. Seen in Chrome at 1280 × 650: Tab from the body to Cancel, Enter, then Enter on “Keep editing”. The text was kept and the question was gone, but <code>document.activeElement</code> was <code>&lt;body&gt;</code>, and the next Tab went to the project selector in the header, with the page scrolled from 373 px back to its top. After Escape the same. So the owner who chose to keep editing is put at the start of the document. Nothing is lost, and the mouse is not affected.</p>
+        <p>The cause: the dialog is taken out of the page while it is still open (lines 245, 253 and 259), so the browser never gives focus back, as it does on <code>close()</code>; and the dialog is the last node of the view, so Tab goes on from the end of the document. The model the report names does the same: after Escape in the archive confirmation of the Pipelines tab, focus was on <code>&lt;body&gt;</code> as well. That one is already recorded, as an optional leftover in the review of #M7.3·2 (<code>docs/tasks/m7/m7.3-pipeline-management-ui/task-confirm-archive-and-clear-waiting-queue.html</code>), so no finding is recorded for it here. A fix on this tab is a few lines: call <code>close()</code> on the dialog before it is taken out, as that review proposed for the archive confirmation, or keep <code>document.activeElement</code> when the question opens and focus it again when the owner keeps editing.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/SkillPage.tsx</span> (new)</h3>
+      <p>One skill: the form (name, description, body), the history, an older version read only, and two versions compared. What opens is brought to the top of the view and takes focus on its heading (<code>useOpenedInView</code>). A save sends <code>changedFields</code>, takes no typing while it is on its way, and shows the version the daemon answered with; the daemon's answer is taken as it is, with no second read. Also the form of a new skill, and <code>savedAt</code>, which shows a stored time to the minute as UTC.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillPage.tsx:229</span></div>
+        <p>Optional, but it is the one way left to lose typed text without a question. When a save returns, <code>show</code> puts the daemon's answer into the form (line 229), and the three fields stay editable while the request is open: only the two buttons are disabled. Seen in Chrome with the answer held back 1.5 s: “Typed while saving.” was in the body before the answer and gone after it, the notice said “Saved as version 2.”, and the form counted as unchanged (Save disabled, the button reading Close). Against a local daemon the gap is a few milliseconds, so it takes a slow answer, for example a machine busy with a drain. Making the fields <code>readOnly</code> while <code>saving</code> closes it. By the code the same holds for the new-skill form (lines 501 to 536), which is closed when a create succeeds; that one was read, not run.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken, the way proposed: the three fields of the form are <code>readOnly</code> while a save is on its way, and the four of the new-skill form while a create is. Two tests hold a request back and read the fields (<code>test/ui-skills-tab.test.tsx</code>, lines 361 and 591); with the attribute taken off the body of either form its test fails (1 each).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillPage.tsx:385</span></div>
+        <p>Optional, and seen only in a browser. The history is an <code>&lt;ol&gt;</code> and is newest first, so the browser's own numbers run against the versions: “1. version 5 · …” down to “5. version 1 · …”. A <code>&lt;ul&gt;</code>, or <code>list-style: none</code> on <code>.skill-history-list</code>, leaves one number a line.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken: the history is a <code>ul</code> now (<code>SkillPage.tsx:412</code>), so each line carries one number, its version.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillPage.tsx:304</span></div>
+        <p>Optional. The result of a save or of a create is shown at the top of its form (lines 304, 309 and 497), and the button is at the bottom, 649 px lower in the edit form. Inside a card a <code>role="alert"</code> paragraph takes <code>.cockpit-card p</code>, so a refusal is in the same muted grey as any other line (<code>rgb(107, 125, 140)</code> for both in Chrome). On a viewport lower than about 650 px the message is off screen when the button is clicked. The pipeline editor has the same shape, so this is the pattern of the cockpit and not a step back. Showing the message next to the buttons, or in <code>var(--bad)</code>, would make a refusal hard to miss.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken, for the Skills tab only. The result of a save and of a create is now shown just above the buttons (<code>SkillPage.tsx</code>, lines 358 and 567), and an alert inside a skill&#x27;s card is in <code>var(--bad)</code> (<code>ui/src/theme.css:3996</code>). The two tests of a refused save check that the message stands after the body and before the Save button. The pipeline editor is left as it is: it is not in this report.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillPage.tsx:330</span></div>
+        <p>Second review. The three replies above are true of the code, and each held in Chrome at 1280 × 650 against the real daemon:</p>
+        <ul>
+          <li><b>No typing while a save is on its way.</b> With the <code>PUT</code> held back in the browser, the three fields were <code>readOnly</code> and both buttons disabled. Text typed into the body and into the name with real key input changed nothing. When the answer came, the notice said “Saved as version 4.”, the body was what had been sent, the request had held the body alone, and the fields took typing again. The same for the new-skill form with the <code>POST</code> held: four fields <code>readOnly</code>, typing ignored, and the created skill opened at version 1.</li>
+          <li><b>The result next to the buttons.</b> A save with an empty name: the daemon's refusal stood between the body and the buttons (the body ends at 494 px, the message starts at 508, Save at 549), on screen, in <code>rgb(184, 89, 92)</code> where the other lines of the card are <code>rgb(107, 125, 140)</code>. The form kept the empty name and stayed at its version. A create with a taken key: the same (485, 499, 541), and the four fields kept. A key that is not kebab-case and one of 65 characters showed the daemon's words as well.</li>
+          <li><b>The history.</b> A <code>ul</code>. Each line reads like “version 4 · 2026-10-09 00:17 UTC · Strict review · current”, with one number.</li>
+        </ul>
+        <p>An older version and a comparison, opened from the history at the bottom of the card, stay in view too. The button clicked kept its place (561 px before, 562 after), and the older version stood right above it, at 106 to 372 px with its heading. The comparison stood at 106 to 337 px.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/SkillPage.tsx:417</span></div>
+        <p>Second review. Optional. While the form is shown, the history offers “Edit” on the current version, which is the form itself. With no change it does nothing that can be seen, but for taking away the “Saved as version N.” notice. With a change it asks “Discard the changes?”, and a discard puts the form back as saved: a way to drop typed text that leads nowhere. The question guards it, so nothing is lost without a yes. Leaving the button out, or disabled, while <code>mode.kind === 'edit'</code> would take the case away. Shown by a test run in a scratch copy, not in the tree.</p>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">ui/src/skillDiff.ts</span> (new)</h3>
+      <p><code>diffLines(older, newer)</code>: the common start and end are set aside, and the longest common run of the lines between them is found with a table. Where lines were replaced, the removed ones come first. Above four million cells (about 2,000 by 2,000 changed lines) no table is built and the middle is shown as all removed, then all added. No React in it.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After · the walk through the table</div>
+<pre><code><span class="ln">63</span>  <span class="add">  const middle: DiffLine[] = [];</span>
+<span class="ln">64</span>  <span class="add">  let i = 0;</span>
+<span class="ln">65</span>  <span class="add">  let j = 0;</span>
+<span class="ln">66</span>  <span class="add">  while (i &lt; rows &amp;&amp; j &lt; columns) {</span>
+<span class="ln">67</span>  <span class="add">    if (midA[i] === midB[j]) {</span>
+<span class="ln">68</span>  <span class="add">      middle.push(same(midA[i]!));</span>
+<span class="ln">69</span>  <span class="add">      i += 1;</span>
+<span class="ln">70</span>  <span class="add">      j += 1;</span>
+<span class="ln">71</span>  <span class="add">    } else if (common[(i + 1) * width + j]! &gt;= common[i * width + j + 1]!) {</span>
+<span class="ln">72</span>  <span class="add">      middle.push(removed(midA[i]!));</span>
+<span class="ln">73</span>  <span class="add">      i += 1;</span>
+<span class="ln">74</span>  <span class="add">    } else {</span>
+<span class="ln">75</span>  <span class="add">      middle.push(added(midB[j]!));</span>
+<span class="ln">76</span>  <span class="add">      j += 1;</span>
+<span class="ln">77</span>  <span class="add">    }</span>
+<span class="ln">78</span>  <span class="add">  }</span>
+<span class="ln">79</span>  <span class="add">  while (i &lt; rows) middle.push(removed(midA[i++]!));</span>
+<span class="ln">80</span>  <span class="add">  while (j &lt; columns) middle.push(added(midB[j++]!));</span>
+<span class="ln">81</span>  <span class="add">  return [...head, ...middle, ...tail];</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/skillDiff.ts:47</span></div>
+        <p>Read line by line and run in Chrome on the two bodies of the third criterion: the kinds and the order are right, and a blank line keeps its height. The table is bounded (about 4.2 million cells at most for two bodies of the daemon's 200,000 characters), and above the bound the result is still a true comparison. The tests read both texts back from the result, which holds the order for any input and not only for the examples.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept as it is.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/index.ts</span></h3>
+      <p>Exports the two new components.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">ui/src/theme.css</span></h3>
+      <p>The classes of the new views: the body field and the read-only body in the fixed-width font, the history and usage lists, the comparison (removed lines on the red ground, added on the green), and the dialog.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/theme.css:3959</span></div>
+        <p>Looked at in Chrome 155 at 1280, 1320 and 1440 px wide, which answers Focus area ②. The body field and the read-only body are in the fixed-width font and stay inside the card. In the comparison the removed lines are on the red ground and the added ones on the green, one line each. The dialog is centred over a dimmed page. No view scrolls sideways. One small thing shows: controls that follow each other touch (Save and Close, the two selects and Compare, the two buttons of the dialog), because <code>.pipeline-actions</code> has no rule of its own. The Pipelines tab is the same, so nothing is asked here.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Left as it is: the buttons that touch are the pattern of <code>.pipeline-actions</code> on both tabs, and a rule for that class would change the Pipelines tab too.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/theme.css:4029</span></div>
+        <p>Second review. Optional, and a matter for the owner's eye. In the comparison the changed lines are the palest text of the page. A removed line is <code>--bad</code> on <code>--bad-bg</code>, a contrast of 3.7 to 1, and an added one <code>--good</code> on <code>--good-bg</code>, 3.5 to 1, both worked out from the tokens. The lines both versions have are 15.9 to 1, and the usual floor for text of this size is 4.5 to 1. They are the lines the owner reads most closely. The ground and the <code>-</code> or <code>+</code> already mark them, so the text could stay in <code>--ink</code> (12.9 and 13.7 to 1 on the two grounds).</p>
+        <p>The rest of the new CSS holds as the first review saw it. <code>scroll-margin-top</code> (line 3963) gives the 16 px measured under <code>SkillListView.tsx</code>, and the red of an alert (line 3996) is 4.5 to 1 on the card.</p>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The Skills tab in the cockpit's list of what it shows, and skills among the lists that come from the daemon.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3>
+      <p>The stand-in daemon answers the rest of the skills API from <code>skillVersions</code>: one skill with its versions, one version, create (a key that is not kebab-case is 400, a taken one 409) and update (an unchanged save adds no version), and <code>rejectSkillWrite</code> refuses both writes. A listed skill with no versions there is answered as before, so the older tests of the pipeline editor see what they saw.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeDaemon.tsx:361</span></div>
+        <p>Checked against the daemon itself. The messages the tests use for a key that is not kebab-case (400), a taken key (409), an unknown skill (404) and an empty name (400) are the daemon's own, word for word, and the list, one skill and one version have the same fields. The daemon also refuses an empty description and an empty body on a create, which the stand-in does not; no test rests on that.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept. The stand-in still accepts an empty description and an empty body on a create, which the daemon refuses; no test rests on it.</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">test/ui-skills-tab.test.tsx</span> (new)</h3>
+      <p>46 tests through the App: the helpers, the tab and its list, one skill, the comparison, a new skill, a save that fails, and leaving a changed form. Six were added in the review round: focus and the card asked into view, an older version with its own name, no typing while a save or a create is on its way, Escape in the question, and a project switch refused late.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-skills-tab.test.tsx:120</span></div>
+        <p>The five changes the eighth criterion names, each made alone in a copy of the tree and run against the two new files: 8, 5, 3, 2 and 3 tests fail, the numbers the test plan gives. The tests go through the App and read what the owner reads, which is why they hold.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept as it is.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-skills-tab.test.tsx:586</span></div>
+        <p>Optional. Three other one-line changes leave both files green (49 tests pass). The tab behaves rightly in all three as it is; only no test holds it.</p>
+        <ul>
+          <li><code>ui/src/components/SkillListView.tsx</code> line 253: Escape in the dialog discards instead of keeping (<code>discard()</code> in <code>onCancel</code>). No test sends the dialog a <code>cancel</code> event. Escape was checked in Chrome and keeps the form.</li>
+          <li><code>ui/src/components/SkillListView.tsx</code> line 235: Open stays enabled for the skill that is open. A Discard on that button then leaves the form changed while <code>dirtyRef</code> is false, and the next tab change drops the text without a question. So the question's bookkeeping rests on this one attribute.</li>
+          <li><code>ui/src/components/SkillPage.tsx</code> lines 356 and 357: an older version shows the current name and description. The tests read <code>skill-version-name</code> only where both versions have the same name.</li>
+        </ul>
+        <p>Three assertions would hold them: a <code>cancel</code> event on the dialog keeps the form; the open skill's Open button is disabled; version 1 opened from version 2 says “Name: Strict”.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>All three taken. A <code>cancel</code> event on the dialog keeps the form, and the next way of leaving asks again (line 732). The Open button of the open skill is disabled and the others are not (in the test at line 310). Version 1, opened from a skill that is named otherwise now, says “Name: Strict” (line 350). Each of the three changes now fails a test (1 each).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-skills-tab.test.tsx:310</span></div>
+        <p>Second review. Run again on this tree, each change alone in a scratch copy against the two new files (55 tests there, all green before any change). The five the eighth criterion names: 8, 5, 3, 2 and 3 tests fail, as before the rework. The eight of the review round: each fails exactly one test, the one the Test plan says (focus not put on the heading; the card not asked into view; the body open to typing during a save, and during a create; Escape discarding; Open offered for the open skill; an older version with the current name; the question depending on the tab that started a project switch). Five more of mine fail as well: the card scrolled with <code>block: 'nearest'</code> (1), the result of a save back at the top of the form (3), the name field open during a save (1), the key field open during a create (1), and the scroll and focus done on every render (1). Of the other 23 changes of the Test plan I ran six again, the three whose counts rose in the review round among them, and each gives the plan's count: nothing in the tab asking (14), an older version with the current body (3), a refused project switch not asking (2), the history oldest first (1), the browser not asked on closing the page (1), and a skill called unused when the use is unknown (1). The other 17 were not run again.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-skills-tab.test.tsx:314</span></div>
+        <p>Second review. Optional; the code is right in both.</p>
+        <ul>
+          <li>The test holds that focus is put on the heading, but not that the heading can take it. happy-dom gives focus to any element, so with <code>tabIndex={-1}</code> taken off all three headings (<code>SkillPage.tsx</code>, lines 208, 311 and 523) all 55 tests pass. In a browser a heading without it takes no focus, and the focus half of the fix would be gone unseen. One line holds it: the <code>tabindex</code> attribute of the heading is <code>-1</code>, for the page and for the new-skill form.</li>
+          <li><code>Element.prototype.scrollIntoView</code> is replaced at line 314 and never put back (<code>resetFakeDaemon</code> does not cover it), so every later test of the file runs with the stand-in. No test depends on it, and Vitest keeps the files apart. <code>vi.spyOn(Element.prototype, 'scrollIntoView')</code>, restored in <code>afterEach</code>, would leave nothing behind.</li>
+        </ul>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">test/ui-skill-diff.test.ts</span> (new)</h3>
+      <p>9 tests of the comparison on its own.</p>
+
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① One question for every way of leaving</h3>
+      <p>The tab keeps whether a form has changed, and every way of leaving goes through one function, <code>guard</code>: the form's Cancel, another skill, a new skill, another version, a comparison, and, from <code>App.tsx</code>, another tab. The App reaches it through a ref the tab sets while it is shown. I also sent the one other way the App takes a tab away, a project switch the daemon refuses (it shows its refusal on Settings), through the same question; the report does not name it. A successful project switch keeps the Skills tab, which is global, so it asks nothing. Closing or reloading the page is the browser's own question.</p>
+    </div>
+    <div class="card">
+      <h3>② Not seen in a browser by the author</h3>
+      <p>Everything here was run under happy-dom, which has no layout: the tests hold what is shown and what is sent, not how it looks. The new CSS (the body field, the comparison's two grounds, the dialog and its backdrop) has been looked at by nobody. The comparison marks lines with <code>-</code> and <code>+</code> as well as with colour, so it reads without the stylesheet.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — the tab and its list</td><td>The tab stands between Pipelines and Costs. Each skill shows its name, key, description, version and last change, and a built-in one its mark. A skill named by three stages lists three entries, pipeline and phase, the archived pipeline marked; a skill no stage names says so. After another project is selected the list is the same and was not read again. <code>skillUsage</code> on its own gives all four phases.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — edit, save, history</td><td>An edited body is saved with a request that holds the body alone; the page and the list show version 3; the history has it as current, and version 2 opens read only with its own text. A changed name alone, and a changed description alone, are each sent alone and give a new version. Save is not offered while nothing has changed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — two versions compared</td><td>On two bodies with one line changed, one added and one removed: the two removed lines and the two added ones are marked, the four lines both have are not, and the order is that of the texts. The name that differs is shown, old and new; the description, which does not, is not. Chosen the other way round, the older is still compared with the newer. Two versions with the same body say so.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — a new skill</td><td>A created skill opens at version 1 and stands in the list. A key that is not kebab-case, and one that is taken, each show the daemon's message and keep all four fields; corrected, the skill is created. No button in the tab deletes, removes or archives.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — a save that fails</td><td>For a <code>400</code> and for a <code>500</code> the daemon's message is shown and the name and the body are as typed; for a request with no answer the page says the daemon is unreachable. After each, the same form is saved once the daemon takes it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — leaving a changed form</td><td>Each of six ways asks, and “Keep editing” leaves the name and the body as typed: Cancel, another skill, a new skill, another version, a comparison, another tab. After “Discard the changes” each does what was asked, and the form is back as saved. A refused project switch asks too. A form with no change, or with its change typed back, is left without a question. <code>beforeunload</code> is prevented only while a form has changed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — the states</td><td>No skill stored; a list that cannot be read (the daemon's message, and a retry that reads it); a skill that cannot be read (the same); pipelines that cannot be read (the skills are listed, the use is called unknown, and no skill is called unused). The comparison function alone: two equal texts, an empty text on either side, a change at the first and at the last line, repeated lines, a line break at the end, and two long texts that share nothing.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC8 — mutations, 28 in all</td><td>Each change was made alone, run against the two new test files, and put back from a saved copy with the file's checksum compared; every one turned at least one test red. The five the criterion names: the comparison no longer marking removed lines (8 tests fail); a save sending every field (5); the use of a skill leaving out one of the four phases, the rework phase (3); a tab change no longer asking (2); a failed save clearing the form (3). The others: added lines not marked (7); a replaced line shown added first (5); nothing in the tab asking (12); “Keep editing” discarding all the same (8); the browser not asked on closing the page (1); an archived pipeline not marked (2); a skill called unused when the use is unknown (1); the list not read again after a save (1); a failed create clearing the form (2); the history oldest first (1); an older version showing the current body (2); the comparison taking the versions as chosen (1); the tab standing after Costs (1); a failed save not showing the daemon's message (3); a refused project switch not asking (1); a built-in skill not marked in the list (1); a line break at the end counting as one more line (10); spaces around a name counting as a change (1); a discard not doing what was asked (5); the form not put back when a version is opened after a discard (1); a save offered when nothing has changed (3); the saved version not added to the history (1); the time of a save shown as stored (5).
+</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1 — what opens is in view</td><td>In a test: after Open, focus is on the page's heading and the card was asked to the top of the view; the same for a second skill and for the new-skill form. In headless Chrome 154, on the built cockpit against the built daemon, at 1320 × 1000, 1440 × 800 and 1280 × 650: the opened page stands at 16 to 899 px from the top of the viewport, for a card of the first row, a card of the second row reached with the mouse wheel, and a second skill opened while one was open; the new-skill form at 16 to 786 px with the page at its bottom when the button was clicked. Focus was on the heading each time. Eight more mutations, each alone, each put back with its checksum compared, each turning one test red: focus not put on the heading; the card not asked into view; the body open to typing while a save is on its way; the same for a create; Escape discarding instead of keeping; Open still offered for the open skill; an older version showing the current name; the question depending on the tab of the render that started a project switch. The 28 of the row above were run again and give the same counts but for three that now fail more tests: nothing in the tab asking (14), an older version showing the current body (3), a refused project switch not asking (2).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC9 — no dependency, no daemon change, CI</td><td><code>git status</code> lists nothing under <code>src/</code>, and neither <code>package.json</code> nor <code>package-lock.json</code>. No existing test file is changed: <code>test/ui-header-layout.test.ts</code> goes through <code>NAV_TABS</code> and passes with six tabs. <code>README.md</code> describes the tab. <code>npm run ci</code> after the last mutation of the review round was put back: typecheck, lint, <code>prettier --check</code>, build and tests; 129 files, 2,039 tests passed (2026-10-08, Node 25.2.1; 127 files and 1,984 tests before the change, 2,033 before the review round), with stand-ins for the agent CLIs first on <code>PATH</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run by the author</td><td>The author ran one thing in a browser, in the review round: where what opens stands, and where focus is (the row above). Everything else in a real browser against the real daemon was run by the review and not by the author: the list, the saves, the comparison, a new skill, the refusals, the dialog and <code>beforeunload</code>. Chrome only; Firefox and Safari were not run by anyone.</td><td><span class="badge badge--warn">Not run</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-08 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the second review. It read the whole bundle as it is on disk and took no claim as given, the first review's and the author's replies included. The first review's verdict and the notice that its feedback was addressed are below, as they were.</p>
+    <p><b>What holds.</b> The blocking note of the first review is closed. Measured again in Chrome 155 with my own probes, on the cockpit built from this tree against the built daemon: a skill opened from the second row of the list stands 16 px from the top of the viewport at 1320 × 1000, 1440 × 800 and 1280 × 650, where its top stood 1,137 to 1,498 px above it. So do a skill of the first row, a second skill opened while one is open, the new-skill form and a skill just created. Focus is on the heading of what opened each time, with the mouse and with the keyboard alone. All nine acceptance criteria hold in the code and in the tests. <code>npm run ci</code> passed on the working tree before my edits and again after them (129 files, 2,039 tests); one run in between failed in one timing test that the findings of #M8.2·1 already name and that this change does not touch. The five changes the eighth criterion names fail 8, 5, 3, 2 and 3 tests, and each of the eight changes of the review round fails exactly one. Each change the replies above claim is in the code, and the notes that were taken hold in Chrome as well: no typing while a save or a create is on its way, the result of a save next to its buttons and in red, and the history with one number a line.</p>
+    <p><b>What I add.</b> Eight inline notes, each headed “Second review”. Three say what was checked and found right (under <code>SkillListView.tsx</code>, <code>SkillPage.tsx</code> and the test file). Five are optional and none blocks: keyboard focus is dropped when the question is answered with “Keep editing” or closed with Escape (<code>SkillListView.tsx</code>); one of the two guarded refusals of a project switch has no test (<code>App.tsx</code>, line 674); the tests do not hold that the heading can take focus, and one stand-in is not put back (the test file); “Edit” on the current version while the form is shown (<code>SkillPage.tsx</code>); and the changed lines of a comparison are the palest text of the page (<code>theme.css</code>). Under General comments, three notes: what I ran, with two small corrections to this writeup; my assumptions; and the out-of-scope findings, of which there is no new one.</p>
+    <p><b>For your QA.</b> Two things no review showed: the tab in Firefox or Safari, since Chrome is all that was measured; and the suite on Node 22, the <code>.nvmrc</code> pin, which this machine does not have. And one thing only you can judge: how the page reads to you. This is the first screen where the owner edits the text the agents run.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-08 — confidence 84 — Changes requested</b>
+    <p>One blocking finding, inline under <code>ui/src/components/SkillListView.tsx</code>: a skill opened from the second row of the list, or lower, is put outside the viewport, and focus is lost on every Open. It shows only in a real browser, which is the gap Focus area ② names. Report returned to In progress.</p>
+    <p>Everything else holds and need not be done again: all nine acceptance criteria against the code, <code>npm run ci</code> (129 files, 2,033 tests), the five mutations the eighth criterion names (8, 5, 3, 2 and 3 tests fail, as the test plan says), and the tab run in Chrome against the real daemon. The other notes are optional.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-08</b>
+    <p>Fixes applied in the working tree; replies inline above and under General comments. Ready for re-review. What opens above the list is now brought into view and takes focus, and its position was measured in Chrome. The optional notes were taken as well, but for the spacing of <code>.pipeline-actions</code>, which the Pipelines tab shares.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran.</b> <code>npm run ci</code> on the working tree as it is: typecheck, lint, <code>prettier --check</code>, build, and 129 test files with 2,033 tests, all green (2026-10-08, Node 25.2.1, stand-ins for the four agent CLIs first on <code>PATH</code>). Then the built cockpit in headless Chrome 155 against the built daemon on a scratch database, with real mouse and keyboard input, which covers the “Not run” row of the test plan:</p>
+    <ul>
+      <li>The list with six skills: name, key, the built-in mark, version, last change, one entry for each stage, an archived pipeline marked, and a skill nothing uses.</li>
+      <li>A body saved alone and a name saved alone. Each request held that one field, and the daemon had the new version.</li>
+      <li>An older version read only, two versions compared (removed and added lines on their grounds, the name old and new), and two versions with the same body.</li>
+      <li>A new skill, after three refusals shown in the daemon's words with the form kept: a key that is not kebab-case, a taken key, and a key of 65 characters.</li>
+      <li>A save refused with 400 and a save with no answer (“The daemon is unreachable: Failed to fetch”). The form was kept each time and was saved afterwards.</li>
+      <li>The dialog on Cancel, another skill, another version, a comparison, a new skill and another tab. It is a true modal: centred, the rest of the page inert, first focus on “Keep editing”, and Escape keeps the form.</li>
+      <li>A reload: the browser's own question came only while the form had changed.</li>
+      <li>A project switch that succeeds kept the typed text and asked nothing. One that fails asked before it took the tab away.</li>
+    </ul>
+    <p>The console held no error but the refused requests themselves. Everything held except the blocking note under <code>SkillListView.tsx</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Read. The “Not run” row of the test plan now says what this review ran and what the author measured in this round.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li><code>.nvmrc</code> pins Node 22 and the README asks for it. This machine has 25.2.1, as the author's run had. I took a green run there as meeting the ninth criterion: the change is browser code and its tests, with nothing under <code>src/</code> and no dependency.</li>
+      <li>The report names five ways of leaving a form inside the cockpit. A comparison and a refused project switch are not among them, and both would drop the form. I took the author's reading, that they ask too, as inside the Constraint and not as scope added.</li>
+      <li>Chrome is what was measured. Firefox and Safari were not run, so the figures in the blocking note are Chrome's.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on each. Chrome is also all I measured.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The sixth tab and the header, for the owner's information.</b> The tab bar is 67 px wider (413 to 480 px). Measured in Chrome with a short project name: at 1,440 px and wider the header is still one row. Between about 1,360 and 1,427 px it now takes two rows (118 px instead of 73), where five tabs fitted in one. At 1,280 px it took two rows before as well. The header wraps by design, so nothing breaks, and the report asks for the tab. Not a finding.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Noted, and left as it is.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The pipeline editor opens outside the viewport in the same way (<code>editing</code> and the <code>PipelineEditor</code> rendered above the grid, <code>ui/src/components/PipelineListView.tsx</code> lines 330 to 362).</b><br>Measured in Chrome 155 with five pipelines, four of them active. At 1440 × 800, Edit on the card in the second row (scrolled 480 px) put the editor at −803 to −236 px from the top of the viewport, all of it above. At 1280 × 650 it was at −878 to −310 px. At 1320 × 1000 it was in view. The cause is the one in the blocking note of this review: the editor is added above the list, nothing scrolls to it or focuses it, and the browser keeps the cards where they are. It shows less often there, because a pipeline card is about 470 px high and three pipelines make one row. It is older than this report and does not block it. It is worth the same few lines once the Skills tab has them. A search of <code>docs/tasks</code> for <code>PipelineListView</code> and <code>PipelineEditor</code> together with scroll or focus finds no task and no note that covers it.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Not in this change: the pipeline editor is older than this report and not in its area. It is recorded as a finding when this ships; <code>useOpenedInView</code> is written so that the editor could use it as it is.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what it ran.</b> It read the whole bundle as it is on disk: the report, this writeup, the six changed files and the five new ones.</p>
+    <ul>
+      <li><code>npm run ci</code> on the working tree, three times (2026-10-08, Node 25.2.1, stand-ins for the four agent CLIs first on <code>PATH</code>). Before my edits to the two documents: typecheck, lint, <code>prettier --check</code>, build, and 129 test files with 2,039 tests, all green. After them, the first run had one failure and the next was all green again (129 files, 2,039 tests). The failure was in <code>test/phase-timeout.test.ts</code> (line 70, the refine phase): the stand-in CLI was stopped at the 400 ms limit before it had done its work. That is the test the findings index of M8 already names as failing some of the time (#M8.2·1), so it is not recorded again. It is not from this change, which touches nothing that test runs, nor from my edits. What I add to that finding: run alone, with no other test beside it, the file failed 1 run of 5 here today, on a machine with a load of about 9 on 10 cores.</li>
+      <li>All nine acceptance criteria against the code. Every tick has code and a test behind it. The criteria and the Details of the report are word for word what was refined; only the ticks, the badge and the callouts differ. <code>git status</code> lists nothing under <code>src/</code>, and neither <code>package.json</code> nor the lockfile. The figures in this writeup's header are right (11 files, +2,197, −11), and so is the count of the tests (46 and 9).</li>
+      <li>The blocking note of the first review, measured again in Chrome (inline under <code>SkillListView.tsx</code>).</li>
+      <li>Every reply of the author against the code, the line numbers included. Each change a reply claims is in the code, at the line it names; the two small points below are the only things that did not hold.</li>
+      <li>One-line changes in a scratch copy, each alone, with the copy put back and its checksum compared (inline under the test file and under <code>App.tsx</code>). The working tree was never written.</li>
+      <li>In Chrome besides, at 1280 × 650: the question came on Cancel, another tab, another skill, another version, a comparison and New skill, as a true modal with first focus on “Keep editing”. Versions 1 and 2 of my test skill compared as the third criterion says: two lines removed, two added, the four lines both have unmarked, in the order of the texts. A reload asked the browser's own question while the form had changed, and none after the change was typed back.</li>
+    </ul>
+    <p>Two small corrections to this writeup, neither about the code. The reply to the blocking note and the Test plan say Chrome 154: the Chrome on this machine is 155.0.8059.40, and the browser profile the author's probe left records the same. And the reply to the finding says the pipeline editor could use <code>useOpenedInView</code> as it is: it is a function private to <code>SkillPage.tsx</code>, and it finds the card by the class <code>.skill-page</code>, so the editor would need it exported and a way to name its own card.</p>
+    <p>One thing for whoever drives Chrome next. In headless Chrome 155 a wheel event sent through the DevTools protocol after an Escape key gets no answer, and nothing scrolls after it. It is the driver and not the cockpit: a page with no script at all does the same. So a probe must not use the wheel after Escape; one of mine hung on it.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li>Node, as in the first review: 25.2.1 here against the 22 of <code>.nvmrc</code>. I took the green run as meeting the ninth criterion for the same reason: browser code and its tests, nothing under <code>src/</code>, no dependency.</li>
+      <li>“No existing test is changed” (ninth criterion), while <code>test/helpers/fakeDaemon.tsx</code> is changed. I read it as a helper and not a test: the report names it under Area touched, and the older tests that use it pass unchanged.</li>
+      <li>The first review asked for focus to be moved into what opens. I took that as asked and as answered. The focus after the question (inline under <code>SkillListView.tsx</code>) I judged by the model the report names, the archive confirmation, which behaves the same and passed its review with that noted as optional. So it is an optional note here and not a second blocking one.</li>
+      <li>Chrome is all that was measured, by the author and by both reviews. <code>scrollIntoView</code> with <code>scroll-margin-top</code>, and <code>focus</code> with <code>preventScroll</code>, are in Firefox and Safari as well, but nobody ran the tab there.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: out-of-scope findings.</b> None new. The finding of the first review, the pipeline editor opening outside the viewport, stands as it is written above; I did not measure it again, and add only the point about <code>useOpenedInView</code> in the first of these three notes. The one other thing seen outside this report, focus not given back when the archive confirmation closes (<code>ui/src/components/PipelineListView.tsx</code>), is already recorded in the review of #M7.3·2; it was found by searching <code>docs/tasks</code> for the file. The test that failed one of my runs is recorded as well (#M8.2·1; see the first of these three notes). Nothing seen is a live defect that touches users or data.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-08 via drain-task-catalog run (post-review; manual QA waived by loop policy). The code committed is the code the second review passed. The first review's <code>FINDING</code> (the pipeline editor opens outside the viewport) is recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>; the second review's optional notes are not acted on. Two corrections to the author's replies, as the second review says: the Chrome on this machine is 155, not 154; and <code>useOpenedInView</code> cannot be used by the pipeline editor as it is, since it looks for a <code>.skill-page</code> card and a heading that takes focus.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The change is in the cockpit only: the daemon, its API and its database are as they were.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-08</span>
+  </footer>
+</main>
+</body>
+</html>

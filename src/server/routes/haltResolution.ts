@@ -171,6 +171,10 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
                       : 'INTERNAL_SERVER_ERROR',
               message: error instanceof Error ? error.message : String(error),
               statusCode,
+              // A resolution refused over skills lists them, as a refused start does.
+              ...(error instanceof DrainResolveError && error.skills
+                ? { skills: error.skills }
+                : {}),
             },
           });
         }

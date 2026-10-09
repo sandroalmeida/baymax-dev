@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { CostLedgerStore } from '../src/db/costLedger.js';
 import { DrainRunStore } from '../src/db/drainRuns.js';
+import { getAgentsHomeDir, getDefaultBaymaxDir, getSkillBackupsDir } from '../src/db/paths.js';
 import { buildClarificationMessage } from '../src/orchestrator/clarification.js';
 import { OPERATOR_NOTE_LABEL } from '../src/orchestrator/phases/operatorNote.js';
 import {
@@ -27,6 +28,16 @@ import { defaultFingerprint } from '../src/supervisor/compatibility.js';
 
 const REPORT = 'task-e2e-gate.html';
 const FAKE_CLI = path.resolve(import.meta.dirname, 'helpers', 'fakeHarnessCli.mjs');
+// The home this process was started with, read before any test moves HOME.
+const REAL_HOME = os.homedir();
+const TEMPORARY = [os.tmpdir(), await fs.realpath(os.tmpdir())];
+const inside = (parent: string, place: string) => {
+  const relative = path.relative(parent, path.resolve(place));
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+};
+/** Under the real home, the temporary folder left out for a machine that keeps it there. */
+const underRealHome = (place: string) =>
+  inside(REAL_HOME, place) && !TEMPORARY.some((temporary) => inside(temporary, place));
 
 const git = (cwd: string, args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
@@ -93,6 +104,10 @@ describe('release gate: a disposable end-to-end drain', () => {
     const bin = path.join(directory, 'bin');
     const controlDir = path.join(directory, 'control');
     const taskDir = path.join(root, 'docs', 'tasks');
+    // The daemon, and every process it starts, find `~` inside the test's own folder.
+    const home = path.join(directory, 'home');
+    await fs.mkdir(home);
+    vi.stubEnv('HOME', home);
     await fs.mkdir(taskDir, { recursive: true });
     await fs.mkdir(bin);
     await fs.mkdir(controlDir);
@@ -132,6 +147,13 @@ describe('release gate: a disposable end-to-end drain', () => {
     for (const cli of ['claude', 'codex']) {
       expect(await defaultFingerprint(cli)).toMatch(new RegExp(`^${bin}/${cli}\\0`));
     }
+    // Never the real home: no folder a daemon writes to by default is under it.
+    expect(os.homedir()).toBe(home);
+    expect(
+      [os.homedir(), getDefaultBaymaxDir(), getAgentsHomeDir(), getSkillBackupsDir()].filter(
+        underRealHome,
+      ),
+    ).toEqual([]);
     return { root, remote, controlDir, dbPath: path.join(directory, 'baymax.db') };
   }
 
@@ -744,12 +766,17 @@ describe('release gate: a disposable end-to-end drain', () => {
       });
       const instance = await daemon(made.dbPath);
       const projectId = await stage(instance, made.root);
+      // The commits before the start, for a test that shows a halt left them alone.
+      const before = {
+        head: git(made.root, ['rev-parse', 'HEAD']),
+        origin: git(made.remote, ['rev-parse', 'main']),
+      };
       expect((await start(instance, projectId)).statusCode).toBe(202);
       await waitFor(async () => (await execution(instance)).state === 'halted');
       expect((await execution(instance)).haltReason).toBe('NEEDS_OWNER_DECISION');
       const [asked] = await recordsOf(instance, projectId);
       expect(asked).toMatchObject({ phase, haltReason: 'NEEDS_OWNER_DECISION' });
-      return { ...made, instance, projectId, asked: asked! };
+      return { ...made, instance, projectId, asked: asked!, before };
     };
     const slashCalls = async (controlDir: string, command: string) =>
       (await calls(controlDir)).filter((call) => call.at(-1)!.startsWith(command)).length;
@@ -813,8 +840,9 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Done');
     }, 60_000);
 
-    it('resumes a Codex session with what its record holds, and records the turn’s own tokens', async () => {
-      const { controlDir, instance, projectId, asked } = await haltedAsking('implement');
+    it('takes an implement that asks through a reply in its own Codex session to Done on origin, with what its record holds and a record and a transcript for every turn', async () => {
+      const { root, remote, controlDir, instance, projectId, asked } =
+        await haltedAsking('implement');
       const first = (await calls(controlDir)).find((call) =>
         call.at(-1)!.startsWith('/implement-report'),
       )!;
@@ -863,6 +891,54 @@ describe('release gate: a disposable end-to-end drain', () => {
         sessionId: asked.sessionId,
         tokens: { inputTokens: 1200, outputTokens: 300 },
       });
+
+      // On to the end: the report is Done on origin, and nothing is left behind.
+      expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).toMatch(
+        /<b>Status<\/b> <span class="badge[^"]*">Done</,
+      );
+      expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Done');
+      expect(git(root, ['status', '--porcelain'])).toBe('');
+      expect(git(root, ['rev-parse', 'main'])).toBe(git(remote, ['rev-parse', 'main']));
+
+      // Every turn of the task has a record with its session, oldest first.
+      const records = (await recordsOf(instance, projectId)).reverse();
+      expect(
+        records.map((record) => [record.phase, record.continuesExecutionId, record.haltReason]),
+      ).toEqual([
+        ['refine', null, null],
+        ['implement', null, 'NEEDS_OWNER_DECISION'],
+        ['implement', asked.id, null],
+        ['review', null, null],
+      ]);
+      const sessions = records.map((record) => record.sessionId);
+      expect(sessions).toEqual([
+        expect.any(String),
+        asked.sessionId,
+        asked.sessionId,
+        expect.any(String),
+      ]);
+      // Three sessions in all: the reply went on in the one that asked, and nowhere else.
+      expect(new Set(sessions).size).toBe(3);
+      // And each has a transcript of its own, which holds what that turn said.
+      const said = [
+        `[fake claude] refine ${REPORT}`,
+        `[fake codex] implement ${REPORT}`,
+        '[fake codex] reply to implement: Yes, add the column.',
+        `[fake codex] review ${REPORT}`,
+      ];
+      for (const [index, record] of records.entries()) {
+        const transcript = await instance.app.inject({
+          method: 'GET',
+          url: `/api/executions/${record.id}/transcript`,
+        });
+        expect(transcript.statusCode).toBe(200);
+        const page = transcript.json().data as { lines: unknown[] };
+        expect(page.lines.length).toBeGreaterThan(0);
+        expect(JSON.stringify(page.lines)).toContain(said[index]);
+        for (const other of said.filter((_text, at) => at !== index)) {
+          expect(JSON.stringify(page.lines)).not.toContain(other);
+        }
+      }
     }, 60_000);
 
     it('halts again when the turn leaves the badge alone, and a second reply continues the same session', async () => {
@@ -943,9 +1019,12 @@ describe('release gate: a disposable end-to-end drain', () => {
     ])(
       'halts as SESSION_LOST when %s, and runs nothing after it',
       async (_name, scripted, inMessage) => {
-        const { root, controlDir, instance, projectId, asked } = await haltedAsking('refine', {
-          replies: [scripted],
-        });
+        const { root, remote, controlDir, instance, projectId, asked, before } = await haltedAsking(
+          'refine',
+          {
+            replies: [scripted],
+          },
+        );
         const sent = Date.now();
         expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
         await waitFor(async () => (await execution(instance)).state === 'halted');
@@ -975,6 +1054,10 @@ describe('release gate: a disposable end-to-end drain', () => {
           // Stopped before it did anything: the report is as the halt left it.
           expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
         }
+        // Nothing was committed and nothing was pushed.
+        expect(git(root, ['rev-parse', 'HEAD'])).toBe(before.head);
+        expect(git(remote, ['rev-parse', 'main'])).toBe(before.origin);
+        expect(git(remote, ['rev-list', '--count', '--all'])).toBe('1');
       },
       60_000,
     );
@@ -1669,6 +1752,63 @@ describe('release gate: a disposable end-to-end drain', () => {
       );
       expect((await rawStart()).statusCode).toBe(202);
       await waitFor(async () => (await execution(instance)).state === 'completed');
+    }, 60_000);
+
+    it('refuses a start on an installed copy that differs from the stored skill, and takes it after Align (M8.7·1)', async () => {
+      const { root, remote, controlDir, dbPath } = await world({ reviews: [95] });
+      const instance = await daemon(dbPath);
+      const projectId = await stage(instance, root);
+      const rawStart = () =>
+        instance.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+      const origin = git(remote, ['rev-parse', 'main']);
+      const installed = path.join(
+        directory,
+        'agents-home',
+        '.codex',
+        'skills',
+        'review-report',
+        'SKILL.md',
+      );
+
+      // Every copy is installed; then a new version of one skill is stored.
+      await align(instance);
+      const behind = await fs.readFile(installed, 'utf8');
+      const saved = await instance.app.inject({
+        method: 'PUT',
+        url: '/api/skills/review-report',
+        payload: { body: '# Review report\n\nRead the whole diff first.\n' },
+      });
+      expect(saved.statusCode).toBe(200);
+
+      // The default pipeline reviews on Codex, and Codex's copy is the older version.
+      const refused = await rawStart();
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.skills).toEqual([
+        { phase: 'review', skill: 'review-report', agent: 'codex', status: 'differs' },
+      ]);
+      expect(refused.json().error.message).toContain(
+        'review runs review-report on codex: the installed copy differs from the stored skill',
+      );
+      // Nothing started: no run, no agent, and the check wrote nothing.
+      expect((await execution(instance)).state).toBe('idle');
+      expect(existsSync(path.join(controlDir, 'calls.log'))).toBe(false);
+      expect(await fs.readFile(installed, 'utf8')).toBe(behind);
+      expect(git(remote, ['rev-parse', 'main'])).toBe(origin);
+
+      // Align writes the stored version; the same start is then taken and runs to Done.
+      await align(instance);
+      expect(await fs.readFile(installed, 'utf8')).toContain('Read the whole diff first.');
+      expect((await rawStart()).statusCode).toBe(202);
+      expect(await settled(instance)).toMatchObject({ state: 'completed', haltReason: null });
+      expect((await calls(controlDir)).map((call) => call.at(-1)!.split(' ')[0])).toEqual([
+        '/refine-report',
+        '/implement-report',
+        '/review-report',
+      ]);
+      expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).toMatch(
+        /<b>Status<\/b> <span class="badge[^"]*">Done</,
+      );
+      expect(git(root, ['rev-parse', 'main'])).toBe(git(remote, ['rev-parse', 'main']));
     }, 60_000);
   });
 

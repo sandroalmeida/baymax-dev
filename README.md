@@ -327,7 +327,7 @@ You can also interact with and script the daemon directly using `curl` or any HT
 Baymax includes comprehensive unit, integration, and UI component test suites powered by Vitest.
 
 ```bash
-# Run all tests (86 test files, 1178 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
+# Run all tests (133 test files, 2162 tests; UI interaction tests opt in to happy-dom per file; run `npm run build` first, or use `npm run ci`)
 npm test
 
 # Run tests in interactive watch mode
@@ -349,13 +349,19 @@ npx vitest test/subscription-amortization.test.ts    # Developer seat amortizati
 - the default coordinator and the default adapters of the default preset;
 - the review gate, the cost ledger, and finalize with its push.
 
-It runs against a throwaway Git repository whose `origin` is a local bare repository. The only double is the harness executable. `test/helpers/fakeHarnessCli.mjs` is installed as `claude` and `codex` on a test-only `PATH`; it answers `--help` and `--version`, prints each CLI's JSON event stream, and plays each phase skill's disk effects. The suite covers three scenarios:
+It runs against a throwaway Git repository whose `origin` is a local bare repository. The only double is the harness executable. `test/helpers/fakeHarnessCli.mjs` is installed as `claude` and `codex` on a test-only `PATH`; it answers `--help` and `--version`, prints each CLI's JSON event stream with its session ID, continues a session it is asked to resume, reports through the schema it is given, records the arguments of every call, and plays each phase skill's disk effects. The suite rests on these scenarios:
 
 - a report goes from Open to Done on `origin` through a failed review (confidence 70), a rework round and a passing review;
 - a daemon stopped mid-phase restarts halted as `DAEMON_STOPPED`, and `retry` finishes the report;
-- three failed reviews halt with `REWORK_CAP_EXCEEDED`, with nothing committed or pushed.
+- three failed reviews halt with `REWORK_CAP_EXCEEDED`, with nothing committed or pushed;
+- an agent that asks, and a reply in its own session: implement ends with `needs_owner_decision`, the run halts as `NEEDS_OWNER_DECISION`, and the reply continues the same session with the session ID, model and effort stored on the execution's record. The report reaches Done on `origin`, and every turn (refine, implement, the reply turn, review) has an execution record and a transcript of its own;
+- a lost session: a reply turn that another session answers halts as `SESSION_LOST`, with nothing committed or pushed;
+- Baymax's own round count: a reviewer that heads its failed rounds `Re-review …` still halts with `REWORK_CAP_EXCEEDED` at the limit, and again after a restart;
+- the skill drift check: with an installed copy that differs from the stored skill, the start answers `409` and names the stage; after Align the same start runs to Done on `origin`.
 
-The suite asserts that `origin` is the local bare repository and that `claude` and `codex` resolve to the fakes, so it never reaches a real remote or an installed agent CLI. Run it alone with `npx vitest run test/release-gate-e2e.test.ts` (about 10 s).
+The other tests of the file hold the details of these behaviors: replies that are refused, retry notes and clarifications, the skill each stage runs, and Align while an agent is at work.
+
+The suite asserts that `origin` is the local bare repository and that `claude` and `codex` resolve to the fakes, so it never reaches a real remote or an installed agent CLI. It also moves `HOME` to a folder of the test's own and asserts that none of the folders a daemon writes to by default (`~`, the data directory, the agents' home, the skill backups) is under the real home. Run it alone with `npx vitest run test/release-gate-e2e.test.ts` (about two and a half minutes).
 
 ---
 
@@ -366,7 +372,7 @@ The suite asserts that `origin` is the local bare repository and that `claude` a
 | `npm start` | **Starts the Baymax daemon** and serves the Web Cockpit at `http://127.0.0.1:4000`. |
 | `npm run build` | Compiles the Vite React UI bundle into `ui/dist/` and runs `tsc` to compile backend code to `dist/`. |
 | `npm run build:ui` | Compiles the Vite React SPA application bundle only. |
-| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 1178 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
+| `npm run ci` | **Full local CI pipeline** — runs typecheck, lint, format check, build, and then all 2162 tests. Build runs first because a UI route test serves the built `ui/dist` bundle. |
 | `npm run typecheck` | Validates TypeScript compilation without emitting output (`tsc --noEmit`). |
 | `npm run lint` | Runs ESLint across `src/`, `test/` and `ui/src/`. |
 | `npm run format` | Checks file formatting against Prettier rules. |

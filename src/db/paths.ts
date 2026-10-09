@@ -20,6 +20,24 @@ export function getDefaultDbPath(): string {
 }
 
 /**
+ * Returns the home directory the agents' own folders (`.claude`, `.codex`) are under, for align:
+ * `$BAYMAX_AGENTS_HOME` when it is set, the user's home otherwise. The variable is there so that
+ * a test suite never writes into the real folders by taking the default.
+ */
+export function getAgentsHomeDir(): string {
+  const envHome = process.env.BAYMAX_AGENTS_HOME?.trim();
+  return envHome ? path.resolve(envHome) : os.homedir();
+}
+
+/**
+ * Returns the directory for the copies align makes of the skill files it replaces:
+ * `$BAYMAX_HOME/skill-backups`, with one dated folder for each apply.
+ */
+export function getSkillBackupsDir(): string {
+  return path.join(getDefaultBaymaxDir(), 'skill-backups');
+}
+
+/**
  * Returns the directory for execution transcripts: `transcripts/` beside the database file, which
  * is `$BAYMAX_HOME/transcripts` by default. A transcript stays with the execution records that
  * name it. An in-memory database has no directory, so nothing is written for it.

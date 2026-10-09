@@ -51,6 +51,8 @@ export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
                   : 'INTERNAL_SERVER_ERROR',
           message: error instanceof Error ? error.message : String(error),
           statusCode,
+          // A start refused over skills lists them, so the UI need not read the sentence.
+          ...(error instanceof DrainStartError && error.skills ? { skills: error.skills } : {}),
         },
       });
     }

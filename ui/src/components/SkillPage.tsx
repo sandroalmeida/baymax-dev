@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { daemonAnswer, describeReadFailure } from '../daemonAnswer.js';
 import { diffLines } from '../skillDiff.js';
+import { SkillAlignmentPanel } from './SkillAlignment.js';
 
 /** A skill as `GET /api/skills` lists it: its current version, without the body. */
 export interface SkillListEntry {
@@ -147,6 +148,8 @@ export interface SkillPageProps {
   onDirtyChange: (dirty: boolean) => void;
   /** A new version was saved. */
   onSaved: () => void;
+  /** Align wrote the skill into an agent's folder. */
+  onAligned?: () => void;
   /** The owner closes the page; the caller asks first when the form has changed. */
   onClose: () => void;
 }
@@ -162,6 +165,7 @@ export function SkillPage({
   guard,
   onDirtyChange,
   onSaved,
+  onAligned,
   onClose,
 }: SkillPageProps): React.JSX.Element {
   const [skill, setSkill] = useState<SkillDetail | null>(null);
@@ -401,6 +405,12 @@ export function SkillPage({
           </button>
         </div>
       )}
+
+      <SkillAlignmentPanel
+        skillKey={skill.key}
+        version={skill.version}
+        onAligned={() => onAligned?.()}
+      />
 
       <section data-testid="skill-history" aria-label="History">
         <h4>History</h4>

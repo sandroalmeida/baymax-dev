@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabaseManager } from '../src/db/connection.js';
 import { DrainRunStore } from '../src/db/drainRuns.js';
 import { PipelineStore } from '../src/db/pipelines.js';
+import { SkillStore } from '../src/db/skills.js';
 import { QueueStore } from '../src/db/queue.js';
 import { CostLedgerStore } from '../src/db/costLedger.js';
 import { RateCardStore } from '../src/db/rateCards.js';
@@ -15,6 +16,7 @@ import { parseTokenUsage } from '../src/cost/tokenParser.js';
 import { DrainCoordinator, toHarnessKind } from '../src/orchestrator/drainCoordinator.js';
 import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
 import { createDaemonServer, stopOnTerminationSignals } from '../src/server/index.js';
+import { applyAlignment } from '../src/skills/install.js';
 import { TerminalMultiplexer } from '../src/server/ws/terminal.js';
 import { cancelProcess, isProcessAlive } from '../src/supervisor/cancellation.js';
 import type { ProcessSupervisor } from '../src/supervisor/supervisor.js';
@@ -1556,6 +1558,21 @@ describe('durable halt resolution and recovery', () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 20_000);
 
+  /** The test's own home for the agents' folders: these runs spawn the CLIs, so skills are checked. */
+  const agentsHome = () => path.join(directory!, 'agents-home');
+  /** Installs every stored skill there for both agents, as the owner does with Align. */
+  async function installSkills(db: ReturnType<typeof createDatabaseManager>) {
+    const store = new SkillStore(db.getDatabase());
+    await applyAlignment(
+      store.listSkills().map((skill) => store.getSkill(skill.key)!),
+      {
+        homeDir: agentsHome(),
+        agents: ['claude', 'codex'],
+        backupRoot: path.join(directory!, 'skill-backups'),
+      },
+    );
+  }
+
   it('runs default harness adapters under the coordinator supervisor', async () => {
     const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
     const bin = path.join(directory!, 'bin');
@@ -1568,13 +1585,19 @@ describe('durable halt resolution and recovery', () => {
       );
       await fs.chmod(path.join(bin, name), 0o755);
     }
-    const originalPath = process.env.PATH;
-    process.env.PATH = `${bin}:${originalPath}`;
-    try {
+    // Restored by afterEach once the daemon is stopped, so no harness spawns under the real PATH.
+    fakePathSaved ??= process.env.PATH;
+    process.env.PATH = `${bin}:${fakePathSaved}`;
+    {
       const db = createDatabaseManager({ dbPath });
       const multiplexer = new TerminalMultiplexer();
       const haltSupervisor = new HaltSupervisor({ multiplexer });
-      const coordinator = new DrainCoordinator({ db, multiplexer, haltSupervisor });
+      const coordinator = new DrainCoordinator({
+        db,
+        multiplexer,
+        haltSupervisor,
+        skillAlignment: { homeDir: agentsHome() },
+      });
       const daemon = createDaemonServer({
         db,
         dbPath,
@@ -1585,6 +1608,7 @@ describe('durable halt resolution and recovery', () => {
       });
       daemons.push(daemon);
       await daemon.start();
+      await installSkills(db);
       const projectId = await registerAndStage(daemon, root, ['A1']);
       expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
       await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
@@ -1594,8 +1618,6 @@ describe('durable halt resolution and recovery', () => {
       const aborted = await resolve(daemon, { action: 'abort' });
       expect(aborted.statusCode).toBe(200);
       expect(isProcessAlive(harness.pid!)).toBe(false);
-    } finally {
-      process.env.PATH = originalPath;
     }
   }, 20_000);
 
@@ -1625,7 +1647,12 @@ describe('durable halt resolution and recovery', () => {
       const db = createDatabaseManager({ dbPath });
       const multiplexer = new TerminalMultiplexer();
       const haltSupervisor = new HaltSupervisor({ multiplexer });
-      const coordinator = new DrainCoordinator({ db, multiplexer, haltSupervisor });
+      const coordinator = new DrainCoordinator({
+        db,
+        multiplexer,
+        haltSupervisor,
+        skillAlignment: { homeDir: agentsHome() },
+      });
       const daemon = createDaemonServer({
         db,
         dbPath,
@@ -1636,6 +1663,7 @@ describe('durable halt resolution and recovery', () => {
       });
       daemons.push(daemon);
       await daemon.start();
+      await installSkills(db);
       const projectId = await registerAndStage(daemon, root, Object.keys(tasks));
       const queue = new QueueStore(db.getDatabase());
       for (const [id, name] of Object.entries(pipelineOf)) {

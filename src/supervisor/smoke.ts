@@ -1,10 +1,17 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { resolveDbPath } from '../db/paths.js';
 import { DEFAULT_PIPELINE_SEEDS } from '../db/seeds/pipelines.js';
-import type { PipelineStageConfig } from '../db/types.js';
+import { DEFAULT_SKILL_SEEDS } from '../db/seeds/skills.js';
+import { SkillStore, skillContentHash } from '../db/skills.js';
+import type { PipelineStageConfig, SkillRecord } from '../db/types.js';
 import { resolveHarnessAdapter } from '../orchestrator/phases/refine.js';
+import { alignAgentOfHarness, previewAlignment, type SkillStanding } from '../skills/install.js';
+import { AGENT_SKILLS_DIR, SKILL_FILE } from '../skills/render.js';
 import { HarnessCompatibilityChecker, stageCommand } from './compatibility.js';
 import { SUPPORTED_HARNESS_KINDS } from './detector.js';
 import type { HarnessExecutionResult } from './types.js';
@@ -54,7 +61,18 @@ export interface SlashProbe {
   outcome: 'confirmed' | 'ruled-out' | 'inconclusive' | 'not-installed' | 'no-adapter';
   command?: string;
   evidence: string;
-  skills: Array<{ name: string; path: string; present: boolean }>;
+  /**
+   * How the installed copy of each phase skill stands against what Baymax would write. Empty
+   * for a CLI Baymax writes no skill for: nothing is compared.
+   */
+  skills: Array<{ name: string; path: string; status: SkillStanding }>;
+}
+
+/** The phase skills the installed copies are compared with, and where they were read from. */
+export interface SmokeSkills {
+  /** `database`: what the daemon stores. `seeds`: the seeded text, when there is no database. */
+  source: 'database' | 'seeds';
+  skills: SkillRecord[];
 }
 
 export interface SmokeMatrix {
@@ -63,6 +81,8 @@ export interface SmokeMatrix {
   versions: Record<string, string>;
   cells: SmokeCell[];
   probes: SlashProbe[];
+  /** What the phase skills were compared with. */
+  skillSource: SmokeSkills['source'];
 }
 
 /** Runs one harness command; the default resolves the stage's real adapter. */
@@ -85,6 +105,53 @@ export interface SmokeOptions {
   log?: (line: string) => void;
   /** Model per harness for the slash probe; unset, the CLI's own default model answers. */
   probeModels?: Record<string, string>;
+  /** The phase skills to compare the installed copies with; the seeded text when left out. */
+  skills?: SmokeSkills;
+}
+
+/** The phase skills as a first start stores them: the seeded text, at version 1. */
+export function seededPhaseSkills(): SmokeSkills {
+  return {
+    source: 'seeds',
+    skills: DEFAULT_SKILL_SEEDS.map((seed) => ({
+      key: seed.key,
+      name: seed.name,
+      description: seed.description,
+      body: seed.body,
+      version: 1,
+      contentHash: skillContentHash(seed.name, seed.description, seed.body),
+      isBuiltin: true,
+      createdAt: '',
+      updatedAt: '',
+    })),
+  };
+}
+
+/** The database the daemon opens when it is told no other: `BAYMAX_DB_PATH`, or the default. */
+export function daemonDbPath(env: NodeJS.ProcessEnv = process.env): string {
+  return resolveDbPath(env.BAYMAX_DB_PATH);
+}
+
+/**
+ * The phase skills at the version the daemon's database holds. The database is opened to read
+ * only and is never created: without one, or with one from before skills were stored, the answer
+ * is the seeded text, which is what a first start would store.
+ */
+export function storedPhaseSkills(dbPath: string): SmokeSkills {
+  if (!existsSync(dbPath)) return seededPhaseSkills();
+  let db: InstanceType<typeof Database> | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const store = new SkillStore(db);
+    const skills = PHASE_SKILLS.map((key) => store.getSkill(key));
+    return skills.every((skill): skill is SkillRecord => skill !== null)
+      ? { source: 'database', skills }
+      : seededPhaseSkills();
+  } catch {
+    return seededPhaseSkills();
+  } finally {
+    db?.close();
+  }
 }
 
 const defaultExecutor =
@@ -162,6 +229,7 @@ export async function runHarnessSmoke(options: SmokeOptions = {}): Promise<Smoke
   const checker = options.checker ?? new HarnessCompatibilityChecker();
   const execute = options.execute ?? defaultExecutor(options.timeoutMs ?? 180_000);
   const homeDir = options.homeDir ?? os.homedir();
+  const phaseSkills = options.skills ?? seededPhaseSkills();
   const root = await createSmokeRepository(
     options.tmpRoot ?? os.tmpdir(),
     options.cwd ?? process.cwd(),
@@ -254,17 +322,17 @@ export async function runHarnessSmoke(options: SmokeOptions = {}): Promise<Smoke
         effort: 'low',
       };
       const binary = stageCommand(stage)!.binary;
-      const skillRoot = harness === 'claude' ? '.claude' : `.${harness}`;
-      const skills = await Promise.all(
-        PHASE_SKILLS.map(async (name) => {
-          const skillPath = path.join(homeDir, skillRoot, 'skills', name, 'SKILL.md');
-          const present = await fs
-            .access(skillPath)
-            .then(() => true)
-            .catch(() => false);
-          return { name, path: `~/${skillRoot}/skills/${name}/SKILL.md`, present };
-        }),
-      );
+      // The comparison the start check makes: the copy the agent reads against the stored skill.
+      const agent = alignAgentOfHarness(harness);
+      const skills = agent
+        ? (await previewAlignment(phaseSkills.skills, { homeDir, agents: [agent] }))[0]!.skills.map(
+            (skill) => ({
+              name: skill.key,
+              path: `~/${[...AGENT_SKILLS_DIR[agent], skill.key, SKILL_FILE].join('/')}`,
+              status: skill.status,
+            }),
+          )
+        : [];
       const [issue] = await checker.checkStage('probe', stage);
       if (issue?.kind === 'missing-binary') {
         probes.push({ harness, binary, outcome: 'not-installed', evidence: issue.message, skills });
@@ -295,6 +363,7 @@ export async function runHarnessSmoke(options: SmokeOptions = {}): Promise<Smoke
       versions,
       cells,
       probes,
+      skillSource: phaseSkills.source,
     };
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -339,7 +408,13 @@ export function renderMatrixHtml(matrix: SmokeMatrix): string {
   <td>${escape(probe.harness)}</td>
   <td>${badge(probe.outcome)}</td>
   <td>${probe.command ? `<code>${escape(probe.command)}</code><br />` : ''}${escape(probe.evidence)}</td>
-  <td>${probe.skills.map((skill) => `${skill.present ? '✓' : '✗'} <code>${escape(skill.path)}</code>`).join('<br />')}</td>
+  <td>${
+    probe.skills.length === 0
+      ? 'not supported'
+      : probe.skills
+          .map((skill) => `${escape(skill.status)} — <code>${escape(skill.path)}</code>`)
+          .join('<br />')
+  }</td>
 </tr>`,
     )
     .join('\n');
@@ -381,7 +456,11 @@ ${cells}
 </div>
 
 <h2>Slash-command prompts and other harnesses</h2>
-<p>Phase prompts are slash commands (<code>/refine-report …</code>). Each CLI got <code>/${PROBE_COMMAND}</code>, backed by a project-local skill that replies <code>${PROBE_TOKEN}</code>; the token is not in the prompt, so it appears only if the CLI loaded the skill. inconclusive — the CLI exited non-zero before its model replied (see the evidence), so slash support is neither confirmed nor ruled out; rerun with <code>BAYMAX_SMOKE_PROBE_MODEL_&lt;CLI&gt;</code> set to a model the account can use. no adapter — Baymax detects this harness but cannot run it, so no pipeline stage can use it; the evidence says whether it is installed. The last column checks the phase skills are installed for that CLI.</p>
+<p>Phase prompts are slash commands (<code>/refine-report …</code>). Each CLI got <code>/${PROBE_COMMAND}</code>, backed by a project-local skill that replies <code>${PROBE_TOKEN}</code>; the token is not in the prompt, so it appears only if the CLI loaded the skill. inconclusive — the CLI exited non-zero before its model replied (see the evidence), so slash support is neither confirmed nor ruled out; rerun with <code>BAYMAX_SMOKE_PROBE_MODEL_&lt;CLI&gt;</code> set to a model the account can use. no adapter — Baymax detects this harness but cannot run it, so no pipeline stage can use it; the evidence says whether it is installed. The last column compares the copy of each phase skill installed for that CLI with ${
+    matrix.skillSource === 'database'
+      ? 'the skill the daemon’s database stores'
+      : 'the seeded text at version 1, since no database with stored skills was found'
+  }: aligned — the installed <code>SKILL.md</code> is the one Baymax would write; differs; missing; refused — a path Baymax will not read. not supported — Baymax writes no skill for that CLI, so nothing is compared. A queue run starts only when the skills of its stages are aligned.</p>
 <div style="overflow-x:auto">
 <table>
 <thead><tr><th>CLI</th><th>Slash prompt</th><th>Command and evidence</th><th>Phase skills</th></tr></thead>

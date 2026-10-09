@@ -47,7 +47,15 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
     app.decorate(
       'drainCoordinator',
       options.drainCoordinator ??
-        new DrainCoordinator({ db: options.db, haltSupervisor, multiplexer }),
+        new DrainCoordinator({
+          db: options.db,
+          haltSupervisor,
+          multiplexer,
+          // The start check reads the folders align writes.
+          ...(options.skillAlignment?.homeDir
+            ? { skillAlignment: { homeDir: options.skillAlignment.homeDir } }
+            : {}),
+        }),
     );
   }
 

@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type NavigationTab = 'cockpit' | 'queue' | 'pipelines' | 'costs' | 'settings';
+export type NavigationTab = 'cockpit' | 'queue' | 'pipelines' | 'skills' | 'costs' | 'settings';
 
 export interface ProjectOption {
   id: string;
@@ -16,6 +16,7 @@ export const NAV_TABS: NavTabItem[] = [
   { id: 'cockpit', label: 'Cockpit' },
   { id: 'queue', label: 'Queue' },
   { id: 'pipelines', label: 'Pipelines' },
+  { id: 'skills', label: 'Skills' },
   { id: 'costs', label: 'Costs' },
   { id: 'settings', label: 'Settings' },
 ];

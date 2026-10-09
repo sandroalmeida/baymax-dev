@@ -287,12 +287,14 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
           supported: false,
           reason: 'OpenCode has no verified skill folder: nothing is written for it',
           files: [],
+          skills: [],
         },
         {
           agent: 'homelab',
           supported: false,
           reason: 'A home-lab model has no skill folder: nothing is written for it',
           files: [],
+          skills: [],
         },
       ]);
     });

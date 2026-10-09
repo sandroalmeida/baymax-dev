@@ -211,6 +211,12 @@ export function App({
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogIssues, setCatalogIssues] = useState<CatalogDrawerIssue[]>([]);
   const [queueError, setQueueError] = useState<string | null>(null);
+  /** The skills a refused start named, with the message they came with: links under that message. */
+  const [refusedSkills, setRefusedSkills] = useState<{ message: string; keys: string[] } | null>(
+    null,
+  );
+  /** A skill the Skills tab is asked to open, until the tab takes the request. */
+  const [skillToOpen, setSkillToOpen] = useState<{ key: string; id: number } | null>(null);
   // Bumped when the server run finishes a task or changes state, so the rows reload their disk status.
   const [queueReloadToken, setQueueReloadToken] = useState(0);
   const [queueBusy, setQueueBusy] = useState(false);
@@ -643,6 +649,7 @@ export function App({
     const outcome = await requestServerStart(projectId, window.fetch.bind(window));
     if (!outcome.ok) {
       setQueueError(outcome.message);
+      setRefusedSkills({ message: outcome.message, keys: outcome.skills ?? [] });
       return;
     }
     setQueueError(null);
@@ -1189,7 +1196,28 @@ export function App({
             onOpenRunDetails={(task) => setRunDetailsTask({ id: task.id, title: task.title })}
           />
           {catalogError && <p role="alert">Catalog: {catalogError}</p>}
-          {queueError && <p role="alert">Queue: {queueError}</p>}
+          {queueError && (
+            <p role="alert" data-testid="queue-error">
+              Queue: {queueError}
+              {refusedSkills?.message === queueError &&
+                refusedSkills.keys.map((key) => (
+                  <React.Fragment key={key}>
+                    {' '}
+                    <button
+                      type="button"
+                      data-testid={`queue-error-skill-${key}`}
+                      onClick={() => {
+                        setSkillToOpen((current) => ({ key, id: (current?.id ?? 0) + 1 }));
+                        setRunDetailsTask(null);
+                        setActiveTab('skills');
+                      }}
+                    >
+                      Open {key} in Skills
+                    </button>
+                  </React.Fragment>
+                ))}
+            </p>
+          )}
           {runStateError && <p role="alert">Run state: {runStateError}</p>}
         </section>
       )}
@@ -1234,7 +1262,11 @@ export function App({
             </p>
           </div>
 
-          <SkillListView leaveGuard={skillsLeaveGuard} />
+          <SkillListView
+            leaveGuard={skillsLeaveGuard}
+            openRequest={skillToOpen}
+            onOpenRequestTaken={() => setSkillToOpen(null)}
+          />
         </section>
       )}
 

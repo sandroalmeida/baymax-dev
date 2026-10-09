@@ -8,6 +8,7 @@ import { diffLines, type DiffLine } from './lineDiff.js';
 import {
   AGENT_SKILLS_DIR,
   ALIGN_AGENTS,
+  SKILL_FILE,
   UNSUPPORTED_ALIGN_AGENTS,
   parseSkillMarker,
   parseYamlMarker,
@@ -44,6 +45,22 @@ export interface AlignmentFile {
   note?: string;
 }
 
+/**
+ * How one skill stands for one agent: whether the `SKILL.md` the agent reads when a phase runs is
+ * the one Baymax would write. `refused` is a copy Baymax cannot look at, so cannot call aligned.
+ */
+export type SkillStanding = 'aligned' | 'differs' | 'missing' | 'refused';
+
+export interface SkillAlignment {
+  key: string;
+  status: SkillStanding;
+  registryVersion: number;
+  /** The version the installed copy's marker names; null without a copy or without a marker. */
+  installedVersion: number | null;
+  /** For `refused`: why. */
+  reason?: string;
+}
+
 export interface AgentAlignment {
   agent: string;
   supported: boolean;
@@ -52,6 +69,8 @@ export interface AgentAlignment {
   /** The folder that holds the agent's skills, when it is supported. */
   skillsDir?: string;
   files: AlignmentFile[];
+  /** Each skill's standing for the agent; none for an agent that is not supported. */
+  skills: SkillAlignment[];
 }
 
 export type AppliedAction = 'created' | 'replaced' | 'unchanged' | 'kept';
@@ -102,6 +121,32 @@ export const KNOWN_ALIGN_AGENTS: readonly string[] = [
 
 export function isAlignAgent(agent: string): agent is AlignAgent {
   return (ALIGN_AGENTS as readonly string[]).includes(agent);
+}
+
+/**
+ * The agent whose folder a pipeline stage's harness reads its skills from, or null for a harness
+ * Baymax writes no skill for (OpenCode, home-lab): such a stage is not checked.
+ */
+export function alignAgentOfHarness(harness: string): AlignAgent | null {
+  const name = harness.trim().toLowerCase();
+  if (name === 'claude' || name === 'claude-code') return 'claude';
+  return name === 'codex' ? 'codex' : null;
+}
+
+/**
+ * A skill's standing from the files of its preview. Only `SKILL.md` counts: it is what the agent
+ * reads. Codex's `agents/openai.yaml` is never compared or replaced, and a phase runs without it.
+ */
+export function skillStanding(files: AlignmentFile[], key: string): SkillAlignment | null {
+  const file = files.find((entry) => entry.key === key && entry.file === SKILL_FILE);
+  if (!file) return null;
+  return {
+    key,
+    status: file.status === 'same' ? 'aligned' : (file.status as SkillStanding),
+    registryVersion: file.registryVersion,
+    installedVersion: file.installedVersion,
+    ...(file.reason === undefined ? {} : { reason: file.reason }),
+  };
 }
 
 /** Refuses anything that is not a skill key before a path is built from it, whoever calls. */
@@ -233,6 +278,7 @@ export async function previewAlignment(
         supported: false,
         reason: UNSUPPORTED_ALIGN_AGENTS[agent]!,
         files: [],
+        skills: [],
       });
       continue;
     }
@@ -248,7 +294,8 @@ export async function previewAlignment(
         files.push(await inspect(agentFolders, skill, rendered));
       }
     }
-    result.push({ agent, supported: true, skillsDir, files });
+    const standings = skills.map((skill) => skillStanding(files, skill.key)!);
+    result.push({ agent, supported: true, skillsDir, files, skills: standings });
   }
   return result;
 }

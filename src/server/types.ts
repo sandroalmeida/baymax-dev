@@ -17,7 +17,16 @@ declare module 'fastify' {
     multiplexer?: TerminalMultiplexer;
     modelDiscovery?: ModelDiscoveryOptions;
     modelVerification?: ModelVerificationOptions;
+    skillAlignment?: SkillAlignmentOptions;
   }
+}
+
+/** Where align reads and writes. Tests point both at temporary folders. */
+export interface SkillAlignmentOptions {
+  /** The home directory the agents' skill folders are under; `getAgentsHomeDir()` when left out. */
+  homeDir?: string;
+  /** Where replaced files are copied first; `$BAYMAX_HOME/skill-backups` when left out. */
+  backupDir?: string;
 }
 
 export interface ServerOptions {
@@ -40,6 +49,8 @@ export interface ServerOptions {
   modelDiscovery?: ModelDiscoveryOptions;
   /** How registering or verifying a model runs its test call (tests inject an adapter). */
   modelVerification?: ModelVerificationOptions;
+  /** Where align finds the agents' skill folders and keeps its backups. */
+  skillAlignment?: SkillAlignmentOptions;
 }
 
 export interface StandardErrorPayload {

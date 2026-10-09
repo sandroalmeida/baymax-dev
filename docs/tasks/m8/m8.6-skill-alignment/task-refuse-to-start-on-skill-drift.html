@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a queue run starts only when every phase's skill is installed as Baymax stores it.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.6·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -26,35 +26,113 @@
   <h2>Summary</h2>
   <p>Aligning is a manual action, so an installed copy can fall behind the stored skill or be edited
      by hand. This task shows the alignment status of each skill for each agent and refuses to start a run on a
-     stale copy, as the existing check does for a CLI that lacks a flag.</p>
+     stale copy, as the existing check does for a CLI that lacks a flag. When it is done, a queue run starts, and a
+     halted run goes on, only when the <code>SKILL.md</code> each stage's agent will read is the one Baymax would
+     write for the stored skill's current version.</p>
 
   <h2>Details</h2>
   <p>The harness smoke report checks only that the phase skill files exist; this replaces that with a
      comparison of content.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/orchestrator/drainCoordinator.ts</code> (the start preflight next to <code>assertHarnessesCompatible</code>, and resume), the module from M8.6·1, <code>src/server/routes/skills.ts</code>, <code>src/supervisor/smoke.ts</code> (<code>PHASE_SKILLS</code> presence check), the Skills tab, and <code>ui/src/components/PipelineListView.tsx</code>.</li>
-    <li><b>Status</b> — for each skill and agent: aligned (the installed file matches the current version's rendering), differs, missing, or not supported.</li>
-    <li><b>Start</b> — for every queued task, each stage's skill must be aligned for that stage's agent. Otherwise the start returns <code>409</code> naming the phase, the skill, the agent and the status.</li>
-    <li><b>Resume</b> — the same check runs before a halted run dispatches its next phase.</li>
+    <li><b>Area touched</b> —
+      <ul>
+        <li><code>src/skills/install.ts</code> (the module from M8.6·1): one function that says how one skill stands for one agent. The start check, the route and the smoke report all use it, so they cannot disagree.</li>
+        <li><code>src/orchestrator/drainCoordinator.ts</code>: <code>start()</code>, next to <code>assertHarnessesCompatible</code> (line 1116), and <code>resolve()</code>, next to <code>assertResumable</code> (line 682).</li>
+        <li><code>src/server/routes/skills.ts</code> (<code>GET /api/skill-alignment</code>) and <code>src/server/routes/queueExecution.ts</code> (the answer of a refused start).</li>
+        <li><code>src/supervisor/smoke.ts</code>: the <code>PHASE_SKILLS</code> presence check at lines 258–267 and the "Phase skills" column of <code>renderMatrixHtml</code>.</li>
+        <li>The Skills tab: <code>ui/src/components/SkillListView.tsx</code> and <code>ui/src/components/SkillPage.tsx</code>.</li>
+        <li><code>ui/src/components/PipelineListView.tsx</code> (the <code>skill: &lt;key&gt;</code> text of each stage, line 251) and <code>ui/src/components/QueueControls.tsx</code> with <code>ui/src/serverRunState.ts</code> (where a refused start is shown).</li>
+        <li><code>README.md</code>: the paragraphs on skills and skill alignment (lines 299–308) and the smoke row of the commands table.</li>
+      </ul>
+    </li>
+    <li><b>Status</b> — for each skill and agent: aligned (the installed file matches the current version's rendering), differs, missing, or not supported.
+      <ul>
+        <li>The status is that of <code>SKILL.md</code> in M8.6·1's preview: <code>same</code> is aligned, <code>differs</code> and <code>missing</code> keep their names. That file is what the agent reads when a phase runs.</li>
+        <li>Codex's <code>agents/openai.yaml</code> does not count. Baymax never compares or replaces one that is there, and a phase runs without it.</li>
+        <li>The preview has a fifth status, <code>refused</code>: a path that is a link, or that cannot be read. Baymax cannot say such a copy is aligned, so it is reported as <code>refused</code> with the preview's reason, and it stops a start as <code>differs</code> does.</li>
+      </ul>
+    </li>
+    <li><b>Start</b> — for every queued task, each stage's skill must be aligned for that stage's agent. Otherwise the start returns <code>409</code> naming the phase, the skill, the agent and the status.
+      <ul>
+        <li>The tasks checked are the unfinished ones, as <code>assertHarnessesCompatible</code> takes them: a started task on its own copy of the pipeline, the others on the live pipeline.</li>
+        <li>All four stages of each pipeline are checked (refine, implement, review, rework). The skill is <code>stageSkill(phase, stage)</code> from <code>src/types/phaseSkills.ts</code>; the agent is the stage's harness, where <code>claude-code</code> is Claude, as <code>toHarnessKind</code> reads it.</li>
+        <li>The start lists every stage that is not aligned, not only the first, so one Align can clear them all. A pair of skill and agent that several stages share is read once.</li>
+        <li>Besides the sentence, the answer carries the same list as data in <code>error.skills</code>: <code>phase</code>, <code>skill</code>, <code>agent</code>, <code>status</code>, and <code>reason</code> for a refused path. The UI links from that list and does not parse the sentence.</li>
+        <li>A stage whose skill the registry does not hold is refused too, and the answer says so. No skill can be deleted, so this is a damaged database, not a normal state.</li>
+      </ul>
+    </li>
+    <li><b>Resume</b> — the same check runs before a halted run dispatches its next phase.
+      <ul>
+        <li>It runs in <code>resolve()</code> for every action that sets the run going again: retry, skip, clarify, approve and reply. Abort is not checked.</li>
+        <li>It runs before <code>resolve()</code> writes anything. A refused resume answers <code>409</code>, leaves the halt as it was, and writes no answer or approval into the report.</li>
+        <li>After a skip, the task that was skipped is not checked.</li>
+      </ul>
+    </li>
     <li><b>Not supported</b> — stages on OpenCode or home-lab are not checked and are marked as such, so they run as they do today.</li>
-    <li><b>UI</b> — the Skills tab shows the status for each agent and an Align action that opens the diff preview and applies it. A refused start names the skill and links to it.</li>
-    <li><b>Constraint</b> — the check reads files only; nothing is installed automatically.</li>
+    <li><b>UI</b> — the Skills tab shows the status for each agent and an Align action that opens the diff preview and applies it. A refused start names the skill and links to it.
+      <ul>
+        <li>The list shows, for each skill, its status for Claude and for Codex. OpenCode and home-lab are shown as not supported.</li>
+        <li>Align is offered on a skill's page for an agent whose copy is missing or differs. It shows the preview first: the diff of a copy that differs, or the text that would be written for a missing one. It writes only when the owner confirms.</li>
+        <li>After an apply, and after a save that makes a new version, the status is read again.</li>
+        <li>An apply that the daemon refuses (an agent is at work, or a path is a link) shows the daemon's message and changes nothing.</li>
+        <li>In the pipeline list, each stage shows its skill's status beside the skill's key, and "not checked" for a stage on OpenCode or home-lab.</li>
+      </ul>
+    </li>
+    <li><b>Smoke</b> — <code>src/supervisor/smoke.ts</code> has no database: it runs as its own script (<code>npm run smoke:harnesses</code>) and takes its pipelines from the seeds.
+      <ul>
+        <li>The script compares each installed phase skill with the stored skill when the daemon's database exists. Without a database it compares with the seeded text at version 1, which is what a first start stores. It never creates a database.</li>
+        <li>The report says which of the two it compared with, and shows aligned, differs, missing or refused for Claude and Codex. For any other CLI it shows not supported. Today it looks for <code>~/.opencode/skills</code>, a folder Baymax never writes.</li>
+        <li><code>docs/harness-compatibility.html</code> and <code>.json</code> are the output of a live run with the real CLIs. This task does not run it, so the committed copies keep the old column until the owner next runs the smoke.</li>
+      </ul>
+    </li>
+    <li><b>Tests and the check</b> — the check is on by default in the daemon. A coordinator that is given test adapters (<code>adapterFactory</code>) and no setting for the check runs without it, which is the rule <code>compatibility</code> already follows. A test that starts a run through the stand-in CLIs installs the skills first, in a home of its own, through the apply route.</li>
+    <li><b>Constraint</b> — the check reads files only; nothing is installed automatically.
+      <ul>
+        <li>What <code>GET /api/skill-alignment</code> and <code>POST /api/skill-alignment/apply</code> answer today stays as it is. The status of each skill is added to the preview; no field is renamed or removed.</li>
+        <li>No test and no run of the suite reads or writes the real <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>.</li>
+        <li>A start that is refused for another reason (a dirty repository, a missing CLI, an empty queue) answers as it does today.</li>
+      </ul>
+    </li>
   </ul>
+
+  <h3>What the owner sees first</h3>
+  <p>On a machine where Align was never applied, the first start after this task is refused for every stage on
+     Claude or Codex. The hand-written copies in <code>~/.claude/skills</code> and <code>~/.codex/skills</code> carry
+     no marker and do not match the rendering, so they are reported as <code>differs</code>. That is what the task
+     asks for. The README says it, and says that one Align of the four phase skills for each agent clears it.</p>
+
+  <h3>Not covered, and why</h3>
+  <p>A phase is dispatched from one place, <code>executePhase</code> (called at line 1289), and reached three ways:
+     a start, a resume after a halt, and the end of a pause (<code>resume()</code>, line 513). This task checks the
+     first two, as it was filed. A skill saved while a run is going, or while it is paused, is not caught until the
+     next start or the next resume after a halt. Checking before every phase would need a new halt reason, and a run
+     would then stop in the middle of a task because of an edit in another tab; that is a decision of its own and is
+     not taken here.</p>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Editing a stored skill without aligning makes the next start return <code>409</code> naming the phase, skill and agent.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Editing a stored skill without aligning makes the next start return <code>409</code> naming the phase, skill and agent. The answer also names the status, and lists the same in <code>error.skills</code>. No run is started and no file is written.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">After Align is applied, the same start succeeds.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A hand edit to an installed copy is reported as differs, and the preview shows that edit as the diff.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A pipeline that uses only OpenCode stages starts as it does today, with its skills marked not checked.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The Skills tab shows the status for each agent and updates after an align.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A copy that is missing, and a path that is a link, each make the start return <code>409</code> with that status. A start with two stages that are not aligned names both.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A halted run whose skill was edited without aligning answers <code>409</code> to a retry, a skip, a clarification, an approval and a reply. The halt stays as it was and the report file is not changed. After Align is applied, the same resolution goes on. An abort is never refused by this check.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A Codex copy whose <code>SKILL.md</code> is aligned and whose <code>agents/openai.yaml</code> is missing or hand-written starts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The refused start is shown in the queue controls with a link for each skill it names, and the link opens that skill in the Skills tab.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The Skills tab's Align shows the preview before it writes, writes nothing when the owner cancels, and shows the daemon's message when the apply is refused.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The pipeline list shows each stage's skill status, and "not checked" for a stage on OpenCode or home-lab.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The smoke report shows aligned, differs, missing or refused for each phase skill of Claude and Codex, not supported for any other CLI, and says whether it compared with the database or with the seeds. It creates no database.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The check bites: with the check removed from <code>start()</code>, and separately from <code>resolve()</code>, the tests for the first and the seventh criterion fail. Each change is made alone and undone.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tests that start a run today still pass. If one must change, the only change is that it installs the skills first or sets the check off for a coordinator on test adapters.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.6·1 — rendering, preview and apply.</li>
-    <li>M8.5·2 — the skill each stage names.</li>
-    <li>M8.5·3 — the Skills tab.</li>
+    <li>M8.6·1 — rendering, preview and apply. Done.</li>
+    <li>M8.5·2 — the skill each stage names. Done.</li>
+    <li>M8.5·3 — the Skills tab. Done.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -62,7 +140,7 @@
     <ul style="margin:0; padding-left: 20px;">
       <li>Acceptance criteria checked.</li>
       <li>Tests added or updated where applicable.</li>
-      <li>Docs / runbook updated if behavior changed.</li>
+      <li>Docs / runbook updated if behavior changed: <code>README.md</code> says what a refused start means and how to clear it. <code>docs/architecture.html</code> is left to M8.7·2.</li>
       <li>No regression in the signals we care about.</li>
     </ul>
   </div>

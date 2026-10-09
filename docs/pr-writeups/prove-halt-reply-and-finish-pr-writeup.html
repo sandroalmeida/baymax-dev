@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Prove a halt, a same-session reply and a finish end to end</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Prove a halt, a same-session reply and a finish end to end</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.7-release-proof/task-prove-halt-reply-and-finish.html"><code>task-prove-halt-reply-and-finish.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 2 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+157</span> / <span style="color:var(--bad)">−11</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The release gate now holds each of the four M8 scenarios as one test a reader can name, and fails
+       before any daemon starts if a folder a daemon writes to by default would be under the real home. Only
+       <code>test/release-gate-e2e.test.ts</code> and <code>README.md</code> change; no file under
+       <code>src/</code> or <code>ui/</code> does. One test is new, two are extended, and the stand-in CLI
+       needed no change. The part to read hardest is the home guard in <code>world()</code>: it moves
+       <code>HOME</code> for every test of the gate.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The gate proves the unattended path. M8 added an agent that asks, a reply in the same session, Baymax's
+     own round count and the skill drift check, and each M8 task added tests to the gate as it landed. That
+     left the four scenarios of this report in pieces.</p>
+  <ul>
+    <li>No one test took an implement that asks all the way to Done on <code>origin</code>, and none showed that every turn has a record and a transcript.</li>
+    <li>The <code>SESSION_LOST</code> test did not compare <code>HEAD</code> or <code>origin</code> with what they were before the start.</li>
+    <li>A start refused for a copy that <b>differs</b> was shown only on a coordinator with test adapters, not through the daemon with the real ones.</li>
+    <li>Nothing in the gate failed when a default folder resolved under the real home, and the README still said “86 test files, 1178 tests” and “three scenarios”.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.7-release-proof/task-prove-halt-reply-and-finish.html"><code>task-prove-halt-reply-and-finish.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>64 tests in the gate; the four scenarios spread over several, with the gaps above.</li>
+        <li>The daemon and the stand-in CLIs ran with the owner's <code>HOME</code>. Git read the owner's global configuration.</li>
+        <li>The README counted 86 files and 1,178 tests, listed three scenarios and gave the gate 10 s.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>65 tests. Scenario 1, 2 and 4 are each one test that goes to the end the report asks for; scenario 3 is the test that was there.</li>
+        <li><code>HOME</code> is a folder of the test's own, and each test asserts that <code>~</code>, the data directory, the agents' home and the skill backups are not under the real home.</li>
+        <li>The README counts 133 files and 2,162 tests, lists seven scenarios and gives the gate the two and a half minutes it takes.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Show the old code and the new code
+    side by side — old on the left, new on the right — and drop review notes
+    right under the lines they're about.</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p><b>The home guard.</b> <code>world()</code> makes a <code>home</code> folder under the test's temporary
+         directory and moves <code>HOME</code> there with <code>vi.stubEnv</code>. <code>afterEach</code> already
+         calls <code>vi.unstubAllEnvs()</code> after every daemon is stopped, so the order M8.6·2 fixed elsewhere
+         holds here too. Beside the two guards it had, <code>world()</code> now asserts that
+         <code>os.homedir()</code> is that folder and that none of the four default places is under the real
+         home, which is read once when the file is loaded.</p>
+
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">94</span>      const controlDir = path.join(directory, 'control');
+<span class="ln">95</span>      const taskDir = path.join(root, 'docs', 'tasks');
+<span class="ln">96</span>      await fs.mkdir(taskDir, { recursive: true });
+…
+<span class="ln">131</span>     expect(git(root, ['remote', 'get-url', 'origin'])).toBe(remote);
+<span class="ln">132</span>     for (const cli of ['claude', 'codex']) {
+<span class="ln">133</span>       expect(await defaultFingerprint(cli)).toMatch(new RegExp(`^${bin}/${cli}\\0`));
+<span class="ln">134</span>     }
+<span class="ln">135</span>     return { root, remote, controlDir, dbPath: path.join(directory, 'baymax.db') };</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">105</span>     const controlDir = path.join(directory, 'control');
+<span class="ln">106</span>     const taskDir = path.join(root, 'docs', 'tasks');
+<span class="ln">107</span>     <span class="add">// The daemon, and every process it starts, find `~` inside the test's own folder.</span>
+<span class="ln">108</span>     <span class="add">const home = path.join(directory, 'home');</span>
+<span class="ln">109</span>     <span class="add">await fs.mkdir(home);</span>
+<span class="ln">110</span>     <span class="add">vi.stubEnv('HOME', home);</span>
+<span class="ln">111</span>     await fs.mkdir(taskDir, { recursive: true });
+…
+<span class="ln">146</span>     expect(git(root, ['remote', 'get-url', 'origin'])).toBe(remote);
+<span class="ln">147</span>     for (const cli of ['claude', 'codex']) {
+<span class="ln">148</span>       expect(await defaultFingerprint(cli)).toMatch(new RegExp(`^${bin}/${cli}\\0`));
+<span class="ln">149</span>     }
+<span class="ln">150</span>     <span class="add">// Never the real home: no folder a daemon writes to by default is under it.</span>
+<span class="ln">151</span>     <span class="add">expect(os.homedir()).toBe(home);</span>
+<span class="ln">152</span>     <span class="add">expect(</span>
+<span class="ln">153</span>     <span class="add">  [os.homedir(), getDefaultBaymaxDir(), getAgentsHomeDir(), getSkillBackupsDir()].filter(</span>
+<span class="ln">154</span>     <span class="add">    underRealHome,</span>
+<span class="ln">155</span>     <span class="add">  ),</span>
+<span class="ln">156</span>     <span class="add">).toEqual([]);</span>
+<span class="ln">157</span>     return { root, remote, controlDir, dbPath: path.join(directory, 'baymax.db') };</code></pre>
+        </div>
+      </div>
+
+      <p><code>underRealHome</code> (lines 31 to 40, new) is true for a place inside the real home, with one
+         exception: a place inside the system's temporary folder is not counted, for a machine that keeps its
+         temporary folder in the home. See the first focus area.</p>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:107–110, 150–156</span></div>
+        <p><b>Criterion 8 holds: both assertions fail when they should, and before any daemon.</b>
+           Measured in a copy of this tree, one change at a time.</p>
+        <ul>
+          <li>Line 110 taken out: all 65 tests fail at line 151, inside <code>world()</code>, with
+              <code>expected '&lt;the home of the process&gt;' to be '…/baymax-gate-…/home'</code>. No test
+              gets as far as <code>daemon()</code>.</li>
+          <li><code>BAYMAX_HOME</code> named under the home, in <code>vitest.config.ts</code>: all 65 fail
+              at lines 152 to 156, and the list holds the data directory and the skill backups. With
+              <code>BAYMAX_AGENTS_HOME</code> there instead, it holds the agents' home.</li>
+          <li><code>world()</code> comes before the first <code>daemon()</code> in each of the 51 test
+              blocks of the file. A script checked that, not the eye.</li>
+          <li>The move reaches what the daemon starts. Every spawn in <code>src/</code> reads
+              <code>process.env</code> when it is called, not when its module loads
+              (<code>supervisor/supervisor.ts</code> line 178, <code>catalog/git.ts</code> line 41,
+              <code>orchestrator/phases/finalize.ts</code> lines 103 and 108).</li>
+          <li>The first assertion covers more than the four places the list names. Every default in
+              <code>src/</code> that starts from the home goes through <code>os.homedir()</code>:
+              <code>db/paths.ts</code>, the <code>~</code> of a project path
+              (<code>db/projects.ts</code>), Codex's <code>models_cache.json</code>
+              (<code>supervisor/modelDiscovery.ts</code> line 172) and, outside the daemon, the
+              harness smoke (<code>supervisor/smoke.ts</code> line 231).</li>
+        </ul>
+      </div>
+
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:38–40</span></div>
+        <p><b>Focus area ①: keep the exception, not the strict form. It reaches one case further than
+           its comment says, and one clause narrows it. Optional.</b> Each line below is a run of the
+           gate's first test in a copy of the tree, with <code>HOME</code> and <code>TMPDIR</code> on
+           scratch folders.</p>
+        <ul>
+          <li><b>Why not the strict form.</b> On a machine that keeps its temporary folder in the home,
+              the test as written passes. With the exception taken out it fails and lists four places,
+              the suite's own among them (<code>…/tmp/baymax-gate-…/home</code>,
+              <code>…/tmp/baymax-test-home</code>): the gate could not be run there at all. On this
+              machine the two forms answer the same, and the Actions runner keeps the two folders apart
+              as this machine does (<code>/home/runner</code> and <code>/tmp</code>).</li>
+          <li><b>The gap.</b> A place under the temporary folder is left out whichever folder holds the
+              other, so also when it is the home that lies inside the temporary folder: a container or a
+              sandbox with <code>HOME=/tmp/…</code>. On that shape, with the data directory really under
+              the home (<code>BAYMAX_HOME</code> at <code>~/.baymax</code>), the test passes and the
+              second assertion says nothing. On this machine's shape the same setting fails, as it
+              should.</li>
+          <li><b>The change.</b> Leave a place out only when the temporary folder is itself under the
+              home, which is the case the comment gives:
+<pre><code>const underRealHome = (place: string) =&gt;
+  inside(REAL_HOME, place) &amp;&amp;
+  !TEMPORARY.some((temporary) =&gt; inside(REAL_HOME, temporary) &amp;&amp; inside(temporary, place));</code></pre>
+              With it the setting above fails on that shape too and names both places, and the test
+              passes on all three shapes: the temporary folder outside the home, inside it, and around
+              it. Prettier, ESLint and <code>tsc</code> take these lines as they are.</li>
+          <li><b>Why it does not block.</b> Neither this machine nor the Actions runner has that shape.
+              The first assertion holds on every shape. And <code>vitest.config.ts</code> names both
+              variables under the temporary folder, so the second assertion has something to catch
+              only once somebody names one under the home. A temporary folder that <i>is</i> the home
+              cannot be told from it by either form.</li>
+        </ul>
+      </div>
+
+      <p><b>Scenario 1</b> (line 843). The test “resumes a Codex session with what its record holds, and
+         records the turn's own tokens” is extended and has a new title: “takes an implement that asks through
+         a reply in its own Codex session to Done on origin, with what its record holds and a record and a
+         transcript for every turn”. Every assertion it had stays. After them it now shows:</p>
+      <ul>
+        <li>the report Done on <code>origin</code>'s <code>main</code> and on disk, a clean tree, and local <code>main</code> equal to <code>origin</code>'s;</li>
+        <li>the four executions oldest first: refine, the implement that asked (<code>NEEDS_OWNER_DECISION</code>), the implement turn that continues it, review;</li>
+        <li>the two implement records with the same session ID, and three sessions in all;</li>
+        <li>for each execution, the transcript route answering <code>200</code> with lines that hold what that turn said and nothing another turn said.</li>
+      </ul>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:843–942</span></div>
+        <p><b>Criteria 2, 3 and 4 hold, and each change the test plan names fails this test as it
+           says.</b> Each was made alone, in <code>sessionToContinue</code> or in the transcript route,
+           in a copy of the tree.</p>
+        <ul>
+          <li>The pipeline's model in place of the record's: the command holds
+              <code>gpt-6.1-sol</code> where <code>gpt-recorded</code> is expected. The pipeline's
+              effort: <code>high</code> for <code>low</code>. One the plan does not list, the pipeline's
+              sandbox: the command is two arguments short.</li>
+          <li>Another session named: <code>condition not met in time</code> at line 863. The stand-in
+              knows no such session, so the run halts. The test fails, though not on the command.</li>
+          <li>The route serving a turn the transcript of the execution it continues: line 937, the
+              reply turn's lines do not hold what it said.</li>
+          <li>The transcript check asks for more than the criterion does, and it has to. The route
+              answers <code>200</code> with no lines for an execution that has no file
+              (<code>readTranscript</code>, <code>src/orchestrator/transcript.ts</code>), so the status
+              alone would show nothing. The test asks each transcript for its own turn's words and for
+              none of another turn's.</li>
+        </ul>
+      </div>
+
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:843</span></div>
+        <p><b>Focus area ②: the longer test is taken as it is.</b> The report gave both ways, one test
+           made longer or a second one beside it. The diff removes no assertion: no removed line holds
+           an <code>expect</code>, and the file goes from 434 of them to 464. One remark, yours to take
+           or leave: the old title ended “and records the turn’s own tokens”. No title says that now,
+           though lines 850 and 887 to 893 still show it.</p>
+      </div>
+
+      <p><b>Scenario 2</b> (lines 1020 and 1057). <code>haltedAsking</code> now also returns the commits
+         <code>HEAD</code> and <code>origin</code>'s <code>main</code> were at before the start. Both rows of
+         “halts as SESSION_LOST when %s, and runs nothing after it” compare them after the halt, and count one
+         commit on <code>origin</code>.</p>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1057–1060</span></div>
+        <p><b>Criterion 5 holds, and each of the three lines fails on its own.</b> An empty commit after
+           the halt: line 1058. That commit pushed and the local branch put back: line 1059. A commit
+           pushed to another branch of <code>origin</code>, with <code>main</code> left alone: line
+           1060, <code>expected '2' to be '1'</code>. So the count is not line 1059 said twice. The
+           report asked for these lines in the row “another session answers”; the other row has them
+           too, which costs nothing. I did not repeat the plan's third try.</p>
+      </div>
+
+      <p><b>Scenario 3.</b> Not touched: “halts at the review limit after three failed reviews headed
+         Re-review, and again after a restart (M8.3·2)”.</p>
+
+      <p><b>Scenario 4</b> (line 1757, new): “refuses a start on an installed copy that differs from the
+         stored skill, and takes it after Align (M8.7·1)”. Every copy is installed, a new version of
+         <code>review-report</code> is saved through the route, and the start is posted without the helper's
+         Align. It answers <code>409</code> with
+         <code>[{ phase: 'review', skill: 'review-report', agent: 'codex', status: 'differs' }]</code>; the run
+         is idle, <code>calls.log</code> does not exist, the installed file and <code>origin</code> are as they
+         were. After Align the installed file holds the new text, the same start answers <code>202</code>, three
+         commands are sent, and the report is Done on <code>origin</code>.</p>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1757–1812</span></div>
+        <p><b>Criterion 7 holds.</b> With the check out of <code>start()</code>
+           (<code>src/orchestrator/drainCoordinator.ts</code> line 1207, made to find nothing):
+           <code>expected 202 to be 409</code> at line 1785. One entry is the right list. After the
+           save Claude's copy of <code>review-report</code> is behind as well, but no stage of the
+           default pipeline runs that skill on Claude. The test also shows what a refused start leaves
+           alone: the installed file is as it was, and <code>calls.log</code> is not there, which the
+           stand-in writes for every call but <code>--help</code> and <code>--version</code>.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Testing Guide. The two counts are 133 test files and 2,162 tests, as <code>npm test</code> prints. The
+         Release gate part says what the stand-in does today, lists seven scenarios (the three it had and the
+         four of this report), says what the other tests of the file hold, describes the home guard, and gives
+         the time the gate takes alone: about two and a half minutes, where it said 10 s.</p>
+
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:330, 352–364, 375</span></div>
+        <p><b>Criterion 10 holds: the counts and the time are the ones this review measured.</b>
+           <code>npm test</code> prints <code>Test Files 133 passed (133)</code> and
+           <code>Tests 2162 passed (2162)</code>. The gate alone: 65 tests in 149.8 s. The file as it is
+           on <code>main</code>, run the same way: 64 tests in 161.8 s. So “about 10 s” was out of date
+           before this change, and the two and a half minutes are not its doing. The four scenarios of
+           the report are the last four items of the list, each said by what its test shows.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The home guard and its one exception</h3>
+      <p>The report asks that the four places “do not resolve under the real home”. The check leaves out a
+         place inside the system's temporary folder, so that the gate does not fail on a machine whose
+         temporary folder is in the home, where every test folder would be “under the real home”. On this
+         machine the exception changes nothing. If the reviewer wants the strict form, it is one line.</p>
+    </div>
+    <div class="card">
+      <h3>② A test with a new title</h3>
+      <p>Scenario 1 extends the Codex reply test instead of adding one beside it, because the command it
+         compares is the same and a copy would be forty lines said twice. Its title changed; no assertion was
+         removed. The diff for that test is additions only, apart from the title and one destructuring
+         line.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>npm run ci</code></td><td>Typecheck, lint, format, build and 133 test files with 2,162 tests, on Node 25.2.1, with a recorder first on <code>PATH</code> in place of <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>agy</code>. The recorder held 40 calls, all <code>--version</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The gate alone</td><td>65 tests pass in about 154 s. On <code>main</code> the 64 tests take about 149 s, so the README's “about 10 s” was out of date before this change.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 3: the reply carries the record's model, effort and session</td><td>Three changes in <code>sessionToContinue</code> (<code>src/orchestrator/drainCoordinator.ts</code>, which <code>prepareReply</code> calls), each alone, the file restored and its checksum compared. The pipeline's model sent in place of the record's: the scenario 1 test fails on the command. The pipeline's effort: the same. Another session named: it fails waiting for the run to complete.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 4: a transcript for each turn</td><td>With the transcript route serving a turn the transcript of the execution it continues (<code>src/server/routes/executions.ts</code>), the scenario 1 test fails: the reply turn's lines do not hold what it said. Restored, it passes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 5: nothing committed or pushed</td><td>Two changes in the test, each alone. An empty commit made after the halt: the test fails on <code>HEAD</code>. A commit pushed and the local branch put back: it fails on <code>origin</code>'s <code>main</code>. A third try, a lost turn scripted to commit, fails earlier and for another reason: the daemon halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code>, so that try says nothing about the new lines.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 7: a start on a copy that differs</td><td>With the check taken out of <code>start()</code>, the scenario 4 test fails: <code>expected 202 to be 409</code>. Restored, it passes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 8: the home guard</td><td>With the line that moves <code>HOME</code> taken out, all 65 tests fail in <code>world()</code>, before a daemon starts: <code>expected '/Users/…' to be '…/home'</code>. With <code>BAYMAX_HOME</code> named under the real home, the second assertion fails and lists two places, the data directory and the skill backups. Restored, 65 pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criteria 6 and 9</td><td>The <code>Re-review</code> test and the two guards on <code>origin</code> and the CLIs are in the file as they were; <code>git diff</code> removes no assertion.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 11: no source file changes</td><td><code>git status</code> lists <code>README.md</code>, the test file and the two documents. After each mutation the checksum of the source file was the one before it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run</td><td>The suite on Node 22, which <code>.nvmrc</code> pins. No real agent CLI and no real remote, by design.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-09 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>What holds.</b> All eleven acceptance criteria, read against the code and then run.
+       <code>npm run ci</code> passes on this tree: typecheck, lint, format, build, 133 files and 2,162
+       tests, on Node 25.2.1. The gate alone passes its 65 tests in 149.8 s and reaches no CLI outside
+       its own folder. Each “proven to bite” in the report was made again in a copy of the tree, and so
+       was each failing run in the test plan but one: the third try under criterion 5, which the plan
+       itself sets aside. Each fails where the writeup says. No file under <code>src/</code> or
+       <code>ui/</code> changes.</p>
+    <p><b>For your QA.</b> One optional note is inline, on the home guard. Its exception for the
+       temporary folder is kept, and it reaches one case further than its comment says: a home that
+       lies inside the temporary folder, which one clause closes. That case is neither this machine nor
+       the Actions runner. A smaller remark is on the new title of the scenario 1 test. Under General
+       comments: what was run, the five assumptions made in your absence, what the M8 notes already
+       hold, and one finding outside this report, that <code>npm test</code> now takes as long as this
+       one file. Not run by this review: the suite on Node 22 and on Linux.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran.</b> On the working tree as it is on disk, 2026-10-09, Node 25.2.1.
+       Every figure is from my own runs. I read none of the logs the implementation left behind.</p>
+    <ul>
+      <li><b>How it was run.</b> Each run had an environment of its own: stand-ins that record their
+          arguments for <code>claude</code>, <code>codex</code>, <code>opencode</code> and
+          <code>agy</code> first on <code>PATH</code>, no folder on it that holds a real one, and
+          <code>HOME</code> on an empty scratch folder. Every change made to see an assertion fail was
+          made in a copy of the tree. The working tree had the same status and the same checksums
+          after the runs as before them.</li>
+      <li><b><code>npm run ci</code>.</b> Typecheck, lint, format and build, then 133 files and 2,162
+          tests, all passing, in 157.7 s. The stand-ins held 40 calls, all <code>--version</code>, ten
+          for each CLI. Under the scratch home the run left npm's own files and nothing else.</li>
+      <li><b>The gate alone.</b> 65 tests pass in 149.8 s. No call reached a stand-in, and nothing was
+          written under the home.</li>
+      <li><b>The changes that should fail it.</b> Twelve, each alone, each failing where the inline
+          notes say: three on the home guard, four on what a reply is sent with, one on the transcript
+          route, three on a commit or a push after the lost session, one on the start check. After
+          each, the changed file had the checksum it has in the tree.</li>
+      <li><b>Steadiness.</b> The scenario tests, five runs in a row: all pass each time.</li>
+      <li><b>Read, not run.</b> The eleven criteria against the code. Their text in the report is what
+          it was at <code>HEAD</code>; only the ticks differ. The code diff is two files, +157 and −11,
+          as the header says.</li>
+      <li><b>Actions.</b> <code>main</code> is green there at <code>ea85fe4</code>, on Ubuntu and
+          Node 22, so the gate as it was passes on that machine. Its test step took 4 min 23 s.</li>
+      <li><b>Not run.</b> This tree on Node 22 or on Linux. No real agent CLI and no real remote.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li><b>The exception in the home guard is within criterion 8.</b> The criterion says “do not
+          resolve under the real home”, and the code leaves out the temporary folder. The report's own
+          Scope paragraph gives “resolves under the temporary folder” as the safe outcome, and
+          <code>vitest.config.ts</code> puts the suite's two folders there. So a place in the
+          temporary folder is read as safe also when that folder is in the home. The inline note says
+          where the exception reaches further than that.</li>
+      <li><b>A green run on Node 25.2.1 meets criterion 1.</b> This machine has no Node 22, which
+          <code>.nvmrc</code> pins and the README asks for. Earlier reviews in this milestone read it
+          the same way. The diff uses nothing Node 22 lacks, and Actions runs the suite on Node 22 and
+          Ubuntu when this is pushed.</li>
+      <li><b>“One test” for scenario 2 is the row “another session answers”.</b> It is one row of an
+          <code>it.each</code>, and the writeup names the title with its <code>%s</code>.</li>
+      <li><b><code>prepareReply</code> in criterion 3 means the code it calls.</b> The model, effort,
+          sandbox and session of a reply are set in <code>sessionToContinue</code>. My changes were
+          made there, as the writeup's were.</li>
+      <li><b>My runs had a scratch home, not yours.</b> The guard then compares with that folder. The
+          comparison is the same one, and your home and temporary folder lie apart as the scratch
+          ones did.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Already covered, so not recorded again.</b> Each is in
+       <code>docs/tasks/m8/notes.md</code>, found by its file and symbol.</p>
+    <ul>
+      <li>The 40 <code>--version</code> calls are those of
+          <code>test/harnesses-probing.test.ts</code> and
+          <code>test/http-websocket-integration.test.ts</code> (<code>probeAllHarnesses</code>,
+          <code>src/supervisor/detector.ts</code>), noted 2026-10-08 under M8.5·2. They are outside
+          this report, whose Scope names the gate. Measured again: 40 in the whole suite, none from
+          the gate.</li>
+      <li>The temporary folder that “refuses a reply to a review halt and to a git halt” leaves
+          behind by calling <code>world()</code> twice, noted 2026-10-08 under M8.5·2. Measured again:
+          one folder is still left by a run of that test, and it now holds a <code>home</code> folder
+          too.</li>
+      <li>The README's test counts, noted 2026-10-08 under M8.6·1 with the advice to take them out.
+          This report asked for the current counts instead, and they are current. The next task that
+          adds a test makes them wrong again.</li>
+      <li>The YAML rendering note of 2026-10-08 (M8.6·1) named this task as a place it could go. The
+          refined report changes no file under <code>src/</code>, so it is not here and stays open in
+          the notes. I did not look at it again.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] <code>npm test</code> takes as long as one file: the release gate runs
+       its 65 tests one after another, 150 s of the suite's 158 s</b></p>
+    <p style="margin-top:8px;">Measured on this tree, Node 25.2.1, 10 logical CPUs. The whole suite
+       takes 157.7 s. Without <code>test/release-gate-e2e.test.ts</code> the other 132 files and 2,097
+       tests take 42.5 s. The gate alone takes 149.8 s. Vitest runs files side by side and the tests
+       of one file one after another, so <code>npm test</code> waits about 115 s on this one file
+       after every other file is done; on the Actions runner the test step took 4 min 23 s at
+       <code>ea85fe4</code>. No test in the file is slow: the median is 2.7 s and the longest 4.5 s,
+       each a whole run with its own repository, daemon and stand-in processes. The file grew a test
+       at a time, from 3 tests and about 10 s at #M6.4·3 (by its writeup) to 64 tests on
+       <code>main</code> before this report, which adds one. Nothing here made it slow, and the
+       README now says the two and a half minutes plainly. The cost is paid by every
+       <code>npm run ci</code>, so by each implement and each review of every report. The plain
+       remedy is to split the file along its six groups into files that take <code>world</code>,
+       <code>daemon</code>, <code>stage</code> and <code>align</code> from one helper module. The
+       largest group (M8.4·3, 25 tests) took 61 s of the 149, so the suite would wait about a
+       minute, not two and a half; that last figure is an estimate, not a measurement. Not covered
+       by a task or a note: <code>docs/tasks</code> was searched for <code>release-gate-e2e</code>,
+       and the two notes that name the file are about its cleanup.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-09 via drain-task-catalog run (post-review; manual QA waived by loop policy). The code committed is the code the review passed, so its optional note on the home guard shipped as it was. That note and the review's one <code>FINDING</code> are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Tests and README only.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-09</span>
+  </footer>
+</main>
+</body>
+</html>

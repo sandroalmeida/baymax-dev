@@ -271,11 +271,14 @@ describe('pipeline editor: stage skill (#M8.5·2)', () => {
       daemon.pipelines.push(saved);
       await renderLiveApp(daemon, { initialTab: 'pipelines' });
       const card = await screen.findByTestId('pipeline-preset-card-checked');
-      expect(within(card).getByTestId('pipeline-stage-checked-review').textContent).toBe(
-        'review: codex · gpt-6.1-sol · high · skill: strict-review',
+      // Beside the skill, how its installed copy stands for the stage's agent (M8.6·2).
+      await waitFor(() =>
+        expect(within(card).getByTestId('pipeline-stage-checked-review').textContent).toBe(
+          'review: codex · gpt-6.1-sol · high · skill: strict-review (aligned)',
+        ),
       );
       expect(within(card).getByTestId('pipeline-stage-checked-refine').textContent).toBe(
-        'refine: claude · claude-opus-5-5 · high · skill: refine-report',
+        'refine: claude · claude-opus-5-5 · high · skill: refine-report (aligned)',
       );
 
       fireEvent.click(within(card).getByTestId('pipeline-edit-checked'));

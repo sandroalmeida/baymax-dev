@@ -75,6 +75,15 @@ export const IDLE_RUN: ServerRunStatus = {
   haltReason: null,
 };
 
+/** One stored version of a skill in the stand-in daemon. */
+export interface FakeSkillVersion {
+  version: number;
+  name: string;
+  description: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface FakeDaemon {
   projects: Array<{ id: string; name: string; path: string; isActive: boolean }>;
   activeProjectId: string | null;
@@ -86,7 +95,15 @@ export interface FakeDaemon {
   harnesses: unknown[];
   homelab: unknown[];
   /** `GET /api/skills` entries; null answers 500, as a daemon that cannot read them. */
-  skills: Array<{ key: string; name: string }> | null;
+  skills: Array<{ key: string; name: string; isBuiltin?: boolean }> | null;
+  /**
+   * Every version of a skill by key, oldest first. A listed skill with versions here is answered
+   * in full by `GET /api/skills/:key` and its versions; one without is 404 there, as a skill the
+   * daemon cannot read. `POST /api/skills` and `PUT /api/skills/:key` write here.
+   */
+  skillVersions: Record<string, FakeSkillVersion[]>;
+  /** When set, `POST /api/skills` and `PUT /api/skills/:key` answer with this status and message. */
+  rejectSkillWrite: { status: number; message: string } | null;
   /** `GET /api/harnesses/models` harness entries. */
   modelCatalog: Array<{
     harness: string;
@@ -172,6 +189,8 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     archivePreviews: {},
     bodies: {},
     registerFailures: {},
+    skillVersions: {},
+    rejectSkillWrite: null,
     rejectPipelineWrite: null,
     rejectActivation: null,
     executionsError: null,
@@ -339,10 +358,130 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
       }
       if (url === '/api/harnesses/models')
         return json({ data: { harnesses: daemon.modelCatalog } });
+      /** A skill at one of its versions, as the daemon returns it. */
+      const skillAt = (key: string, at: FakeSkillVersion, withBody: boolean) => {
+        const versions = daemon.skillVersions[key]!;
+        const { body, ...summary } = at;
+        return {
+          key,
+          ...summary,
+          contentHash: `hash-${key}-${at.version}`,
+          isBuiltin: daemon.skills?.find((skill) => skill.key === key)?.isBuiltin ?? false,
+          updatedAt: versions[versions.length - 1]!.createdAt,
+          ...(withBody ? { body } : {}),
+        };
+      };
       if (url === '/api/skills' && method === 'GET') {
-        return daemon.skills
-          ? json({ data: daemon.skills })
-          : json({ error: { message: 'skills could not be read' } }, 500);
+        if (!daemon.skills) return json({ error: { message: 'skills could not be read' } }, 500);
+        return json({
+          data: daemon.skills.map((skill) => {
+            const versions = daemon.skillVersions[skill.key];
+            return versions?.length
+              ? skillAt(skill.key, versions[versions.length - 1]!, false)
+              : skill;
+          }),
+        });
+      }
+      const skillRoute = /^\/api\/skills\/([^/]+)(?:\/versions\/([^/]+))?$/.exec(url);
+      if (skillRoute && method === 'GET') {
+        const key = decodeURIComponent(skillRoute[1]!);
+        const versions = daemon.skillVersions[key];
+        if (!versions?.length)
+          return json({ error: { message: `No skill with key "${key}"` } }, 404);
+        if (skillRoute[2] === undefined) {
+          return json({
+            data: {
+              ...skillAt(key, versions[versions.length - 1]!, true),
+              versions: versions.map((version) => skillAt(key, version, false)),
+            },
+          });
+        }
+        const at = versions.find((version) => String(version.version) === skillRoute[2]);
+        return at
+          ? json({ data: skillAt(key, at, true) })
+          : json(
+              {
+                error: {
+                  message: `No version "${skillRoute[2]}" of a skill with key "${key}"`,
+                },
+              },
+              404,
+            );
+      }
+      if ((url === '/api/skills' && method === 'POST') || (skillRoute && method === 'PUT')) {
+        if (daemon.rejectSkillWrite) {
+          return json(
+            { error: { message: daemon.rejectSkillWrite.message } },
+            daemon.rejectSkillWrite.status,
+          );
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as Partial<
+          Record<'key' | 'name' | 'description' | 'body', string>
+        >;
+        // The daemon stores UTC to the second; one minute a version keeps the order readable.
+        const stored = Object.values(daemon.skillVersions).reduce((n, list) => n + list.length, 0);
+        const createdAt = `2026-10-08 12:${String(stored).padStart(2, '0')}:00`;
+        if (method === 'POST') {
+          const key = body.key ?? '';
+          if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(key)) {
+            return json(
+              {
+                error: {
+                  message:
+                    'key: Skill key must be kebab-case: lowercase letters, digits and single hyphens',
+                },
+              },
+              400,
+            );
+          }
+          if (daemon.skillVersions[key]?.length || daemon.skills?.some((s) => s.key === key)) {
+            return json({ error: { message: `A skill with key "${key}" already exists` } }, 409);
+          }
+          if (!body.name?.trim()) {
+            return json(
+              { error: { message: 'name: Skill name is required and cannot be empty' } },
+              400,
+            );
+          }
+          const first: FakeSkillVersion = {
+            version: 1,
+            name: body.name.trim(),
+            description: (body.description ?? '').trim(),
+            body: body.body ?? '',
+            createdAt,
+          };
+          daemon.skillVersions[key] = [first];
+          daemon.skills = [...(daemon.skills ?? []), { key, name: first.name, isBuiltin: false }];
+          return json({ data: skillAt(key, first, true) }, 201);
+        }
+        const key = decodeURIComponent(skillRoute![1]!);
+        const versions = daemon.skillVersions[key];
+        if (!versions?.length)
+          return json({ error: { message: `No skill with key "${key}"` } }, 404);
+        const current = versions[versions.length - 1]!;
+        if (body.name !== undefined && !body.name.trim()) {
+          return json(
+            { error: { message: 'name: Skill name is required and cannot be empty' } },
+            400,
+          );
+        }
+        const next: FakeSkillVersion = {
+          version: current.version + 1,
+          name: body.name?.trim() ?? current.name,
+          description: body.description?.trim() ?? current.description,
+          body: body.body ?? current.body,
+          createdAt,
+        };
+        // A save that changes nothing adds no version, as the daemon's store does.
+        if (
+          next.name === current.name &&
+          next.description === current.description &&
+          next.body === current.body
+        ) {
+          return json({ data: skillAt(key, current, true) });
+        }
+        versions.push(next);
+        return json({ data: skillAt(key, next, true) });
       }
       if (url === '/api/pipelines' && method === 'POST') {
         if (daemon.rejectPipelineWrite)

@@ -118,9 +118,28 @@ describe('pipeline edits during a live drain', () => {
       reviews: [70, 95, 95],
       block: 'review',
     });
-    instance = createDaemonServer({ dbPath, port: 0 });
+    instance = createDaemonServer({
+      dbPath,
+      port: 0,
+      // Align and the start check use the test's own folders, never the real home.
+      skillAlignment: {
+        homeDir: path.join(directory, 'agents-home'),
+        backupDir: path.join(directory, 'skill-backups'),
+      },
+    });
     await instance.start();
     const api = instance.app;
+    // The owner aligns before a start: a run starts only on skills installed as they are stored.
+    const stored = (await api.inject({ method: 'GET', url: '/api/skills' })).json().data;
+    const aligned = await api.inject({
+      method: 'POST',
+      url: '/api/skill-alignment/apply',
+      payload: {
+        agents: ['claude', 'codex'],
+        keys: (stored as Array<{ key: string }>).map((skill) => skill.key),
+      },
+    });
+    expect(aligned.statusCode).toBe(200);
     const db = instance.db.getDatabase();
 
     socket = new WebSocket(`ws://127.0.0.1:${instance.config.port}/ws/terminal`);

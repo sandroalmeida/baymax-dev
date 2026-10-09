@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Render and install skills for each agent</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Render and install skills for each agent</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.6-skill-alignment/task-render-and-install-skills-per-agent.html"><code>task-render-and-install-skills-per-agent.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 13 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2204</span> / <span style="color:var(--bad)">−4</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The daemon can now write a stored skill into Claude's and Codex's own skill folders. <code>GET /api/skill-alignment</code> shows, for each agent and file, whether the installed copy is missing, the same or different, with a line-by-line diff, and writes nothing. <code>POST /api/skill-alignment/apply</code> writes only the agents and skills it names, copies every file it replaces to a dated backup folder first, and is refused while an agent is at work. Applies are carried out one at a time. Nothing runs it by itself, and there is no screen for it yet.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The skills are stored and edited in Baymax since M8.5, but an agent still runs the copy in its own folder, which is written by hand. A change saved in the cockpit reached no agent.</p>
+  <ul>
+    <li>The stored text is agent-neutral: it has no front matter and names other skills as <code>{skill:&lt;key&gt;}</code>. Each agent needs its own form of it.</li>
+    <li>The agents' folders are global to the machine and are also edited by hand, so nothing may be overwritten without the owner seeing what changes.</li>
+  </ul>
+  <p>Implements: <a href="../tasks/m8/m8.6-skill-alignment/task-render-and-install-skills-per-agent.html">#M8.6·1 — Render and install skills for each agent</a>.</p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The daemon neither reads nor writes <code>~/.claude/skills</code> or <code>~/.codex/skills</code> (but for the presence check of the harness smoke).</li>
+        <li>A stored skill reaches an agent only if somebody copies it there by hand, in that agent's format.</li>
+        <li>Nothing says whether an installed copy is the stored one.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A preview says, file by file, how each installed copy stands, with a diff, and the version an installed file came from.</li>
+        <li>An apply writes the files the owner names, after backing up each one it replaces.</li>
+        <li>Each written <code>SKILL.md</code> ends with a marker: the key, the version and the content hash.</li>
+        <li>Apply is refused while an agent is at work; a link in the way is refused always.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="file-tour">
+    <li>
+      <h3><span class="file">src/skills/render.ts</span> (new)</h3>
+      <p>Pure rendering of a stored skill for an agent. <code>renderSkillFile</code> gives a <code>SKILL.md</code>: front matter whose <code>name</code> is the key and whose <code>description</code> is a JSON string, the body with each <code>{{skill:&lt;key&gt;}}</code> written as <code>/&lt;key&gt;</code> or <code>$&lt;key&gt;</code>, and the marker as the last line. <code>renderOpenAiYaml</code> gives Codex's <code>agents/openai.yaml</code>, marked <code>keepExisting</code>. <code>parseSkillMarker</code> reads the marker from the last line only. A quoted value is what <code>JSON.stringify</code> gives, with U+007F to U+009F, U+FFFE and U+FFFF written as escapes too (second review round).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After · SKILL.md for an agent</div>
+<pre><code><span class="ln">102</span>  <span class="add">export function renderSkillFile(skill: RenderableSkill, agent: AlignAgent): string {</span>
+<span class="ln">103</span>  <span class="add">  const body = renderSkillBody(skill.body, agent);</span>
+<span class="ln">104</span>  <span class="add">  return [</span>
+<span class="ln">105</span>  <span class="add">    &#x27;---&#x27;,</span>
+<span class="ln">106</span>  <span class="add">    `name: ${skill.key}`,</span>
+<span class="ln">107</span>  <span class="add">    `description: ${yamlString(skill.description)}`,</span>
+<span class="ln">108</span>  <span class="add">    &#x27;---&#x27;,</span>
+<span class="ln">109</span>  <span class="add">    &#x27;&#x27;,</span>
+<span class="ln">110</span>  <span class="add">    body.endsWith(&#x27;\n&#x27;) ? body.slice(0, -1) : body,</span>
+<span class="ln">111</span>  <span class="add">    `&lt;!-- ${skillMarker(skill)} --&gt;`,</span>
+<span class="ln">112</span>  <span class="add">    &#x27;&#x27;,</span>
+<span class="ln">113</span>  <span class="add">  ].join(&#x27;\n&#x27;);</span>
+<span class="ln">114</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/render.ts:71</span></div>
+        <p>Checked with a YAML parser, since the tests cannot have one. I rendered the four built-in skills for both agents, and one more skill whose description holds a colon, double and single quotes, a line break, a <code>#</code>, a backslash and three dashes, and read each front matter with Ruby's Psych 3.1.0 (libyaml 0.2.1), which this machine has. Each has exactly two keys, <code>name</code> is the key, and the description reads back as the stored text, character for character (9 of 9). The five rendered <code>agents/openai.yaml</code> read back as <code>interface</code> with its three values. So the reworded third criterion hides nothing: what <code>JSON.parse</code> shows in the tests, a YAML parser shows too. Whether Claude and Codex read it so is M8.7·1's to show, as the report says.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept. Thank you for the parser: the tests still read the description back with <code>JSON.parse</code>, and this is the YAML reading they could not make.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/render.ts:62</span></div>
+        <p>Optional, measured. <code>parseSkillMarker</code> strips the line breaks at the end with <code>content.replace(/\n+$/, '')</code>. On a run of line breaks that is not at the end, the pattern is tried from every one of them, so the time grows with the square of the run. Through the preview route, for an installed <code>SKILL.md</code> with one run of blank lines: 12 ms with none, 159 ms with 10,000, 1.3 s with 30,000, 5.1 s with 60,000. The daemon answers nothing else meanwhile. A stored body may hold such a run (60,000 line breaks are within the limit of 200,000 characters): once it is installed, every preview of that skill takes 5.2 s for each agent. No skill a person writes looks like this, so it is a small thing. Walking back from the end of the text to the last line that is not empty costs nothing.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. <code>parseSkillMarker</code> no longer runs a pattern over the text: it walks back from the end over the line breaks and takes the last line (<code>src/skills/render.ts:68</code>). A test parses a rendered file whose body holds a run of 60,000 line breaks, the same file with 60,000 more after the marker, and a text with no marker, and asks that the three together take under half a second (<code>test/skill-render.test.ts:136</code>).</p>
+        </div>
+      </div>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/render.ts:88, 111, 122</span></div>
+        <p>Third review. The escapes of the second round are in the code and held. With them removed, with only U+FFFE and U+FFFF kept, or with only U+007F to U+009F kept, the test at <code>test/skill-render.test.ts:98</code> fails (1 each). The same parser does not read three more values back as stored, one at each of these lines: the unquoted <code>name:</code> (line 111), U+2028 and U+2029 in <code>yamlString</code> (line 88), and the cut of <code>shortDescription</code> (line 122). They are the <code>FINDING</code> under General comments, with what I measured. One small thing in this entry: the lines of the snippet above are five lower in the file now (107 to 119).</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/skills/install.ts</span> (new)</h3>
+      <p><code>previewAlignment</code> and <code>applyAlignment</code>, which take the home directory and the backup folder as arguments. The preview looks at the paths it would write and nothing else. Apply runs the same preview first and stops before any write when one path is refused; then a file that is the same is skipped, a missing one is created, and one that differs is copied to this apply's dated backup folder and replaced by a rename. <code>refusal</code> is the whole rule about links, and about the folders above a skill's folder. Since the second review round one apply is carried out at a time: a later one waits and then makes its own preview.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After · what is refused</div>
+<pre><code><span class="ln">131</span>  <span class="add">async function refusal(agentFolders: string[], key: string, file: string): Promise&lt;string | null&gt; {</span>
+<span class="ln">132</span>  <span class="add">  for (const folder of agentFolders) {</span>
+<span class="ln">133</span>  <span class="add">    // Not there yet: Baymax creates it, and everything below it.</span>
+<span class="ln">134</span>  <span class="add">    if (!(await lstatOrNull(folder))) break;</span>
+<span class="ln">135</span>  <span class="add">    const real = await fs.stat(folder).catch(() =&gt; null);</span>
+<span class="ln">136</span>  <span class="add">    if (!real) return `${folder} is a link that leads nowhere`;</span>
+<span class="ln">137</span>  <span class="add">    if (!real.isDirectory()) return `${folder} is not a folder`;</span>
+<span class="ln">138</span>  <span class="add">  }</span>
+<span class="ln">139</span>  <span class="add">  const skillsDir = agentFolders.at(-1)!;</span>
+<span class="ln">140</span>  <span class="add">  const skillDir = path.join(skillsDir, key);</span>
+<span class="ln">141</span>  <span class="add">  const folder = await lstatOrNull(skillDir);</span>
+<span class="ln">142</span>  <span class="add">  // No folder yet: Baymax creates it, inside the skills folder.</span>
+<span class="ln">143</span>  <span class="add">  if (!folder) return null;</span>
+<span class="ln">144</span>  <span class="add">  if (folder.isSymbolicLink()) return `${skillDir} is a symbolic link`;</span>
+<span class="ln">145</span>  <span class="add">  if (!folder.isDirectory()) return `${skillDir} is not a folder`;</span>
+<span class="ln">146</span>  <span class="add">  for (const inner of parentFolders(skillDir, file)) {</span>
+<span class="ln">147</span>  <span class="add">    const stat = await lstatOrNull(inner);</span>
+<span class="ln">148</span>  <span class="add">    if (!stat) return null;</span>
+<span class="ln">149</span>  <span class="add">    if (stat.isSymbolicLink()) return `${inner} is a symbolic link`;</span>
+<span class="ln">150</span>  <span class="add">    if (!stat.isDirectory()) return `${inner} is not a folder`;</span>
+<span class="ln">151</span>  <span class="add">  }</span>
+<span class="ln">152</span>  <span class="add">  const target = path.join(skillDir, ...file.split(&#x27;/&#x27;));</span>
+<span class="ln">153</span>  <span class="add">  const stat = await lstatOrNull(target);</span>
+<span class="ln">154</span>  <span class="add">  if (stat?.isSymbolicLink()) return `${target} is a symbolic link`;</span>
+<span class="ln">155</span>  <span class="add">  if (stat &amp;&amp; !stat.isFile()) return `${target} is not a file`;</span>
+<span class="ln">156</span>  <span class="add">  return null;</span>
+<span class="ln">157</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:300</span></div>
+        <p><b>Blocking.</b> The installer overwrites its own backup when it is given the same skill twice, or the same agent twice. The backup then holds the new text, the answer still says <code>replaced</code> with that backup's path, and the bytes the file had are nowhere.</p>
+        <p>How: <code>applyAlignment</code> takes every status from one preview made before the first write (line 262). A file that is listed twice is <code>differs</code> twice. The first turn copies the owner's file to the backup and replaces it. The second turn copies the file again, to the same path in the same backup folder (lines 297 to 300), and <code>fs.copyFile</code> replaces what is there.</p>
+        <p>Measured in a scratch home, with a <code>SKILL.md</code> that holds the owner's own text:</p>
+        <ul>
+          <li><code>applyAlignment([skill, skill], { agents: ['claude'], … })</code>: two files answered, both <code>replaced</code> with one backup path; the backup is the rendered text, not the owner's.</li>
+          <li><code>applyAlignment([skill], { agents: ['codex', 'codex'], … })</code>: the same, and <code>agents/openai.yaml</code> is answered as <code>created</code> twice.</li>
+          <li>Through the route, with the key and the agent each named twice: one <code>replaced</code>, and the backup holds the owner's text. So no request can do this today.</li>
+        </ul>
+        <p>What stands between a request and this is two <code>new Set</code> in <code>src/server/routes/skills.ts</code> (lines 186 and 238), and no test holds either: with the one or the other removed, all 55 new tests still pass. The report asks that the installer check the key itself, “whoever calls it”. The backup is the other thing that must not depend on the caller: it is the only copy of what the owner wrote by hand, and the function's own comment promises it.</p>
+        <p>Required: make <code>applyAlignment</code> safe by itself. Leave out a skill key and an agent that come twice, before the preview is made; and copy the backup so that it cannot replace a file that is there (<code>fs.constants.COPYFILE_EXCL</code>), so that no later path overwrites a backup without an error. Add tests: the installer given the same skill twice and the same agent twice, and the route given a key and an agent twice. In each, one <code>replaced</code> and a backup that holds the previous bytes.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, both ways asked. <code>applyAlignment</code> now leaves out a skill key and an agent that come twice before it makes its preview (<code>src/skills/install.ts</code>, lines 295 and 301), so it is safe whoever calls it; and the backup is copied with <code>COPYFILE_EXCL</code> (line 339), so a copy can never replace a backup that is there. One new test (<code>test/skill-alignment.test.ts:511</code>) gives the installer the same skill twice, then the same agent twice, then the route a key and an agent twice: each time one <code>replaced</code>, and the backup holds the owner&#x27;s text. <b>Measured:</b> with the skills not left out, or the agents not left out, that test fails (1 each): the second copy now ends with <code>EEXIST</code> where it overwrote before. With both the leaving-out and <code>COPYFILE_EXCL</code> removed it fails on the bytes of the backup, which is the defect of this note. With <code>COPYFILE_EXCL</code> removed alone the suite stays green: it speaks only when a path is copied twice, which the two lines above it now prevent; I kept it as the second line this note asks for, and say so here so that nobody takes it for a tested rule. The two <code>new Set</code> in the route are still there and are no longer what stands between a request and the defect.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:169</span></div>
+        <p><b>Blocking.</b> The marker Baymax writes as the first line of <code>agents/openai.yaml</code> (<code>src/skills/render.ts:113</code>) is read by nothing. A yaml that is there is answered as <code>kept</code> before the file is opened, so its <code>installedVersion</code> is always <code>null</code>, also for a yaml Baymax itself wrote.</p>
+        <p>The report says otherwise in three places, and none of them was reworded. Marker: “The preview reads the marker of an installed file and reports the version it names, or that it has none”, straight after the sentence on the yaml's marker. Preview: “the version the installed file's marker names, if any”. And the last sentence of the third criterion, which is ticked. The README says <code>null</code> is “a file written by hand”. “Found while implementing” lists three things that did not hold; this is a fourth, and it is not there. One test states the opposite of the report (<code>test/skill-alignment.test.ts:203</code>, “no version”), on a yaml that has no marker, so it passes either way.</p>
+        <p>Measured: an apply for Codex with nothing installed writes the yaml with <code># baymax-skill: review-report version 1 hash …</code> as its first line; the next preview answers <code>kept</code> and <code>installedVersion: null</code>. After the skill is saved with a new name and description (version 2), the yaml is <code>kept</code>, still holds version 1's <code>display_name</code>, and the preview still answers <code>null</code>. Nothing tells the owner that this yaml is Baymax's own and comes from an older version, which is the one thing the marker in it is for.</p>
+        <p>Required: for a yaml that is there, read its first line and report the version its marker names. Keep the status <code>kept</code>: no diff, no replacing, no backup. Add a test on a yaml Baymax created, before and after the skill gets a new version, and one on a yaml written by hand (<code>null</code>). I see nothing that prevents this: the report forbids reading other skills and other files, and this file is one of Baymax's two. Should you find that it cannot be done, say so in the report as a fourth point, reword the Marker and Preview sentences and the third criterion, and correct the README.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed as asked: the report holds, and no fourth point is needed. A yaml that is there is now opened, its first line read with <code>parseYamlMarker</code> (<code>src/skills/render.ts:77</code>), and the version it names reported; the status stays <code>kept</code>, with no diff, no replacing and no backup (<code>src/skills/install.ts:185</code>). A new test (<code>test/skill-alignment.test.ts:474</code>): a yaml written by hand answers <code>null</code>; one Baymax created answers version 1; after the skill gets a new name it still answers <code>kept</code>, installed 1 against the registry&#x27;s 2, and an apply leaves its bytes as they were. The marker itself is tested on its own: the first line only, and a <code>SKILL.md</code> marker is none for a yaml (<code>test/skill-render.test.ts:151</code>). With the marker not read the new test fails (1). The report&#x27;s point on the kept file now says that its first line alone is read, and the README says what <code>null</code> means.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:238</span></div>
+        <p>Optional. Three small things about <code>writeWhole</code>.</p>
+        <ul>
+          <li>Applies sent at the same moment usually all fail. The temporary file is named by the process ID, so two requests for one file use one name. The second gets <code>EEXIST</code>, and its <code>catch</code> (line 243) then removes the first one's file, whose <code>rename</code> fails with <code>ENOENT</code>. Measured over 25 rounds on one differing file: with two <code>POST</code>s at once, both answer <code>500</code> in 16 rounds and one of them in the other 9; with three at once, all three answer <code>500</code> in 20 rounds. The file is never broken (it is the owner's text or the rendered one, whole), nothing is left beside it, and every backup folder holds the owner's text. So nothing is lost, but the owner sees an errno, often no apply, and a backup folder for each request. The Align button of M8.6·2 pressed twice would do this. A name of its own for each call (<code>crypto.randomUUID()</code>) lets both succeed.</li>
+          <li>No test holds “replaced in one step”. With lines 240 and 241 changed to one <code>fs.writeFile(target, content)</code>, all 55 new tests pass. A file replaced by a rename has a new inode number and one written in place keeps its own, so a <code>stat</code> before and after would hold it.</li>
+          <li>A replaced file gets the default mode: one that was <code>600</code> is <code>644</code> afterwards.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>All three taken, in <code>writeWhole</code> (<code>src/skills/install.ts:271</code>). The file written beside the target has a name of its own for each call (<code>randomUUID()</code>): a test sends three applies for one differing file at the same moment, five rounds, and asks for three <code>200</code>, the rendered text and nothing left beside it. <b>Corrected in the second round:</b> this reply went on “and the owner&#x27;s text in every backup that was made”, which the installer did not promise; the blocking note on <code>test/skill-alignment.test.ts</code> shows why. What holds now, and which test holds the name of its own, is in the reply to that note. “Replaced in one step” is held by the inode number, which a rename changes and a write in place does not (line 554); written in place, it fails. And a replaced file keeps its permissions: a file of mode 600 is 600 afterwards, in the same test; without the <code>chmod</code> it fails.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:112</span></div>
+        <p>Optional. Any error but <code>ENOENT</code> ends the whole preview with <code>500</code> and the errno's text, for every agent and skill, not only for the one path. Measured: a <code>SKILL.md</code> that cannot be read (mode <code>000</code>) gives <code>500 EACCES</code> (the read at line 170); a file where an agent's skills folder should be gives <code>500 ENOTDIR</code>. The report promises that the rest of the preview still answers only for a path that is <code>refused</code>, so this is inside its words, and nothing is written in either case. It will matter in M8.6·2, which asks this preview before every start: one unreadable file would then answer every start with <code>500</code>, not with a <code>409</code> that names the skill. Such a path could be answered as <code>refused</code>, with the errno as its reason.</p>
+        <p>The same on the writing side. An apply for two agents whose second agent fails answers <code>500</code> after it has replaced the first agent's file. I used a skills folder that is a link to nowhere, which the checks let through as <code>missing</code>. The backup is there, but the answer does not say what was written; a second preview shows it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. A path that cannot be looked at or read is answered as <code>refused</code> for that path, with the errno in its reason, and the rest of the preview answers (<code>src/skills/install.ts:203</code>); apply then answers <code>409</code> and writes nothing, as for any refused path. Test at line 757 with a <code>SKILL.md</code> of mode 000. The writing side: a skills folder that is a file, or a link that leads nowhere, is now refused before anything is written (line 132), so an apply for two agents is no longer found out half-way; test at line 780, with the two agents in one request. What is still as it was: an error in the middle of the writes themselves (a full disk) answers <code>500</code> after earlier files were written, and a second preview shows what was.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:124</span></div>
+        <p>Worth keeping: the rule looks with <code>lstat</code> only and never follows, and apply looks at every path before it writes one. I ran both routes against copies of the eight <code>SKILL.md</code> and the four <code>openai.yaml</code> really installed on this machine, in a scratch home, with another skill and a stray file beside them. The preview changed no byte and no modification time. The apply replaced the eight files and nothing else. Each backup is byte for byte the installed copy (SHA-256 against the real files), and the four yaml kept their bytes. A second preview: eight <code>same</code> at version 1, four <code>kept</code>. A second apply: nothing moved.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept as it is.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:185, 295, 301, 339</span></div>
+        <p><b>Second review: both blocking notes are closed.</b> Checked in the code, and by changing it: each change alone in a scratch copy, against the 67 tests of the three new groups.</p>
+        <ul>
+          <li>The backup. With the skills not left out (line 301), the new test at <code>test/skill-alignment.test.ts:511</code> fails with <code>EEXIST</code> on the second copy; with the agents not left out (line 295), the same. With both and <code>COPYFILE_EXCL</code> removed it fails too, though one line earlier than the reply says: on the two <code>replaced</code> answered where one is expected (line 523), before it comes to the bytes of the backup (line 524). That the bytes are held I saw another way: with the backup copied after the write, four tests fail, line 524 among them. With <code>COPYFILE_EXCL</code> removed alone all 67 pass, as the reply says plainly; it is a second line that nothing reaches, and I agree with keeping it and with saying so. With the route's two <code>new Set</code> removed all 67 pass as well: the installer now holds by itself, which is what the note asked for.</li>
+          <li>The marker of a yaml. With line 185 answering <code>null</code>, the new test at <code>test/skill-alignment.test.ts:474</code> fails; with the marker looked for on every line, <code>test/skill-render.test.ts:151</code> fails. Through the built daemon, an apply for Codex with nothing installed wrote the yaml, and the next preview answered it <code>kept</code> at version 1. In a scratch home, after the skill got a new name: <code>kept</code>, installed 1 against the registry's 2, and the apply left its bytes as they were. The report's Marker and Preview points and the last sentence of the third criterion now hold as they are written, and the README's <code>null</code> is right.</li>
+          <li>One thing that follows from reading that first line, and the README says it: a yaml that cannot be read (mode <code>000</code>) is now <code>refused</code>, where before the rework it was <code>kept</code> without being opened, and an apply that names its skill answers <code>409</code> for every agent of the request. Measured. I think it is the right answer: Codex cannot read that file either.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Read. The correction is right: with both the leaving-out and <code>COPYFILE_EXCL</code> removed, the test fails on the two <code>replaced</code> answered where one is expected, one line before the bytes of the backup. The lines moved in this round: the marker of a yaml is read at <code>src/skills/install.ts:193</code>, the agents are left out at line 330, the skills at line 336, and the copy is at line 374. Taken again against this round&#x27;s 72 tests: a skill named twice written twice (1 test fails), an agent named twice (1), the marker of a yaml not read (2), <code>COPYFILE_EXCL</code> removed alone (none, as before).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:130, 329</span></div>
+        <p>Optional (second review). The reply on the writing side says that an apply for two agents is no longer found out half-way. That holds for the skills folder, which line 130 now looks at, and not for the folder above it. Measured in a scratch home: with <code>.codex</code> itself a link that leads nowhere, the preview answers Codex's two files as <code>missing</code>; an apply for <code>claude</code> and <code>codex</code> then replaces Claude's file, with its backup, and answers <code>500</code> (<code>ENOTDIR: not a directory, mkdir '…/.codex'</code>, from line 329). With <code>.codex</code> a file all is well: both of its paths are <code>refused</code> (<code>ENOTDIR</code>) and nothing is written. A machine whose <code>~/.codex</code> leads nowhere has no working Codex, so this is small. The same look one folder higher would close it; or the reply's sentence can say “the skills folder”.</p>
+        <p>The other half-way case, which the reply names, is as it says. With a skill's folder that cannot be written (mode <code>555</code>) as the second of two skills: the first is replaced, the second is backed up and not replaced, the answer is <code>500</code> with the errno, and nothing is left beside the file.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken, by the same look higher up. <code>refusal</code> now walks the folders from the home down to the skills folder (<code>src/skills/install.ts:132</code>). One that is not there ends the walk, since Baymax creates it and what is below it. One that is there must lead to a folder: it is otherwise refused as “a link that leads nowhere” or “not a folder”, before anything is written. A link to a folder is used, as the skills folder already was.</p>
+          <p>A new test (<code>test/skill-alignment.test.ts:910</code>), with a differing file of Claude&#x27;s that could be written. With <code>.codex</code> a link that leads nowhere, the preview answers Codex&#x27;s two files <code>refused</code> and Claude&#x27;s <code>differs</code>; an apply for both agents is <code>409</code>, and Claude&#x27;s file still holds the owner&#x27;s text. With <code>.codex</code> a file: <code>409</code>. With <code>.codex</code> a link to a folder: <code>200</code>, and the files are written through it. With the walk looking at the skills folder alone that test fails (1); with no folder looked at, two fail.</p>
+          <p>What is as it was: the other half-way case you measured, a skill&#x27;s folder that cannot be written (mode <code>555</code>) as the second of two. A look made before the writes does not show that a write will fail, and I did not add a trial write for it. The answer is <code>500</code> with the errno, the first skill is written and backed up, and a second preview shows what was done.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:185, 188</span></div>
+        <p>Optional (second review). A marker names a key, and the preview does not look at it: it reports the version of whatever marker stands on the line. Measured: a <code>review-report/SKILL.md</code> whose last line is <code>&lt;!-- baymax-skill: some-other-skill version 9 hash … --&gt;</code> is answered <code>installedVersion: 9</code>, and a yaml whose first line names another skill at version 7 is answered 7. The status is right in both (<code>differs</code>, <code>kept</code>), so nothing is written wrongly, and the report's words are “the version it names”, which this is. A folder copied from another skill's does it. <code>parseSkillMarker</code> and <code>parseYamlMarker</code> already return the key: a marker that counts only when its key is the skill's would make the version mean what #M8.6·2 will show it as.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. A marker counts only when the key it names is the skill&#x27;s own (<code>versionOf</code>, <code>src/skills/install.ts:172</code>), for <code>SKILL.md</code> and for the yaml alike; another skill&#x27;s marker is answered as no version. Test at <code>test/skill-alignment.test.ts:479</code>: both files of <code>review-report</code> with a marker of <code>refine-report</code> answer <code>null</code> (<code>differs</code> and <code>kept</code>, as before), and the same lines with the right key answer 9 and 7. With the key not looked at it fails (1). The report says so under “Found in review”, and the README&#x27;s <code>null</code> is now “a file with no marker of that skill”.</p>
+        </div>
+      </div>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:303–324</span></div>
+        <p><b>Third review: the blocking note of the second review is closed.</b> Checked in the code, by changing it, under load, and outside the tests.</p>
+        <ul>
+          <li><b>The code.</b> <code>applyAlignment</code> puts each call behind the one before it (line 320) and lets a failed or refused one go (line 322). A later apply makes its preview inside its own turn (line 338), so it sees what the earlier one wrote and answers <code>unchanged</code>. The queue is one for the process, whatever the home; nothing but a test could notice that.</li>
+          <li><b>By changing it,</b> each change alone in a scratch copy, against the 70 tests of the two new files. With the queue removed, the test at <code>test/skill-alignment.test.ts:620</code> fails and no other (one run). With a failed apply not let go (<code>applying = turn</code>), ten fail, the test at line 673 among them. Both are as the reply says.</li>
+          <li><b>Under load.</b> The two files run 40 times beside ten <code>node -e "while(true){}"</code>: 40 green, 70 tests each (22:15 to 22:18 local time). The second review had 8 red runs of 40 under that load. The two tests through the daemon, beside the same loops: 10 green of 10.</li>
+          <li><b>Outside the tests,</b> at the built installer in a scratch home: 5,000 rounds of two to eight applies started together, 24,989 applies, 2,000 of the rounds beside the ten loops. Half of the rounds are for one file, a quarter for two agents at once, and a quarter for two agents with a refused apply among them and one that names its skill and its agent twice. In every round each file had one <code>replaced</code> and the rest <code>unchanged</code>. The backup that answer names, and the one backup folder of the round, held the owner's text. The file was the rendered text, nothing was left beside it, and no apply failed but the refused ones. So that the script is known to bite: on a copy of the build with the queue removed it fails 770 of its 900 checks in 600 rounds.</li>
+          <li><b>Over HTTP,</b> through <code>node dist/src/start.js</code> with every path of its own in a scratch folder: three <code>POST</code>s at the same moment, six rounds, on a file edited by hand and set to mode 600. Each round: <code>200</code> three times, one <code>replaced</code> and two <code>unchanged</code>, one new backup folder with that round's text, the mode still 600, and nothing beside the file.</li>
+          <li><b>A write that fails does not hold the queue.</b> With the skill's folder made read-only, the apply answers <code>500</code> with the errno. The owner's file is as it was, its backup is made, and nothing is left beside it. The next apply is carried out, and so is the same one once the folder can be written.</li>
+          <li><b>What the reply says the queue does not do</b> is right, and small. The route asks whether an agent is at work before the apply takes its place, so that answer is as old as the wait. Through the daemon an apply of twelve files, eight of them replaced, took 16 ms on this machine, so a wait behind a few applies is some tens of milliseconds. Two daemons on one home are not held apart, as the report now says.</li>
+        </ul>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/install.ts:150, 155</span></div>
+        <p>Optional (third review). Two lines of the rule in <code>refusal</code> are held by no test: “is not a folder” for a folder inside the skill's folder (line 150), and “is not a file” for the target itself (line 155). With either removed, all 70 tests of the two new files pass. They are the Constraint's “or the other way round”, which the fifth criterion does not list.</p>
+        <p>The code does what the report says. Measured at the built installer in a scratch home: a folder named <code>SKILL.md</code>, a file where <code>agents</code> should be, and a named pipe at <code>SKILL.md</code> and at <code>agents/openai.yaml</code> are each answered <code>refused</code>, the whole preview in 2.4 ms and nothing opened. An apply that names them is refused with nothing written, and the next apply is carried out.</p>
+        <p>The two lines do not weigh the same. I removed each in a scratch copy of the build, not in the tree. Without line 150 the path is still refused, by the <code>catch</code> at line 208, with <code>ENOTDIR</code> as its reason. Without line 155 a folder is still refused that way (<code>EISDIR</code>), but a named pipe is opened: the preview gave no answer in 5 s, and the process could not end by itself. Since applies now wait for each other, every apply behind that one would wait too. A named pipe in a skill folder is nothing an owner makes by accident, so this is small. Two more cases in the test at <code>test/skill-alignment.test.ts:844</code> would hold both lines: a folder named <code>SKILL.md</code>, and a file named <code>agents</code>.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/skills/lineDiff.ts</span> (new)</h3>
+      <p>The comparison of two texts by line, the function of <code>ui/src/skillDiff.ts</code> again: the daemon cannot import the cockpit's code. A test holds the two to the same answers.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/skills/lineDiff.ts:18</span></div>
+        <p>Optional. An installed copy that differs from the rendered text only in its last line break is answered as <code>differs</code> with a diff in which every line is <code>same</code>: <code>linesOf</code> reads both texts as the same lines. Measured with the rendered file less its final line break. The apply replaces it, which is right; the preview shows a difference it cannot point at. An editor that strips the last line break on save does this.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken, in the preview and not in the comparison, which the cockpit shares: a file that <code>differs</code> while no line of its diff is marked gets a <code>note</code>, “The two differ only in the line break at the end of the file” (<code>src/skills/install.ts:198</code>; test at line 594, which also asks that an ordinary difference has no note).</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/skills.ts</span></h3>
+      <p><code>GET /api/skill-alignment</code> (optional <code>agent</code> and <code>key</code>) and <code>POST /api/skill-alignment/apply</code>. Apply checks the agents, then the keys, then asks the coordinator whether an agent is at work (<code>409</code>), and only then writes. The home directory and the backup folder come from the app's <code>skillAlignment</code> option, or are <code>getAgentsHomeDir()</code> (<code>$BAYMAX_AGENTS_HOME</code> when it is set, <code>os.homedir()</code> otherwise) and <code>$BAYMAX_HOME/skill-backups</code>.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/skills.ts:241</span></div>
+        <p>Optional, a small bug. <code>UNSUPPORTED_ALIGN_AGENTS[agent]</code> also finds what every object inherits. An apply for the agent <code>constructor</code>, <code>toString</code>, <code>valueOf</code> or <code>hasOwnProperty</code> answers <code>400</code> with no <code>message</code> at all (<code>{"error":{"code":"BAD_REQUEST","statusCode":400}}</code>, seen over HTTP), and for <code>__proto__</code> with <code>"message":{}</code>. Nothing is written. The preview route is not touched, since it asks <code>KNOWN_ALIGN_AGENTS</code> first; but <code>previewAlignment</code> called with such a name (<code>src/skills/install.ts:194</code>) answers it as a known agent that is not supported, with a function as its reason. <code>Object.hasOwn</code> in both places, or a <code>Map</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed with <code>Object.hasOwn</code> in the route and in <code>previewAlignment</code>. A test sends <code>constructor</code>, <code>toString</code>, <code>__proto__</code> and <code>hasOwnProperty</code> to both and asks for “Unknown agent” each time (line 803); either place put back fails it.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/skills.ts:197</span></div>
+        <p>Optional. The suite has a net for the data directory and none for the agents' folders. <code>vitest.config.ts</code> sets <code>BAYMAX_HOME</code>, so a test that takes the default never writes to <code>~/.baymax</code>. A test that calls apply on an app built without <code>skillAlignment</code> would write into the developer's real <code>~/.claude/skills</code>. No test does so today (see General comments). A variable for this default that the config sets, as it does for <code>BAYMAX_HOME</code>, would hold the next test too.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. The default home of the agents is <code>getAgentsHomeDir()</code> (<code>src/db/paths.ts:27</code>): <code>$BAYMAX_AGENTS_HOME</code> when it is set, the user&#x27;s home otherwise, and <code>vitest.config.ts</code> sets it beside <code>BAYMAX_HOME</code>. Two tests: the function with the variable set, blank and changed, and an app built with no <code>skillAlignment</code> whose preview looks under the variable&#x27;s folder (lines 835 and 844). It is one more variable for the owner to know of; the README names it.</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>isHarnessRunning()</code>: a counter that <code>executePhase</code> raises before a phase's or a reply turn's runner starts and lowers when it has ended, whatever happened. Nothing else in the coordinator reads it.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1500</span>      try {
+<span class="ln">1501</span>        return { ...(await runPhase()), ...reported };
+<span class="ln">1502</span>      } finally {
+<span class="ln">1503</span>        // Whatever the runner did, including returning before it reached the adapter.
+<span class="ln">1504</span>        output.close();
+<span class="ln">1505</span>      }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1511</span>  <span class="add">    this.harnessesRunning += 1;</span>
+<span class="ln">1512</span>      try {
+<span class="ln">1513</span>        return { ...(await runPhase()), ...reported };
+<span class="ln">1514</span>      } finally {
+<span class="ln">1515</span>  <span class="add">      this.harnessesRunning -= 1;</span>
+<span class="ln">1516</span>        // Whatever the runner did, including returning before it reached the adapter.
+<span class="ln">1517</span>        output.close();
+<span class="ln">1518</span>      }</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1511</span></div>
+        <p>Checked, nothing to change. <code>executePhase</code> is the only place in a run that starts an agent: the coordinator's one call to an adapter's <code>execute</code> (line 1566) is reached only through it, for a phase and for a reply turn alike. The two other calls in <code>src/</code> are the harness smoke, which is a process of its own, and the model test, which the report leaves out. The count goes up after the last <code>await</code> that comes before the runner and down in the <code>finally</code>, so a runner that throws does not leave it up. With the check in the route removed, the end-to-end test fails where it should (1 test), and the held phase is let go.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Nothing changed here.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/types.ts</span></h3>
+      <p><code>SkillAlignmentOptions</code> (<code>homeDir</code>, <code>backupDir</code>) on <code>ServerOptions</code> and on the Fastify instance.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>Decorates the app with the option.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">src/db/paths.ts</span></h3>
+      <p><code>getSkillBackupsDir()</code>: <code>skill-backups</code> under the Baymax data directory. <code>getAgentsHomeDir()</code>, added in the first review round: <code>$BAYMAX_AGENTS_HOME</code> when it is set, <code>os.homedir()</code> otherwise.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>A “Skill alignment” entry under the REST API, and the sentence in the pipelines section that said the daemon never touches the agents' folders now says it does so only when asked. Since the second review round the table of the daemon's variables has <code>BAYMAX_AGENTS_HOME</code>.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:307</span></div>
+        <p>Optional, wording. “A skill folder or file that is a symbolic link, or that is not inside the agent's skills folder, is <code>refused</code>”: the second half is the check of real paths that the report says was not built, and with no link on the way it cannot happen. And the version is “<code>null</code> for a file written by hand”: today it is <code>null</code> for a yaml Baymax wrote too (the second blocking note under <code>src/skills/install.ts</code>). The rest is right: I ran the three <code>curl</code> commands of this entry as they are written, against the built daemon with its home in a scratch folder, and each answers as the text says.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Corrected. The sentence now speaks of links only, says that a file that cannot be read and a skills folder that is no folder are refused too, and that a skills folder that is itself a link is used. <code>null</code> is “a file with no marker”, which is true of a yaml now that its marker is read.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:94</span></div>
+        <p>Optional (second review), wording. The review round gave the daemon a fifth variable, <code>BAYMAX_AGENTS_HOME</code>, and it is said in one place: the last sentence of the “Skill alignment” entry (line 307). The README's own table of the daemon's variables (lines 94 to 99: <code>BAYMAX_PORT</code>, <code>BAYMAX_HOST</code>, <code>BAYMAX_HOME</code>, <code>BAYMAX_DB_PATH</code>) does not have it. Three sentences still name <code>os.homedir()</code> alone: the report's “Area touched” point on <code>src/server/app.ts</code> (“Left out, it is <code>os.homedir()</code>”), and this writeup's entries for <code>src/server/routes/skills.ts</code> and for <code>src/db/paths.ts</code>, the second of which does not name <code>getAgentsHomeDir()</code>. A row in the table would do, and it should say what the variable is for: set on a real daemon, it makes align write where no agent reads, and every preview after that answers <code>same</code>. I ran the built daemon both ways in a scratch folder: with the variable it looks under it, and without it under <code>$HOME</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. The table has the row (<code>README.md:100</code>), with what the variable is for and what it does on a real daemon. The three sentences: the report&#x27;s “Area touched” point on <code>src/server/app.ts</code> names the variable before <code>os.homedir()</code>; in this writeup the entry for <code>src/server/routes/skills.ts</code> names <code>getAgentsHomeDir()</code>, and the one for <code>src/db/paths.ts</code> names both of its functions.</p>
+        </div>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">vitest.config.ts</span></h3>
+      <p>Added in the review round: the suite sets <code>BAYMAX_AGENTS_HOME</code> to a folder under the temporary directory, beside <code>BAYMAX_HOME</code>, so a test that takes align's default home never reaches the real <code>~/.claude/skills</code> or <code>~/.codex/skills</code>.</p>
+
+    </li>
+    <li>
+      <h3><span class="file">test/skill-render.test.ts</span> (new)</h3>
+      <p>25 tests of the rendering and of the daemon's line comparison; two were added in the first review round and one in the second.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-render.test.ts:116</span></div>
+        <p>Optional (third review). The comment says “What a YAML reader of either version takes as it is stays as it is”, and the lines below it ask that U+2028 is written as it is. For the string of that very test this is not so. Ruby's Psych 3.1.0 (libyaml 0.2.1), the parser of both earlier reviews, reads it back without the space that follows U+2028. A YAML 1.1 reader takes U+2028 and U+2029 for line breaks inside a quoted value, and drops a space that stands directly before or after one. With no space beside it the character reads back right, which is how the second review and the reply to its finding saw no fault. The test passes either way, since it compares the line with what <code>JSON.stringify</code> gives.</p>
+        <p>Two ways out. The comment can say “a YAML 1.2 reader”. Or the two characters are written as escapes too, which is the second point of the <code>FINDING</code> under General comments; this assertion then changes with it.</p>
+        <p>One more thing about this file, with nothing to change: the half second that the test at line 161 allows was never in question. That test passed in each of the 40 runs beside ten busy loops.</p>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">test/skill-alignment.test.ts</span> (new)</h3>
+      <p>45 tests of the two routes and of the installer (ten added in the first review round, four in the second), against a temporary home, a temporary backup folder and a folder outside both. A snapshot of everything under the test's root (names, bytes, modification times, links) is compared before and after.</p>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-alignment.test.ts:67</span></div>
+        <p>Worth keeping: the snapshot of everything under the test's root, links and modification times included, with a folder outside the home in it. It is what makes “nothing written anywhere” a measured thing. Run again in a scratch copy of the tree: the six changes the sixth criterion names each turn a new test red (1, 2, 4, 1, 1 and 2 tests), and each file was put back with its checksum compared. The writeup says 2 for the fifth; I removed only the check of the skill's own folder (<code>src/skills/install.ts:129</code>) and got 1, which is enough for the criterion.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Kept, and used more: see the next reply. On the count of the fifth mutation: I had removed both lines of the skill folder&#x27;s check (the link and the “not a folder”), which is why I got 2; with those two lines removed it is still 2 in this round.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-alignment.test.ts:348</span></div>
+        <p>Optional: two criteria say a little more than the tests do. The fifth says “After every apply in the tests, the only paths that changed…”. The comparison is made after the applies at lines 288, 375 and 390 and after every refused one. It is not made after the applies that create from nothing (348), that follow a new version (408), that come twice in one second (433), or that go through a linked skills folder (584), nor in the end-to-end block. I made it for the first of these in a scratch copy: for two agents and two skills with nothing installed, the paths that changed are the six files and the folders that hold them, and nothing else. So the code does what the criterion says; the helper could wrap every apply, or the sentence could say which applies. In the same way the fourth criterion's “Preview answers in every one of these states” is not asked while the pause is pending. The preview route never asks the coordinator, so it cannot differ there.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken, so that both sentences are held as written. Every apply of this file now goes through one helper that takes the snapshot before and after and asks that the only paths that changed are the files the answer names as created or replaced, the folders made for them, and backups; and that nothing changed when the apply was refused (<code>expectOnlyNamedPathsChanged</code>, line 112). The applies through the route use it, and the installer&#x27;s direct calls go through a second helper with the same rule; paths are compared by their real place, for the linked skills folder. In the end-to-end block each apply is followed by a listing of everything under its stand-in home, which must be the one file and its three folders. And the preview is now asked while the pause is pending, and before the apply of the halted run.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-alignment.test.ts:586</span></div>
+        <p><b>Blocking (second review).</b> The test the review round added for applies sent at the same moment (line 567) depends on timing. On a busy machine it goes red by itself, with nothing changed. Line 586 asserts that every apply which answers <code>replaced</code> names a backup that holds the owner's text (“Whoever replaced it backed up the owner's text, never the new one”). The installer does not promise that, and as it is written it cannot.</p>
+        <p>How: <code>applyAlignment</code> takes every status from one preview made before the first write (<code>src/skills/install.ts:303</code>). Three applies started together all read the owner's text, and all three see <code>differs</code>. Each then copies the file as it finds it at that moment (line 339) and renames its own over it (line 277). An apply whose copy comes after another one's rename copies the new text, puts the same text in its place, and answers <code>replaced</code> with that backup. The test passes while the three stay in step: the later ones are a file operation or two behind the first (each tries one more name for its backup folder), and the first still has several to do between its copy and its rename. One thread held back for a moment is enough.</p>
+        <p>Measured with the test file as it is on disk, in a scratch copy of the tree (the file the same to the byte):</p>
+        <ul>
+          <li>The file run 40 times while ten busy loops kept all ten cores at work: 8 runs red, each time this test at line 586 (<code>expected '---\nname: review-report…' to be 'By hand, round 3.\n'</code>; in rounds 1, 3 and 4). The other 40 tests of the file passed in all 40 runs.</li>
+          <li>The test's five rounds counted and not asserted, through the route, with a fresh root for each trial: 1 trial of 400 on a quiet machine; none of 1,500 while the whole suite ran beside it; 57 of 300 with ten busy loops; 44 of 300 with twenty.</li>
+          <li>At the installer, three applies at once: 1 round of 3,000 on a quiet machine, 50 answers of 6,000 under the ten loops. Eight at once, quiet: 89 answers of 8,000.</li>
+          <li>One of the review round's own changes shows it too: “a file written into and not renamed” turns 1 or 2 tests red from run to run (2 in four runs of six, where the Test plan says 1). The second is this test.</li>
+        </ul>
+        <p>What it costs. Nothing of the owner's is lost. In 11,300 rounds at the installer (two to eight applies at once, 39,900 applies, 2,000 of the rounds under the ten loops) no apply failed, the file was the rendered text after every round, nothing was left beside it, and at least one backup of every round held the owner's text. That last one holds by construction: the first rename to land belongs to an apply that made its copy before it. So the installer is right, and what is wrong is the sentence: here, in the reply to the note on <code>writeWhole</code> (“the owner's text in every backup that was made”), and in the “Review round 1” row of the Test plan (“every backup the owner's text”). But <code>npm run ci</code> is the gate of every step of this loop. A test that fails one run in five while the machine is busy with something else sends back work that has nothing to do with it; <code>docs/tasks/m8/notes.md</code> already has one such test (<code>test/phase-timeout.test.ts</code>), and this would be the second. My own full run was green, as the author's was.</p>
+        <p>Required, one of two:</p>
+        <ul>
+          <li>Assert what is true whatever the timing: three <code>200</code>; the file is the rendered text; nothing beside it; the owner's text is in <b>at least one</b> backup; and no backup that a <code>replaced</code> answer names holds anything but the owner's text or the rendered one. I made that change in a scratch copy (lines 583 to 590): 40 runs of 40 green under the same ten loops, and the test still turns red when the backup is skipped (4 tests in all, as before), when it is copied after the write (4), and when the file beside the target is named by the process (1).</li>
+          <li>Or make the sentence true: let one apply through at a time (a queue in the installer, or in the route), so that a later apply makes its preview after the earlier one has finished and answers <code>unchanged</code>, with no second backup folder. For an Align button pressed twice (#M8.6·2) that is the better answer: one backup folder, and no answer that says <code>replaced</code> for a file it found already written. The test can then stay as it is, with one more line that asks for exactly one <code>replaced</code>. I did not run this one.</li>
+        </ul>
+        <p>Either way, correct the two sentences of this writeup, and show the file green over repeated runs with the cores busy: <code>npx vitest run test/skill-alignment.test.ts</code> 40 times beside ten <code>node -e "while(true){}"</code> took me a few minutes.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, by the second way: the sentence is made true. <code>applyAlignment</code> carries out one apply at a time (<code>src/skills/install.ts</code>, lines 303 to 324): each call waits for the one before it, whatever that one&#x27;s end was, and only then makes its own preview. Of three applies sent at the same moment, one finds the owner&#x27;s file, backs it up and replaces it; the two others find the file the same and answer <code>unchanged</code>, with no backup folder of their own.</p>
+          <p>Why this way and not the first. The first leaves the answers as they were: a <code>replaced</code> for a file the apply found already written, and beside the backup folder with the owner&#x27;s text one or two more that hold the new text. An owner who looks for what they had would open the wrong one. And the queue is in the installer, not in the route, for the reason of the first review&#x27;s blocking note: #M8.6·2 will call the installer itself.</p>
+          <p>The test (<code>test/skill-alignment.test.ts:620</code>) no longer depends on which apply comes first. Three applies are started together, in five rounds through the route and five at the installer itself. Each round asks: the three answers are one <code>replaced</code> and two <code>unchanged</code>, in any order; the backup the <code>replaced</code> one names holds the owner&#x27;s text; the round made exactly one backup folder, and that backup is in it; the file is the rendered text; nothing is beside it; and a snapshot of the whole root around the three shows only that file and the backup. A second test (line 673) holds that an apply which is refused does not stop the ones behind it: of three sent together, the first has a key that is none and the third names an agent nothing is written for; both are refused, the second is carried out, and so is one sent after them.</p>
+          <p><b>Measured.</b> <code>npx vitest run test/skill-alignment.test.ts</code> 40 times beside ten <code>node -e &quot;while(true){}&quot;</code>, on the ten cores of this machine: 40 green of 40, 45 tests each (21:40 to 21:43 local time; the loops were stopped afterwards). With the queue removed, the test at line 620 fails and no other: 10 runs of 10 on a quiet machine. With a refused apply not let go (<code>applying = turn</code>), ten tests fail, the one at line 673 among them. The backup skipped: 5 tests. The backup copied after the write: 5. A file written into and not renamed: 1, the test of the inode number, in each of five runs; the second test that turned red from run to run was the one this note is about.</p>
+          <p>One thing this changes in what you measured. With one apply at a time, two applies of one process can no longer want the same name beside the target, so the test of three at once no longer holds the name of its own (<code>randomUUID()</code>): named by the process, it stays green. A test of its own holds that name now (line 605): a file left beside the target by an apply that died, under the name this process would use, does not stop the apply and is left as it is. Named by the process, that test fails (1).</p>
+          <p>What the queue does not do. It is one process&#x27;s: two daemons that write one home are not held apart, as they were not before. And the route asks whether an agent is at work before the apply takes its place in the queue, so that answer is as old as the wait, which is the time of the applies before it. An apply&#x27;s own writes already came that long after the question; the check was never made again between two files.</p>
+          <p>The two sentences are corrected: the reply to the note on <code>writeWhole</code>, and the “Review round 1” row of the Test plan. The report says how two applies at once are answered, under “Found in review”, and the README has the sentence.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-alignment.test.ts:572, 876</span></div>
+        <p>Optional (second review). The reply above says that every apply of this file goes through the helper. Two do not: the fifteen applies of the test at line 567, which are sent with <code>app.inject</code> directly (line 572), and the direct call that is refused for <code>opencode</code> (line 876), which no comparison follows. The other call sites do: 20 of the route through <code>apply</code>, four of the installer through <code>install</code>, and the refused call at line 868 has a comparison of its own. I followed both with the comparison of the whole root in a scratch copy (one snapshot around the three applies, with the files of the three answers taken together): green in 6 runs of 6. So the code does what the fifth criterion says there too. When the test at line 567 is rewritten for the blocking note it can take the snapshot in the same go; or the criterion's “every apply” can say which.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken with the rewrite, so the criterion&#x27;s “every apply” stands as written. The three applies at once are inside one snapshot, with the files of the three answers taken together (line 646). The refused call for <code>opencode</code> is followed by the comparison of the whole root (line 1031), and the two refused calls of the new test at line 673 are inside that test&#x27;s snapshot. The call sites now: 24 of the route through <code>apply</code>, five of the installer through <code>install</code>, and seven others, each inside a snapshot or followed by the comparison (the two rounds of the test at line 620, the three of the test at line 673, and the two refused calls at lines 1016 and 1025).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-alignment.test.ts:620, 673</span></div>
+        <p>Worth keeping (third review). The rewritten test asks only for what holds whatever the timing, through the route and at the installer alike: one <code>replaced</code> and two <code>unchanged</code> in any order, the owner's text in the one backup folder of the round, and the whole root inside one snapshot. The test at line 673 holds the other half: a refused apply lets the next one through. Neither needs a pause or a count of milliseconds, and both bite. The queue removed fails the first; a failed apply not let go fails ten. Of the 63 changes I made one at a time, 57 turn red a test of this file, of <code>test/skill-render.test.ts</code> or of the block through the daemon.</p>
+      </div>
+
+    </li>
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p>2 new tests in a new block, through the daemon: apply while a phase is held, after a pause is asked for, and once the run is paused; and apply while the run is halted. The <code>daemon()</code> helper takes server options now; its 29 other calls are as they were, and no older test is changed.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1650</span></div>
+        <p>Optional. When this test fails after the pause was asked for (line 1645), it leaves a daemon and a temporary folder behind. The <code>finally</code> lets the held phase go, so no stand-in process stays. But the run then waits paused, nobody resumes it, and <code>afterEach</code> waits for the run to complete before it stops the daemon and removes the folder (lines 57 to 59). Seen with the last mutation the sixth criterion names (the preview creating a folder): the assertion at line 1649 fails, the hook times out after 10 s as a second failure, and the folder stays, with <code>align-home</code>, the database and the repository in it. Any failure between line 1645 and the resume at line 1664 does the same. On a failure the run must be resumed too before the test ends: a <code>catch</code> around those lines that resumes and throws again would do it.</p>
+        <p>That the cleanup cannot end a run by itself is already recorded for a held phase in <code>docs/tasks/m8/notes.md</code> (from M8.5·2); this is its paused form, in a test this change adds. When the test passes, nothing is left: no folder and no process. The 29 other calls of <code>daemon()</code> are as the writeup says (30 calls in the file, one of them new).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed, and a little wider than proposed: a failure can come after the pause was asked for while the phase is still held, which is where the mutation of this note fails. So both blocks of checks, the one while the phase is held and the one while the run waits paused, have a <code>catch</code> that resumes the run and throws again (<code>resume</code> is defined at line 1645). I ran the mutation that showed it (the preview creating a folder), counting the <code>baymax-gate-*</code> folders before and after: with only the second block guarded the hook still timed out and one folder stayed; with both, the test fails, the hook does not time out, and no folder and no process is left.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/release-gate-e2e.test.ts:1645</span></div>
+        <p><b>Second review: the cleanup holds.</b> Four changes, each alone in a scratch copy, make the first test of this block fail at four different lines. Two fail before the pause is asked for: the check for a running harness removed (line 1651), and the preview refused while a harness runs (line 1615). Two fail after it, while the phase is still held: the coordinator answering from the run's state and not from the phase (line 1662), and the preview creating a folder (line 1663). Each time the test failed alone, no hook timed out, no stand-in process was left, and the temporary directory held as many <code>baymax-gate-*</code> folders afterwards as before. The third change is the one the fourth criterion turns on: a coordinator that answers from the run's state lets the apply through as soon as a pause is asked for, and line 1662 catches it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Read. Nothing in that file changed in this round; its two tests of this block passed in each of this round&#x27;s runs.</p>
+        </div>
+      </div>
+
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Three decisions the report did not make</h3>
+      <p>They are in the report, under Details. <b>The front matter's <code>name</code> is the key</b>, not the stored name: it is what an agent calls the skill by. <b>An <code>agents/openai.yaml</code> that is there is kept</b>, never compared or replaced, because the registry holds no short description and no default prompt; a missing one is created from the name and the description. <b>The routes are <code>/api/skill-alignment</code></b>, not under <code>/api/skills/</code>, where <code>align</code> would be read as a skill key. Three sentences of the refined report did not hold while implementing, and its “Found while implementing” line says which: the second preview's statuses, the YAML parser, and the real-path check, which is a check of links.</p>
+    </div>
+    <div class="card">
+      <h3>② What nobody has run</h3>
+      <p>No real agent has read a file this change renders. The tests hold the bytes; they do not show that Claude or Codex takes a double-quoted <code>description</code>, or the marker as a last line, as it took the hand-written files. The four built-in skills on this machine differ from the stored texts today, so the first real apply will replace all eight <code>SKILL.md</code> files, with backups. No test touches the real <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>, and neither did I.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC1 — preview</td><td>Against a temporary home with the four skills written by hand for both agents (no marker, an <code>openai.yaml</code> each for Codex), another skill and a stray file: every <code>SKILL.md</code> is <code>differs</code> with a diff from which both the installed file and the new one read back in order; every <code>openai.yaml</code> is <code>kept</code>, with no diff and no text; OpenCode and home-lab are not supported, with the reason. With nothing installed every file is <code>missing</code> with the text that would be written, and no folder is made. The whole root (names, bytes, modification times) is the same after each preview.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC2 — apply</td><td>The eight <code>SKILL.md</code> files hold the rendered text; the backup folder, named by the UTC time, holds the bytes each had; each <code>openai.yaml</code> has the bytes it had and no backup; the other skill and the stray file are untouched; no temporary file is left. A second preview: every <code>SKILL.md</code> same, every <code>openai.yaml</code> kept. With nothing installed, apply creates the folders, the <code>SKILL.md</code> and the yaml, and makes no backup folder. Only the named agent and key are written. A second apply of the same thing moves not one byte or modification time. Two applies in one second get two backup folders.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC3 — the rendered text</td><td>A body with two references, one to a key no registry holds: <code>/review-report</code> and <code>/commit-push-task</code> for Claude, <code>$…</code> for Codex, and no <code>{skill:</code> left. The whole <code>SKILL.md</code> compared line by line. <code>name</code> is the key also when the stored name has spaces and a colon. Four descriptions (a colon, a <code>#</code>, quotes and a backslash; a line break; three dashes; an em dash, a tab and an emoji) each give two lines of front matter and read back with <code>JSON.parse</code>. The marker names key, version and hash and is read back from the last line only; after a newer version is saved the preview says installed 1, registry 2.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC4 — while an agent is at work</td><td>Through the daemon with the implement phase held: apply is <code>409</code> with its message and writes nothing, the preview answers <code>missing</code>; after <code>POST /api/queue/pause</code> the state is <code>paused</code> and apply is still <code>409</code>; once the phase has ended and the run waits paused, apply is <code>200</code> and the file is there; after a resume the run completes. In a second run halted on a question, apply is <code>200</code>. The held phase is let go in a <code>finally</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC5 — what is refused</td><td>Seven keys that are none (<code>../outside</code>, <code>a/b</code>, <code>review-report/..</code>, <code>..</code>, <code>Review-Report</code>, <code>a\b</code>, <code>/abs</code>) are <code>400</code>; an unknown key <code>404</code>; an unknown agent and an unsupported one <code>400</code>; a valid name beside an invalid one writes nothing; four malformed requests are <code>400</code>. A skill folder that is a link to a folder outside, a <code>SKILL.md</code> that is a link, an <code>agents</code> folder that is a link, and a file where a skill's folder should be are each <code>409</code>, and the preview reports the first as <code>refused</code> while it answers the rest. After every one of these the whole root, the folder outside included, is unchanged. The installer itself refuses such a key whoever calls it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC6 — mutations, 25 in all</td><td>Each change was made alone, run against the three new groups of tests (the rendering, the installer and routes, and the block through the daemon), and put back from a saved copy with the file's checksum compared; every one turned at least one test red, and none left a stand-in process behind. The counts were taken again in the review round, against the 67 tests the three groups then had. The six the criterion names: the Codex copy rendered with <code>/name</code> (1 test fails); the backup skipped (4); an existing <code>openai.yaml</code> replaced (5); the check for a running harness removed (1); a skill folder that is a link followed (2); the preview creating a folder (3). The others: the front matter naming the skill by its stored name (2); the description written without quotes (5); no marker in a <code>SKILL.md</code> (9); a file that is the same written again (1); the installer taking any key (1); the coordinator never saying a harness runs (1), or saying so for ever (2); a refused path not stopping the rest of an apply (5); the route passing any key on to the registry (8); an unsupported agent left out without a word (2); two applies in one second sharing a backup folder (2); an <code>openai.yaml</code> that is there compared (4); any line of a file counting as its marker (1); a <code>SKILL.md</code> that is a link written through (1); an <code>agents</code> folder that is a link followed (1); a reference to an unknown key left as it is (2); the body losing its own last blank line (1); no version reported for an installed file (2); apply writing every agent whatever the request names (7).
+</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1 — the two blocking notes and the optional ones</td><td>The installer given the same skill twice, the same agent twice, and the route a key and an agent twice: one <code>replaced</code> each time, and the backup holds the owner's text. A yaml written by hand reports no version; one Baymax created reports version 1, also after the skill has version 2, and stays <code>kept</code> with its bytes. A file of mode 600 is replaced by a rename (another inode number) and is 600 afterwards. Three applies at the same moment, five rounds: all <code>200</code> and nothing left beside the file. (This row said “every backup the owner's text”, which did not hold; what is asked of the backups now is in the row of round 2.) A file that cannot be read, a skills folder that is a file and one that is a link to nowhere are <code>refused</code> for themselves, and an apply that names them writes nothing. A name every object has is an unknown agent. An app given no home looks under <code>$BAYMAX_AGENTS_HOME</code>. Every apply of the suite is followed by the comparison of the whole root. Fifteen more mutations, each alone, each put back with its checksum compared: a skill named twice written twice (1 test fails); an agent named twice written twice (1); both together with the backup copied over (1); the marker of a yaml not read (1); a file written into and not renamed (1); the default permissions (1); the file beside the target named by the process (1); an unreadable file ending the whole preview (1); a skills folder that is no folder not looked at (1); the last line break not named (1); a name every object has taken for an agent, in the route (1) and in the installer (1); the home of the agents always the real one (2); the suite not setting that home (1); the marker of a yaml looked for on every line (1). One change leaves the suite green and is kept on purpose: <code>COPYFILE_EXCL</code> removed alone, which the leaving-out of repeated names makes unreachable (the reply to the first blocking note).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 2 — the blocking note, the four optional ones and the finding</td><td>Three applies at the same moment, five rounds through the route and five at the installer: one <code>replaced</code> and two <code>unchanged</code>, one backup folder a round with the owner's text in it, the rendered text in the file, nothing beside it, and no other path changed. A refused apply does not hold up the ones behind it. A file left beside the target under the process's own name is not in the way and is left as it is. A marker that names another skill is no version. An agent's own folder that is a link leading nowhere, or a file, is <code>refused</code> before anything is written; one that is a link to a folder is used. The 35 characters a YAML 1.1 reader refuses are written as escapes. <code>test/skill-alignment.test.ts</code> run 40 times beside ten busy loops: 40 green. Mutations, each alone against the 72 tests of the three groups, each file put back with its checksum compared: applies not held apart (1 test fails, in 10 runs of 10); a refused apply holding up the next (10); the folders above the skills folder not looked at (1); no folder of the agent looked at (2); the key of a marker not looked at (1); the escapes removed (1); only U+FFFE and U+FFFF escaped (1); the file beside the target named by the process (1). Taken again, since this round's tests could change them: a file written into and not renamed (1); the default permissions (1); the backup skipped (5); the backup copied after the write (5); a skill named twice written twice (1); an agent named twice (1); the marker of a yaml not read (2); no version reported for an installed <code>SKILL.md</code> (3). <code>COPYFILE_EXCL</code> removed alone still leaves the suite green, as in round 1.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC7 — no real folder, no dependency, CI</td><td>Every test gives the app a temporary <code>homeDir</code> and <code>backupDir</code>; the installer has no default for either, and the route's default home is a temporary folder for the whole suite (<code>BAYMAX_AGENTS_HOME</code>). <code>package.json</code> and the lockfile are unchanged. <code>README.md</code> updated. No older test is changed: the edits outside the new tests are the <code>daemon()</code> helper's optional argument and the one line of <code>vitest.config.ts</code>. <code>npm run ci</code> after the last mutation of the review round was put back: typecheck, lint, <code>prettier --check</code>, build and tests; 131 files, 2,106 tests passed (2026-10-08, Node 25.2.1; 129 files and 2,039 tests before the change, 2,094 before the review round), with stand-ins for the agent CLIs first on <code>PATH</code>. After the second review round: <code>npm run ci</code> passed on the second of two runs, 131 files and 2,111 tests; the first was red on one test of <code>test/ui-skills-tab.test.tsx</code>, which this change does not touch and which passes alone (the reply under General comments).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not run by the author</td><td>No real agent has read a rendered file. The author called neither route against the real home and wrote nothing under <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>. The review ran both routes on copies of the files really installed on this machine, in a scratch home, through the built daemon too, and read the rendered front matter with a YAML parser; the author did not.</td><td><span class="badge badge--warn">Not run</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-08 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the third review. It read the whole bundle as it is on disk and took no claim as given, the two earlier reviews' included. Their verdicts and the two notices that feedback was addressed are below, as they were.</p>
+    <p><b>The blocking note of the second review is closed.</b> The installer now carries out one apply at a time (<code>src/skills/install.ts</code>, lines 303 to 324), so what the test of three applies at once asserts is true whatever the timing. <code>test/skill-alignment.test.ts</code> and <code>test/skill-render.test.ts</code>, run 40 times beside ten busy loops on the ten cores of this machine: 40 green, 70 tests each. Under that load the second review saw 8 red runs of 40. Outside the tests, at the installer: 5,000 rounds of two to eight applies at once (24,989 applies; 2,000 of the rounds beside the ten loops), also for two agents at once, with a refused apply among them, and with a skill and an agent named twice. In every round each file had one <code>replaced</code> and the rest <code>unchanged</code>, the one backup folder of the round held the owner's text, and no apply failed that should not. The same script fails 770 of its 900 checks on a copy of the build with the queue removed. Through the built daemon, three <code>POST</code>s at the same moment answered the same way in six rounds of six.</p>
+    <p><b>Everything else holds.</b> All seven acceptance criteria hold on this tree. <code>npm run ci</code> passed twice, the first time before any edit of mine: 131 files, 2,111 tests. Sixty-three changes were made, each alone in a scratch copy. Fifty-seven turn a new test red, among them the six the sixth criterion names and every change of the second round, with the counts its Test plan row gives. Six leave the suite green: the writeup already says so of two (<code>COPYFILE_EXCL</code> removed alone, and the route's two <code>new Set</code>), and the other four are lines no test reaches, two of which have an optional note. On copies of the eight <code>SKILL.md</code> and the four <code>agents/openai.yaml</code> really installed on this machine, in a scratch home through the built daemon, the preview changed nothing, the apply replaced the eight and nothing else, each backup is the installed file byte for byte, and a second apply moved nothing. The real <code>~/.claude/skills</code>, <code>~/.codex/skills</code> and <code>~/.baymax</code> are as they were.</p>
+    <p><b>The notes.</b> Five are inline. Two are under <code>src/skills/install.ts</code>: that the blocking note is closed, and an optional one on two lines of the refusal rule that no test holds. One under <code>src/skills/render.ts</code> points to the finding. One under <code>test/skill-render.test.ts</code> is optional: a comment there says more than is true. One under <code>test/skill-alignment.test.ts</code> says what is worth keeping. Under General comments there are five more: three headed “Third review” (what I ran, the replies each checked against the code, what I assumed) and two that begin with <code>FINDING</code>. The first, <code>[SAME-CLASS]</code>: three more values the registry accepts are not read back as stored by a YAML 1.1 reader. They are a key such as <code>123</code> or <code>true</code>, a space beside U+2028 or U+2029, and a short description cut through the middle of a character. It is worth fixing and each is a line or two; it is not a live defect, and I did not hold the report back for it. The second, <code>[COSMETIC]</code>: the README's two counts of the test suite are from September.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-08 — confidence 87 — Changes requested</b>
+    <p>One blocking finding, inline above on <code>test/skill-alignment.test.ts</code> (line 586). Report returned to In progress.</p>
+    <p>This is the second review. It read the whole bundle as it is on disk and took no claim as given, the first review's included. The first review's verdict and the notice that its feedback was addressed are below, as they were.</p>
+    <p><b>What blocks.</b> The test that the review round added for applies sent at the same moment asserts that every apply which answers <code>replaced</code> names a backup holding the owner's text. The installer does not promise that, so the test passes only while the three applies stay in step. The file as it is on disk went red in 8 of 40 runs with all ten cores kept busy, each time at that line and in no other test; counted through the route it is 1 trial of 400 on a quiet machine and none of 1,500 under the suite's own load. Nothing of the owner's is lost: at least one backup of every round held the owner's text, in each of the 11,300 rounds I ran at the installer. So the installer is right and the sentence is wrong, in the test and in two places of this writeup; and the suite that gates every step of the loop must not go red by itself. An assertion of what does hold passed 40 runs of 40 under the same load in a scratch copy.</p>
+    <p><b>Everything else holds, and none of it needs to be done again.</b> All seven acceptance criteria hold on this tree. <code>npm run ci</code> passed on the working tree before my edits (131 files, 2,106 tests). Both blocking notes of the first review are closed: the installer leaves out a repeated skill and a repeated agent by itself, also with the route's two <code>new Set</code> removed, and the preview reports the version a yaml of Baymax's own came from. Thirty changes were made, each alone in a scratch copy. Twenty-eight turn a new test red: the six the sixth criterion names (the fifth both ways), the fifteen of the review round, two of the Test plan's other nineteen, and four of my own; the counts are the Test plan's but for one. Two leave all 67 tests green, as they should: <code>COPYFILE_EXCL</code> removed alone, which its reply says plainly, and the route's two <code>new Set</code> removed. Each reply is true of the code in what matters; three say a little more than the code does, and each has a note. Against the copy of the bundle the first review kept, the rework changed five files under <code>src/</code> and nothing in the coordinator. On copies of the eight <code>SKILL.md</code> and the four <code>openai.yaml</code> really installed on this machine, in a scratch home, the preview changed nothing, the apply replaced the eight and nothing else, each backup is the installed file byte for byte, and a second apply moved nothing. This tree's built daemon, with every path of its own in a scratch folder, answered the README's three commands as the README says; with <code>BAYMAX_AGENTS_HOME</code> it looked under that folder, and without it under <code>$HOME</code>.</p>
+    <p>There are six more inline notes. Two are evidence: that both blocking notes are closed (<code>src/skills/install.ts</code>), and that a failing end-to-end test leaves nothing behind (<code>test/release-gate-e2e.test.ts</code>). Four are optional: an apply for two agents that still answers <code>500</code> half-way when an agent's own folder leads nowhere, and a marker whose key the preview does not look at (both on <code>src/skills/install.ts</code>); the new variable, which the README's table does not have (<code>README.md</code>); and the two applies the snapshot helper does not follow (<code>test/skill-alignment.test.ts</code>). Under General comments there are four more: three headed “Second review” (what I ran, the replies each checked against the code, what I assumed), and one <code>FINDING</code>, <code>[SAME-CLASS]</code>: 34 characters that a description or a name may hold make the rendered front matter unreadable for a YAML 1.1 reader. It is not a live defect, and it is worth one line in this round.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-08</b>
+    <p>Second round. Fixes applied in the working tree; replies inline above and under General comments. Ready for re-review. The blocking note is closed by the second way it offers: the installer carries out one apply at a time, so a later apply finds the file written and answers <code>unchanged</code>, and the test of three applies at once holds whatever the timing (40 green runs of 40 beside ten busy loops). The four optional notes and the <code>FINDING</code> were taken as well. What is left as it was is said in the replies: a write that fails half-way, two daemons on one home, and the registry's routes, which still accept the characters the rendering now escapes.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-08 — confidence 85 — Changes requested</b>
+    <p>Two blocking findings, both inline under <code>src/skills/install.ts</code>. Report returned to In progress.</p>
+    <ul>
+      <li>The installer overwrites its own backup when it is given the same skill, or the same agent, twice: the backup then holds the new text and the owner's text is gone. Only two <code>new Set</code> in the route stand before it, and no test holds either. No request can reach it today.</li>
+      <li>The marker Baymax writes into <code>agents/openai.yaml</code> is never read. The preview answers no version for a yaml Baymax itself wrote, where the report (Marker, Preview, the last sentence of the third criterion) and the README say it reports the version the marker names. This is not among the three things “Found while implementing” lists.</li>
+    </ul>
+    <p>Everything else holds and need not be done again: all seven acceptance criteria against the code; <code>npm run ci</code> (131 files, 2,094 tests); the six mutations the sixth criterion names (1, 2, 4, 1, 1 and 2 tests fail); the copies of the four built-in skills really installed on this machine, in a scratch home, through the app and through the built daemon; and the rendered front matter read back by a YAML parser. What I ran is under General comments. The other notes are optional.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-08</b>
+    <p>Fixes applied in the working tree; replies inline above and under General comments. Ready for re-review. The installer no longer depends on its caller for its backups, and the preview reads the marker of a yaml. The optional notes were taken as well; what is left as it was is said in the replies (an error in the middle of the writes, and <code>COPYFILE_EXCL</code> as a second line that no test reaches).</p>
+  </div>
+
+    <p>Committed to <code>main</code> 2026-10-08 via drain-single-task run (post-review; manual QA waived by loop policy). The code committed is the code the third review passed, so its optional notes shipped as they were. The third review's two <code>FINDING</code> notes are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>, with one more from the author's own run of the suite; none became a task. The <code>[SAME-CLASS]</code> one was not widened into this change: that would have committed code no review had read.</p>
+
+<h3>General comments</h3>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran, and what I took as given.</b> Everything here was run by me on the tree as it is on disk; no figure is taken from the writeup.</p>
+    <ul>
+      <li><code>npm run ci</code> in the working tree: typecheck, lint, <code>prettier --check</code>, build and tests pass; 131 files, 2,094 tests, 256 s. Stand-ins for <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>agy</code> were first on <code>PATH</code>; the suite asked each for <code>--version</code> ten times and for nothing else. Assumption: Node 25.2.1, which is what this machine has. <code>.nvmrc</code> pins 22, and switching would mean rebuilding <code>better-sqlite3</code> under the other agents of this loop. The suite on Node 22 is not shown by this review.</li>
+      <li>The real folders. <code>~/.claude/skills</code>, <code>~/.codex/skills</code> and <code>~/.baymax</code> were listed before and after the suite with every file's size, modification time and SHA-256. Nothing of Baymax's changed. The one difference is two files under <code>~/.claude/skills/synced/</code>, whose bytes are the same and whose time moved by exactly 600 s: Claude Code's own refresh, in a folder no skill key can name. The suite's own data directory got no <code>skill-backups</code> folder, so no test took the default.</li>
+      <li>The three new groups of tests in a scratch copy of the tree, with <code>HOME</code> set to an empty folder: 53 and 2 pass, and no <code>.claude</code>, <code>.codex</code> or <code>.baymax</code> appears under that home. The two tests through the daemon wait on a held phase, so I ran them again for timing: 12 of 12 pass, six of those runs started at the same moment, and none left a folder or a process.</li>
+      <li>The copies really installed, in a scratch home (see the note under <code>src/skills/install.ts</code>), through <code>buildApp</code> and through <code>node dist/src/start.js</code> with <code>HOME</code>, <code>BAYMAX_HOME</code> and <code>BAYMAX_DB_PATH</code> in my scratch folder. The second is the only run of the defaults (<code>os.homedir()</code>, <code>$BAYMAX_HOME/skill-backups</code>), which every test replaces with its option: the backups landed in <code>$BAYMAX_HOME/skill-backups/20261009T013256Z/&lt;agent&gt;/review-report/SKILL.md</code>. Before I sent that daemon an apply, I checked through the preview, which only reads, that it looked at the scratch home. Over HTTP an apply with another site's <code>Origin</code>, or addressed by another host name, is <code>403</code> and writes nothing, and <code>GET /api/skills/align</code> still answers for a skill key.</li>
+      <li>What the first real apply will change on this machine. Beside the quoted description and the marker, the lines that differ are the merged texts of M8.5·1, which the owner approved on 2026-10-08. Among them the Claude copy of <code>review-report</code> loses its “Execution mode” paragraph, as that report decided. The preview shows each of these lines.</li>
+      <li>Outside this report's scope I found nothing new to record. The temporary folder an older end-to-end test leaves on every run of the suite is already in <code>docs/tasks/m8/notes.md</code> (from M8.5·2); my run left one too.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Read. In this round too, every run of the suite had stand-ins for the four agent CLIs first on <code>PATH</code>, and nothing was written under <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The three reworded sentences, and the three decisions made while refining.</b> I compared the report with its committed text. The criteria that changed are the second, the third and the sixth; in the Details nothing changed but the new “Found while implementing” point.</p>
+    <ul>
+      <li>The second preview (<code>same</code> and <code>kept</code>). Honest. The refined text contradicted itself: its Details already said that a yaml that is there is <code>kept</code>. What the old sentence was for, that nothing is left to do after an apply, holds: a second apply moves no byte.</li>
+      <li>No YAML parser. Honest. There is none in <code>node_modules</code>, not even as another package's dependency, and <code>package.json</code> and the lockfile are unchanged. The requirement behind the sentence is met: see the note under <code>src/skills/render.ts</code>.</li>
+      <li>Links, not real paths. Honest, and the stricter of the two. With a kebab-case key, Baymax's own file names and no link below the skills folder, the real path of a target is the real path of the skills folder plus those names; and a link that points inside the skills folder is refused too. A skills folder that is itself a link is followed on purpose, and a test shows it. I agree with that reading.</li>
+      <li>A fourth sentence did not hold and is not listed: the preview does not read the marker of a yaml. See the second blocking note.</li>
+      <li>The front matter's <code>name</code> is the key. Sound. It is the folder's name and what the phase prompt calls (<code>/&lt;key&gt;</code>), it is what the eight installed copies have today, and a stored name may hold spaces or a line break.</li>
+      <li>An <code>openai.yaml</code> that is there is kept. Sound for the four written by hand: Baymax has nothing to put in their place. The cost is the yaml Baymax itself creates, which is then never brought up to date; with its marker read, the preview can at least say so.</li>
+      <li>The routes at <code>/api/skill-alignment</code>. Sound: any single name under <code>/api/skills/</code> is a possible key.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed, the fourth included: it is fixed and not reworded.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I ran.</b> I started from the files on disk: the report and its diff against <code>HEAD</code>, this writeup, the diff of the eight modified code files, and the five new ones. Every figure here is from my own runs. One thing blocks, the note on <code>test/skill-alignment.test.ts</code>; the rest of this note is what holds.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> on the working tree, before my edits: typecheck (backend and UI), lint, <code>prettier --check</code>, build and tests pass; 131 files, 2,106 tests, 185 s. Stand-ins for <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>agy</code> were first on <code>PATH</code>; the suite asked each for <code>--version</code> ten times and for nothing else. The three new groups pass on their own in a scratch copy, with <code>HOME</code> set to an empty folder: 24, 41 and 2 tests.</li>
+      <li><b>The real folders.</b> <code>~/.claude/skills</code> and <code>~/.codex/skills</code> were listed before and after, 337 files with size, time and SHA-256, and <code>~/.baymax</code> by name. Nothing of Baymax's changed. Two files under <code>~/.claude/skills/synced/</code> have the same bytes and a time 601 s later: Claude Code's own refresh, as the first review saw. The suite made no <code>baymax-test-agents-home</code> folder and no <code>skill-backups</code> in its data directory, so no test took a default to write. I called neither route on the real home and wrote nothing under <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>. The 13 code files of the bundle have the checksums they had when I began; the report and this writeup are the only files I edited, and nothing is staged.</li>
+      <li><b>What the rework changed.</b> The first review kept a copy of the tree as it read it. Against that copy five files under <code>src/</code> differ: <code>skills/install.ts</code>, <code>skills/render.ts</code>, <code>server/routes/skills.ts</code>, <code>db/paths.ts</code> (the new <code>getAgentsHomeDir</code>), and one comment in <code>server/types.ts</code>. <code>orchestrator/drainCoordinator.ts</code>, <code>server/app.ts</code> and <code>skills/lineDiff.ts</code> are the same to the byte. I read each difference line by line: it is what the replies say and nothing else. In the tests no older assertion was removed or made weaker. In <code>test/skill-alignment.test.ts</code> eight older lines changed: an import, the snapshot (which now also holds a file's permissions), the <code>apply</code> helper, and two calls that go through <code>install</code>. In <code>test/release-gate-e2e.test.ts</code> the older checks are the same, inside the two new <code>try</code> blocks. <code>test/skill-render.test.ts</code> only gained lines.</li>
+      <li><b>The criteria.</b> All seven hold on this tree.
+        <ul>
+          <li><b>1 and 2:</b> beyond the tests, the copies really installed (below).</li>
+          <li><b>3:</b> the last sentence, on the version of an installed file's marker, now holds for both files (the inline note on <code>src/skills/install.ts</code>). What the rendered front matter does with characters the criterion does not name is the <code>FINDING</code> below.</li>
+          <li><b>4:</b> the block through the daemon passes, and it is held from three sides: with the check removed it fails while the phase runs; with the coordinator answering from the run's state it fails once the pause is asked for; with the preview refused while a harness runs it fails on the first preview. <code>executePhase</code> is still the one place in a run that starts an agent: the five phase runners are called from it and from nowhere else, and the count is the same to the byte as the first review read it.</li>
+          <li><b>5:</b> the sentence on “every apply in the tests” is short by two call sites; I measured both, and the code does what it says (the optional note on <code>test/skill-alignment.test.ts</code>).</li>
+          <li><b>6:</b> the six changes give 1, 4, 5, 1, 2 and 3 failing tests, as the Test plan says. The fifth is 2 with both lines of the skill folder's check removed and 1 with the link's line alone, which settles the count the first review and the author each gave.</li>
+          <li><b>7:</b> <code>package.json</code> and the lockfile are untouched. Outside the new tests the edits are the <code>daemon()</code> helper's optional argument and the one entry of <code>vitest.config.ts</code>, and the writeup lists both.</li>
+        </ul>
+      </li>
+      <li><b>The changes of the review round.</b> Fifteen, each alone, against the 67 tests: a skill named twice (1 test fails), an agent named twice (1), both with the backup copied over (1), the marker of a yaml not read (1), a file written into and not renamed (1 or 2, see the blocking note), the default permissions (1), the file beside the target named by the process (1), an unreadable file ending the preview (1), the skills folder not looked at (1), the last line break not named (1), a name every object has taken for an agent in the route (1) and in the installer (1), the home of the agents always the real one (2), the suite not setting it (1), the marker of a yaml looked for on every line (1). Two of the Test plan's other nineteen: a refused path not stopping the apply (5), the installer taking any key (1). Four of my own: the coordinator answering from the run's state (1), the preview refused while a harness runs (1), the backup copied after the write (4), and the marker found again with a pattern over the whole text (1: the test that asks for half a second took 15.4 s). Every file was put back from a saved copy with its checksum compared, and no run left a process.</li>
+      <li><b>The copies really installed.</b> The eight <code>SKILL.md</code> and the four <code>agents/openai.yaml</code> of the four built-in keys, copied into a scratch home with another skill and a stray file beside them, through <code>buildApp</code>. The preview changed no byte, no time and no permission, and each of the eight diffs reads back to the installed file. The apply replaced the eight files and nothing else; each backup has the SHA-256 of the real installed file (8 of 8), and the four yaml have the bytes of the real ones. A second preview: eight <code>same</code> at version 1, four <code>kept</code> with no version. A second apply: <code>unchanged</code> and <code>kept</code>, no backup folder, nothing moved.</li>
+      <li><b>The built daemon.</b> <code>node dist/src/start.js</code> with <code>HOME</code>, <code>BAYMAX_HOME</code>, <code>BAYMAX_DB_PATH</code> and <code>BAYMAX_AGENTS_HOME</code> in my scratch folder, and stand-ins first on <code>PATH</code>. Before any apply I asked the preview, which only reads, where it looked: under the scratch folder. An apply with another site's <code>Origin</code>, or addressed by another host name, is <code>403</code> and writes nothing. The README's three commands answer as it says. A file I then edited and set to mode 600 was replaced, its backup under <code>$BAYMAX_HOME/skill-backups/20261009T023530Z/claude/review-report/</code> holds my text, and it is 600 afterwards. Started again without <code>BAYMAX_AGENTS_HOME</code>, the preview looks under <code>$HOME</code>. Both daemons were stopped.</li>
+      <li><b>Not shown by this review.</b> The suite on Node 22, which <code>.nvmrc</code> pins and this machine does not have. A real agent reading a rendered file (M8.7·1). The second of the two ways out of the blocking note, the queue.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Read. What this round ran, all on the working tree: <code>npm run ci</code> twice, with nothing changed in the code between the two. The first run was red on one test this change does not touch: <code>test/ui-skills-tab.test.tsx</code>, “says so when two versions have the same body” (from M8.5·3), which waits one second for an element and did not find it while the whole suite ran; alone, that file passed 3 runs of 3. The second run passed: typecheck (backend and UI), lint, <code>prettier --check</code>, build and tests; 131 files, 2,111 tests, 192 s. The suite asked each stand-in for <code>--version</code> ten times and for nothing else. Stand-ins for <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>agy</code> were first on <code>PATH</code> in every run of the suite and of the mutations. I called neither route against the real home and wrote nothing under <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>; I did not list those folders before and after, as you did. Node 25.2.1 again; the suite on Node 22 is still not shown.</p>
+      <p>The mutations of this round were made in the tree, each alone, against the 72 tests of the three groups, and each file was put back with its checksum compared. The counts are in the “Review round 2” row of the Test plan. The rendered front matter was read with Ruby&#x27;s Psych outside the tree (the reply to the <code>FINDING</code>). The second way out of the blocking note, which this review did not run, is the one taken: the 40 runs under load are in the reply to that note.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: the replies, each checked against the code.</b> In the order of the notes above.</p>
+    <ul>
+      <li><code>src/skills/render.ts:71</code>, the YAML reading: kept, nothing to check. The <code>FINDING</code> below takes that reading further, with the same parser.</li>
+      <li><code>src/skills/render.ts:62</code>, the pattern over the whole text: true. <code>parseSkillMarker</code> walks back from the end (lines 70 to 73), and with the pattern put back the new test fails at 15.4 s against its half second.</li>
+      <li><code>src/skills/install.ts:300</code>, the backup: true, and closed. One detail is not as the reply says: with both the leaving-out and <code>COPYFILE_EXCL</code> removed, the test fails on the number of answers, one line before the bytes.</li>
+      <li><code>src/skills/install.ts:169</code>, the marker of a yaml: true, and closed.</li>
+      <li><code>src/skills/install.ts:238</code>, <code>writeWhole</code>: the three changes are in the code and each is held (the name of its own, the inode number, the permissions). The test for the first asks for more than the code gives: the blocking note.</li>
+      <li><code>src/skills/install.ts:112</code>, errors as <code>refused</code>: true for a path that cannot be read and for a skills folder that is a file or leads nowhere. “No longer found out half-way” is true of the skills folder and not of the folder above it: the optional note.</li>
+      <li><code>src/skills/install.ts:124</code>: kept; run again on the copies really installed.</li>
+      <li><code>src/skills/lineDiff.ts:18</code>, the last line break: true. The comparison itself is untouched and still gives what the cockpit's gives.</li>
+      <li><code>src/server/routes/skills.ts:241</code>, names every object has: true in both places.</li>
+      <li><code>src/server/routes/skills.ts:197</code>, the home of the agents: true, in the code, in the suite's configuration and through the built daemon. The table of variables in the README is the optional note.</li>
+      <li><code>src/orchestrator/drainCoordinator.ts:1511</code>: nothing changed, to the byte.</li>
+      <li><code>README.md:307</code>: true. I read the entry again against the code, sentence by sentence, and found nothing that the code does not do.</li>
+      <li><code>test/skill-alignment.test.ts:67</code>, the count of the fifth change: both counts are right, each for the lines its author removed.</li>
+      <li><code>test/skill-alignment.test.ts:348</code>, every apply through the helper: true but for two call sites (the optional note). The preview is asked while the pause is pending and before the apply of the halted run, as the reply says.</li>
+      <li><code>test/release-gate-e2e.test.ts:1650</code>, the run resumed on a failure: true; the inline note there.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Read. The three replies that said more than the code did are answered where their notes are. The first blocking note: the test fails on the number of answers, one line before the bytes. “No longer found out half-way”: true now for every folder from the home down, and still not for a write that fails. “Every apply through the helper”: the two call sites are followed by the comparison now.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I assumed.</b> Nobody could be asked, so these were settled from the report and the code.</p>
+    <ul>
+      <li>That a test which fails by timing blocks, though the suite was green in my run and the installer is right. The report's last criterion asks that <code>npm run ci</code> passes, and a run that passes 399 times of 400 on a quiet machine and four times of five on a busy one does not pass in the sense the loop needs. The change is a few lines of a test.</li>
+      <li>That either way out of the blocking note is inside this report: the first changes a test and two sentences; the second changes how two applies at once are answered, which the report does not speak of.</li>
+      <li>That Node 25.2.1 stands for the suite, as in the first review: <code>.nvmrc</code> pins 22, and switching would mean rebuilding <code>better-sqlite3</code> under the other agents of this loop.</li>
+      <li>That the two <code>synced</code> files whose time moved are Claude Code's own, since their bytes are the same and no skill file of Baymax's is named so.</li>
+      <li>One thing of my own to say: to load the machine I ran ten, and once twenty, busy loops in three stretches between 20:24 and 20:41 local time, about eight minutes in all. Another agent's timed test in those minutes may have gone red because of me (<code>docs/tasks/m8/notes.md</code> names one that does under load). All of them were stopped. My two full runs of the suite each left the one temporary folder that note already records.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on all five. On the second: I took the second way, so how two applies at once are answered is new behaviour, and the report now says it under “Found in review”. On the last: I loaded the machine too, with ten busy loops for three minutes (21:40 to 21:43 local time), for the 40 runs the blocking note asks for; they were stopped, and <code>pgrep</code> found none afterwards.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] 34 characters that a skill's description or name may hold make the rendered front matter unreadable for a YAML 1.1 reader, and one more is read back as a space (<code>yamlString</code>, <code>src/skills/render.ts</code> line 86; <code>nameSchema</code> and <code>descriptionSchema</code>, <code>src/server/routes/skills.ts</code> lines 20 to 24).</b><br>This is the M8.5·1 finding in another instance. That one (a name or a description can hold a line break, <code>docs/tasks/m8/notes.md</code>) this report closed for the agents' files by writing the description as a JSON string; the same writing lets these through. <code>JSON.stringify</code> escapes the characters below U+0020 and no others. U+007F, U+0080 to U+0084, U+0086 to U+009F, U+FFFE and U+FFFF are written as they are. Only YAML 1.2 asks a reader to take such a character inside a quoted string; a YAML 1.1 reader, which libyaml is, refuses it. How I counted: a skill rendered with each of 41 characters in its description and in its name, and the result read with Ruby's Psych 3.1.0 (libyaml 0.2.1), the parser the first review used. For those 34 the whole front matter of <code>SKILL.md</code> is refused (“control characters are not allowed”), and so is the whole <code>agents/openai.yaml</code> when the name holds one. U+0085 is read back as a space. U+2028, U+2029, U+FEFF, U+00A0 and the characters that are escaped read back right. The registry takes them: <code>POST /api/skills</code> answered <code>201</code> for all 35 and gave each back unchanged, and the preview showed the character as it is in the <code>description:</code> line. How one arrives: text decoded with the wrong character set, where a curly apostrophe becomes U+0092 and an ellipsis U+0085. Nothing shows it: the preview answers <code>same</code>, and the tests read the line back with <code>JSON.parse</code>, which takes them all. Not a live defect: nothing is installed until someone calls apply, and none of the four seeded skills holds such a character. Whether Claude Code and Codex read front matter as libyaml does, this review does not show; M8.7·1 would find it only if its skill held one.<br>It is worth fixing, and in this round, since the report goes back in any case: one line in <code>yamlString</code> that writes U+007F to U+009F, U+FFFE and U+FFFF as <code>\uXXXX</code> after <code>JSON.stringify</code>, and one more description in the table of <code>test/skill-render.test.ts</code> (line 81). I tried that escape outside the tree: Psych reads all 35 back as they were, and so does <code>JSON.parse</code>, so the criterion's test stands. The other way is to refuse these characters where the M8.5·1 note asks to refuse the line break; that is a change to the registry's routes, and not this report's.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed in this round, as the finding proposes: it is the same defect, and one line. <code>yamlString</code> (<code>src/skills/render.ts:88</code>) writes U+007F to U+009F, U+FFFE and U+FFFF as <code>\uXXXX</code> after <code>JSON.stringify</code>. A test (<code>test/skill-render.test.ts:98</code>) renders each of the 35 in a description and in a name, and asks that the line holds the escape and not the character: in the <code>SKILL.md</code> of both agents, and in <code>display_name</code> and <code>short_description</code> of the yaml; and that <code>JSON.parse</code> reads the description back. A no-break space and U+2028 stay as they are. With the escape removed the test fails (1); with only U+FFFE and U+FFFF escaped it fails too (1).</p>
+      <p>Read outside the tree with Ruby&#x27;s Psych 3.1.0 (libyaml 0.2.1), the parser both reviews used: a skill whose name and description hold each of 42 characters (the 35, and U+2028, U+2029, U+FEFF, U+00A0, a tab, a line break and U+001B). The front matter&#x27;s <code>description</code> and the yaml&#x27;s <code>display_name</code> read back as they were, 42 of 42. Not done here, as the finding says: the registry&#x27;s routes still take these characters, which is the M8.5·1 note&#x27;s. The report names the escapes under “Found in review”.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Third review: what I ran.</b> I started from the files on disk: the report and its diff against <code>HEAD</code>, this writeup, the diff of the eight modified code files, and the five new ones. Every figure here is from my own runs, on the tree as it was before my edits. Nothing blocks.</p>
+    <ul>
+      <li><b>Local CI.</b> <code>npm run ci</code> on the working tree, twice: typecheck (backend and UI), lint, <code>prettier --check</code>, build and tests pass; 131 files and 2,111 tests each time (212 s and 163 s). Stand-ins for <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>agy</code> were first on <code>PATH</code>; each run asked each of them for <code>--version</code> ten times and for nothing else. The three new groups pass alone in a scratch copy, with <code>HOME</code> set to an empty folder that stayed empty: 25, 45 and 2 tests.</li>
+      <li><b>The real folders.</b> <code>~/.claude/skills</code> and <code>~/.codex/skills</code> were listed before and after, 337 files with size, time, permissions and SHA-256, and <code>~/.baymax</code> by name, size and time. After the first run of the suite nothing differed. At the end two files under <code>~/.claude/skills/synced/</code> have the same bytes and a time 1,201 s later: Claude Code's own refresh, as both earlier reviews saw. Neither run of the suite made a <code>baymax-test-agents-home</code> folder, or a <code>skill-backups</code> folder in its data directory, so no test took a default to write. I called neither route against the real home and wrote nothing under <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>. The 13 code files of the bundle have the checksums they had when I began; the report and this writeup are the only files I edited, and nothing is staged.</li>
+      <li><b>The criteria.</b> All seven hold on this tree.
+        <ul>
+          <li><b>1 and 2:</b> beyond the tests, the copies really installed (below).</li>
+          <li><b>3:</b> the tests; and the four seeded skills as the registry holds them, rendered for both agents with their four <code>agents/openai.yaml</code>, read back as stored by a YAML parser in 12 files of 12. Values the criterion does not name are the <code>FINDING</code> below.</li>
+          <li><b>4:</b> the block through the daemon, held from four sides. The coordinator never saying that a harness runs fails it at line 1649; saying so for ever fails both tests, the first at line 1677; answering from the run's state fails it at 1662; the preview refused while a harness runs, at 1655. Each time no hook timed out and no folder or process was left. Ten runs of the block beside ten busy loops: 10 green.</li>
+          <li><b>5:</b> every apply of <code>test/skill-alignment.test.ts</code> is inside a snapshot or followed by the comparison. Two refusals the Constraint names beyond the criterion's list have no test (the optional note under <code>src/skills/install.ts</code>); the code refuses both.</li>
+          <li><b>6:</b> the six changes give 1, 5, 6, 1, 2 and 4 failing tests on this tree. The fifth is 2 with both lines of the skill folder's check removed and 1 with the link's line alone.</li>
+          <li><b>7:</b> <code>package.json</code> and both lockfiles are untouched. Outside the new tests the edits are the <code>daemon()</code> helper's optional argument and the one entry of <code>vitest.config.ts</code>, and the writeup lists both. The README: see the note on the replies.</li>
+        </ul>
+      </li>
+      <li><b>Changes, each alone in a scratch copy, each file put back with its checksum compared.</b> Sixty-three in all: the six of the sixth criterion (the fifth both ways), eleven for the second round, twelve for the first, and 33 of my own. Fifty-seven turn at least one new test red.
+        <ul>
+          <li><b>The second round's:</b> applies not held apart (1 test fails), a refused apply holding up the next (10), the key of a marker not looked at (1), no folder above the skill looked at (2), the skills folder alone looked at (1), the escapes removed (1), only U+FFFE and U+FFFF escaped (1), only U+007F to U+009F escaped (1), the file beside the target named by the process (1).</li>
+          <li><b>The first round's twelve:</b> 1 each, but 2 for the marker of a yaml not read and 2 for the home of the agents always the real one.</li>
+          <li><b>Of my own,</b> among others: the backup copied after the write (5), a refused path not stopping the apply (6), a refused path answered <code>400</code> and not <code>409</code> (6), a file that is the same written again (3), the installer writing for an agent it has no folder for (2), apply writing every agent whatever the request names (6), an unknown key answered <code>400</code> and not <code>404</code> (3), no marker written into a yaml (3).</li>
+          <li><b>Six leave the suite green.</b> The writeup says so of two: <code>COPYFILE_EXCL</code> removed alone, and the route's two <code>new Set</code> removed. Of the other four it does not: the file beside the target not removed when a write fails, the <code>wx</code> flag dropped, and the two lines of the refusal rule that have the optional note. The first two guard against things no test can make happen.</li>
+        </ul>
+      </li>
+      <li><b>The copies really installed.</b> The eight <code>SKILL.md</code> and the four <code>agents/openai.yaml</code> of the four built-in keys, copied into a scratch home with another skill and a stray file beside them, through <code>node dist/src/start.js</code> as my run of the CI built it. <code>HOME</code>, <code>BAYMAX_HOME</code>, <code>BAYMAX_DB_PATH</code> and <code>BAYMAX_AGENTS_HOME</code> were in my scratch folder, and before any apply I asked the preview, which only reads, where it looked. The preview (9 ms) changed no byte, no time and no permission, and made nothing in the data directory: eight files <code>differs</code>, each with a diff that reads back to the installed file, and four <code>kept</code>. The apply (16 ms) replaced the eight and nothing else. Each backup, under <code>$BAYMAX_HOME/skill-backups/20261009T042308Z/&lt;agent&gt;/&lt;key&gt;/SKILL.md</code>, has the SHA-256 of the real installed file (8 of 8), and the four yaml have the bytes of the real ones. A second preview: eight <code>same</code> at version 1, four <code>kept</code> with no version. A second apply: <code>unchanged</code> and <code>kept</code>, no backup folder, nothing moved.</li>
+      <li><b>The built daemon, further.</b> The README's three commands answer as it says. An apply with another site's <code>Origin</code>, or addressed by another host name, is <code>403</code> and writes nothing; a preview addressed by another host name is <code>403</code> too. <code>GET /api/skills/align</code> still answers for a skill key. Started again without <code>BAYMAX_AGENTS_HOME</code>, the preview looks under <code>$HOME</code>. Both daemons were stopped; each start asked the stand-in <code>claude</code> for <code>--help</code> once, and nothing else was asked of any stand-in.</li>
+      <li><b>One red run I could not repeat.</b> The author's first <code>npm run ci</code> of the second round was red on <code>test/ui-skills-tab.test.tsx</code>, a test this change does not touch. Both of my full runs were green, and that file alone passed 20 runs of 20 beside ten busy loops. I have no measurement of my own, so I record no finding for it.</li>
+      <li><b>Not shown by this review.</b> The suite on Node 22, which <code>.nvmrc</code> pins and this machine does not have. A real agent reading a rendered file (M8.7·1). What a YAML 1.2 reader makes of the rendered files: the machine has none.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Third review: the replies of the second round, each checked against the code.</b> In the order of the notes above. Each is true of the code in what matters. A few small figures have moved, and none of them changes anything.</p>
+    <ul>
+      <li><code>src/skills/render.ts:62</code>, the marker found by walking back: as the first round left it (lines 68 to 74), and held by the test at <code>test/skill-render.test.ts:161</code>.</li>
+      <li><code>src/skills/install.ts:300</code> and <code>:169</code>, the first review's two blocking notes: still closed. A skill named twice written twice fails 1 test, an agent named twice 1, the marker of a yaml not read 2. The lines are where the reply says: 330, 336, 374 and 193.</li>
+      <li><code>src/skills/install.ts:238</code>, <code>writeWhole</code>: the corrected sentence is right. A file written into and not renamed fails 1 test, the default permissions 1, and the file beside the target named by the process 1, the test at line 605.</li>
+      <li><code>src/skills/install.ts:130, 329</code>, the folders above the skills folder: true. <code>refusal</code> walks from the home down (line 132). What the reply leaves as it was, a write that fails half-way, is as it says; I measured it through the daemon (the inline note).</li>
+      <li><code>src/skills/install.ts:185, 188</code>, the key of a marker: true (<code>versionOf</code>, line 172).</li>
+      <li><code>README.md:94</code>, the table of variables: true. The row is at line 100, and the three sentences name the variable. I read the “Skill alignment” entry again, sentence by sentence, against what the daemon and the tests did, and found nothing in it that the code does not do.</li>
+      <li><code>test/skill-alignment.test.ts:586</code>, the blocking note: true in every figure I took again (the inline note under <code>src/skills/install.ts</code>). The “10 runs of 10” for the queue removed I took once.</li>
+      <li><code>test/skill-alignment.test.ts:572, 876</code>, every apply inside a snapshot: true, and the count is right: 24 through <code>apply</code>, 5 through <code>install</code>, 7 others. The snapshot of the three applies is at line 647, where the reply says 646.</li>
+      <li>The <code>FINDING</code> of the second review: closed for the 35 characters it names. “42 of 42” holds for a character between two letters, which is what the reply's text has. With a space beside U+2028 or U+2029 it does not hold. That is in the new <code>FINDING</code> below, and it corrects the second review's own sentence as much as the reply.</li>
+      <li>The Test plan. The “Review round 2” row is right in every count I took again. The AC6 row is behind by one in three places: the backup skipped is 5 now, an <code>openai.yaml</code> that is there replaced 6, and the preview creating a folder 4 the way I made it. The row says itself that it was counted against the 67 tests of the first round.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Third review: what I assumed.</b> Nobody could be asked, so these were settled from the report and the code.</p>
+    <ul>
+      <li>That the three values of the <code>FINDING</code> below do not block. They are outside the words of the third criterion (“a colon, a quote and a line break”) and of the report's “Found in review” (U+007F to U+009F, U+FFFE and U+FFFF). Nothing is installed until someone calls apply, and the four seeded skills are not touched by any of the three. The rule of this loop is to record such work and to judge the scope as it stands.</li>
+      <li>That a line of the refusal rule which no test holds does not block either. The sixth criterion names its six changes, and all six bite; the code refuses both paths today.</li>
+      <li>That Node 25.2.1 stands for the suite, as in both earlier reviews: <code>.nvmrc</code> pins 22, and this machine has 25.2.1 alone. I read the new code for anything that needs more than Node 22 and found nothing.</li>
+      <li>That the agents read <code>~/.claude/skills</code> and <code>~/.codex/skills</code>, as the report says. Neither <code>CLAUDE_CONFIG_DIR</code> nor <code>CODEX_HOME</code> is set on this machine, and the repository reads neither.</li>
+      <li>That the first <code>npm run ci</code> is the one that counts: it ran before any edit of mine. No test reads the report or this writeup (<code>test/catalog-parser.test.ts</code> reads <code>docs/tasks/index.html</code> alone), so my edits cannot change the suite.</li>
+      <li>That the two <code>synced</code> files whose time moved are Claude Code's own: their bytes are the same, the time moved by two periods of 600 s, and no skill key can name that folder.</li>
+      <li>Of my own doing: I loaded the machine with ten busy loops in three stretches, 22:15 to 22:18, 22:19 to 22:22 and 22:25 to 22:27 local time, about seven minutes in all. In the second stretch the loops ran some 45 s longer than I meant, because my first command to stop them did not take. Another agent's timed test in those minutes may have gone red because of me (<code>docs/tasks/m8/notes.md</code> names one that does under load). All of them were stopped, and <code>pgrep</code> finds none. Each of my two full runs of the suite left the one temporary folder that file already records.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] Three more values the registry accepts are written into an agent's files so that a YAML 1.1 reader does not read them back as stored: a key such as <code>123</code> or <code>true</code>, a space beside U+2028 or U+2029, and a short description cut through the middle of a character (<code>renderSkillFile</code>, <code>yamlString</code> and <code>shortDescription</code>, <code>src/skills/render.ts</code> lines 111, 88 and 122).</b><br>This is the second review's finding in three further instances. That one was closed in the second round, by writing U+007F to U+009F, U+FFFE and U+FFFF as escapes. How I counted: 105 skills rendered with this tree's own renderer (37 keys; 30 texts, each as a description and as a name; 8 descriptions made for the cut), and each file read with Ruby's Psych 3.1.0 (libyaml 0.2.1), the parser both earlier reviews used. <b>(1) The key.</b> <code>name:</code> is the one value written without quotes. For 16 of the 37 keys the reader gives something that is not the key: <code>true</code>, <code>false</code>, <code>yes</code>, <code>no</code>, <code>on</code> and <code>off</code> are read as a boolean, <code>null</code> as nothing, <code>0</code>, <code>7</code>, <code>123</code> and a key of 25 digits as a number, <code>007</code> as 7, <code>010</code> as 8, <code>0x1f</code> as 31, <code>0b11</code> as 3, and <code>2026-10-08</code> as a date. Each is kebab-case, so the registry takes it. <b>(2) U+2028 and U+2029.</b> They are written as they are. libyaml takes each for a line break inside a quoted value, and drops a space that stands directly before or after it: all 6 texts with such a space lose it, in <code>description</code> and in <code>display_name</code> alike. With no space beside the character it reads back right (2 of 2). That is why the second review, whose finding says these two read back right, and the author's reply saw no fault. The string of the test itself is one of the six (the inline note under <code>test/skill-render.test.ts</code>). <b>(3) The cut.</b> <code>shortDescription</code> cuts at 60 UTF-16 units when the first 61 hold no space. A character outside the Basic Multilingual Plane that lies across that place is cut in half: <code>short_description</code> then ends in the escape <code>&#92;ud83d</code>, and the reader refuses the whole <code>agents/openai.yaml</code> (“found invalid Unicode character escape code”). That is 2 of the 8 texts, both made for it: 59 letters and an emoji, and 59 Chinese characters and one of Extension B. Text without spaces is where it can happen. Baymax never replaces a yaml that is there, so the file would stay so until someone removes it and changes the description. <b>Through the daemon:</b> <code>POST /api/skills</code> answered <code>201</code> for twelve such skills, and the preview showed these lines as what would be written (<code>name: 123</code>, <code>name: 2026-10-08</code>, <code>name: true</code>). <b>Not a live defect:</b> nothing is installed until someone calls apply, and the four seeded skills read back right in all twelve of their files. What this review does not show: how Claude Code and Codex read such a line (M8.7·1 would find it only if its skill had one), and what a YAML 1.2 reader does, since this machine has none. By that standard <code>yes</code> and <code>2026-10-08</code> are text, and U+2028 is no line break.<br>It is worth fixing, and small: each is a line or two in <code>src/skills/render.ts</code> and a row in a test. I tried all three outside the tree with the same parser. The name written as a quoted value, like the description, reads back as the key for 17 of 17. U+2028 and U+2029 added to the escaped characters read back as stored for 7 of 7, and <code>JSON.parse</code> still reads the line, so the third criterion's test stands. A cut that drops half a character gives a whole text of at most 60 units that reads back, 4 of 4. Two things to decide with it. Quoting every name changes the second line of every installed file and the tests' <code>name: strict-review</code>, though a YAML reader takes both forms the same; quoting only a key that a reader would take for something else leaves today's files as they are. And the test at <code>test/skill-render.test.ts:116</code> asks today that U+2028 stays as it is, so it changes with (2). For (1) alone the other way is to refuse such a key where the registry checks keys (<code>SKILL_KEY_PATTERN</code>, <code>src/db/skills.ts</code>); that changes the registry's routes and is not this report's. The work could be widened into this report before it is committed, or go with M8.7·1, which reads a rendered file with a real agent. I did not hold the report back for it: it is outside the words of the criteria, and no file on this machine is touched by it.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[COSMETIC] The README counts the test suite in two places, and both counts are from September (<code>README.md</code> lines 320 and 359).</b><br>Line 320 says “86 test files, 1178 tests” and line 359 “all 1178 tests”. <code>npm run ci</code> ran 131 files and 2,111 tests on this tree. Both sentences are as commit <code>e9dae1c</code> wrote them on 2026-09-29, and 152 commits have touched <code>test/</code> since. Nothing behaves differently, and this report did not touch either line: its 72 tests are a small part of the 933 that came since. How I looked: <code>grep -n "1178 tests" README.md</code> and <code>git log -S"1178 tests" -- README.md</code>. Not recorded before: no report under <code>docs/tasks/</code> and no <code>notes.md</code> names these lines. The plain fix is to take both counts out, since every task that adds a test makes them wrong again.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Nothing is written to an agent's folder until someone calls apply. The first apply on this machine replaces the hand-written copies of the skills it names; each is copied to <code>$BAYMAX_HOME/skill-backups/</code> first.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-08</span>
+  </footer>
+</main>
+</body>
+</html>

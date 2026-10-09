@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: an align action writes each stored skill into every agent's own format, after showing the diff.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M8.6·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -31,29 +31,74 @@
   <h2>Details</h2>
   <p>The agents' skill folders are global to the machine and are also edited by hand, so align never
      overwrites anything silently.</p>
+  <p>Align is two requests: a preview that reads and writes nothing, and an apply that writes what the request names. There is no screen for it in this task; it is used with <code>curl</code>, and M8.6·2 reads the same preview before a run starts.</p>
   <ul>
-    <li><b>Area touched</b> — a new module under <code>src/</code> for rendering and installing, <code>src/server/routes/skills.ts</code>, and tests that run against a temporary home directory.</li>
+    <li><b>Area touched</b> — a new module under <code>src/</code> for rendering and installing, <code>src/server/routes/skills.ts</code>, and tests that run against a temporary home directory.
+      <ul>
+        <li>A new folder <code>src/skills/</code>: rendering (a pure function of a stored skill and an agent), the comparison of two texts by line, and the installer (preview and apply) that takes the home directory and the backup directory as arguments. M8.6·2 will call the same preview, so none of it lives in the route.</li>
+        <li><code>src/server/routes/skills.ts</code>: the two routes below. They are not under <code>/api/skills/</code>, because <code>align</code> is a valid skill key and <code>GET /api/skills/:key</code> must keep answering for it.</li>
+        <li><code>src/server/app.ts</code>: an option for the home directory the agents' folders are under, so tests point it at a temporary one. Left out, it is <code>os.homedir()</code>, as <code>src/supervisor/smoke.ts</code> already resolves <code>.claude/skills</code> and <code>.codex/skills</code>.</li>
+        <li><code>src/orchestrator/drainCoordinator.ts</code>: one read-only question, whether a harness is running now (see “When refused”). <code>src/db/paths.ts</code> if the backup folder gets a helper next to <code>getBaymaxHome</code>.</li>
+        <li><code>README.md</code>, and new test files. No table and no migration: nothing about an install is stored in the database.</li>
+        <li>Checked 2026-10-08: the copies installed on this machine are real folders, not links: <code>~/.claude/skills/&lt;key&gt;/SKILL.md</code> alone, and <code>~/.codex/skills/&lt;key&gt;/SKILL.md</code> with <code>agents/openai.yaml</code>. Both <code>SKILL.md</code> files begin with <code>name: &lt;key&gt;</code> and a one-line <code>description:</code> between two <code>---</code> lines. The seeded bodies name other skills as <code>{{skill:&lt;key&gt;}}</code> (<code>grep -n "{{skill:" src/db/seeds/skillTexts/*.ts</code>), some of them skills the registry does not hold, such as <code>commit-push-task</code>.</li>
+      </ul>
+    </li>
     <li><b>Claude</b> — <code>~/.claude/skills/&lt;key&gt;/SKILL.md</code> with <code>name</code> and <code>description</code> front matter; references to other skills as <code>/name</code>.</li>
     <li><b>Codex</b> — <code>~/.codex/skills/&lt;key&gt;/SKILL.md</code> with the same front matter and references as <code>$name</code>, plus <code>agents/openai.yaml</code> (display name, short description, default prompt), as the installed copies have today.</li>
-    <li><b>Marker</b> — each rendered file records the skill version and content hash it came from.</li>
-    <li><b>Preview</b> — for each agent and file, returns missing, same or differs, with a diff between the installed file and what would be written. It writes nothing.</li>
-    <li><b>Apply</b> — writes only the agents and skills the request names. Each replaced file is first copied to a dated folder under <code>$BAYMAX_HOME/skill-backups/</code>.</li>
-    <li><b>When refused</b> — apply returns <code>409</code> while a harness process is running. It is allowed while a run is halted or paused, so the owner can correct a skill and retry.</li>
-    <li><b>Constraint</b> — Baymax writes only inside the two skill folders, and only for keys in its registry. Other skills and other files in those folders are never read or changed. A key must be kebab-case with no path separator. OpenCode and home-lab have no verified install location and are reported as not supported.</li>
+    <li><b>What a rendered <code>SKILL.md</code> holds</b> — the front matter, a blank line, the body, and the marker.
+      <ul>
+        <li><code>name:</code> is the skill's <b>key</b>, not its stored name. An agent calls a skill by this name (<code>/&lt;key&gt;</code>, <code>$&lt;key&gt;</code>) and it is the folder's name; the stored name may hold spaces and capitals.</li>
+        <li><code>description:</code> is the stored description, always written as a double-quoted YAML string with its escapes (what <code>JSON.stringify</code> gives), so a colon, a <code>#</code>, a quote or a line break in a description cannot break the front matter. This is where the M8.5·1 finding (a description can hold a line break) stops mattering for the agents' files; the route that accepts one is not changed here.</li>
+        <li>In the body, every <code>{{skill:&lt;key&gt;}}</code> becomes <code>/&lt;key&gt;</code> for Claude and <code>$&lt;key&gt;</code> for Codex, whether or not the registry holds that key. Nothing else in the body changes, and a body always ends with one line break before the marker.</li>
+      </ul>
+    </li>
+    <li><b>Marker</b> — each rendered file records the skill version and content hash it came from. In <code>SKILL.md</code> it is the last line, an HTML comment: <code>&lt;!-- baymax-skill: &lt;key&gt; version &lt;n&gt; hash &lt;contentHash&gt; --&gt;</code>. In <code>agents/openai.yaml</code> it is the first line, a <code>#</code> comment with the same words. The preview reads the marker of an installed file and reports the version it names, or that it has none.</li>
+    <li><b><code>agents/openai.yaml</code></b> — decided while refining, because the registry holds no short description and no default prompt:
+      <ul>
+        <li>A file that is there is <b>kept</b>: never compared, never replaced, never backed up. The four installed today were written by hand and say more than the registry could. The preview reports it as <code>kept</code>.</li>
+        <li>A file that is missing is written by apply: <code>display_name</code> is the stored name, <code>short_description</code> is the stored description cut at 60 characters on a word boundary, and <code>default_prompt</code> is <code>Use $&lt;key&gt;.</code> Each value is a double-quoted string. The preview reports it as <code>missing</code> and shows what would be written.</li>
+      </ul>
+    </li>
+    <li><b>Preview</b> — for each agent and file, returns missing, same or differs, with a diff between the installed file and what would be written. It writes nothing.
+      <ul>
+        <li><code>GET /api/skill-alignment</code>, with optional <code>agent</code> and <code>key</code> to narrow it. It answers one entry for each agent: <code>claude</code> and <code>codex</code> with <code>supported: true</code> and their files, <code>opencode</code> and <code>homelab</code> with <code>supported: false</code> and the reason.</li>
+        <li>Each file has its skill key, its path, its status (<code>missing</code>, <code>same</code>, <code>differs</code>, or <code>kept</code> for an <code>openai.yaml</code> that is there), the registry's version, and the version the installed file's marker names, if any. <code>same</code> means the installed bytes are the bytes that would be written.</li>
+        <li>A file that <code>differs</code> has its diff: the lines of the installed file and of the rendered one, each marked as in both, only installed, or only rendered, in order. A file that is <code>missing</code> has the rendered text. The comparison is the daemon's own function; the cockpit's (<code>ui/src/skillDiff.ts</code>) cannot be imported, since the two builds share no code.</li>
+        <li>A skill folder that cannot be used (see Constraint) is reported with status <code>refused</code> and the reason, and the rest of the preview still answers.</li>
+      </ul>
+    </li>
+    <li><b>Apply</b> — writes only the agents and skills the request names. Each replaced file is first copied to a dated folder under <code>$BAYMAX_HOME/skill-backups/</code>.
+      <ul>
+        <li><code>POST /api/skill-alignment/apply</code> with <code>{ "agents": [...], "keys": [...] }</code>, both required and not empty. An unknown agent, an agent that is not supported, a key that is not kebab-case, or a key the registry does not hold is <code>400</code> (<code>404</code> for an unknown key), and then nothing at all is written, also for the valid names in the same request.</li>
+        <li>For each named skill and agent: a file that is <code>same</code> is not touched; a missing one is created with its folders; one that differs is first copied, byte for byte, to <code>$BAYMAX_HOME/skill-backups/&lt;UTC time of the request&gt;/&lt;agent&gt;/&lt;key&gt;/&lt;file&gt;</code> and then replaced. A file is replaced in one step (written beside it and renamed), so an agent never reads half of one.</li>
+        <li>The answer lists each file with what was done (<code>created</code>, <code>replaced</code>, <code>unchanged</code>, <code>kept</code>) and the path of its backup, if one was made. Backups are never deleted by Baymax.</li>
+      </ul>
+    </li>
+    <li><b>When refused</b> — apply returns <code>409</code> while a harness process is running. It is allowed while a run is halted or paused, so the owner can correct a skill and retry. The run's state does not say this by itself: <code>pause()</code> sets <code>paused</code> at once while the phase that is running finishes. So <code>DrainCoordinator</code> gets a read-only question that is true from the moment <code>executePhase</code> starts a harness phase or a reply turn until that one has ended, and apply asks it. Preview is never refused. A model test from the pipeline editor (<code>POST /api/harnesses/models</code>) also starts an agent CLI for a moment; it is not part of a run and is left out.</li>
+    <li><b>Constraint</b> — Baymax writes only inside the two skill folders, and only for keys in its registry. Other skills and other files in those folders are never read or changed. A key must be kebab-case with no path separator. OpenCode and home-lab have no verified install location and are reported as not supported.
+      <ul>
+        <li>The installer checks the key itself (<code>SKILL_KEY_PATTERN</code>, <code>src/db/skills.ts</code>) before it builds a path, whoever calls it.</li>
+        <li>A skill's folder, or a file in it, that is a symbolic link, or whose real path is not under <code>&lt;home&gt;/.claude/skills</code> or <code>&lt;home&gt;/.codex/skills</code>, is refused: not read, not written, and reported. So is a path where a folder is expected and a file stands, or the other way round.</li>
+        <li>The only other place written is the backup folder under <code>$BAYMAX_HOME</code>.</li>
+      </ul>
+    </li>
+    <li><b>Left out</b> — a screen for align in the cockpit; refusing to start a run on drift (M8.6·2); removing a skill from an agent's folder; OpenCode and home-lab; and proof on a real agent that a rendered file is read as the hand-written one was (M8.7·1). The tests here never touch the real <code>~/.claude</code> or <code>~/.codex</code>.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A preview against the copies installed today shows a diff for each differing file and changes nothing on disk.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Apply writes the rendered files, a backup holds the previous bytes of each replaced file, and a second preview reports every file as same.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The Claude copy references other skills as <code>/name</code> and the Codex copy as <code>$name</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Apply while a harness is running returns <code>409</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A key that contains a path separator is refused, and tests show no file is written outside the two skill folders.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A preview against the copies installed today shows a diff for each differing file and changes nothing on disk. In the tests “installed today” is a temporary home that holds copies in today's shape (hand-written <code>SKILL.md</code> files without a marker, and <code>agents/openai.yaml</code> for Codex); the whole temporary home, names, bytes and modification times, is the same after the preview as before it. A missing file is reported as missing with the text that would be written, an <code>openai.yaml</code> that is there as kept, and OpenCode and home-lab as not supported.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Apply writes the rendered files, a backup holds the previous bytes of each replaced file, and a second preview reports every file as same. A file that was already the same is not written again (its modification time stands) and has no backup; an <code>openai.yaml</code> that was there has its bytes unchanged; one that was missing is created. Only the agents and keys the request names are written.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The Claude copy references other skills as <code>/name</code> and the Codex copy as <code>$name</code>. Shown on a body with two references, one of them to a key the registry does not hold. The front matter's <code>name</code> is the key, and a description with a colon, a quote and a line break gives front matter that a YAML parser reads back as that description. The marker names the key, the version and the content hash, and the preview reports the version of an installed file's marker.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Apply while a harness is running returns <code>409</code> and writes nothing. Shown through the daemon with a phase held: refused while it runs, also after a pause was asked for while it still runs, and allowed once the run is paused with no phase running and when it is halted. Preview answers in every one of these states.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A key that contains a path separator is refused, and tests show no file is written outside the two skill folders. Also refused, with nothing written anywhere: a skill folder that is a symbolic link to a place outside, a <code>SKILL.md</code> that is a symbolic link, an unknown key, an unknown or unsupported agent, and a request with a valid and an invalid name together. After every apply in the tests, the only paths that changed under the temporary home are files of the named skills in the two skill folders, and backups under the temporary <code>$BAYMAX_HOME</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The tests bite. Each of these changes turns at least one new test red, and is then put back: the Codex copy rendered with <code>/name</code>; the backup skipped; an existing <code>openai.yaml</code> replaced; the check for a running harness removed; the check of a folder's real path removed; the preview creating a folder. The results are in the PR writeup.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">No test reads or writes the real <code>~/.claude</code>, <code>~/.codex</code> or <code>~/.baymax</code>. No dependency is added. <code>README.md</code> describes the two requests, the marker and the backups. <code>npm run ci</code> passes, and no existing test is changed, or, if the new coordinator question makes one need it, the writeup lists the edit.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M8.5·1 — the skill records and their hashes.</li>
+    <li>M8.5·1 — the skill records and their hashes. Done.</li>
   </ul>
 
   <h2>Definition of done</h2>

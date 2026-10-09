@@ -15,3 +15,5 @@ export * from './HarnessRegistryView.js';
 export * from './CostBreakdownView.js';
 export * from './ModelPricesView.js';
 export * from './CostToggle.js';
+export * from './SkillListView.js';
+export * from './SkillPage.js';

@@ -8,7 +8,7 @@ import { QueueStore, type QueueItemRecord } from '../db/queue.js';
 import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
 import { ExecutionStore, type ExecutionRecord } from '../db/executions.js';
 import { SkillStore } from '../db/skills.js';
-import { getTranscriptsDir } from '../db/paths.js';
+import { getAgentsHomeDir, getTranscriptsDir } from '../db/paths.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
 import type { HarnessAdapter, HarnessExecutionResult } from '../supervisor/types.js';
@@ -21,6 +21,7 @@ import {
 } from './transcript.js';
 import type { HarnessKind } from '../types/index.js';
 import { stageSkill } from '../types/phaseSkills.js';
+import { unalignedMessage, unalignedStages, type UnalignedStage } from '../skills/startCheck.js';
 import { recordExecutionCost } from '../cost/ledger.js';
 import { estimateTokenUsage, parseTokenUsage, tokenUsageFromEvents } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
@@ -116,6 +117,13 @@ export interface DrainCoordinatorOptions {
    */
   compatibility?: HarnessCompatibilityChecker | null;
   /**
+   * Checks, before a start and before a halted run goes on, that each stage's skill is installed
+   * for the stage's agent as Baymax stores it. `homeDir` is the home the agents' folders are
+   * under; `getAgentsHomeDir()` when left out. Defaults to on, and to off (as `null` sets it)
+   * when `adapterFactory` supplies the harnesses (tests), which read no installed skill.
+   */
+  skillAlignment?: { homeDir?: string } | null;
+  /**
    * Where execution transcripts are written. Defaults to `transcripts/` beside the database
    * file; with an in-memory database nothing is written unless a directory is given here.
    */
@@ -126,6 +134,8 @@ export class DrainStartError extends Error {
   constructor(
     message: string,
     readonly statusCode: number,
+    /** For a start refused over skills: the stages whose skill is not aligned. */
+    readonly skills?: UnalignedStage[],
   ) {
     super(message);
   }
@@ -136,6 +146,8 @@ export class DrainResolveError extends Error {
   constructor(
     message: string,
     readonly statusCode: number,
+    /** For a resolution refused over skills: the stages whose skill is not aligned. */
+    readonly skills?: UnalignedStage[],
   ) {
     super(message);
   }
@@ -445,10 +457,8 @@ export class DrainCoordinator {
     }
   }
 
-  /** Refuses a start whose pipelines would invoke a missing CLI or a flag it rejects. */
-  private async assertHarnessesCompatible(items: QueueItemRecord[]): Promise<void> {
-    const checker = this.compatibilityChecker();
-    if (!checker) return;
+  /** The pipelines these tasks run on, each once. */
+  private pipelinesOf(items: QueueItemRecord[]) {
     const store = new PipelineStore(this.options.db.getDatabase());
     // A started task runs on its snapshot, so that is what gets checked; others on the live pipeline.
     const live = [
@@ -461,7 +471,82 @@ export class DrainCoordinator {
     const snapshots = items.flatMap((item) =>
       item.pipelineSnapshot ? [item.pipelineSnapshot] : [],
     );
-    const pipelines = [...live, ...snapshots];
+    return [...live, ...snapshots];
+  }
+
+  /**
+   * Where the skill check looks, or null when it is off. Told nothing, the daemon checks, under
+   * the agents' home; a coordinator on test adapters does not.
+   */
+  private skillCheck(): { homeDir?: string } | null {
+    return this.options.skillAlignment === undefined
+      ? this.options.adapterFactory
+        ? null
+        : {}
+      : this.options.skillAlignment;
+  }
+
+  /**
+   * The stages of these tasks' pipelines whose skill is not installed as Baymax stores it. Files
+   * are read and nothing is written: installing is the owner's action. None when the check is off.
+   */
+  private async unalignedSkills(items: QueueItemRecord[]): Promise<UnalignedStage[]> {
+    const setting = this.skillCheck();
+    if (!setting) return [];
+    return unalignedStages(
+      this.pipelinesOf(items),
+      new SkillStore(this.options.db.getDatabase()),
+      setting.homeDir ?? getAgentsHomeDir(),
+    );
+  }
+
+  /**
+   * Refuses to set a halted run going again on a skill that is not aligned. The tasks checked are
+   * the ones the run will still take: not a finished one, and not a skipped one. A task whose
+   * report cannot be read is left to the run, which halts on it as it always did.
+   */
+  private async assertSkillsAlignedToResume(
+    items: QueueItemRecord[],
+    repositoryPath: string,
+    skipped: string[],
+  ): Promise<void> {
+    // Off: the queue is not walked, and a resume answers as it did before there was a check.
+    if (!this.skillCheck()) return;
+    let unaligned: UnalignedStage[];
+    try {
+      const remaining: QueueItemRecord[] = [];
+      for (const item of items) {
+        if (skipped.includes(item.id)) continue;
+        let finished: boolean;
+        try {
+          const taskFile = await resolveTaskFile(repositoryPath, item.href);
+          finished = (await new DrainStateMachine().evaluateFile(taskFile)).action === 'complete';
+        } catch {
+          continue;
+        }
+        if (!finished) remaining.push(item);
+      }
+      unaligned = await this.unalignedSkills(remaining);
+    } catch (error) {
+      throw new DrainResolveError(
+        `Resume preflight failed: ${error instanceof Error ? error.message : String(error)}`,
+        409,
+      );
+    }
+    if (unaligned.length > 0) {
+      throw new DrainResolveError(
+        `Resume preflight failed: ${unalignedMessage(unaligned)}`,
+        409,
+        unaligned,
+      );
+    }
+  }
+
+  /** Refuses a start whose pipelines would invoke a missing CLI or a flag it rejects. */
+  private async assertHarnessesCompatible(items: QueueItemRecord[]): Promise<void> {
+    const checker = this.compatibilityChecker();
+    if (!checker) return;
+    const pipelines = this.pipelinesOf(items);
     const issues = await checker.checkPipelines(pipelines);
     if (issues.length > 0) {
       throw new Error(
@@ -680,6 +765,11 @@ export class DrainCoordinator {
 
       // Skip leaves the halted task behind, so its bundle cannot ride along into the next task.
       await this.assertResumable(repositoryPath, input.action === 'skip' ? null : taskFilePath);
+      // Before anything is written: a resume that is refused leaves the halt and the report alone.
+      await this.assertSkillsAlignedToResume(items, repositoryPath, [
+        ...this.status.skippedTaskIds,
+        ...(input.action === 'skip' ? [haltedTaskId!] : []),
+      ]);
 
       const previousHalt = this.haltEvent;
       this.resolutions.push({
@@ -1114,6 +1204,14 @@ export class DrainCoordinator {
         if (unfinished === 0) throw new Error('Queue has no unfinished tasks');
         // Only pipelines that will run a phase: a finished item's harness is never invoked.
         await this.assertHarnessesCompatible(pending);
+        const unaligned = await this.unalignedSkills(pending);
+        if (unaligned.length > 0) {
+          throw new DrainStartError(
+            `Skill preflight failed: ${unalignedMessage(unaligned)}`,
+            409,
+            unaligned,
+          );
+        }
         if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
       } catch (error) {
         if (error instanceof DrainStartError) throw error;

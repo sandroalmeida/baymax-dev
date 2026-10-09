@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { CostLedgerStore } from '../src/db/costLedger.js';
 import { DrainRunStore } from '../src/db/drainRuns.js';
@@ -62,6 +62,7 @@ describe('release gate: a disposable end-to-end drain', () => {
     if (savedPath !== undefined) process.env.PATH = savedPath;
     savedPath = undefined;
     delete process.env.BAYMAX_E2E_CONTROL;
+    vi.unstubAllEnvs();
     await fs.rm(directory, { recursive: true, force: true });
   });
 
@@ -135,7 +136,16 @@ describe('release gate: a disposable end-to-end drain', () => {
   }
 
   async function daemon(dbPath: string, options: ServerOptions = {}) {
-    const instance = createDaemonServer({ ...options, dbPath, port: 0 });
+    const instance = createDaemonServer({
+      // Align and the start check use the test's own folders, never the real home.
+      skillAlignment: {
+        homeDir: path.join(directory, 'agents-home'),
+        backupDir: path.join(directory, 'skill-backups'),
+      },
+      ...options,
+      dbPath,
+      port: 0,
+    });
     daemons.push(instance);
     await instance.start();
     return instance;
@@ -173,8 +183,24 @@ describe('release gate: a disposable end-to-end drain', () => {
     return projectId;
   }
 
-  const start = (instance: DaemonServerInstance, projectId: string) =>
-    instance.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+  /** Installs every stored skill for both agents, as the owner does with Align before a start. */
+  const align = async (instance: DaemonServerInstance) => {
+    const stored = await instance.app.inject({ method: 'GET', url: '/api/skills' });
+    const applied = await instance.app.inject({
+      method: 'POST',
+      url: '/api/skill-alignment/apply',
+      payload: {
+        agents: ['claude', 'codex'],
+        keys: (stored.json().data as Array<{ key: string }>).map((skill) => skill.key),
+      },
+    });
+    expect(applied.statusCode).toBe(200);
+  };
+  /** A start on aligned skills. While an agent is at work nothing is installed, and none need be. */
+  const start = async (instance: DaemonServerInstance, projectId: string) => {
+    if (!instance.drainCoordinator!.isHarnessRunning()) await align(instance);
+    return instance.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+  };
   const execution = async (instance: DaemonServerInstance) =>
     (await instance.app.inject({ method: 'GET', url: '/api/queue/execution' })).json().data as {
       state: string;
@@ -1568,15 +1594,30 @@ describe('release gate: a disposable end-to-end drain', () => {
       // Saved again before the reply: the turn continues the session version 1 started.
       await inject(instance, 'PUT', `/api/skills/${SKILL}`)({ body: '# Strict review\n\nMore.\n' });
 
-      const replied = await inject(
-        instance,
-        'POST',
-        '/api/queue/resolve',
-      )({
-        action: 'reply',
-        taskId: 'E2E·1',
-        reply: 'The executions table. Yes, one column.',
-      });
+      const reply = () =>
+        inject(
+          instance,
+          'POST',
+          '/api/queue/resolve',
+        )({
+          action: 'reply',
+          taskId: 'E2E·1',
+          reply: 'The executions table. Yes, one column.',
+        });
+      // The installed copy is now behind the stored skill: the run does not go on (M8.6·2).
+      const reportFile = path.join(root, 'docs', 'tasks', REPORT);
+      const reportBefore = await fs.readFile(reportFile, 'utf8');
+      const refused = await reply();
+      expect(refused.statusCode).toBe(409);
+      // The default pipeline reviews on Codex.
+      expect(refused.json().error.skills).toEqual([
+        { phase: 'review', skill: SKILL, agent: 'codex', status: 'differs' },
+      ]);
+      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      expect(await fs.readFile(reportFile, 'utf8')).toBe(reportBefore);
+      await align(instance);
+
+      const replied = await reply();
       expect(replied.statusCode).toBe(200);
       await waitFor(async () => (await execution(instance)).state === 'completed');
 
@@ -1593,13 +1634,52 @@ describe('release gate: a disposable end-to-end drain', () => {
     }, 60_000);
   });
 
+  describe('a run starts only on aligned skills (M8.6·2)', () => {
+    it('refuses a start in a daemon that is told nothing about skills, and starts once they are installed', async () => {
+      const { root, dbPath } = await world({ reviews: [95] });
+      // The daemon as it ships: no setting, so the agents' folders are those the environment names.
+      const envHome = path.join(directory, 'env-agents-home');
+      vi.stubEnv('BAYMAX_AGENTS_HOME', envHome);
+      const instance = await daemon(dbPath, { skillAlignment: undefined });
+      const projectId = await stage(instance, root);
+      const rawStart = () =>
+        instance.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+
+      const refused = await rawStart();
+      expect(refused.statusCode).toBe(409);
+      expect(
+        (refused.json().error.skills as Array<Record<string, string>>).map((entry) => [
+          entry.phase,
+          entry.agent,
+          entry.status,
+        ]),
+      ).toEqual([
+        ['refine', 'claude', 'missing'],
+        ['implement', 'codex', 'missing'],
+        ['review', 'codex', 'missing'],
+        ['rework', 'claude', 'missing'],
+      ]);
+      expect((await execution(instance)).state).toBe('idle');
+      expect(existsSync(envHome)).toBe(false);
+
+      // Align writes where the check reads; then the same start runs to Done.
+      await align(instance);
+      expect(existsSync(path.join(envHome, '.codex', 'skills', 'review-report', 'SKILL.md'))).toBe(
+        true,
+      );
+      expect((await rawStart()).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+    }, 60_000);
+  });
+
   describe('skills are not installed while an agent is at work (M8.6·1)', () => {
-    /** A daemon whose align reads and writes under the test's own folder, never the real home. */
-    const aligned = async (controlDir: string, dbPath: string) => {
-      const home = path.join(path.dirname(controlDir), 'align-home');
-      const instance = await daemon(dbPath, {
-        skillAlignment: { homeDir: home, backupDir: path.join(home, 'backups') },
-      });
+    /**
+     * A daemon on the test's own home, and one stored skill to write: `review-report` for Claude.
+     * A start needs every skill aligned, so the copy is made to differ by a save after the start.
+     */
+    const aligned = async (dbPath: string) => {
+      const home = path.join(directory, 'agents-home');
+      const instance = await daemon(dbPath);
       const installed = path.join(home, '.claude', 'skills', 'review-report', 'SKILL.md');
       const apply = () =>
         instance.app.inject({
@@ -1615,44 +1695,49 @@ describe('release gate: a disposable end-to-end drain', () => {
         expect(response.statusCode).toBe(200);
         return response.json().data.agents[0].files[0].status as string;
       };
-      /** Everything under the stand-in home, to see that an apply wrote the named file only. */
-      const written = async () =>
-        existsSync(home) ? (await fs.readdir(home, { recursive: true })).sort() : [];
-      return { instance, home, installed, apply, previewed, written };
+      /** Saves a new version of the stored skill: the installed copy is now behind it. */
+      const edit = async () => {
+        const saved = await instance.app.inject({
+          method: 'PUT',
+          url: '/api/skills/review-report',
+          payload: { description: 'Reviews a report, as edited during the run.' },
+        });
+        expect(saved.statusCode).toBe(200);
+      };
+      /** Every file under the stand-in home with its text, to see what an apply wrote. */
+      const written = async () => {
+        const files: Record<string, string> = {};
+        for (const entry of await fs.readdir(home, { recursive: true, withFileTypes: true })) {
+          if (!entry.isFile()) continue;
+          const file = path.join(entry.parentPath, entry.name);
+          files[path.relative(home, file)] = await fs.readFile(file, 'utf8');
+        }
+        return files;
+      };
+      return { instance, installed, apply, previewed, edit, written };
     };
-    const ONE_SKILL = [
-      '.claude',
-      path.join('.claude', 'skills'),
-      path.join('.claude', 'skills', 'review-report'),
-      path.join('.claude', 'skills', 'review-report', 'SKILL.md'),
-    ];
     const REFUSAL =
       'An agent is running: skills are not written while one is at work. Wait for the phase to end, or pause the run.';
 
     it('refuses while a phase runs, also once a pause is asked for, and allows it when the run is paused', async () => {
       const { root, controlDir, dbPath } = await world({ reviews: [95], block: 'implement' });
-      const { instance, home, installed, apply, previewed, written } = await aligned(
-        controlDir,
-        dbPath,
-      );
+      const { instance, installed, apply, previewed, edit, written } = await aligned(dbPath);
       const projectId = await stage(instance, root);
-      // No run, no agent: nothing stands in the way. The file is put back as missing afterwards.
-      expect((await apply()).statusCode).toBe(200);
-      expect(await written()).toEqual(ONE_SKILL);
-      await fs.rm(home, { recursive: true });
 
       expect((await start(instance, projectId)).statusCode).toBe(202);
+      const before = await written();
       const resume = () => instance.app.inject({ method: 'POST', url: '/api/queue/resume' });
       // The implement phase is held below. Whatever these checks do, it is let go again.
       try {
         await waitFor(() => existsSync(path.join(controlDir, 'blocked-implement')));
         expect(instance.drainCoordinator!.isHarnessRunning()).toBe(true);
+        await edit();
         const running = await apply();
         expect(running.statusCode).toBe(409);
         expect(running.json().error.message).toBe(REFUSAL);
-        expect(existsSync(home)).toBe(false);
+        expect(await written()).toEqual(before);
         // The preview reads only, and answers.
-        expect(await previewed()).toBe('missing');
+        expect(await previewed()).toBe('differs');
 
         // A pause is recorded at once, but the phase goes on: the agent is still at work.
         expect(
@@ -1660,8 +1745,8 @@ describe('release gate: a disposable end-to-end drain', () => {
         ).toBe(200);
         expect((await execution(instance)).state).toBe('paused');
         expect((await apply()).statusCode).toBe(409);
-        expect(existsSync(home)).toBe(false);
-        expect(await previewed()).toBe('missing');
+        expect(await written()).toEqual(before);
+        expect(await previewed()).toBe('differs');
       } catch (error) {
         // A pause may have been asked for already; see below.
         await resume();
@@ -1676,11 +1761,15 @@ describe('release gate: a disposable end-to-end drain', () => {
         // The phase ends and the run waits between two phases: now the skill is written.
         await waitFor(() => !instance.drainCoordinator!.isHarnessRunning());
         expect((await execution(instance)).state).toBe('paused');
-        expect(await previewed()).toBe('missing');
+        expect(await previewed()).toBe('differs');
         const paused = await apply();
         expect(paused.statusCode).toBe(200);
-        expect(paused.json().data.files[0]).toMatchObject({ action: 'created', path: installed });
-        expect(await written()).toEqual(ONE_SKILL);
+        expect(paused.json().data.files[0]).toMatchObject({ action: 'replaced', path: installed });
+        // The named file was written, and no other.
+        const after = await written();
+        const file = path.join('.claude', 'skills', 'review-report', 'SKILL.md');
+        expect(after[file]).toContain('as edited during the run');
+        expect({ ...after, [file]: before[file] }).toEqual(before);
         expect(await previewed()).toBe('same');
       } catch (error) {
         await resume();
@@ -1693,21 +1782,26 @@ describe('release gate: a disposable end-to-end drain', () => {
     }, 60_000);
 
     it('allows it while the run is halted', async () => {
-      const { root, controlDir, dbPath } = await world({
+      const { root, dbPath } = await world({
         reviews: [95],
         outcomes: { review: { report: ASKS, keepBadge: true } },
       });
-      const { instance, installed, apply, previewed, written } = await aligned(controlDir, dbPath);
+      const { instance, installed, apply, previewed, edit, written } = await aligned(dbPath);
       const projectId = await stage(instance, root);
       expect((await start(instance, projectId)).statusCode).toBe(202);
       await waitFor(async () => (await execution(instance)).state === 'halted');
       expect(instance.drainCoordinator!.isHarnessRunning()).toBe(false);
-      expect(await previewed()).toBe('missing');
+      const before = await written();
+      await edit();
+      expect(await previewed()).toBe('differs');
 
       const halted = await apply();
       expect(halted.statusCode).toBe(200);
-      expect(halted.json().data.files[0]).toMatchObject({ action: 'created', path: installed });
-      expect(await written()).toEqual(ONE_SKILL);
+      expect(halted.json().data.files[0]).toMatchObject({ action: 'replaced', path: installed });
+      const after = await written();
+      const file = path.join('.claude', 'skills', 'review-report', 'SKILL.md');
+      expect(after[file]).toContain('as edited during the run');
+      expect({ ...after, [file]: before[file] }).toEqual(before);
       expect(await previewed()).toBe('same');
     }, 60_000);
   });

@@ -481,6 +481,17 @@ export class DrainCoordinator {
       : this.options.compatibility;
   }
 
+  /** The harness phases and reply turns that have started and not yet ended. */
+  private harnessesRunning = 0;
+
+  /**
+   * Whether an agent is at work now. The run's state does not say: a pause is recorded at once,
+   * while the phase that is running goes on to its end.
+   */
+  isHarnessRunning(): boolean {
+    return this.harnessesRunning > 0;
+  }
+
   /** Running, or paused between phases: either way the run owns the repository. */
   private isActive(): boolean {
     return this.status.state === 'running' || this.status.state === 'paused';
@@ -1497,9 +1508,11 @@ export class DrainCoordinator {
           return runReworkPhase(started);
       }
     };
+    this.harnessesRunning += 1;
     try {
       return { ...(await runPhase()), ...reported };
     } finally {
+      this.harnessesRunning -= 1;
       // Whatever the runner did, including returning before it reached the adapter.
       output.close();
     }

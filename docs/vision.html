@@ -40,7 +40,7 @@
     <h1>Baymax</h1>
     <p style="color:var(--muted); margin: 8px 0 0; font-style: italic;">
       Working draft. Living document.<br>
-      Last updated: 2026-09-21
+      Last updated: 2026-10-09
     </p>
     <div class="meta-row">
       <span><b>Owner</b> — Sandro Almeida</span>
@@ -85,7 +85,7 @@
 
   <div class="principle">
     <b>Statuses on disk are the only state machine.</b>
-    <p>State is never held in volatile memory. If the Baymax process halts, crashes, or restarts, it resumes immediately from the exact HTML status badges on disk (<code>Open</code> → <code>Ready</code> → <code>In progress</code> → <code>In Review</code> → <code>QA</code> → <code>Done</code>).</p>
+    <p>State is never held in volatile memory. If the Baymax process halts, crashes, or restarts, it resumes immediately from the exact HTML status badges on disk (<code>Open</code> → <code>Ready</code> → <code>In progress</code> → <code>In Review</code> → <code>QA</code> → <code>Done</code>). The badges remain the only lifecycle state. SQLite holds the record of what was run beside them: each execution with its exact command, its session ID, and the review rounds Baymax saw fail. Two things only are read from those records to decide what runs. One is the count of failed review rounds: it decides whether a report that a review sent back goes to rework, and when the round limit is reached. The other is the session of the agent that halted, for a reply: the turn runs in that session, as the phase that halted, with the harness, model, effort and sandbox its record holds. Everything else is still read from the badge.</p>
   </div>
   <div class="principle">
     <b>Specialized harnesses per phase.</b>
@@ -105,7 +105,7 @@
   </div>
   <div class="principle">
     <b>Hard halt on ambiguity or repeated failure.</b>
-    <p>After three failed review rounds or upon encountering a clarifying question (<code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code>), Baymax halts immediately and waits for human guidance instead of thrashing.</p>
+    <p>After three failed review rounds or upon encountering a clarifying question (<code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code>), Baymax halts immediately and waits for human guidance instead of thrashing. An agent can also say so itself: a phase that runs on Claude Code or Codex ends with a short outcome report, and one that asks the owner a question, or says it stopped, halts the run even when the process exited cleanly. A phase on OpenCode or a home-lab model is not asked for a report: it halts the run only as before, through what it writes into the task report or by failing. The owner answers in the agent's own session, one turn at a time, or retries, skips or aborts. The three rounds are Baymax's own count of the reviews it saw fail, kept beside the headings in the report, so a reviewer that words its heading differently is still counted.</p>
   </div>
   <div class="principle">
     <b>Transparent cost attribution across all compute models.</b>
@@ -147,7 +147,9 @@
         <li><b>Granular Cost Management &amp; Attribution:</b> Comprehensive spend tracking broken down by <b>task</b>, <b>milestone</b>, and <b>project</b>. Accurately calculates direct pay-per-token API consumption (input, output, reasoning, and cached tokens) and models subsidized flat-rate monthly subscriptions (e.g. Claude Pro/Max, ChatGPT Plus/Pro, GitHub Copilot) via split/amortized allocation, alongside zero-cost home-lab compute.</li>
         <li><b>Pluggable Harness Adapter Layer:</b> Subprocess and streaming manager supporting Claude Code, Codex, Antigravity, and OpenCode (providing access to DeepSeek, Qwen, Kimi, and open-weights models) CLI runners.</li>
         <li><b>Live Console Streaming:</b> Real-time stdout/stderr streaming of the currently executing agent harness with pause, resume, and halt controls.</li>
-        <li><b>Interactive Halt Resolution UI:</b> Direct intervention modal for addressing <code>&lt;!-- CLARIFY --&gt;</code> questions and <code>Needs human input</code> review notes without touching raw files.</li>
+        <li><b>Interactive Halt Resolution UI:</b> Direct intervention modal for addressing <code>&lt;!-- CLARIFY --&gt;</code> questions and <code>Needs human input</code> review notes without touching raw files. When the agent itself asked, the modal shows its questions and takes a reply, which continues that agent's session for one more turn (Claude Code and Codex).</li>
+        <li><b>Run Details &amp; Transcripts:</b> A page for each task that lists every execution of it with the exact command that was run, its session, its outcome and its full transcript, so the owner can see what an agent was asked and what it did.</li>
+        <li><b>Skill Registry &amp; Alignment:</b> The skill each phase runs is stored and versioned in Baymax, edited in a Skills tab, and written into the skills folders of Claude Code and Codex on request, with a preview and a backup. A run starts only when the copies installed for its Claude Code and Codex stages are the stored ones. For a stage on OpenCode or a home-lab model Baymax writes no skill and checks none.</li>
       </ul>
     </div>
     <div class="card">
@@ -257,7 +259,7 @@
       <tr>
         <td><b>Harness Execution</b></td>
         <td><span class="badge badge--good">Headless CLI</span></td>
-        <td>Spawns CLI binaries (<code>claude -p</code>, <code>opencode run</code>, <code>codex</code>, <code>agy</code>) as non-interactive subprocesses per phase, streaming stdout/stderr over WebSockets to the web dashboard. Preserves subsidized user subscriptions (Claude Pro/Max, ChatGPT Plus, Copilot), leverages native agent tool loops, guarantees fresh-context isolation for reviews, and ensures deterministic completion via exit codes. Halts are mediated via disk badges and UI modals rather than interactive terminal prompts.</td>
+        <td>Spawns CLI binaries (<code>claude -p</code>, <code>opencode run</code>, <code>codex</code>, <code>agy</code>) as non-interactive subprocesses per phase, streaming stdout/stderr over WebSockets to the web dashboard. Preserves subsidized user subscriptions (Claude Pro/Max, ChatGPT Plus, Copilot), leverages native agent tool loops, guarantees fresh-context isolation for reviews, and ensures deterministic completion via exit codes. Halts are mediated via disk badges and UI modals rather than interactive terminal prompts. Since M8 the owner can also answer a halted agent: Baymax continues the same CLI session for one turn (<code>claude --resume</code>, <code>codex exec resume</code>) with the owner's reply as the prompt. Each turn is again a non-interactive subprocess that runs to its end, so a phase stays a headless run and there is still no terminal emulation and no prompt typed into a live process.</td>
       </tr>
       <tr>
         <td><b>Backend Runtime</b></td>
@@ -267,7 +269,7 @@
       <tr>
         <td><b>Storage &amp; Ledger</b></td>
         <td><span class="badge badge--good">Local SQLite</span></td>
-        <td>Provides ACID transactional persistence, schema migrations, and relational queries for projects, catalog links, saved pipeline presets, queued tasks, and the multi-tier cost ledger (task, milestone, project) without requiring an external database server.</td>
+        <td>Provides ACID transactional persistence, schema migrations, and relational queries for projects, catalog links, saved pipeline presets, queued tasks, and the multi-tier cost ledger (task, milestone, project) without requiring an external database server. Since M8 it also holds the execution records with their session IDs and review verdicts, and the skills with their versions.</td>
       </tr>
     </tbody>
   </table>

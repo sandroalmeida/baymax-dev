@@ -28,6 +28,8 @@ import {
 } from './components/HarnessRegistryView.js';
 import { CostBreakdownView } from './components/CostBreakdownView.js';
 import { PipelineListView } from './components/PipelineListView.js';
+import { SkillListView } from './components/SkillListView.js';
+import type { SkillsLeaveGuard } from './components/SkillPage.js';
 import { ModelPricesView } from './components/ModelPricesView.js';
 import type { CostViewMode } from './components/CostToggle.js';
 import type { CombinedCostSummaryResponse } from './types/cost.js';
@@ -171,6 +173,17 @@ export function App({
   initialCostViewMode,
 }: AppProps): React.JSX.Element {
   const [activeTab, setActiveTab] = useState<NavigationTab>(initialTab);
+  /** Set by the Skills tab while it is shown: it asks before a changed skill form is discarded. */
+  const skillsLeaveGuard = React.useRef<SkillsLeaveGuard | null>(null);
+  /**
+   * Takes the Skills tab away with `go`: at once, or after the owner agreed to discard a form.
+   * The ref says whether the tab is shown now; the tab clears it when it goes.
+   */
+  const leavingSkills = (go: () => void) => {
+    const guard = skillsLeaveGuard.current;
+    if (guard) guard(go);
+    else go();
+  };
   // The task whose run details page is open; it is shown in place of the current tab's content.
   const [runDetailsTask, setRunDetailsTask] = useState<{
     id: string;
@@ -658,7 +671,7 @@ export function App({
       setProjectError('Stop the current queue before switching repositories.');
       // The refusal is shown on Settings; a run details page must not stay in front of it.
       setRunDetailsTask(null);
-      setActiveTab('settings');
+      leavingSkills(() => setActiveTab('settings'));
       return;
     }
     setProjectBusy(true);
@@ -681,7 +694,7 @@ export function App({
     } catch (error) {
       setProjectError(error instanceof Error ? error.message : String(error));
       setRunDetailsTask(null);
-      setActiveTab('settings');
+      leavingSkills(() => setActiveTab('settings'));
     } finally {
       setProjectBusy(false);
     }
@@ -946,9 +959,14 @@ export function App({
       queueCount={queueCount}
       activeTab={activeTab}
       onTabChange={(tab) => {
-        // Choosing a tab leaves the run details page.
-        setRunDetailsTask(null);
-        setActiveTab(tab);
+        const change = () => {
+          // Choosing a tab leaves the run details page.
+          setRunDetailsTask(null);
+          setActiveTab(tab);
+        };
+        // A changed skill form is not dropped by a click on another tab without a question.
+        if (tab === 'skills') change();
+        else leavingSkills(change);
       }}
       isExecuting={isExecuting}
     >
@@ -1197,6 +1215,26 @@ export function App({
               setQueueReloadToken((token) => token + 1);
             }}
           />
+        </section>
+      )}
+
+      {!runDetailsTask && activeTab === 'skills' && (
+        <section
+          className="baymax-view baymax-view--skills"
+          id="view-skills"
+          role="tabpanel"
+          aria-labelledby="tab-skills"
+          data-testid="view-skills"
+        >
+          <div className="baymax-hero">
+            <h2>Skills</h2>
+            <p>
+              The skill behind each pipeline stage, with its versions. Skills are shared by every
+              project.
+            </p>
+          </div>
+
+          <SkillListView leaveGuard={skillsLeaveGuard} />
         </section>
       )}
 

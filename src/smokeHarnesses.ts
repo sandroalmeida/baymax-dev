@@ -1,5 +1,11 @@
 import path from 'node:path';
-import { SmokeRefusedError, runHarnessSmoke, writeMatrix } from './supervisor/smoke.js';
+import {
+  SmokeRefusedError,
+  daemonDbPath,
+  runHarnessSmoke,
+  storedPhaseSkills,
+  writeMatrix,
+} from './supervisor/smoke.js';
 
 // Opt-in live check of the installed harness CLIs; see docs/harness-compatibility.html.
 try {
@@ -10,7 +16,12 @@ try {
       return model ? [[harness, model]] : [];
     }),
   );
-  const matrix = await runHarnessSmoke({ log: (line) => console.log(line), probeModels });
+  const matrix = await runHarnessSmoke({
+    log: (line) => console.log(line),
+    probeModels,
+    // The installed phase skills are compared with what the daemon stores, when it stores any.
+    skills: storedPhaseSkills(daemonDbPath()),
+  });
   const written = await writeMatrix(matrix, path.resolve('docs'));
   console.log(`Wrote ${written.join(' and ')}`);
 } catch (error) {

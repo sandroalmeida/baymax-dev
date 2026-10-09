@@ -18,7 +18,12 @@ export default defineConfig({
     environment: 'node',
     // The suite's own Baymax data directory: a test that takes the default never writes to the
     // real one (~/.baymax), where an installed daemon keeps its database.
-    env: { BAYMAX_HOME: path.join(os.tmpdir(), 'baymax-test-home') },
+    // And its own home for the agents' folders: a test that takes align's default never writes
+    // into the real ~/.claude/skills or ~/.codex/skills.
+    env: {
+      BAYMAX_HOME: path.join(os.tmpdir(), 'baymax-test-home'),
+      BAYMAX_AGENTS_HOME: path.join(os.tmpdir(), 'baymax-test-agents-home'),
+    },
     // Only UI tests opt in to happy-dom (per-file pragma); they never load pages over the network.
     environmentOptions: {
       happyDOM: {

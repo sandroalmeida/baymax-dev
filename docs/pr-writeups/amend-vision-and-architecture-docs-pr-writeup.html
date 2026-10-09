@@ -1,0 +1,1355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Amend the vision and architecture for sessions and skills</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Amend the vision and architecture for sessions and skills</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m8/m8.7-release-proof/task-amend-vision-and-architecture-docs.html"><code>task-amend-vision-and-architecture-docs.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 changed (documents only; no code)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+132</span> / <span style="color:var(--bad)">−24</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The vision, the architecture, the specs mockup and the README now say what M8 built: a phase is still one
+       headless run, the owner answers a halted agent by continuing its session one turn at a time, skills live
+       in SQLite and are written into the skills folders of Claude Code and Codex, and Baymax keeps its own count of review rounds. No
+       code changes. Every changed passage is shown below, old beside new, as plain text taken from the diff.
+       <b>These are the owner's documents: nothing here is committed until the owner approves it.</b> The
+       passages to read hardest are the vision's first and sixth principles and the four new rows of the
+       decision log, which carry the owner's name.</p>
+  </div>
+
+  <div class="callout callout--warn">
+    <b>Waiting for the owner's approval.</b> The report's last acceptance criterion is unticked on purpose.
+    A review can pass the wording; it cannot approve it. To approve: tick that criterion in the report and run
+    <code>/commit-push-task</code>. To change something: say which passage, and it is redone.
+  </div>
+
+  <h2>Why</h2>
+  <p>The settled decisions were written on 2026-09-21 and 2026-09-22, before M8. They say halts are handled
+     through disk badges and UI modals, and the decision log rejects terminal emulation. M8 kept both and added
+     to them, and the documents did not say so.</p>
+  <ul>
+    <li>A reader of the vision could not learn that an agent can be answered in its own session, or that skills are stored and versioned.</li>
+    <li>The architecture's flow for a halt named a route that does not exist (<code>POST /api/tasks/clarify</code>); the route is <code>POST /api/queue/resolve</code>.</li>
+    <li>The README said twice that the socket carries user input. The server takes <code>subscribe</code>, <code>unsubscribe</code> and <code>ping</code> and nothing else, and the console sets <code>disableStdin</code>.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m8/m8.7-release-proof/task-amend-vision-and-architecture-docs.html"><code>task-amend-vision-and-architecture-docs.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Vision and architecture as of M1: halts by badge and modal only; SQLite holds configuration, queue and costs.</li>
+        <li>Data model without <code>executions</code>, <code>skills</code> or <code>skill_versions</code>; three flows; five frame types; three halt entries.</li>
+        <li>README: “bidirectional … user input” in two lines.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The same decisions, each with a sentence on what M8 added; the state principle said in three places.</li>
+        <li>The three tables and the stage columns; Flow 3 corrected and Flows 4 and 5 added; <code>task:event</code>; the three halt reasons; four dated rows in the decision log, the eight older rows untouched.</li>
+        <li>README: the socket carries output and events, and takes no input.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Each passage is the text of the diff with the markup taken out and the
+    lines left to wrap in the pane; the line number is where the passage begins in the file as it is now. Where a paragraph only
+    gained sentences, the new sentences are the ones at its end. The “Last updated” dates changed from
+    2026-09-21 to 2026-10-09 in the three documents and are not shown.</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">docs/vision.html</span></h3>
+      <p>Five passages. No principle is removed or reworded; the first and the sixth gain sentences, the scope
+         list gains two items, and two rows of the decisions table gain a sentence each.</p>
+      <p><b>Core principles, the first: statuses on disk</b> <span style="color:var(--muted)">(line 88 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">State is never held in volatile memory. If the Baymax process halts, crashes, or restarts, it resumes immediately from the exact HTML status badges on disk (Open → Ready → In progress → In Review → QA → Done).</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">State is never held in volatile memory. If the Baymax process halts, crashes, or restarts, it resumes immediately from the exact HTML status badges on disk (Open → Ready → In progress → In Review → QA → Done). The badges remain the only lifecycle state. SQLite holds the record of what was run beside them: each execution with its exact command, its session ID, and the review rounds Baymax saw fail. Two things only are read from those records to decide what runs. One is the count of failed review rounds: it decides whether a report that a review sent back goes to rework, and when the round limit is reached. The other is the session of the agent that halted, for a reply: the turn runs in that session, as the phase that halted, with the harness, model, effort and sandbox its record holds. Everything else is still read from the badge.</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/vision.html:88</span></div>
+        <p><b>“The one thing taken from those records” is not what the code does: two things are taken,
+           and the count does more than the limit.</b> A reply continues the session of the halted
+           task's newest execution, and everything the turn runs with comes from that execution's
+           record: the session ID, the phase, the harness, the model, the effort and the sandbox
+           (<code>sessionToContinue</code>, <code>src/orchestrator/drainCoordinator.ts</code>, lines 966
+           to 1087). The run then takes the phase from the reply: “the phase is the one that halted,
+           not the one the badge would start” (the same file, line 1311). The store's own comment says
+           the records are read to decide what runs “in two places only”
+           (<code>src/db/executions.ts</code>, lines 224 to 229), and so does the README of this bundle
+           (line 253: “Two things only are read from them to decide what runs”). The count, too,
+           decides more than the limit. With the badge at <code>In progress</code> and no heading
+           Baymax can read, no recorded round halts the run as an interrupted implementation, and one
+           recorded round sends the report to rework (<code>src/orchestrator/stateMachine.ts</code>,
+           lines 156 to 191; <code>test/drain-state-machine.test.ts</code>, lines 279 to 311; README
+           line 141). So the records can decide whether a phase is dispatched at all.</p>
+        <p style="margin-top:8px;">This is the sentence the owner is asked to read hardest, and focus
+           area ① below repeats it as an assurance (“the one place where a record, not a badge,
+           changes what the run does next”). Wanted: the principle names both uses, as the README
+           does, and says that the count also decides whether a report sent back goes to rework; focus
+           area ① is corrected with it. Pillar 1 and section 06 of the architecture are not wrong as
+           they stand (“a phase is still chosen from the badge”, “the one count”), but the three
+           places should say the same thing once this one is right.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The vision's first principle now names both uses, in the README's own words: “Two things only are read from those records to decide what runs.” One is the count of failed review rounds, which decides whether a report a review sent back goes to rework and when the round limit is reached. The other is the halted agent's session for a reply: the turn runs in that session, as the phase that halted, with the harness, model, effort and sandbox its record holds. Pillar 1 and section 06 of the architecture now say the same two things, and focus area ① below is rewritten: it no longer says the count is the one place where a record changes what the run does.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/vision.html:88</span></div>
+        <p><b>Second round: the two uses are the only two.</b> Every call on the execution records in
+           <code>src/</code> was listed. Two of them decide what runs:
+           <code>countFailedReviews</code> (<code>src/orchestrator/drainCoordinator.ts</code>, line
+           1947, read by the task's state machine, lines 1284 to 1288) and
+           <code>latestForQueueItem</code> (line 988, in <code>sessionToContinue</code>). The others
+           write a record, serve the read-only routes, or work out the cost of a Codex turn. The run
+           takes the phase and the stage from the reply, as the sentence says (lines 1333 to 1337).
+           Pillar 1 and section 06 of the architecture say the same two things.</p>
+        <p style="margin-top:8px;">For the owner, and not asked of the author. “Everything else is
+           still read from the badge” is about which phase a task runs next. The queue order and each
+           task's pipeline were in SQLite before M8 and still are, and a halt is also read from what
+           the report holds beside its badge: a <code>&lt;!-- CLARIFY --&gt;</code> block, a blocked
+           self-check, the score of the newest review before finalize. The principle said “badges”
+           for all of that before M8 too.</p>
+      </div>
+      <p><b>Core principles, the sixth: hard halt</b> <span style="color:var(--muted)">(line 108 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">After three failed review rounds or upon encountering a clarifying question (&lt;!-- CLARIFY --&gt; or Needs human input), Baymax halts immediately and waits for human guidance instead of thrashing.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">After three failed review rounds or upon encountering a clarifying question (&lt;!-- CLARIFY --&gt; or Needs human input), Baymax halts immediately and waits for human guidance instead of thrashing. An agent can also say so itself: a phase that runs on Claude Code or Codex ends with a short outcome report, and one that asks the owner a question, or says it stopped, halts the run even when the process exited cleanly. A phase on OpenCode or a home-lab model is not asked for a report: it halts the run only as before, through what it writes into the task report or by failing. The owner answers in the agent&#x27;s own session, one turn at a time, or retries, skips or aborts. The three rounds are Baymax&#x27;s own count of the reviews it saw fail, kept beside the headings in the report, so a reviewer that words its heading differently is still counted.</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/vision.html:108</span></div>
+        <p><b>“Each phase ends with a short outcome report” holds for Claude Code and Codex only.</b>
+           A phase is asked for the report only when its adapter says how it takes a schema
+           (<code>requestOutcomeReport</code>, <code>src/orchestrator/outcomeReport.ts</code>, lines 175
+           to 195), and only the Claude Code and Codex adapters do
+           (<code>src/supervisor/adapters/claude.ts</code>, line 32; <code>codex.ts</code>, line 19).
+           An OpenCode or home-lab phase is asked nothing, and no report is read from it whatever its
+           last message looks like (<code>test/outcome-report.test.ts</code>, lines 541 to 552; README
+           lines 123 and 137: “Every Claude and Codex phase must end with an outcome report”,
+           “OpenCode and home-lab stages are never asked for one”). An agent on a home-lab model
+           therefore cannot halt the run by saying it needs the owner, which is what this principle
+           now promises of every phase. The same wording is in two more places: section 09 of the
+           architecture (“Each agent phase ends with a short structured report”, line 539) and the
+           halt card of the specs mockup (“the outcome report it ends each phase with”, line 677).</p>
+        <p style="margin-top:8px;">The skills are written with the same reach and have the same limit.
+           Baymax writes a skill for Claude Code and for Codex and for no other agent, and a stage on
+           OpenCode or a home-lab model is not checked before a start (<code>ALIGN_AGENTS</code> and
+           <code>UNSUPPORTED_ALIGN_AGENTS</code>, <code>src/skills/render.ts</code>, lines 3 to 11;
+           <code>alignAgentOfHarness</code>, <code>src/skills/install.ts</code>, lines 126 to 134;
+           README line 310). “Each agent's own skills folder” (this file, line 152; Flow 5 and the
+           second new row of the decision log in the architecture) and “every stage's skill” (Flow 5)
+           say more than that. For such a stage Baymax writes nothing and checks nothing, so whatever
+           its agent reads as the skill is still kept outside Baymax, which is the alternative that
+           row rejects.</p>
+        <p style="margin-top:8px;">Wanted: each of these sentences names the two agents, as the reply
+           item of this file's scope list already does with “(Claude Code and Codex)”, and one of them
+           says what an OpenCode or home-lab stage does not get.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in every place this note names. The vision's sixth principle says “a phase that runs on Claude Code or Codex ends with a short outcome report” and that a phase on OpenCode or a home-lab model is not asked for one. Section 09 of the architecture and Flow 3 name the two agents, and section 09 says an OpenCode or home-lab stage is not asked. The specs mockup's card and its description say “an agent on Claude Code or Codex”. For the skills: the vision's scope item, Flow 5 and the second new row of the decision log now say the skills folders of Claude Code and Codex, a check of the stages that run on those two, and that for a stage on OpenCode or a home-lab model Baymax writes no skill and checks none.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/vision.html:108</span></div>
+        <p><b>Second round. The sentence on answering now stands after the one on OpenCode, and reads
+           as if it held for every agent.</b> “The owner answers in the agent's own session, one turn
+           at a time, or retries, skips or aborts” used to come straight after the agent that asks.
+           The last round put the sentence on OpenCode and home-lab phases between the two, so “the
+           agent” now reads as any agent that halted. A session is continued on Claude Code and Codex
+           only: a reply to an execution of any other harness is refused
+           (<code>replyCommand</code>, <code>src/supervisor/compatibility.ts</code>, lines 129 to 149;
+           <code>sessionToContinue</code>, <code>src/orchestrator/drainCoordinator.ts</code>, lines
+           1057 to 1062; README line 289). The scope item of this file says so (“Claude Code and
+           Codex”), and so does Flow 4 of the architecture.</p>
+        <p style="margin-top:8px;">Optional: put the sentence back before the one on OpenCode, or
+           give it the two names. It does not block. The sentence offers the three other actions
+           beside the reply, and the same page names the two agents twice.</p>
+      </div>
+      <p><b>In scope: the halt resolution item, and two new items</b> <span style="color:var(--muted)">(line 150 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Interactive Halt Resolution UI: Direct intervention modal for addressing &lt;!-- CLARIFY --&gt; questions and Needs human input review notes without touching raw files.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Interactive Halt Resolution UI: Direct intervention modal for addressing &lt;!-- CLARIFY --&gt; questions and Needs human input review notes without touching raw files. When the agent itself asked, the modal shows its questions and takes a reply, which continues that agent&#x27;s session for one more turn (Claude Code and Codex).
+
+Run Details &amp; Transcripts: A page for each task that lists every execution of it with the exact command that was run, its session, its outcome and its full transcript, so the owner can see what an agent was asked and what it did.
+
+Skill Registry &amp; Alignment: The skill each phase runs is stored and versioned in Baymax, edited in a Skills tab, and written into the skills folders of Claude Code and Codex on request, with a preview and a backup. A run starts only when the copies installed for its Claude Code and Codex stages are the stored ones. For a stage on OpenCode or a home-lab model Baymax writes no skill and checks none.</span></code></pre>
+        </div>
+      </div>
+      <p><b>Architectural decisions: Harness Execution</b> <span style="color:var(--muted)">(line 262 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Spawns CLI binaries (claude -p, opencode run, codex, agy) as non-interactive subprocesses per phase, streaming stdout/stderr over WebSockets to the web dashboard. Preserves subsidized user subscriptions (Claude Pro/Max, ChatGPT Plus, Copilot), leverages native agent tool loops, guarantees fresh-context isolation for reviews, and ensures deterministic completion via exit codes. Halts are mediated via disk badges and UI modals rather than interactive terminal prompts.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Spawns CLI binaries (claude -p, opencode run, codex, agy) as non-interactive subprocesses per phase, streaming stdout/stderr over WebSockets to the web dashboard. Preserves subsidized user subscriptions (Claude Pro/Max, ChatGPT Plus, Copilot), leverages native agent tool loops, guarantees fresh-context isolation for reviews, and ensures deterministic completion via exit codes. Halts are mediated via disk badges and UI modals rather than interactive terminal prompts. Since M8 the owner can also answer a halted agent: Baymax continues the same CLI session for one turn (claude --resume, codex exec resume) with the owner&#x27;s reply as the prompt. Each turn is again a non-interactive subprocess that runs to its end, so a phase stays a headless run and there is still no terminal emulation and no prompt typed into a live process.</span></code></pre>
+        </div>
+      </div>
+      <p><b>Architectural decisions: Storage &amp; Ledger</b> <span style="color:var(--muted)">(line 272 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Provides ACID transactional persistence, schema migrations, and relational queries for projects, catalog links, saved pipeline presets, queued tasks, and the multi-tier cost ledger (task, milestone, project) without requiring an external database server.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Provides ACID transactional persistence, schema migrations, and relational queries for projects, catalog links, saved pipeline presets, queued tasks, and the multi-tier cost ledger (task, milestone, project) without requiring an external database server. Since M8 it also holds the execution records with their session IDs and review verdicts, and the skills with their versions.</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">docs/architecture.html</span></h3>
+      <p>Fourteen passages. Two sentences are replaced because they were wrong: Flow 3's way out named
+         <code>POST /api/tasks/clarify</code>, a route the daemon does not have, and the Core Daemon Server
+         entry spoke of “bidirectional control signals” on the socket (replaced in the first review round).
+         Everything else is added.</p>
+      <p><b>Pillar 1</b> <span style="color:var(--muted)">(line 158 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Traces to Vision Principle 1. The daemon holds zero critical task state in volatile memory. If the server crashes, reboots, or is killed mid-run, it restarts and re-greps the HTML status badges on disk (Open → Ready → In progress → In Review → QA → Done), resuming execution with 100% fidelity.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Traces to Vision Principle 1. The daemon holds zero critical task state in volatile memory. If the server crashes, reboots, or is killed mid-run, it restarts and re-greps the HTML status badges on disk (Open → Ready → In progress → In Review → QA → Done), resuming execution with 100% fidelity. The badges remain the only lifecycle state. SQLite also holds the execution records, their session IDs and the count of failed review rounds, as a record of what was run. Two things only are read from those records to decide what runs: the count of failed review rounds, and the halted agent&#x27;s session for a reply (see 06). Everything else is still chosen from the badge.</span></code></pre>
+        </div>
+      </div>
+      <p><b>02 Components: Core Daemon Server (added in the first review round)</b> <span style="color:var(--muted)">(line 257 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Node.js service built with Fastify. Exposes REST routes for CRUD operations on projects, catalogs, and pipelines, and manages persistent WebSocket connections for live process telemetry and bidirectional control signals.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Node.js service built with Fastify. Exposes REST routes for CRUD operations on projects, catalogs, and pipelines, and manages persistent WebSocket connections for live process telemetry. The socket carries no control signals: pause, resume and every halt resolution go over the REST routes.</span></code></pre>
+        </div>
+      </div>
+      <p><b>03 Data model: the opening sentence</b> <span style="color:var(--muted)">(line 284 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">All persistent system configuration, queue order, and economic records reside in local SQLite. Task lifecycle state remains strictly on disk within the task HTML documents.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">All persistent system configuration, queue order, and economic records reside in local SQLite. Task lifecycle state remains strictly on disk within the task HTML documents. Since M8, SQLite also holds one record for each harness execution, with its session ID, and the skills each phase runs.</span></code></pre>
+        </div>
+      </div>
+      <p><b>03 Data model: columns added to <code>pipelines</code></b> <span style="color:var(--muted)">(line 311 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">  -- M8: the sandbox mode each stage runs with (or NULL), and the key of the skill it runs
+  refine_sandbox  TEXT, refine_skill TEXT NOT NULL DEFAULT &#x27;refine-report&#x27;,
+  implement_sandbox TEXT, implement_skill TEXT NOT NULL DEFAULT &#x27;implement-report&#x27;,
+  review_sandbox  TEXT, review_skill TEXT NOT NULL DEFAULT &#x27;review-report&#x27;,
+  rework_sandbox  TEXT, rework_skill TEXT NOT NULL DEFAULT &#x27;address-report-review&#x27;,</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:311</span></div>
+        <p>Two of the eight columns are named, with a comment for the other six. The lines just above
+           list each stage's harness, model and effort in full, and the default is not the same for
+           each stage: <code>implement_skill</code> defaults to <code>implement-report</code>,
+           <code>review_skill</code> to <code>review-report</code> and <code>rework_skill</code> to
+           <code>address-report-review</code> (migration 020, lines 13 to 16). A reader who searches
+           the page for <code>review_sandbox</code> or <code>rework_skill</code> finds nothing.
+           Optional: one line for each stage, in the form of the lines above.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken. The block lists the sandbox and the skill column of each of the four stages, one line for a stage, with the default each skill column has in migration 020.</p>
+        </div>
+      </div>
+      <p><b>03 Data model: the three tables M8 added</b> <span style="color:var(--muted)">(line 353 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">);
+
+-- Added in M8.
+
+executions (             -- one row for each harness run, reply turns included
+  id              TEXT PRIMARY KEY,
+  run_id          TEXT,
+  project_id      TEXT,
+  queue_id        TEXT,
+  task_id         TEXT,
+  task_file       TEXT NOT NULL,
+  phase           TEXT NOT NULL, -- refine, implement, review, rework
+  harness         TEXT NOT NULL,
+  model           TEXT NOT NULL,
+  effort          TEXT,
+  sandbox         TEXT,
+  command         TEXT NOT NULL, -- the binary, and its full argument list:
+  args_json       TEXT NOT NULL DEFAULT &#x27;[]&#x27;,
+  cwd             TEXT NOT NULL,
+  env_json        TEXT NOT NULL DEFAULT &#x27;{}&#x27;,
+  state           TEXT NOT NULL DEFAULT &#x27;running&#x27;,
+  started_at      TEXT NOT NULL,
+  ended_at        TEXT,
+  duration_ms     INTEGER,
+  exit_code       INTEGER,
+  signal          TEXT,
+  timed_out       INTEGER NOT NULL DEFAULT 0,
+  halt_reason     TEXT,
+  session_id      TEXT,          -- the CLI&#x27;s own session, which a reply continues
+  outcome_report_json TEXT,      -- what the agent reported at the end of the phase
+  reported        INTEGER,
+  review_verdict  TEXT,          -- promoted (QA) or failed (In progress); NULL for any other badge
+  review_confidence INTEGER,
+  continues_execution_id TEXT,   -- for a reply turn: the execution whose session it continues
+  skill_key       TEXT,          -- the skill the run was started with, and its version
+  skill_version   INTEGER
+);
+
+skills (
+  key             TEXT PRIMARY KEY,
+  is_builtin      INTEGER NOT NULL DEFAULT 0,
+  current_version INTEGER NOT NULL,
+  created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+skill_versions (         -- every saved version is kept
+  skill_key       TEXT NOT NULL REFERENCES skills(key),
+  version         INTEGER NOT NULL,
+  name            TEXT NOT NULL,
+  description     TEXT NOT NULL,
+  body            TEXT NOT NULL,
+  content_hash    TEXT NOT NULL,
+  created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (skill_key, version)</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:355</span></div>
+        <p>Read against the migrations, column by column. The 31 columns of <code>executions</code>
+           (011, 012, 015 to 018 and 020), the five of <code>skills</code> and the seven of
+           <code>skill_versions</code> with its key (019) are there with the type, the
+           <code>NOT NULL</code> and the default each migration gives, and no column is named that no
+           migration creates. Every name the documents newly use is in <code>src/</code>; the search is
+           in the note on what this review ran.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted; nothing asked. The comment on <code>review_verdict</code> changed with the note on the decision log below: it now says <code>NULL</code> for any other badge.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:328</span></div>
+        <p>One column that M8 added is named nowhere: <code>cost_ledger.is_estimated</code> (migration
+           013, 2026-10-06, from #M8.1·2). The report asks only for the stage columns of
+           <code>pipelines</code>, and the data model lists the cost table under its old name
+           <code>cost_records</code>, which the report leaves alone, so criterion 2 does not ask for
+           it and this does not block. It is an addition of M8, though, not history of M1 to M7. It
+           belongs in “Left as it is, for the owner to decide”, so that the owner leaves it out
+           knowingly.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken as asked: <code>cost_ledger.is_estimated</code> (migration 013) is now named under “Left as it is, for the owner to decide”, with the reason it was left out: the cost table is listed under its old name, which the report leaves alone.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:311, 357</span></div>
+        <p>Second round, read against the migrations again. The four new lines of
+           <code>pipelines</code> hold the eight columns of migrations 014 and 020, each skill column
+           with the default it has there. All 51 columns of the two blocks are in the migration that
+           creates them, with its type, its <code>NOT NULL</code> and its default; the three tables
+           are created by 011 and 019. Migrations 011 to 020 add nothing else but
+           <code>cost_ledger.is_estimated</code>, which this page now names under “Left as it
+           is”.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:311, 357</span></div>
+        <p><b>Second round, on how this page shows the two blocks of table definitions.</b> The first
+           review let these two panes keep their long lines, and they do: in Chrome at 1440 px a pane
+           is 388 px wide, and the two blocks need 684 and 749. What is out of sight is not padding.
+           In the first block it is the default of all four skill columns, which the last round added
+           (the lines stop at or before “TEXT NOT NULL D”). In the second it is the end of nine
+           comments,
+           among them the one on <code>review_verdict</code> that the last round changed. A pane does
+           scroll sideways, and macOS shows no scrollbar until it is used.</p>
+        <p style="margin-top:8px;">Optional: both blocks have nothing under “Before”, so their
+           “After” pane can take the whole width of the tour (786 px), where both fit. For the owner
+           until then: scroll these two panes sideways, or read lines 311 to 315 and 355 to 408 of
+           <code>docs/architecture.html</code> itself, where the block has its full 862 px.</p>
+      </div>
+      <p><b>03 Data model: where a transcript is</b> <span style="color:var(--muted)">(line 409 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">The transcript of an execution is not in SQLite: it is a file named by the execution&#x27;s ID, in transcripts/ beside the database file.</span></code></pre>
+        </div>
+      </div>
+      <p><b>04 Key flows: Flow 3, and the new Flows 4 and 5</b> <span style="color:var(--muted)">(line 433 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Trigger: Agent writes &lt;!-- CLARIFY --&gt; or Needs human input into task doc.
+
+Path: Drain Engine detects halt marker on disk → Halts queue → Pushes WebSocket task:halt event → Web Cockpit opens intervention modal.
+
+Success: Developer enters clarification answer → Dashboard sends POST /api/tasks/clarify → Server updates task HTML document on disk → Resumes queue.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Trigger: Agent writes &lt;!-- CLARIFY --&gt; or Needs human input into task doc. Since M8 also: the outcome report that a Claude Code or Codex agent ends its phase with says it needs an owner decision (NEEDS_OWNER_DECISION) or that it stopped (AGENT_HALTED). That holds on exit code 0 and whatever the badge says; a run that failed or ran out of time keeps its own reason.
+
+Path: Drain Engine detects halt marker on disk, or reads the outcome report → Halts queue → Pushes WebSocket task:halt event, with the agent&#x27;s summary and questions when it gave them → Web Cockpit opens intervention modal.
+
+Success: Developer chooses an action in the modal → Dashboard sends POST /api/queue/resolve with retry, skip, abort, clarify, approve or reply → for clarify, the server writes the answers into the task HTML document on disk → the run goes on, or ends for abort.
+
+Flow 4 — Reply in the Agent&#x27;s Session (M8)
+
+Trigger: The run is halted on a reason a reply can answer (the agent asked or stopped, left the badge alone, failed, blocked on its self-check, or left an interrupted or unexpected status), and the halted execution ran on Claude Code or Codex and stored a session ID.
+
+Path: Developer writes a reply → POST /api/queue/resolve with reply → the engine continues that execution&#x27;s own CLI session for one turn (claude --resume &lt;id&gt; -p, codex exec resume &lt;id&gt;), with the model, effort and sandbox its record holds and the reply as the prompt → the turn is a headless run with an execution record and a transcript of its own.
+
+Success: The turn ends; the engine re-reads the disk badge and goes on from it, as after any phase.
+
+Failure: A turn that another session answers is stopped at once; a turn that runs to its end without naming its session is not stopped, and whatever it did is in the working tree. Both halt as SESSION_LOST, and the other session is never continued. A reply is refused, and nothing runs, when there is no session to continue.
+
+Flow 5 — Skill Alignment and the Start Check (M8)
+
+Trigger: Developer saves a skill in the Skills tab, or starts a queue run.
+
+Path: Skills live in SQLite, one version for each save. Align (GET /api/skill-alignment for the preview, POST /api/skill-alignment/apply to write) renders a stored skill into the skills folder of Claude Code and of Codex, after copying any file it replaces to a backup. Before a run starts, and before a halted run goes on, the engine compares the installed SKILL.md of the skill of every stage that runs on Claude Code or Codex with what it would write for that agent. For a stage on OpenCode or a home-lab model no skill is written and none is checked.
+
+Success: Every copy is the stored skill: the run starts, and each execution records the skill and version it ran.
+
+Failure: A copy is missing, differs or cannot be read: the request answers 409 and names the stage, the skill and the agent; nothing runs until the developer aligns it.</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:431, 440</span></div>
+        <p><b>Two statements in the flows that the code does not bear out.</b></p>
+        <p style="margin-top:8px;"><b>Flow 3, “whatever the exit code”.</b> The two halts are raised
+           only where the run itself ended well. A report changes a runner's result only where the
+           runner would return success or <code>STATUS_UNCHANGED</code>; “every other halt keeps its
+           reason” (<code>applyOutcomeReport</code>, <code>src/orchestrator/outcomeReport.ts</code>,
+           lines 111 to 133). A run that exits with another code, or runs out of time, halts as
+           <code>HARNESS_EXECUTION_FAILED</code> even when its report asks for the owner
+           (<code>src/orchestrator/phases/implement.ts</code>, lines 160 to 177, and the same in the
+           other three runners; <code>test/outcome-report.test.ts</code>, lines 510 to 527, “keeps a
+           failed or timed-out run's reason whatever the report says”). What the report overrides is
+           the badge, not the exit code. Section 09 of this file has it right (“even when the process
+           exits with code 0”), and so has the README (line 131: “even on exit code 0 and whatever
+           the badge says”). Wanted: “whatever the badge says”, or the README's words.</p>
+        <p style="margin-top:8px;"><b>Flow 4, “or names none: the engine stops the process”.</b>
+           Nothing is stopped in that case. A turn that names no session has run to its end and
+           exited 0, and is then judged lost (<code>ResumedSessionGuard.result</code>,
+           <code>src/supervisor/sessionGuard.ts</code>, lines 28 to 40;
+           <code>src/orchestrator/phases/reply.ts</code>, lines 148 to 154). Only a turn that another
+           session answers is stopped. The difference matters to an owner: the turn that named no
+           session did all its work, and the working tree may hold it. The README keeps the two apart
+           (line 289: “stops it at once”, and “a turn that exits 0 without naming its session is
+           <code>SESSION_LOST</code> too”). The Lost Session entry of section 09 has the same wording
+           (line 540, “is stopped”). Wanted: both places say which of the two is stopped.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both fixed. Flow 3 now says the two halts hold “on exit code 0 and whatever the badge says; a run that failed or ran out of time keeps its own reason”. Flow 4 and the Lost Session entry of section 09 now keep the two cases apart: a turn that another session answers is stopped at once; a turn that ends without naming its session has run to its end, and Flow 4 says that whatever it did is in the working tree.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:433, 445</span></div>
+        <p>Two smaller things. Flow 3 ends “→ Resumes queue” after a list that holds
+           <code>abort</code>, and an abort ends the run as aborted (<code>abort</code>,
+           <code>src/orchestrator/drainCoordinator.ts</code>, lines 1110 to 1151). Flow 5's “every
+           stage's skill” and “each agent's own skills folder” belong to the blocking note under
+           <code>docs/vision.html</code> line 108: a stage on OpenCode or a home-lab model is not
+           checked, and no skill is written for it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both taken. Flow 3 ends “the run goes on, or ends for abort”. Flow 5's two phrases are corrected with the blocking note on the skills.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:435</span></div>
+        <p><b>Second round. One thing M8 built is in none of the three documents: the answers to a
+           clarification also go to the session that asked.</b> Flow 3 says of <code>clarify</code>
+           that the server writes the answers into the task document and the run goes on. Since
+           #M8.4·3 it does more. Where the refine session that asked can be continued, the questions
+           and their answers are that session's next message, and only otherwise does refine start
+           again from the report (<code>prepareClarification</code>,
+           <code>src/orchestrator/drainCoordinator.ts</code>, lines 925 to 959;
+           <code>test/release-gate-e2e.test.ts</code>, line 2306; README lines 196 and 289). The same
+           task made the note of a retry reach the agent.</p>
+        <p style="margin-top:8px;">Nothing the flow says is wrong, and the report does not list
+           either among the decisions to record, so this does not block. It touches the state
+           principle in one word: the session of the task's newest execution is read “for a reply”,
+           and it is read for these answers as well, through the same
+           <code>sessionToContinue</code>. The things read from the records are still two. Optional:
+           one clause in Flow 3.</p>
+      </div>
+      <p><b>05 WebSocket Protocol: <code>task:halt</code> and <code>task:event</code></b> <span style="color:var(--muted)">(line 493 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">task:halt — Emitted when a hard halt condition or clarification blocker is triggered.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">task:halt — Emitted when a hard halt condition or clarification blocker is triggered. Since M8 it carries the agent&#x27;s own summary and questions when the agent&#x27;s outcome report gave them.
+
+task:event — Added in M8. One step of a Claude Code or Codex phase as Baymax read it from the CLI&#x27;s JSON stream: the session, a text, a tool call, a tool result, an error or the end of a turn.</span></code></pre>
+        </div>
+      </div>
+      <p><b>05 WebSocket Protocol: what a client can send</b> <span style="color:var(--muted)">(line 496 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">The socket carries output and events from the daemon to the browser. A client sends only subscribe, unsubscribe and ping; nothing a client sends reaches a harness process, and the console in the cockpit takes no keyboard input. An owner&#x27;s reply travels over HTTP (Flow 4).</span></code></pre>
+        </div>
+      </div>
+      <p><b>06 State &amp; persistence</b> <span style="color:var(--muted)">(line 509 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Since M8 the same database holds the execution records, each with its session ID and its review verdict, and the skills with their versions; transcripts are files beside it. Disk badges remain the only lifecycle state: the records say what was run and are never read to decide a task&#x27;s status. Two things only are read from them to decide what runs. The number of failed review rounds, used beside the headings in the report, decides whether a report that was sent back goes to rework and when the round limit is reached. And a reply continues the session of the halted task&#x27;s newest execution, as the phase that halted, with the harness, model, effort and sandbox that record holds.</span></code></pre>
+        </div>
+      </div>
+      <p><b>09 Halt protocol: the Review Round Cap</b> <span style="color:var(--muted)">(line 538 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Review Round Cap: Each pipeline sets maxReviewRounds (3 by default). When a task&#x27;s failed review cycles (count of callout--bad review callouts) reach the limit in the pipeline copy the task started with, Baymax halts immediately (REWORK_CAP_EXCEEDED) and locks the working tree for human inspection.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Review Round Cap: Each pipeline sets maxReviewRounds (3 by default). When a task&#x27;s failed review cycles (count of callout--bad review callouts) reach the limit in the pipeline copy the task started with, Baymax halts immediately (REWORK_CAP_EXCEEDED) and locks the working tree for human inspection. Since M8 the count is the larger of two: the callouts in the report, and the review executions Baymax itself recorded as failed. A reviewer that words its heading in a way the parser cannot read is still counted.</span></code></pre>
+        </div>
+      </div>
+      <p><b>09 Halt protocol: two new entries</b> <span style="color:var(--muted)">(line 541 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Agent Outcome Report (M8): Each phase that runs on Claude Code or Codex ends with a short structured report. One that asks the owner halts the run as NEEDS_OWNER_DECISION, with its questions; one that says it stopped halts it as AGENT_HALTED, with its reason. Both hold even when the process exits with code 0. A stage on OpenCode or a home-lab model is not asked for a report.
+
+Lost Session (M8): A reply turn that another session answers is stopped at once; one that ends without naming its session has run to its end. Both halt the run as SESSION_LOST. Nothing is committed, and the other session is never continued; a retry starts the phase again.</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:539</span></div>
+        <p>“Each agent phase ends with a short structured report” is the sentence of the blocking note
+           under <code>docs/vision.html</code> line 108: only Claude Code and Codex phases are asked
+           for one. Wanted here as there: the entry names the two agents and says that an OpenCode or
+           home-lab stage is not asked. The Lost Session entry (“is stopped”) is in the blocking note
+           on the flows above.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed with the note under the vision's sixth principle: the entry names Claude Code and Codex and says that a stage on OpenCode or a home-lab model is not asked for a report. The Lost Session entry is corrected with the note on the flows.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:542, 442</span></div>
+        <p><b>Second round. A turn that names no session is lost only when it exits 0.</b> The entry
+           now says which turn is stopped, as the first round asked. It also says that a turn “that
+           ends without naming its session” halts as <code>SESSION_LOST</code>, and Flow 4 says it of
+           one “that runs to its end”. A turn that fails without naming its session is a failed run:
+           it halts as <code>HARNESS_EXECUTION_FAILED</code>, and so does one that runs out of time
+           (<code>ResumedSessionGuard.result</code>, <code>src/supervisor/sessionGuard.ts</code>, lines
+           28 to 40; <code>src/orchestrator/phases/reply.ts</code>, lines 133 to 154;
+           <code>test/session-guard.test.ts</code>, line 76, “a failed one as failed”). That end is
+           not a rare one: Codex exits 1 on a thread it cannot find and prints no event (#M8.4·1), and
+           the M8 notes hold a finding on a reply turn that fails before its CLI names a session
+           (2026-10-07). The first review's note had the words (“has run to its end and exited 0”),
+           and so has the README (line 289, “a turn that exits 0 without naming its session”).</p>
+        <p style="margin-top:8px;">Optional, two words in each place: “exits 0”. It does not block.
+           After either halt the owner does the same thing, a retry, and the rest of the entry is what
+           the code does: nothing is committed, the other session's ID is never stored
+           (<code>src/orchestrator/drainCoordinator.ts</code>, lines 1688 to 1699), and a later reply
+           to that execution is refused (lines 1009 to 1014).</p>
+      </div>
+      <p><b>10 Observability: Execution Audit Records</b> <span style="color:var(--muted)">(line 556 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Start time, duration, exit code, harness name, model, and git commit SHAs recorded per stage in SQLite.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Start time, duration, exit code, harness name, model, and git commit SHAs recorded per stage in SQLite. Since M8 each harness run has a row in executions: the exact command and arguments, the working directory, the session ID, the agent&#x27;s outcome report, a review&#x27;s verdict and score, and the skill and version it ran. Its transcript is a file beside the database. The cockpit&#x27;s run details page lists a task&#x27;s executions and shows each transcript.</span></code></pre>
+        </div>
+      </div>
+      <p><b>Decision log: four new rows, below the eight that are there</b> <span style="color:var(--muted)">(line 692 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">2026-10-09
+
+Turn-Based Reply in the Same Session (M8): A phase stays one headless run. The owner answers a halted agent by continuing that agent&#x27;s own CLI session for one turn (claude --resume, codex exec resume); each turn is again a non-interactive subprocess with its own execution record and transcript.
+
+PTY terminal emulation (stays rejected, as on 2026-09-21: prompts are fragile and the terminal would have to be scraped; a resumed session gives the agent the owner&#x27;s answer with its whole context and needs neither). A new session, without the conversation (the agent loses its context). No reply at all, retry only (the agent starts the phase again without the answer).
+
+Sandro Almeida
+
+2026-10-09
+
+Skill Registry in SQLite, Rendered for Each Agent (M8): The skill a phase runs is stored and versioned in SQLite and written into the skills folders of Claude Code and Codex by Align, in each agent&#x27;s format. A run starts only when the copies installed for its Claude Code and Codex stages are the stored ones; for a stage on OpenCode or a home-lab model no skill is written or checked.
+
+Skill files kept by hand in each agent&#x27;s folder (they drift apart, and nothing shows which text a run used).
+
+Sandro Almeida
+
+2026-10-09
+
+One Skill for Each Agent Phase, None for Finalize (M8): Each of the four agent stages of a pipeline (refine, implement, review, rework) names exactly one skill. Finalize runs no agent and no skill: Baymax itself commits and pushes.
+
+None recorded.
+
+Sandro Almeida
+
+2026-10-09
+
+Baymax&#x27;s Own Count of Review Rounds (M8): Each review that moves the badge to QA or back to In progress is recorded in SQLite as promoted or failed. The round limit uses the larger of that count and the failed-review headings in the report.
+
+Counting the headings in the report only (a reviewer that words its heading differently is not counted, and the limit never comes).
+
+Sandro Almeida</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:642</span></div>
+        <p>The eight rows that were there are byte for byte what they are at <code>HEAD</code>: each
+           row compared by its SHA-256, and the table without the four new rows is the table of
+           <code>HEAD</code>. The diff adds 24 lines to the table and removes none, as the test plan
+           says. The first new row gives the rejection of 2026-09-21 in that row's own two reasons.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted; nothing asked. The four new rows changed in this round, the eight older rows did not: the table's diff is still additions only.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:690</span></div>
+        <p><b>For the owner, on the four rows.</b> Two things this page does not say.</p>
+        <p style="margin-top:8px;"><b>Six decisions, four rows.</b> The report lists six decisions to
+           record and asks for one row for each. The first row holds three of the six: phases stay
+           headless runs, the reply in the same session, and terminal emulation stays rejected. I take
+           that as what the report means (the assumptions are under General comments), and it does not
+           block. The page should say it.</p>
+        <p style="margin-top:8px;"><b>Which alternatives have a source.</b> The column is headed
+           “Alternatives Considered” and each row carries the owner's name. Of the eight alternatives
+           in the four rows, four are in the record: PTY emulation (the row of 2026-09-21), retry
+           only (#M8.4·1), skill files kept by hand (#M8.5·1) and counting the headings only
+           (#M8.3·2). One is there in part: #M8.4·1 rules out “a new session that lacks the context”
+           and says nothing of pasting the earlier conversation into one. Three are in no report of
+           M8 that a search finds: “skills kept in each managed repository”, “several skills for a
+           stage” and “a skill for finalize”. These four are reasonable, and only the owner knows
+           whether they were weighed. Wanted: one sentence here that says which alternatives were
+           taken from the reports and which were written for these rows.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both are now said on this page, under “For the owner, on the decision log” below, and the rows changed. Six decisions are in four rows, as this note reads them. On the alternatives I went further than the sentence asked for, because a column headed “Alternatives Considered” beside the owner's name should hold only what a record shows was considered. The three alternatives no M8 report holds are taken out of the rows (“skills kept in each managed repository”, “several skills for a stage”, “a skill for finalize”), and the third row's cell now reads “None recorded.” The one that was there in part is reworded to what #M8.4·1 says: a new session, without the conversation. The three that were taken out are listed below, for the owner to put back if they were weighed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:710</span></div>
+        <p>“Each review execution is recorded in SQLite as promoted or failed”: a review that leaves
+           any other badge, or leaves the badge where it was, is recorded with neither
+           (<code>recordReviewVerdict</code>, <code>src/orchestrator/drainCoordinator.ts</code>, lines
+           1918 to 1939; the comment of migration 017). Optional: “each review that moves the badge”.
+           The second new row is part of the blocking note under <code>docs/vision.html</code> line
+           108 (“each agent's own skills folder”).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Taken: “Each review that moves the badge to QA or back to In progress is recorded in SQLite as promoted or failed.” The second row is corrected with the blocking note on the skills.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:692</span></div>
+        <p>Second round. The eight older rows were compared with <code>HEAD</code> again, each by its
+           SHA-256: all the same, and the table without the four new rows is the table of
+           <code>HEAD</code>. Each alternative the new rows keep was looked up where this page says it
+           is: the row of 2026-09-21 for PTY emulation; #M8.4·1 for the new session that lacks the
+           context, and for the halt that offered a retry and no reply; #M8.5·1 for the copies kept
+           by hand that drifted apart; #M8.3·2 for the count from headings, which stayed at 1 until
+           the twentieth round. The third row is #M8.5·2 in its own words (“runs no agent and has no
+           skill”). Taking out what no record shows, and telling the owner which three were taken
+           out, is the right way round for a column that carries the owner's name.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">docs/specs-mockup.html</span></h3>
+      <p>The cockpit feature and the halt protocol card. The new acceptance criterion says “Added with M8” so
+         that the mockup's own history stays readable.</p>
+      <p><b>Feature 4: the description</b> <span style="color:var(--muted)">(line 443 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">The operational cockpit when a task is executing. Streams live stdout/stderr from the active headless agent CLI over WebSockets, displays the current phase in flight (Refine, Implement, Review, Rework, QA), provides Pause/Stop controls, and renders an immediate modal whenever an agent halts on &lt;!-- CLARIFY --&gt; or Needs human input.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">The operational cockpit when a task is executing. Streams live stdout/stderr from the active headless agent CLI over WebSockets, displays the current phase in flight (Refine, Implement, Review, Rework, QA), provides Pause/Stop controls, and renders an immediate modal whenever an agent halts on &lt;!-- CLARIFY --&gt; or Needs human input. Since M8 the modal also opens when an agent on Claude Code or Codex itself ends a phase by asking the owner or by saying it stopped; it then shows the agent&#x27;s summary and questions and takes a reply, which continues that agent&#x27;s own session for one turn. The console shows output only and takes no keyboard input.</span></code></pre>
+        </div>
+      </div>
+      <p><b>Feature 4: one new acceptance criterion</b> <span style="color:var(--muted)">(line 450 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Given an agent on Claude Code or Codex that ends a phase by asking the owner, when the user sends a reply from the modal, then Baymax continues that agent&#x27;s same session with the reply for one turn and goes on from the badge the turn leaves. (Added with M8.)</span></code></pre>
+        </div>
+      </div>
+      <p><b>Feature 4: one new state</b> <span style="color:var(--muted)">(line 457 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="com">— nothing here before; added —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Halt: Agent AsksThe agent ended its phase with a question; the modal shows it and takes a reply in the agent&#x27;s session.</span></code></pre>
+        </div>
+      </div>
+      <p><b>Halt Protocol &amp; State Integrity</b> <span style="color:var(--muted)">(line 677 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Disk badges are the sole source of truth. Upon detecting ambiguities (&lt;!-- CLARIFY --&gt;), blocking review questions, or 3 failed review attempts, Baymax halts immediately without modifying state or advancing the queue.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Disk badges are the sole source of truth. Upon detecting ambiguities (&lt;!-- CLARIFY --&gt;), blocking review questions, or 3 failed review attempts, Baymax halts immediately without modifying state or advancing the queue. Since M8 an agent on Claude Code or Codex can also halt the run through the outcome report it ends each phase with, and the owner can answer it in the agent&#x27;s own session, one turn at a time; the review attempts are Baymax&#x27;s own count, kept beside the headings in the report.</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/specs-mockup.html:677</span></div>
+        <p>“The outcome report it ends each phase with” is the sentence of the blocking note under
+           <code>docs/vision.html</code> line 108: only an agent on Claude Code or Codex ends a phase
+           with one. The new acceptance criterion of this file (line 450) already says “an agent on
+           Claude Code or Codex”. Wanted: this card says the same.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the card says “an agent on Claude Code or Codex”, and so does the feature's description above it.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The two lines that claimed terminal input. The run details page, the reply, the Skills tab, the
+         alignment with its start check and the halt reasons were already described, by the M8 tasks as they
+         landed (lines 193, 195, 202, 308 to 310, 130, 131 and 289). Two sentences among them were older than
+         the reply and did not name it; the first review found both, and they are corrected: line 132 and the
+         halt dialog's list at line 216.</p>
+      <p><b>The outcome report halts (line 132, added in the first review round)</b> <span style="color:var(--muted)">(line 132 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">and whatever the badge says; both are resolved with `retry`, `skip` or `abort`. The halts that existed</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">and whatever the badge says; both are resolved with `retry`, `skip` or `abort`, or answered with `reply`. The halts that existed</span></code></pre>
+        </div>
+      </div>
+      <p><b>The console (line 207)</b> <span style="color:var(--muted)">(line 207 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">- Multiplexes bidirectional child process stdout, stderr, and user input over `ws://127.0.0.1:4000/ws/terminal`.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">- Carries the child process&#x27;s stdout, stderr and events from the daemon to the browser over `ws://127.0.0.1:4000/ws/terminal`. The console is display only: it takes no keyboard input, and nothing a client sends reaches a harness process. An answer to a halted agent goes through **Send reply** in the halt dialog.</span></code></pre>
+        </div>
+      </div>
+      <p><b>The halt dialog (line 216, added in the first review round)</b> <span style="color:var(--muted)">(line 216 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">- Interactive options to **Retry** with guidance, **Abort** run, or **Skip** with documented reviewer rationale.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">- Interactive options to **Retry** with guidance, **Abort** run, or **Skip** with documented reviewer rationale, and **Send reply** to answer the agent in its own session (see *Reply to a halted agent* above).</span></code></pre>
+        </div>
+      </div>
+      <p><b>The WebSocket stream (line 320)</b> <span style="color:var(--muted)">(line 320 of the file as it is now)</span></p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="del">Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for bidirectional terminal I/O.</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre style="white-space:pre-wrap; overflow-wrap:anywhere;"><code><span class="add">Connect to `ws://127.0.0.1:4000/ws/terminal` (or `ws://127.0.0.1:4000/api/ws/terminal`) for the terminal stream. The daemon sends output and events; a client sends only `subscribe` and `unsubscribe` messages (`{ &quot;action&quot;: &quot;subscribe&quot;, &quot;taskId&quot;?, &quot;processId&quot;? }`) and a `ping`, which is answered with a `pong`.</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:207, 320</span></div>
+        <p>Both lines say what the handler does, and the third message was found by reading the
+           handler, not by taking the report's word: a <code>ping</code>, answered with a
+           <code>pong</code> (<code>src/server/ws/terminal.ts</code>, line 187). The report says two
+           messages, the documents say three, and the report carries a dated note.
+           <code>grep -n -i "bidirectional\|user input" README.md</code> finds nothing.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Noted; nothing asked. The line number in the report's dated note is corrected to 187.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:132</span></div>
+        <p>One sentence among the lines the report names was not brought up to date. Lines 130 to 132
+           say of <code>NEEDS_OWNER_DECISION</code> and <code>AGENT_HALTED</code> that “both are
+           resolved with <code>retry</code>, <code>skip</code> or <code>abort</code>”. Both are also
+           answered with <code>reply</code>: they are the first two of the seven reasons a reply is
+           valid for (<code>REPLYABLE_HALT_REASONS</code>,
+           <code>src/orchestrator/phases/reply.ts</code>, lines 23 to 31; this README, line 289). The
+           sentence is from the task that added the report, before there was a reply, and the entry
+           above says nothing was found to correct. Optional, one word. The list under “Halt
+           Resolution Modal” (line 216: Retry, Abort, Skip) is older and names no reply either.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both taken. Line 132 now ends “or answered with reply”, and the halt dialog's list (line 216) names Send reply. Both are in the tour. The sentence in the tour that said nothing was found to correct is itself corrected.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:132, 216</span></div>
+        <p>Second round. The two sentences the last round added hold: both halts are among the seven
+           a reply answers (<code>REPLYABLE_HALT_REASONS</code>,
+           <code>src/orchestrator/phases/reply.ts</code>, lines 23 to 31), and the halt dialog has
+           <b>Send reply</b> (<code>ui/src/components/HaltModal.tsx</code>, line 612).
+           <code>grep -n -i "bidirectional\|user input" README.md</code> still finds nothing, and
+           <code>test/readme.test.ts</code> passes.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① What the state principle now admits</h3>
+      <p>The vision's first principle used to end at the badges. It now says that SQLite holds execution
+         records, session IDs and the failed rounds, and that two things are read from them to decide what
+         runs. The count of failed review rounds decides whether a report a review sent back goes to rework,
+         and when the round limit is reached (<code>src/orchestrator/stateMachine.ts</code> takes the larger
+         of the headings and <code>countFailedReviews</code>). And a reply runs in the halted agent's session,
+         as the phase that halted, with what that execution's record holds (<code>sessionToContinue</code>,
+         <code>src/orchestrator/drainCoordinator.ts</code>). The first form of this sentence named only the
+         count and was wrong; the first review found it. The principle still says the badges are the only
+         lifecycle state. Whether that title still fits a principle with two exceptions is the owner's to
+         judge.</p>
+    </div>
+    <div class="card">
+      <h3>② The date and the name on the new decisions</h3>
+      <p>The four new rows of the decision log carry 2026-10-09, the day they are written down, and the
+         owner's name, as every row does. The decisions were taken when M8 was planned (its reports were filed
+         on 2026-10-06). If the owner wants that date on them, it is four cells.</p>
+    </div>
+  </div>
+
+  <h2>For the owner, on the decision log</h2>
+  <ul>
+    <li><b>Six decisions, four rows.</b> The report lists six decisions to record. The first row holds three of them: phases stay headless runs, the reply in the same session, and terminal emulation stays rejected. The other three have a row each.</li>
+    <li><b>Where each alternative comes from.</b> The column is headed “Alternatives Considered” and each row carries your name, so the rows now hold only alternatives a record shows. PTY emulation is the row of 2026-09-21. “Retry only” and “a new session, without the conversation” are in #M8.4·1. “Skill files kept by hand” is in #M8.5·1. “Counting the headings only” is in #M8.3·2. The third row, one skill for each agent phase and none for finalize, has no alternative on record and says “None recorded.”</li>
+    <li><b>Taken out in the first review round.</b> Three alternatives that I had written for these rows and that no M8 report holds: “skills kept in each managed repository”, “several skills for a stage” and “a skill for finalize”. If you did weigh them, they go back in as you word them.</li>
+  </ul>
+
+  <h2>Left as it is, for the owner to decide</h2>
+  <ul>
+    <li>What the architecture had wrong before M8: the data model lists <code>cost_records</code> where the table is <code>cost_ledger</code> and has no <code>drain_runs</code>, <code>harness_models</code> or <code>rate_cards</code>; the WebSocket list names five of the seventeen frame types the daemon sends (six with <code>task:event</code>). The report keeps the history of M1 to M7 as it is.</li>
+    <li>The HTTP table of section 05 has none of the routes M8 added. The new flows name the ones they use.</li>
+    <li>One column M8 added is named nowhere: <code>cost_ledger.is_estimated</code> (migration 013). The data model lists the cost table under its old name, <code>cost_records</code>, which the report leaves alone, so the column has no table to stand in.</li>
+    <li>Section 09, Subprocess Runner Failure, says “Baymax attempts one retry before halting”. The first review read the engine and found that no phase is retried: a phase that fails, or leaves the badge where it was, halts at once, and the only retries are of a push. The sentence is older than M8 and is not about the socket or the reply, so it was not changed. It stands between entries this task edited and added.</li>
+    <li>The vision's hard constraint “Hard 3-round rework cap per task” is older than the per-pipeline limit (<code>maxReviewRounds</code>, 3 by default) and was not touched.</li>
+  </ul>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>npm run ci</code></td><td>Typecheck, lint, format, build, and 133 test files with 2,162 tests, on Node 25.2.1, with a recorder first on <code>PATH</code> in place of the four agent CLIs (40 calls, all <code>--version</code>). <code>test/readme.test.ts</code> and <code>test/task-document-parser.test.ts</code>, the two that read these documents, are among them.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 1: the decision log</td><td><code>git diff docs/architecture.html</code> removes ten lines, none of them in the decision log; the table gains 24 lines, four rows, below the row of 2026-09-22. The same after the first review round.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 2: every new name is in the source</td><td>The column lists were copied from migrations 011, 012 and 014 to 020 and read against them, which is the check that counts: a search for a short name such as <code>reported</code> proves nothing. For the longer names, <code>grep -rl -- &lt;name&gt; src</code> finds each of these in at least one file: the tables <code>executions</code>, <code>skills</code>, <code>skill_versions</code>; every column the data model newly lists (among them <code>session_id</code>, <code>outcome_report_json</code>, <code>review_verdict</code>, <code>continues_execution_id</code>, <code>skill_key</code>, <code>refine_sandbox</code>, <code>refine_skill</code>, <code>content_hash</code>); the frame <code>task:event</code>; the reasons <code>NEEDS_OWNER_DECISION</code>, <code>AGENT_HALTED</code>, <code>SESSION_LOST</code>; the routes <code>queue/resolve</code> and <code>skill-alignment/apply</code>. The column lists were copied from migrations 011, 012, 014 to 020. <code>grep -rn "tasks/clarify" src</code> finds nothing, which is why Flow 3's route was replaced.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 3: the state principle in three places</td><td>The vision's first principle, the architecture's Pillar 1 and its section 06 each say that the badges remain the only lifecycle state and that SQLite holds execution records, session IDs and the round count.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 4: the README</td><td><code>grep -n -i "bidirectional\|user input" README.md</code> finds nothing. The handler was read: it takes <code>subscribe</code>, <code>unsubscribe</code> and <code>ping</code> (<code>src/server/ws/terminal.ts</code>, lines 161 to 191). The report said two; the documents name the three, and the report has a dated note.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criteria 5 and 6</td><td>The specs mockup's two passages name the agent that asks and the reply. <code>git status</code> lists the four documents and the report; nothing under <code>src/</code>, <code>ui/</code> or <code>test/</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Criterion 7: the owner's approval</td><td>Not given, and not mine to give. The criterion is unticked.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Review round 1, 2026-10-09: the sentences the code does not bear out</td><td>Each corrected sentence was written from the source line the review names: two uses of the records (<code>src/db/executions.ts</code>, lines 224 to 229, and the README's own sentence); the outcome report for Claude Code and Codex only (<code>requestOutcomeReport</code>); the two halts on exit code 0 and whatever the badge says (<code>applyOutcomeReport</code>); which lost turn is stopped (<code>ResumedSessionGuard</code>); skills written and checked for Claude Code and Codex only (<code>alignAgentOfHarness</code>). <code>grep -n -i "bidirectional\|user input" README.md docs/architecture.html</code> finds nothing.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1: this page in a browser</td><td>Headless Chrome, window 1440 px wide, page 920 px, with a script on a copy of this page that compares each pane's <code>scrollWidth</code> with its <code>clientWidth</code>. 54 panes; 50 wrap their text and none of those runs past its edge. Two do: the “After” panes of the two table-definition blocks, which keep their long lines. A screenshot of the top of the page was read as well. Before this round 257 lines in 38 panes ran past the edge, by the review's count.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review round 1: <code>npm run ci</code></td><td>133 test files and 2,162 tests, with typecheck, lint, format and build, on Node 25.2.1, the recorder first on <code>PATH</code> (40 calls, all <code>--version</code>).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Not done</td><td>The three documents themselves were not opened in a browser by the author; the first review opened them and found them in order, and this round changed sentences only, apart from four lines of the data model block.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-09 — confidence 74 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>Four blocking findings, each a sentence or two, or a re-wrap.</b> Three are statements the
+       code does not bear out, which the report's constraint rules out (“nothing is said in a document
+       that the code does not do”). Under <code>docs/vision.html</code>: the first principle says one
+       thing is taken from the execution records, where the code, its own comment and the README of
+       this bundle say two, and focus area ① vouches for the one. Under
+       <code>docs/architecture.html</code>: Flow 3 says the agent's two halts are raised “whatever the
+       exit code”, where a failed or timed-out run keeps its own reason, and Flow 4 says a turn that
+       names no session is stopped, where it has already run to its end. Under
+       <code>docs/vision.html</code>, <code>docs/architecture.html</code> and
+       <code>docs/specs-mockup.html</code>: each phase is said to end with an outcome report, where
+       only Claude Code and Codex phases are asked for one, and the skills are given the same reach.
+       The fourth is this page, under General comments: in a browser, 257 of the 413 lines in the old
+       and new panes run past the edge of their pane.</p>
+    <p><b>What holds.</b> <code>npm run ci</code> passes on this tree: 133 files and 2,162 tests on
+       Node 25.2.1, with stand-ins for the four agent CLIs. The six ticked criteria are met to the
+       letter. Every passage in the tour is the text of the diff, old and new, and no changed line is
+       missing. The eight rows of the decision log are untouched, and the three tables match their
+       migrations column by column. No file under <code>src/</code>, <code>ui/</code> or
+       <code>test/</code> changes.</p>
+    <p><b>For the owner.</b> Nothing here is approved, and the last criterion stays unticked. Two
+       notes are for you more than for the rework: the note on the four new rows of the decision log
+       (six decisions in four rows, and which alternatives have a source), and the first finding under
+       General comments, on two older sentences of the architecture that the code does not bear out
+       either.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-09</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. The four blocking findings,
+       in six notes, are fixed: the three kinds of sentence the code does not bear out are rewritten from the
+       source lines the review names, and this page's panes now wrap their text, checked in a browser. Of the
+       thirteen other notes, nine led to a change in a document, the report or this page, and four are
+       answered without one. One sentence was changed outside the places the report first named, the
+       socket claim in section 02 of the architecture, and the report now lists it. The last acceptance
+       criterion is still unticked: the approval is the owner's.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-09 — confidence 91 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>Second round.</b> The four blocking findings of the first round are closed, each read
+       against the code again. The vision's first principle names both uses of the execution
+       records, and they are the only two in <code>src/</code>. Flow 3 says “on exit code 0 and
+       whatever the badge says”, and Flow 4 and the Lost Session entry say which turn is stopped. The
+       outcome report and the skills are given to Claude Code and Codex by name in all three
+       documents, with what an OpenCode or home-lab stage does not get. And this page reads in a
+       browser: 50 of its 54 panes wrap their text, and none of those runs past its edge.</p>
+    <p><b>What holds.</b> The six ticked criteria. <code>npm run ci</code> passes on this tree: 133
+       files and 2,162 tests on Node 25.2.1, with stand-ins for the four agent CLIs. The eight older
+       rows of the decision log are byte for byte those of <code>HEAD</code>. Every one of the 132
+       added and 24 removed lines of the four documents is in a pane of the tour, but for the “Last
+       updated” lines. All 51 new columns of the data model are as their migrations create them. No
+       file under <code>src/</code>, <code>ui/</code> or <code>test/</code> differs from
+       <code>HEAD</code>.</p>
+    <p><b>What is left is optional.</b> Three notes on wording, each a few words. In the vision's
+       sixth principle the sentence on answering in the agent's session now stands after the one on
+       OpenCode, and reads as if it held for every agent (line 108). The Lost Session entry and Flow
+       4 leave out that a turn which names no session is lost only when it exits 0 (lines 542 and
+       442). Flow 3 does not say that the answers to a clarification also go to the refine session
+       that asked (line 435). Two notes are on this page: its two panes of table definitions hide
+       the skill defaults and the end of nine comments, and it has three small slips. Two findings
+       under General comments are outside the places the report names: a README sentence on the cost
+       ledger that M8 made untrue, and two routes in the architecture's HTTP table that the daemon
+       does not have.</p>
+    <p><b>For the owner.</b> The manual QA of this report is your approval of the wording, and this
+       pass is not it. It says that the wording matches the code, with the three exceptions above,
+       and no more. The seventh acceptance criterion is unticked and stays so until you tick it. The
+       report says that nothing of this task is committed before that, and that an unattended run
+       stops here, with the bundle uncommitted.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--blocker review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The page the owner approves from cannot be read without scrolling each pane sideways.</b>
+       Opened in Chrome at 1440 px, where the page has its full width of 920 px, a pane of the
+       file-by-file tour shows about 51 characters, and the passages are wrapped at up to 62. Of the
+       413 lines in the 48 panes, 257 run past the right edge, in 38 panes: every prose pane but one.
+       The first principle reads “still read from the badge; the one thing taken from” and then
+       “records is the count of failed review rounds, for th”; the ends of both lines (“those”, “the
+       round”) are out of sight. A pane does scroll, but macOS shows no scrollbar until it is used, so
+       nothing says that a line goes on.</p>
+    <p style="margin-top:8px;">The report asks for every changed passage old beside new “so that the
+       owner approves from that one page”. The test plan says the pages were not opened in a browser,
+       and this is what opening this one shows. The text itself is right, as the next note says.
+       Wanted: every prose pane readable at the page's full width without scrolling, by wrapping at 48
+       characters or fewer, or by letting the panes wrap the text themselves
+       (<code>white-space: pre-wrap</code> on those <code>pre</code> elements, with the hard line
+       breaks taken out); and this page opened in a browser before it comes back. The two panes of
+       table definitions may keep their long lines. Below 720 px the panes stand one above the other
+       and the lines fit.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed, and the page was opened in a browser before it came back. The prose panes no longer carry hard line breaks: each is a <code>pre</code> with <code>white-space: pre-wrap</code>, so the text wraps to the pane. The two panes of table definitions keep their long lines, as this note allows. Measured in headless Chrome at 1440 px with a script on a copy of this page that compares each pane's <code>scrollWidth</code> with its <code>clientWidth</code>; the figures are in the test plan's row “This page in a browser”.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran.</b> On the working tree as it is on disk, 2026-10-09, Node 25.2.1.
+       Every figure is from my own runs. I read none of the files the implementation left outside the
+       repository.</p>
+    <ul>
+      <li><b>How it was run.</b> Stand-ins that record their arguments for <code>claude</code>,
+          <code>codex</code>, <code>opencode</code> and <code>agy</code> were first on
+          <code>PATH</code>, and <code>HOME</code> was a scratch folder holding only a Git identity. The
+          working tree had the same status and the same checksums after the run as before it.</li>
+      <li><b><code>npm run ci</code>.</b> Typecheck, lint, format and build, then 133 files and 2,162
+          tests, all passing, in 159.7 s. The stand-ins held 40 calls, all <code>--version</code>, ten
+          for each CLI, which is what the test plan says and what the M8 notes already hold
+          (2026-10-08, from #M8.5·2). Under the scratch home the run left npm's own files and nothing
+          else.</li>
+      <li><b>This page against the documents.</b> A script took each of the 24 passages of the tour,
+          with the markup out and the line breaks closed up. Each “Before” is in the document as it
+          is at <code>HEAD</code> and each “After” in the document as it is now, at the line the tour
+          names. In the other direction, every one of the 127 added and 21 removed lines of the four
+          documents is in a pane, except the “Last updated” lines, four old and four new, which the
+          tour says it leaves out.</li>
+      <li><b>The decision log.</b> The eight rows compared with <code>HEAD</code> by SHA-256; four
+          rows and 24 lines added, none removed.</li>
+      <li><b>The names.</b> Each of the 43 column names the data model newly lists is in the
+          migration that creates it; the three tables, <code>task:event</code>, the three halt
+          reasons and the three routes are in <code>src/</code>. For criterion 2 the test plan gives
+          one search for all of them (<code>grep -rl -- &lt;name&gt; src</code>), which proves nothing
+          for a name such as <code>id</code> or <code>state</code>, so the columns were looked up in
+          the migrations.
+          <code>git log -S</code> for each frame type: <code>task:event</code> is the one that first
+          appears on or after 2026-10-06 (<code>2bd831b</code>).</li>
+      <li><b>Each new sentence against the code.</b> Read beside the engine, the adapters, the
+          skills code, the socket handler and the tests that hold them. The sentences that do not
+          hold are the blocking notes and the nits above. The rest hold.</li>
+      <li><b>In a browser.</b> The three documents and this page in headless Chrome, as PDF and as a
+          1440 px screenshot. The documents render as they did: the new rows, the grown table block,
+          the two new flows and the fourth state card of the mockup are in place, and the markup of
+          all five files is balanced. This page is the blocking note above.</li>
+      <li><b>Not run.</b> No real agent CLI, no daemon, no real remote. Nothing was run on Node 22 or
+          on Linux. No file under <code>src/</code>, <code>ui/</code> or <code>test/</code> differs
+          from <code>HEAD</code>.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Noted. Criterion 2's row in the test plan now says what this note says of the search: it proves nothing for a short name, and the columns were copied from the migrations and checked against them.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li><b>The documents are the implementation.</b> The review procedure reads the code diff and
+          leaves <code>docs/</code> out. Here there is no code, so the diff of the four documents was
+          reviewed as code is: each statement against the source and the tests.</li>
+      <li><b>Six decisions, four rows.</b> The report lists six decisions to record and criterion 1
+          asks for one new row for each. I read the first three (headless phases, the reply in the
+          same session, terminal emulation rejected) as one decision with its rejected alternative.
+          The report's own text supports it: “the new row says the rejection stands and why a
+          turn-based reply does not need it”, one row. And the table gives a rejected option its
+          place in the alternatives column. So four rows meet the criterion.</li>
+      <li><b>“The fourth acceptance criterion” means the last.</b> The report's callout says the
+          implementation leaves the fourth criterion unticked and the owner ticks the fourth. The
+          report had four criteria when it was filed (<code>4b3fe8d</code>) and has seven since it was
+          refined (<code>d82494a</code>); its Dependencies section says “the last acceptance
+          criterion”, and the seventh is the one that says only the owner ticks it. The fourth is the
+          README criterion and is ticked. Worth two words when the report is next edited, since the
+          callout tells the owner which box to tick. The dated note in criterion 4 names line 186
+          for the <code>ping</code>; it is line 187.</li>
+      <li><b>What a pass would have meant.</b> That the wording matches the code, and no more. The
+          approval is the owner's. This review did not tick the seventh criterion and no later round
+          should.</li>
+      <li><b>The older errors are not this report's.</b> What the documents had wrong before M8 is
+          left to the owner by the report. The two such sentences I found in the sections this task
+          touches are a finding below, not a blocking note.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Two of these led to a change in the report: its callout now says the last acceptance criterion (the seventh), not the fourth, and the dated note names line 187. The reading of six decisions as four rows is now said on this page for the owner. The rest I agree with; in particular, no round ticks the seventh criterion.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] Two more sentences of the architecture say what the code does not
+       do, on the page the owner is about to approve</b></p>
+    <p style="margin-top:8px;">Both are older than M8 and outside the places this report names, so
+       they do not count against it. The first is in section 02, Core Daemon Server
+       (<code>docs/architecture.html</code>, line 257): the daemon “manages persistent WebSocket
+       connections for live process telemetry and bidirectional control signals”. That is the claim
+       this report takes out of the README. The socket's handler takes <code>subscribe</code>,
+       <code>unsubscribe</code> and <code>ping</code> and nothing else
+       (<code>src/server/ws/terminal.ts</code>, lines 161 to 196), and pause, resume, abort and every
+       resolution go over HTTP. With the new paragraph of section 05, the page now says both. The
+       second is in section 09, Subprocess Runner Failure (line 538): “Baymax attempts one retry
+       before halting”. No phase is retried. A phase that fails, or leaves the badge where it was,
+       halts at once (<code>DrainCoordinator.run</code>,
+       <code>src/orchestrator/drainCoordinator.ts</code>, lines 1421 to 1445 and 1461 to 1470), and
+       the only retries in the engine are of a push (<code>pushBranch</code>,
+       <code>src/orchestrator/gitCommit.ts</code>). The sentence stands between the Review Round Cap
+       entry this task edited and the two entries it added.</p>
+    <p style="margin-top:8px;">Two instances. Counted by reading sections 04, 05 (WebSocket), 06, 09
+       and 10 against the code, and by searching the four documents for <code>bidirectional</code>,
+       <code>control signal</code>, <code>stdin</code>, <code>interactive</code>,
+       <code>one retry</code> and <code>attempts one</code>: no other sentence of the kind in any of
+       the four. The sections this task does not touch were not read against the code, so there may
+       be more. Worth fixing, and now rather than later: the
+       report goes back in any case, each is one clause, the report already replaced one such sentence
+       (the route in Flow 3), and the owner would otherwise approve a page that says two things about
+       the socket. That widens the report by two sentences of the owner's document, so it is the
+       owner's call; the least is to name both under “Left as it is, for the owner to decide”. No
+       task or note covers either (searched <code>docs/tasks</code> for <code>bidirectional</code>,
+       <code>control signals</code>, <code>one retry</code> and
+       <code>Subprocess Runner Failure</code>).</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>One fixed and one named, and the report says so. Line 257 is the claim this task takes out of the README, in another document, and section 05's new paragraph contradicted it on the same page; that is the defect this report is about, so the sentence now reads “The socket carries no control signals: pause, resume and every halt resolution go over the REST routes.” It is in the tour and in the report's list of places, with the date. Line 538 (“attempts one retry before halting”) is not about M8 or about the socket: it is one of the things the architecture had wrong before M8, which the report leaves to the owner, so it is named under “Left as it is, for the owner to decide” and not changed.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] The cockpit's socket hook still has a sender for terminal input that
+       nothing calls and the daemon ignores</b></p>
+    <p style="margin-top:8px;"><code>TerminalSocketManager.sendInput</code>
+       (<code>ui/src/hooks/useTerminalSocket.ts</code>, lines 307 to 314, also handed out by the hook
+       at line 443) sends a <code>terminal:input</code> frame with a chunk and a process ID. No
+       component calls it (searched <code>ui/src</code>), the console is display only
+       (<code>disableStdin</code>, <code>ui/src/components/TerminalConsole.tsx</code>, line 164), and
+       the daemon's handler drops every message that is not <code>subscribe</code>,
+       <code>unsubscribe</code> or <code>ping</code> (<code>src/server/ws/terminal.ts</code>, lines
+       161 to 196). One test holds the sender (<code>test/ui-websocket-hooks.test.ts</code>, lines 206
+       to 210). It does nothing today, so this is a code smell and not a defect. It is the code behind
+       the README sentence this task corrected, and the README and the architecture now say that a
+       client sends only those three messages: the next person to read the hook finds an input path
+       that the settled decision rules out. Taking it out is the method, its entry in what the hook
+       returns, and the five lines of the test. One instance. No task or note covers it (searched
+       <code>docs/tasks</code> for <code>sendInput</code> and <code>terminal:input</code>: only this
+       report, which says the server ignores the frame).</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed, and no code changes here: this task touches no file under <code>ui/</code>. It stays a finding for the notes.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second round: what this review ran.</b> On the working tree as it is on disk, 2026-10-09,
+       Node 25.2.1. Every figure is from my own runs. I read none of the files that earlier sessions
+       left outside the repository.</p>
+    <ul>
+      <li><b>How it was run.</b> Stand-ins that record their arguments for <code>claude</code>,
+          <code>codex</code>, <code>opencode</code> and <code>agy</code> were first on
+          <code>PATH</code>, and the folders of the real <code>claude</code> and <code>agy</code>
+          were taken off it. <code>HOME</code> was a scratch folder holding only a Git identity, and
+          <code>TMPDIR</code> a scratch folder that began empty. The working tree had the same status
+          and the same checksums, 581 files, after the run as before it.</li>
+      <li><b><code>npm run ci</code>.</b> Typecheck, lint, format and build, then 133 files and 2,162
+          tests, all passing, in 186 s. The stand-ins held 40 calls, all <code>--version</code>, ten
+          for each CLI.</li>
+      <li><b>This page against the documents.</b> A script took each of the 27 passages of the tour
+          with the markup out. Each “Before” is in the document as it is at <code>HEAD</code> and
+          each “After” in the document as it is now, at the line the tour names. In the other
+          direction, each of the 132 added and 24 removed lines of the four documents is in a pane,
+          except the “Last updated” lines, four old and four new.</li>
+      <li><b>The decision log and the data model.</b> The eight older rows compared with
+          <code>HEAD</code> by SHA-256; four rows and 24 lines added, none removed. Each column of
+          the three new tables and of the eight new lines of <code>pipelines</code> compared with its
+          migration by a script, type and default included: 51 columns and one primary key, no
+          difference, and no column of those migrations left out.</li>
+      <li><b>The names.</b> Of the 26 names the documents newly set in code type, 21 are in
+          <code>src/</code> under that name. The other five are four spellings of the two resume
+          commands, which the adapters build (<code>src/supervisor/adapters/claude.ts</code>, line
+          90; <code>codex.ts</code>, lines 44 and 79), and the shape of a <code>subscribe</code>
+          message, which the handler reads (<code>src/server/ws/terminal.ts</code>, lines 165 to
+          169).</li>
+      <li><b>Each new sentence against the code.</b> All of them, not only the ones the last round
+          changed: the engine, the four runners and the reply runner, the two adapters, the session
+          guard, the skills code, the routes and the socket handler, with the tests that hold them.
+          What does not hold to the letter is in the three optional notes above, at the vision's
+          line 108 and the architecture's lines 435 and 542. The rest hold.</li>
+      <li><b>In a browser.</b> Headless Chrome with a scratch profile. This page at 1440, 1024 and
+          700 px: 54 panes, 50 wrap, and none of those runs past its edge; the two “After” panes of
+          table definitions do, and nothing else on the page scrolls sideways. Screenshots of the
+          top, the first principle, the data model, the flows and the decision log were read. The
+          three documents at 1440 px: the data model block fits its 862 px, and the two new flows,
+          the two new halt entries, the four new rows, the vision's principles and scope list and
+          the mockup's fourth state card are in place. The markup of all five HTML files is
+          balanced.</li>
+      <li><b>Not run.</b> No real agent CLI, no daemon, no real remote. Nothing on Node 22, which
+          this machine does not have, or on Linux; of the four documents the suite reads only the
+          README, in <code>test/readme.test.ts</code>. No file under <code>src/</code>,
+          <code>ui/</code> or <code>test/</code> differs from <code>HEAD</code>.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second round: assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li><b>The readings of the first round stand.</b> The documents are the implementation and
+          were reviewed as code is. Six decisions in four rows meet the first criterion, and this
+          page now tells the owner so.</li>
+      <li><b>Where a note blocks and where it is optional.</b> The report's rule is that nothing is
+          said that the code does not do. The first round blocked on sentences that were wrong of
+          the usual case (one use of the records where there are two, “whatever the exit code”,
+          “each phase”), and left optional the ones that were right of the usual case and too wide
+          at one edge (“each review execution is recorded”, “resumes queue” after a list that holds
+          <code>abort</code>). I kept that line. The three wording notes of this round are of the
+          second kind: each sentence is right of the case it is about, and too wide or too short at
+          one edge. If the owner draws the line tighter, each is a few words.</li>
+      <li><b>The two panes of table definitions.</b> The first round allowed their long lines, so
+          they are not held against this one. The note beside them says what they hide.</li>
+      <li><b>What this pass means.</b> That the wording matches the code, with the exceptions the
+          notes name, and no more. It is not the approval. The seventh criterion is unticked, and
+          this review did not tick it. The status QA means here that the bundle waits for the
+          owner, uncommitted: the report says an unattended run stops after the review and before
+          the commit, and that its waiver of manual QA does not stand for this approval.</li>
+      <li><b>The findings are judged apart.</b> The two below are outside the places the report
+          names. They counted neither for nor against the score.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second round: three small slips on this page.</b> The pane of the mockup's new state reads
+       “Halt: Agent AsksThe agent ended its phase”: the title of the card and its text ran together
+       when the markup was taken out. The test plan's row for criterion 2 says twice that the column
+       lists were copied from the migrations. And the entry for the vision says that two rows of the
+       decisions table “gain a sentence each”, where the Harness Execution row gains two. None of
+       the three changes what the owner approves.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] The README still says the cost ledger does not flag an estimate;
+       since M8 it does, and the README says so in three other places</b></p>
+    <p style="margin-top:8px;"><code>README.md</code>, line 209, under Cost Attribution &amp;
+       Analytics: “otherwise the row holds a character-count estimate, which the ledger does not
+       flag.” That was true when it was written (2026-09-28, <code>654c8e3</code>). #M8.1·2 added
+       <code>cost_ledger.is_estimated</code> (migration 013, 2026-10-06, <code>6efa2a6</code>), and
+       every row is now written with it (<code>CostLedgerStore.insert</code>,
+       <code>src/db/costLedger.ts</code>, lines 70 to 96; an estimate sets it in
+       <code>src/cost/tokenParser.ts</code>, lines 340 and 385). The same README says so at line 247
+       (“the row is flagged”), line 193 (“estimates are marked”) and line 253 (“the estimate flag”).
+       It is the defect this report takes out of the README, a sentence that says what the code does
+       not do, and here M8 itself made it untrue. It is outside the places the report names, which
+       are the two terminal lines and the four descriptions. One instance: counted by reading README
+       lines 100 to 330 beside the code, and by searching the README for <code>flag</code> and
+       <code>estimat</code>, which finds four sentences on the flag and this one stale. Worth
+       fixing, and with this bundle if the owner asks for any change: it is one clause, in a file
+       the bundle already changes and that is not one of the owner's two documents, and no test
+       reads the sentence (searched <code>test/</code>). No task or note covers it: searched
+       <code>docs/tasks</code> for <code>does not flag</code>, <code>is_estimated</code> and
+       <code>isEstimated</code>; the M6 note of 2026-09-28 is the finding that the flag
+       answered.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [SAME-CLASS] Two rows of the architecture's HTTP table name routes the daemon
+       does not have, and the table has no row for pause, resume or resolve</b></p>
+    <p style="margin-top:8px;"><code>docs/architecture.html</code>, section 05, lines 474 and 482:
+       <code>POST /api/queue/stop</code> (“Cancel or pause current queue execution”) and
+       <code>POST /api/harnesses/test</code> (“Execute smoke test for harness connectivity”). No
+       route with either path is registered. A pause is <code>POST /api/queue/pause</code> and a
+       resume <code>POST /api/queue/resume</code> (<code>src/server/routes/queueExecution.ts</code>,
+       lines 62 to 88), a stop is an <code>abort</code> sent to
+       <code>POST /api/queue/resolve</code> (<code>src/server/routes/haltResolution.ts</code>, line
+       44), and a model's test call is <code>POST /api/harnesses/models</code> or
+       <code>/verify</code> (<code>src/server/routes/harnesses.ts</code>, lines 81 and 91). It is
+       the defect this report corrected in Flow 3, a route that does not exist, in a table the
+       report leaves alone. Two instances: each of the table's 22 rows was compared with the paths
+       <code>src/server/routes</code> registers, and the other 20 exist
+       (<code>/api/analytics/costs</code> as an alias, <code>src/server/routes/costs.ts</code>, line
+       52). The table also has no row for the three routes that the sentence this bundle wrote into
+       section 02 sends a reader to (“pause, resume and every halt resolution go over the REST
+       routes”, line 257); Flows 3 and 4 name the third. The other sections this task does not
+       touch were not read against the code, so there may be more. Both rows are older than M8, so
+       the report's own rule leaves them to the owner, and they do not count against it. The least
+       is one more line under “Left as it is, for the owner to decide”, which today says of this
+       table only that it has none of M8's routes. An earlier review saw the first row and did not
+       record it (<code>docs/pr-writeups/connect-terminal-and-execution-controls-pr-writeup.html</code>).
+       No task or note covers either: searched <code>docs/tasks</code> for
+       <code>api/queue/stop</code> and <code>api/harnesses/test</code>.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-09 via drain-task-catalog run (post-review; manual QA waived by loop policy), after the owner approved the changes to <code>docs/vision.html</code> and <code>docs/architecture.html</code> in the run's conversation. The run had stopped at QA with the bundle uncommitted; the seventh criterion was ticked on the owner's word. The text committed is the text the second review passed, so its optional notes shipped as they were. The four <code>FINDING</code> notes of the two reviews are recorded in the report's Findings section and in <code>docs/tasks/m8/notes.md</code>.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once the owner has approved — no staged rollout needed. Documents only.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-09</span>
+  </footer>
+</main>
+</body>
+</html>

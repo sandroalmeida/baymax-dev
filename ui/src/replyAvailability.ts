@@ -1,4 +1,5 @@
 import { daemonAnswer, describeReadFailure } from './daemonAnswer.js';
+import { AGY_REPLY_REASON } from '../../src/types/agy.js';
 
 /**
  * The halts the daemon answers with a reply; mirrors the server's list (`REPLYABLE_HALT_REASONS`,
@@ -72,7 +73,11 @@ export function replyAvailability(
   }
   if (!newest.sessionId) return no('the halted run stored no session ID');
   if (!harnessContinuesSessions(newest.harness)) {
-    return no(`${newest.harness} sessions cannot be continued`);
+    return no(
+      newest.harness.toLowerCase() === 'agy'
+        ? AGY_REPLY_REASON
+        : `${newest.harness} sessions cannot be continued`,
+    );
   }
   return { available: true, executionId: newest.id };
 }

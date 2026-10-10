@@ -205,6 +205,7 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
       expect(agents.map((entry) => [entry.agent, entry.supported])).toEqual([
         ['claude', true],
         ['codex', true],
+        ['agy', true],
         ['opencode', false],
         ['homelab', false],
       ]);
@@ -281,7 +282,7 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
 
     it('says why nothing is written for OpenCode and for a home-lab model', async () => {
       const agents = await agentsOf();
-      expect(agents.slice(2)).toEqual([
+      expect(agents.filter((agent) => !agent.supported)).toEqual([
         {
           agent: 'opencode',
           supported: false,
@@ -309,7 +310,7 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
       ]);
       expect((await agentsOf('?agent=opencode')).map((entry) => entry.supported)).toEqual([false]);
       expect((await agentsOf('?key=refine-report')).map((entry) => entry.files.length)).toEqual([
-        1, 2, 0, 0,
+        1, 2, 1, 0, 0,
       ]);
     });
 

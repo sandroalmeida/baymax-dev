@@ -15,22 +15,38 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Enable Antigravity CLI as a runnable Baymax harness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--warn">Needs clarification</span></span>
       <span><b>Type</b> <span class="badge">upgrade</span></span>
-      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Effort</b> — <span class="badge badge--warn">L</span></span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <!-- CLARIFY
+    1. Which supported authentication route should Baymax use for Antigravity: Gemini API-key mode, or an enterprise arrangement that permits third-party orchestration? Confirm that this route will be available to the Baymax daemon for the disposable live phase. Do not paste credentials into the report or chat.
+  -->
+  <div class="callout callout--warn">
+    <b>Needs clarification</b> — choose the supported authentication route in the &lt;!-- CLARIFY --&gt; block above. The existing successful headless response establishes connectivity, but does not identify a supported authentication route for Baymax. Technical implementation and live phase execution wait for that answer.
+  </div>
 
   <h2>Summary</h2>
   <p>Integrate the installed Antigravity CLI (<code>agy</code>) into Baymax so it can run pipeline phases alongside Codex CLI and Claude Code. Use Antigravity as the Google harness requested after the Gemini CLI transition; Baymax currently detects its binary but cannot execute it.</p>
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched:</b> Harness detection and setup guidance, the model catalog, pipeline stage selection, and the supervisor that runs each phase.</li>
-    <li><b>Approach:</b> Add an Antigravity execution adapter using the installed CLI's verified headless interface, then connect it to Baymax's existing pipeline and execution features.</li>
+    <li><b>Area touched — adapter and dispatch:</b> <code>src/supervisor/adapters/agy.ts</code> (new), <code>src/supervisor/types.ts</code>, <code>src/supervisor/index.ts</code>, <code>src/supervisor/detector.ts</code>, <code>src/supervisor/events.ts</code>, <code>src/supervisor/compatibility.ts</code>, <code>src/orchestrator/phases/refine.ts</code>, and <code>src/types/sandbox.ts</code>.</li>
+    <li><b>Area touched — discovery and selection:</b> <code>src/supervisor/modelDiscovery.ts</code>, <code>src/supervisor/modelVerification.ts</code>, <code>src/server/routes/harnesses.ts</code>, <code>src/server/routes/pipelines.ts</code>, and <code>ui/src/components/PipelineEditor.tsx</code>; retain the existing Antigravity card in <code>ui/src/components/HarnessRegistryView.tsx</code>.</li>
+    <li><b>Area touched — skills and sessions:</b> <code>src/skills/render.ts</code>, <code>src/skills/install.ts</code>, <code>src/skills/startCheck.ts</code>, <code>src/orchestrator/outcomeReport.ts</code>, <code>src/orchestrator/phases/reply.ts</code>, <code>src/orchestrator/drainCoordinator.ts</code>, and <code>ui/src/replyAvailability.ts</code>. Reuse the existing execution and transcript stores.</li>
+    <li><b>Approach — verify the interface:</b> Once the owner settles authentication, capture the installed <code>agy --version</code>, <code>agy --help</code>, and <code>agy models</code> output for that route. Verify schema output, skill expansion, permission settings and conversation continuation in a disposable fixture before advertising those capabilities.</li>
+    <li><b>Approach — execute:</b> Implement the new adapter with <code>ProcessSupervisor</code>, explicit repository <code>cwd</code>, a single headless prompt, <code>--output-format stream-json</code>, and bounded CLI/supervisor timeouts. Call <code>onInvocation</code> before spawning and preserve cancellation and the process's actual exit metadata.</li>
+    <li><b>Approach — parse:</b> Add an Antigravity parser for the observed <code>event</code> discriminator without breaking the existing <code>type</code> streams. Map session, text, tools, errors, completion and available usage into <code>HarnessEvent</code>, retaining raw envelopes for transcripts. Require a terminal <code>SUCCESS</code> result as well as process success; a missing result or any other terminal status must fail the phase.</li>
+    <li><b>Approach — select:</b> Discover model identifiers from the CLI's listing, preserving the existing stale-model behavior on a complete listing and preserving records on discovery failure. Keep discovered models unverified until the existing disposable verification call succeeds. Add <code>agy</code> to dispatch, model registration/validation, compatibility checks, and the editor; derive effort support from the installed interface and verify the selected combination.</li>
+    <li><b>Approach — deliver skills and settings:</b> Extend the existing skill rendering, alignment and drift checks for the CLI's verified skill location and invocation. Keep slash-command expansion enabled when delivering a phase skill. Offer only verified permission/sandbox choices; keep CLI defaults when no choice is saved and reject unsupported values before spawn.</li>
+    <li><b>Approach — outcomes and replies:</b> Feed verified schema output into the existing outcome contract. Enable replies only after a same-conversation probe proves the returned ID and usage semantics; otherwise give an explicit unsupported reason in the cockpit. Account for cumulative session usage if confirmed, using the existing continuation accounting.</li>
+    <li><b>Approach — prove and document:</b> Add adapter/event fixtures and extend the relevant dispatch, discovery, verification, permissions, skills and UI tests. Run <code>npm run ci</code>, then a disposable Baymax phase with the selected route/model and its required tools; record version, exact invocation, result, transcript and capability findings in the writeup, and update <code>README.md</code> setup guidance.</li>
     <li><b>Constraint:</b> Keep Codex and Claude workflows working. Preserve the existing <code>agy</code> harness identity and invoke the official CLI with its own authentication; do not treat a model name containing Gemini as a separate CLI.</li>
+    <li><b>Constraint — state and credentials:</b> HTML badges remain the lifecycle authority, with existing outcome and review gates intact. Credentials stay in the CLI's configuration or daemon environment; do not add secrets to pipeline parameters, SQLite, recorded arguments or transcripts, and do not silently change the owner's global authentication configuration.</li>
   </ul>
 
   <h3>Local verification — 2026-10-10</h3>
@@ -57,19 +73,31 @@
   </ul>
   <p>The observed NDJSON uses <code>event: init</code>, <code>event: step_update</code> and <code>event: result</code>, with the final status, conversation ID, response and usage inside <code>result</code>. Installed help lists <code>--effort low|medium|high|xhigh|max</code> and a default print timeout of <code>0s</code>; validate selected model/effort combinations and retain Baymax's bounded phase timeout. Consult the <a href="https://www.antigravity.google/docs/cli/headless/">headless reference</a>, but resolve version differences using the installed CLI and live checks.</p>
 
+  <h3>Refinement findings — 2026-10-10</h3>
+  <ul>
+    <li><b>Confirmed locally:</b> A fresh <code>agy --help</code> read lists <code>--json-schema</code>, <code>--conversation</code>, <code>--sandbox</code>, <code>--mode accept-edits|plan</code> and the five effort levels above. Help alone does not prove their behavior together.</li>
+    <li><b>Event-stream mismatch:</b> <code>HarnessEventStream</code> currently recognizes only objects with a string <code>type</code>. Antigravity's <code>event</code> envelopes would be passed through as raw text, losing normalized session, usage and outcome fields unless recognition and parsing are extended.</li>
+    <li><b>Skills:</b> Google's <a href="https://www.antigravity.google/docs/skills/">CLI skills documentation</a> names <code>~/.gemini/antigravity-cli/skills/&lt;skill&gt;/SKILL.md</code> and workspace <code>.agents/skills</code>. Baymax currently renders and checks only Claude and Codex copies. Verify the CLI-specific global location and headless invocation before adding Antigravity to alignment.</li>
+    <li><b>Completion and permissions:</b> The <a href="https://www.antigravity.google/docs/cli/headless/">headless reference</a> distinguishes terminal success from canceled, interrupted and incomplete runs, and notes that denied tools can still leave exit code 0. Therefore verify the resulting badge, outcome and required tool execution rather than treating a successful response alone as a completed phase.</li>
+    <li><b>Authentication decision:</b> The <a href="https://antigravity.google/docs/faq/">FAQ</a> excludes consumer-plan wrapping in third-party applications. The <a href="https://antigravity.google/docs/cli/install/">authentication documentation</a> describes Gemini API-key mode: select the Gemini provider in the CLI's settings and provide <code>GEMINI_API_KEY</code> to its environment. A key variable alone does not select that provider. The report and repository do not establish which supported route the owner intends to make available.</li>
+    <li><b>Effort:</b> L, because the existing detection card is only the entry point: execution, protocol parsing, model selection, skill alignment and capability reporting all require coordinated changes and disposable live evidence.</li>
+  </ul>
+
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
     <li><label><input type="checkbox" /> <span class="label-text">Baymax identifies the installed Antigravity CLI as <code>agy</code>, shows its executable path/version with current setup guidance, and distinguishes a missing installation from an authentication or execution failure.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The model catalog discovers Antigravity models, and the pipeline editor can select, save and validate an Antigravity stage with a verified model and supported settings; dispatch no longer rejects it as having no adapter.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">An Antigravity phase runs headlessly in the intended repository and integrates with Baymax's command record, live/saved output, session ID, available usage and phase-outcome handling. Phase skills work, and reply/permission capabilities either work as verified or carry an explicit unsupported reason. A failed or incomplete CLI result cannot advance the task as successful.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Automated adapter/integration checks cover success, missing binary, authentication failure, invalid settings and timeout/cancellation. A disposable live Baymax phase demonstrates the selected Antigravity model and records the exact command/version/result; existing Codex and Claude checks remain green.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A missing, malformed or non-success final CLI result halts even if the process exits 0. Schema outcomes requiring an owner decision halt through the existing contract. Raw Antigravity events survive in saved transcripts, and available usage is attributed once per execution, including any verified continuation.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The selected phase skill/version is delivered and recorded. Missing or drifted Antigravity skill copies block startup when installed skill delivery is used. Unsupported effort/permission settings are rejected before spawn; an unknown model or unsupported combination fails without falling back to another model. The disposable phase proves its configured permissions allow the required edits and checks. Reply UI either continues the exact recorded conversation or explains why continuation is unsupported.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li><b>Authentication route for Baymax:</b> Google's <a href="https://www.antigravity.google/docs/faq/">FAQ</a> says consumer plans do not support wrapping <code>agy</code> inside third-party applications. Confirm a supported route during refinement; the <a href="https://antigravity.google/docs/cli/install/">installation documentation</a> describes Gemini API-key mode. The successful local probe does not establish the account's plan or suitability for Baymax integration.</li>
+    <li><b>Blocking owner decision — authentication:</b> Answer the CLARIFY question above and make that supported route available to the daemon for live verification. Google's <a href="https://www.antigravity.google/docs/faq/">FAQ</a> says consumer plans do not support wrapping <code>agy</code> inside third-party applications; the <a href="https://antigravity.google/docs/cli/install/">installation documentation</a> describes Gemini API-key mode. The successful local probe does not establish the account's plan or suitability for Baymax integration.</li>
     <li><b>Transition context:</b> Google's <a href="https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/">May 19, 2026 announcement</a> ended consumer Gemini CLI service on June 18, 2026, while retaining specified enterprise and paid API-key access. Target Antigravity here without assuming every Gemini CLI deployment was retired.</li>
-    <li><b>Refinement:</b> Estimate effort and settle model discovery, permission mapping, phase-skill delivery and same-session reply support before marking this report Ready.</li>
+    <li><b>Implementation prerequisites:</b> The existing supervisor, execution/transcript records, schema outcome contract, model verification and skill registry provide the integration surfaces. No new task dependency is required. Capability probes use the chosen authentication route and must record unsupported behavior explicitly rather than borrowing Claude or Codex flags.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -79,6 +107,8 @@
       <li>Tests added or updated where applicable.</li>
       <li>Docs / runbook updated if behavior changed.</li>
       <li>No regression in the signals we care about.</li>
+      <li><code>test/agy-adapter.test.ts</code> (new) and an Antigravity event fixture cover the protocol and failure cases; existing <code>test/harness-events.test.ts</code>, <code>test/harness-compatibility.test.ts</code>, <code>test/model-catalog.test.ts</code>, <code>test/model-verification.test.ts</code> and affected skill/UI checks remain green.</li>
+      <li><code>README.md</code> documents the chosen authentication route, setup, supported settings, skills and reply limitations; the writeup includes the disposable live phase evidence and passing <code>npm run ci</code>.</li>
     </ul>
   </div>
 

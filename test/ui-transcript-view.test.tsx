@@ -193,6 +193,31 @@ describe('transcript view (M8.2·2)', () => {
   });
 
   describe('a live phase', () => {
+    it('renders saved and live text deltas inline while keeping complete messages as blocks', async () => {
+      const delta = (seq: number, fragment: string) =>
+        eventLine(seq, {
+          kind: 'text',
+          text: fragment,
+          delta: true,
+          raw: { event: 'step_update', step_update: { text_delta: fragment } },
+        });
+      installFakeDaemon({
+        transcripts: { [RUN]: [text(1, 'Previous message'), delta(2, 'Anti')] },
+      });
+      const { push } = mount();
+      await screen.findByTestId('transcript-entry-2');
+      push(frameOf(delta(3, 'gravity')));
+      push(frameOf(delta(4, '\n')));
+      expect(screen.getByTestId('transcript-entry-1').tagName).toBe('DIV');
+      expect([2, 3, 4].map((seq) => screen.getByTestId(`transcript-entry-${seq}`).tagName)).toEqual(
+        ['SPAN', 'SPAN', 'SPAN'],
+      );
+      expect(
+        [2, 3, 4].map((seq) => screen.getByTestId(`transcript-entry-${seq}`).textContent).join(''),
+      ).toBe('Antigravity\n');
+      fireEvent.click(screen.getByRole('button', { name: /raw/i }));
+      expect(screen.getByTestId('transcript-entries').textContent).toContain('step_update');
+    });
     it('shows each frame as it arrives through the app’s socket, without a further request', async () => {
       const running = execution({ id: RUN, state: 'running', endedAt: null, durationMs: null });
       const daemon = installFakeDaemon({

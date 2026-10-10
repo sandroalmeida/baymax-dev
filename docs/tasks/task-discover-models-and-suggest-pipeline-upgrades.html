@@ -15,20 +15,26 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Upgrade model discovery across Claude, Codex, Antigravity, OpenCode providers, and the home lab.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--warn">Needs clarification</span></span>
       <span><b>Type</b> <span class="badge">upgrade</span></span>
-      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Effort</b> — <span class="badge badge--warn">L</span></span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <!-- CLARIFY
+    1. ADHOC·2 requires the connection/provider/server sources owned by ADHOC·3, ADHOC·4 and ADHOC·5, but they are still Open and occur later in the frozen serial catalog order. Should those three prerequisites be delivered before ADHOC·2 in a new dependency-ordered run, or should ADHOC·2 be explicitly narrowed to already implemented sources, with the missing source integrations deferred?
+  -->
+  <div class="callout callout--warn"><b>Needs clarification</b><p>The all-source acceptance criteria depend on three later Open reports. The current strict serial run cannot implement those reports inside this bundle or move past this report. Choose the delivery order or an explicit scope reduction in the CLARIFY block.</p></div>
+
 
   <h2>Summary</h2>
   <p>Discover new models for Claude CLI connections (including Anthropic API access), Codex CLI, Antigravity CLI, OpenCode providers, and configured home-lab servers, and provide a “Check for model updates” action that refreshes pipeline model choices and suggests upgrades or explicit local-model changes. The owner should be able to find and adopt new releases from Baymax without tracking announcements or entering model identifiers by hand.</p>
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched:</b> Baymax's harness model catalog, model refresh and verification, pipeline editor, and Pipelines tab.</li>
+    <li><b>Area touched:</b> <code>src/supervisor/modelDiscovery.ts</code>, <code>src/db/harnessModels.ts</code>, <code>src/db/migrations/009_harness_models.ts</code> (current schema reference; add a forward migration for any new schema), <code>src/supervisor/modelVerification.ts</code>, <code>src/server/routes/harnesses.ts</code>, <code>src/server/index.ts</code>, <code>src/db/types.ts</code>, <code>src/db/pipelines.ts</code>, <code>ui/src/components/PipelineEditor.tsx</code>, and <code>ui/src/components/PipelineListView.tsx</code>. Consume route/source contracts from the prerequisite reports without implementing their separate integrations in this bundle.</li>
     <li><b>Approach:</b> Use a common discovery contract with a source for each installed CLI, configured Claude connection, OpenCode provider and home-lab server, refresh the catalog on demand, compare the results with saved pipeline models, and present changes the owner can choose to apply.</li>
     <li><b>Scope:</b> Claude (<code>claude</code>), Codex (<code>codex</code>), Antigravity (<code>agy</code>), OpenCode (<code>opencode</code>) providers such as OpenRouter, and the home lab (<code>homelab</code>) must all participate. Preserve harness, connection, provider and server identities: the same model name exposed by different sources represents distinct routes, including separate Claude subscription and Anthropic API connections.</li>
     <li><b>Constraint:</b> Preserve exact model identifiers and supported settings. Upgrade suggestions must be explicit and selectable; saved pipelines change when the owner applies and saves them. Tasks already running continue with their existing pipeline snapshots.</li>
@@ -60,6 +66,24 @@
     <li>Include automatic catalog refresh at daemon startup and when the editor's catalog is outdated, with the manual button available for an immediate check. Refinement should define freshness rules and bounds so repeated opens do not produce unbounded CLI calls.</li>
   </ul>
 
+  <h3>Refinement findings — 2026-10-10</h3>
+  <p>Grounded in the current main checkout after ADHOC·1 shipped at confidence 93. Effort is L: source identity, freshness, capability verification and both pipeline surfaces form a coordinated change; the catalog currently has fewer identity dimensions than the requested workflow.</p>
+  <table><thead><tr><th>Surface</th><th>Confirmed gap / required boundary</th></tr></thead><tbody>
+    <tr><td>Catalog identity</td><td><code>HarnessModelStore</code> and migration 009 use a primary key of <code>(harness, model)</code>. Neither <code>HarnessModelRecord</code> nor <code>SourceReport</code> carries a Claude connection, OpenCode provider or home-lab server identity. Preserve those prerequisite-owned route identities when extending the common contract; identical model strings must not share availability, freshness or verification across routes.</td></tr>
+    <tr><td>Current sources</td><td><code>refreshModelCatalog</code> reads Claude help efforts, the Codex cache, flattened home-lab probes and the shipped Antigravity listing. It has no OpenCode discovery call or Anthropic API connection source. <code>readCodexModels</code> does not read <code>fetched_at</code> or request upstream refresh, so a recent Baymax check is not proof of recent Codex upstream data. Earlier Claude structured metadata and CLI-version observations above remain evidence to validate during implementation.</td></tr>
+    <tr><td>Freshness / failures</td><td><code>recordDiscovery</code> already marks absent discovered models stale only after complete results and preserves registered entries. Retain that behavior per source. Store last attempt, last successful complete listing, completeness/error and upstream timestamp separately; an incomplete/offline source must not retire its last known routes.</td></tr>
+    <tr><td>Startup / UI</td><td><code>src/server/index.ts</code> currently starts background discovery only when <code>options.modelDiscovery</code> is supplied. The Pipelines view reads the catalog via GET, and the editor has local form state, model registration and effort validation. Neither surface exposes the requested update-check/suggestion workflow. Refresh the shared catalog without replacing the form state or saving stages.</td></tr>
+    <tr><td>Verification</td><td><code>verifyCatalogModel</code> verifies a harness/model/effort call but stores verification only by harness/model. Extend results using the prerequisite route and relevant settings so one connection's success cannot authorize another. Keep discovery separate from actual execution access.</td></tr>
+    <tr><td>Prerequisites</td><td>ADHOC·1 is Done. ADHOC·3, ADHOC·4 and ADHOC·5 are Open in the frozen snapshot. Their owned provider discovery, server registry/routing and Claude connection/API source contracts are absent from the current common catalog. The full acceptance criteria cannot be delivered by consuming those sources yet.</td></tr>
+  </tbody></table>
+  <ul>
+    <li><b>Bound refresh work:</b> Use a 15-minute automatic freshness interval, one shared in-flight refresh, and reuse that operation for concurrent editor opens. Startup and an outdated editor initiate background refresh; manual Check for model updates requests an immediate check. A failed attempt is also bounded by that interval; manual retry remains available. Retain per-source process/HTTP timeouts, including the existing 10-second Antigravity listing bound, and report freshness as unestablished when a source cannot confirm current data.</li>
+    <li><b>Keep suggestions conservative:</b> Create an upgrade suggestion only when source metadata or a verified family/version relation establishes a newer model on the same route. Do not infer a billing-source change or local-model quality from a model-name difference. Unknown relationships remain explicit choices, and a missing home-lab model is a replacement signal tied to its server.</li>
+    <li><b>Apply with the existing save path:</b> Show each affected pipeline/stage, current/proposed exact model and route, supported setting changes and verification result. Applying selected suggestions edits the open form; only its existing save operation persists changes. Preserve queue pipeline snapshots and every unsaved unrelated field.</li>
+    <li><b>Checks:</b> Extend <code>test/model-catalog.test.ts</code>, <code>test/model-verification.test.ts</code>, <code>test/ui-pipeline-editor.test.tsx</code>, <code>test/ui-pipeline-list.test.tsx</code> and <code>test/pipeline-snapshot-drain.test.ts</code>. Cover all configured source identities and the report's release/replacement, failure, pagination, freshness and settings cases. Run <code>npm run ci</code> and record actual source/version/route evidence once prerequisites exist.</li>
+    <li><b>Delivery decision:</b> Do not silently implement the three separate prerequisite reports in ADHOC·2, omit their required sources, or reorder the active drain snapshot. The owner must choose the prerequisite delivery order or explicitly narrow this report before it can become Ready.</li>
+  </ul>
+
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
     <li><label><input type="checkbox" /> <span class="label-text">Discovery covers <code>claude</code> subscription/API connections, <code>codex</code>, <code>agy</code>, configured <code>opencode</code> providers and registered <code>homelab</code> servers through verified sources. Newly reported models become pipeline choices without changing a hard-coded release list, with exact IDs and supported capabilities retained per harness/connection/provider/server. Claude Opus 5.5, Sonnet 5.5, and Haiku 5.5 appear when reported; equivalent new models and local-model replacements also appear for the other sources.</span></label></li>
@@ -70,7 +94,7 @@
 
   <h2>Dependencies</h2>
   <ul>
-    <li><a href="task-integrate-antigravity-cli-harness.html"><b>ADHOC·1 — Integrate Antigravity CLI harness</b></a> supplies the Antigravity adapter, model selection and verification support, and settles its supported authentication route. Coordinate the Antigravity discovery contract across both reports so there is one source of truth; this report owns the shared update-check and upgrade-suggestion workflow.</li>
+    <li><a href="task-integrate-antigravity-cli-harness.html"><b>ADHOC·1 — Integrate Antigravity CLI harness</b></a> is Done and supplies the Antigravity adapter, model selection and verification support using the owner’s selected native subscription login. Coordinate the Antigravity discovery contract across both reports so there is one source of truth; this report owns the shared update-check and upgrade-suggestion workflow.</li>
     <li><a href="task-complete-opencode-provider-integration.html"><b>ADHOC·3 — Complete OpenCode provider integration</b></a> supplies verified OpenCode provider selection, model discovery and model/settings execution checks. Consume that source in the common refresh and upgrade workflow.</li>
     <li><a href="task-enable-dynamic-home-lab-model-discovery.html"><b>ADHOC·4 — Enable dynamic home-lab model discovery</b></a> supplies configurable server entries, per-server model discovery and explicit local routing. Consume its model-change signals here; the shared button and pipeline suggestions remain owned by this report.</li>
     <li><a href="task-add-anthropic-api-connection-to-claude.html"><b>ADHOC·5 — Add Anthropic API connection to Claude</b></a> supplies Claude connection identities, authentication isolation and the API discovery source. Consume its results without merging subscription/API availability or changing the selected connection during an upgrade.</li>

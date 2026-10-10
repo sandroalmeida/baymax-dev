@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Enable dynamic home-lab model discovery</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Enable dynamic home-lab model discovery</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Discover and select the current model on each configured home-lab server.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #ADHOC·4</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">upgrade</span></span>
+      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Make home-lab model discovery and pipeline selection follow the models currently exposed by each configured server, including llm-server and tesla-server. Keep server routing explicit so model changes can be discovered and adopted without editing Baymax or silently changing a saved pipeline.</p>
+
+  <h2>Details</h2>
+  <ul>
+    <li><b>Area touched:</b> Home-lab endpoint configuration, server health/model discovery, catalog identity, pipeline server/model selection, and OpenCode local routing.</li>
+    <li><b>Approach:</b> Keep a configurable registry of inference servers and query each server for the model IDs it actually exposes. Store each model with its server/provider identity and use that explicit route during pipeline execution.</li>
+    <li><b>Constraint:</b> Changing the model served by a registered endpoint must not require editing Baymax code. Discovery does not load/unload models, pool servers, or silently substitute a model in a saved pipeline or running task.</li>
+  </ul>
+
+  <h3>Observed home lab — 2026-10-10</h3>
+  <p>Both configured <code>/v1/models</code> endpoints responded during the investigation:</p>
+  <table>
+    <thead><tr><th>Server</th><th>Endpoint</th><th>Exact advertised model ID</th></tr></thead>
+    <tbody>
+      <tr><td><code>llm-server</code></td><td><code>http://llm-server:8080/v1</code></td><td><code>/root/.cache/llama.cpp/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf</code></td></tr>
+      <tr><td><code>tesla-server</code></td><td><code>http://tesla-server:8080/v1</code></td><td><code>qwen3.8-27b</code></td></tr>
+    </tbody>
+  </table>
+  <p>These are discovery snapshots, not permanent assignments. The advertised IDs already differ from Baymax's hard-coded aliases. An API model list proves what an endpoint advertises; report actual loaded/running status separately only when the serving backend exposes reliable status information.</p>
+
+  <h3>Current gaps and owner workflow</h3>
+  <ul>
+    <li><a href="../../src/supervisor/homelabProbe.ts"><code>homelabProbe.ts</code></a> already probes model endpoints, but <a href="../../src/supervisor/modelDiscovery.ts"><code>readHomeLabModels</code></a> flattens results into one list. Preserve the server-model relationship, even when two servers expose the same model ID.</li>
+    <li><a href="../../src/supervisor/adapters/homelab.ts"><code>homelab.ts</code></a> holds static server defaults and model-name routes. Replace those assumptions with configurable endpoint entries and models obtained from discovery. Retain stable server identities while names, endpoints and served models can change.</li>
+    <li>Provide a way to register/edit server names and endpoint URLs, initially including the existing <code>llm-server</code> and <code>tesla-server</code>. Show connection state, last successful discovery and current advertised models for each server.</li>
+    <li>Let a pipeline select <b>OpenCode/home lab → server → discovered model</b>. Preserve the exact API model ID for requests while displaying a readable label. Dispatch to the selected endpoint and validate that it still offers the selected model before a new task begins.</li>
+    <li>A changed model list flags affected pipeline selections and is consumed by ADHOC·2's shared update-check workflow. If a model disappears, present a choice to the owner; a different local model is not automatically an upgrade.</li>
+    <li>Keep last known results for an unreachable server, mark their freshness honestly, and allow reachable servers to update independently. Verify model/tool compatibility through OpenCode before presenting a route as execution-ready.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">Home-lab server entries can be registered or edited with stable identities and explicit endpoint URLs. Baymax discovers each server's actual advertised model IDs and displays its health and discovery freshness; replacing Gemma or Qwen requires no source-code changes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Discovered models remain associated with their server/provider, including identical model IDs on different servers. A pipeline can choose a server and one of its discovered models, and execution uses that exact endpoint/model rather than a hard-coded family alias.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A changed model list flags affected pipelines, and an unavailable selected model produces an actionable preflight failure. Offline/partial discovery preserves last known data while successful servers update. Saved selections and already-running task snapshots are not silently replaced; loaded status is distinct from advertised availability where supported.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Automated checks cover a model replacement on each initial server, duplicate IDs across servers, offline/partial results and explicit routing. Disposable live checks verify discovered IDs on the current home lab and demonstrate a compatible OpenCode phase on each selected server with the endpoint/model recorded.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li><a href="task-complete-opencode-provider-integration.html"><b>ADHOC·3 — Complete OpenCode provider integration</b></a> provides the verified OpenCode provider and execution contract for local endpoints. Server registration and discovery can progress independently; local execution proof uses that contract.</li>
+    <li>Coordinate source identity, refresh and change reporting with <a href="task-discover-models-and-suggest-pipeline-upgrades.html"><b>ADHOC·2 — Discover models and suggest pipeline upgrades</b></a>. This report owns per-server discovery and explicit local routing; ADHOC·2 owns shared update controls and suggested pipeline changes.</li>
+    <li>Live execution checks require the configured home-lab endpoints to be reachable and the selected models to support the tools needed by the tested phase. Calibrate effort during refinement.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-10</span>
+  </footer>
+</main>
+</body>
+</html>

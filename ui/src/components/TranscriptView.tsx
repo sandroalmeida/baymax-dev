@@ -137,6 +137,17 @@ function ReadableEntry({ line }: { line: TranscriptLine }): React.JSX.Element | 
   if (!event) return null;
   switch (event.kind) {
     case 'text':
+      if (event.delta) {
+        return (
+          <span
+            className="transcript-chunk transcript-chunk--stdout"
+            data-testid={testId}
+            data-kind="text"
+          >
+            {event.text}
+          </span>
+        );
+      }
       return (
         <div
           className="transcript-entry transcript-entry--text"

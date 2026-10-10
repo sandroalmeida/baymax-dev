@@ -45,7 +45,7 @@ describe('Harnesses Probing REST Endpoint & Detector (M1.3·3)', () => {
       expect(result.available).toBe(false);
       expect(result.path).toBeUndefined();
       expect(result.version).toBeUndefined();
-      expect(result.installHint).toContain('antigravity.dev');
+      expect(result.installHint).toContain('antigravity.google');
     });
 
     it('detects available binary and extracts version string', async () => {

@@ -17,7 +17,7 @@ export interface HarnessUsage {
  */
 export type HarnessEvent =
   | { kind: 'session'; sessionId: string; raw: unknown }
-  | { kind: 'text'; text: string; raw: unknown; envelope?: unknown }
+  | { kind: 'text'; text: string; delta?: boolean; raw: unknown; envelope?: unknown }
   | {
       kind: 'tool_call';
       id?: string;
@@ -96,7 +96,7 @@ function clipToolResult(output: string): string {
 export function renderEventText(event: HarnessEvent): string {
   switch (event.kind) {
     case 'text':
-      return event.text.endsWith('\n') ? event.text : `${event.text}\n`;
+      return event.delta || event.text.endsWith('\n') ? event.text : `${event.text}\n`;
     case 'tool_call': {
       const input = describeToolInput(event.input);
       return input ? `→ ${event.name}: ${input}\n` : `→ ${event.name}\n`;
@@ -143,12 +143,14 @@ export class HarnessEventStream {
   private session: string | undefined;
   private total: HarnessUsage | undefined;
   private lastText: string | undefined;
+  private textIsDelta = false;
   private structured: unknown;
   private readonly errors: string[] = [];
 
   constructor(
     private readonly parse: HarnessEventParser,
     private readonly handlers: HarnessEventStreamHandlers = {},
+    private readonly discriminator: 'type' | 'event' = 'type',
   ) {}
 
   /** Everything rendered so far: what the adapter returns as its result's stdout. */
@@ -211,7 +213,7 @@ export class HarnessEventStream {
     const isEvent =
       parsed !== null &&
       typeof parsed === 'object' &&
-      typeof (parsed as { type?: unknown }).type === 'string';
+      typeof (parsed as Record<string, unknown>)[this.discriminator] === 'string';
     if (!isEvent) {
       this.emit({ kind: 'raw_text', text: original });
       return;
@@ -242,7 +244,13 @@ export class HarnessEventStream {
       if (this.lastText?.trim() === message || this.errors.includes(message)) text = '';
       if (message && !this.errors.includes(message)) this.errors.push(message);
     }
-    if (event.kind === 'text') this.lastText = event.text;
+    if (event.kind === 'text') {
+      this.lastText =
+        event.delta && this.textIsDelta ? (this.lastText ?? '') + event.text : event.text;
+      this.textIsDelta = event.delta === true;
+    } else if (event.kind === 'tool_call') {
+      this.textIsDelta = false;
+    }
     if (text) {
       this.rendered += text;
       this.handlers.onText?.(text);
@@ -456,6 +464,112 @@ export function createCodexEventParser(): HarnessEventParser {
           // Some tools are reported only once they are done: the call is then shown with them.
           return id && started.delete(id) ? [result] : [call, result];
         }
+      }
+    }
+    return [{ kind: 'unknown', raw: event }];
+  };
+}
+
+/** `agy --output-format stream-json`: step updates and one final result, retaining every envelope. */
+export function createAgyEventParser(): HarnessEventParser {
+  const tools = new Set<number>();
+  let textSeen = false;
+  return (event) => {
+    if (event.event === 'init') {
+      return typeof event.conversation_id === 'string' && event.conversation_id
+        ? [{ kind: 'session', sessionId: event.conversation_id, raw: event }]
+        : [{ kind: 'unknown', raw: event }];
+    }
+    if (event.event === 'result') {
+      const result = asRecord(event.result);
+      const events: HarnessEvent[] = [];
+      if (typeof result?.conversation_id === 'string' && result.conversation_id) {
+        events.push({ kind: 'session', sessionId: result.conversation_id, raw: event });
+      }
+      if (result?.status !== 'SUCCESS') {
+        events.push({
+          kind: 'error',
+          message: String(
+            result?.error ?? `Antigravity result: ${String(result?.status ?? 'malformed')}`,
+          ),
+          raw: event,
+        });
+      }
+      if (Array.isArray(result?.denied_actions) && result.denied_actions.length > 0) {
+        events.push({
+          kind: 'error',
+          message: `Antigravity denied required actions: ${result.denied_actions
+            .map((action: unknown) => {
+              const value = asRecord(action);
+              return String(value?.display_name ?? value?.action ?? 'unknown action');
+            })
+            .join(
+              ', ',
+            )}. Configure the CLI's permissions or select accept-edits for workspace edits.`,
+          raw: event,
+        });
+      }
+      if (!textSeen && typeof result?.response === 'string' && result.response) {
+        events.push({ kind: 'text', text: result.response, raw: event });
+      }
+      const usage = asRecord(result?.usage);
+      const cached = count(usage?.cache_read_tokens);
+      events.push({
+        kind: 'turn_completed',
+        raw: event,
+        usage: usage
+          ? {
+              inputTokens: count(usage.input_tokens),
+              cachedInputTokens: cached,
+              cacheWriteTokens: count(usage.cache_write_tokens),
+              outputTokens: count(usage.output_tokens),
+              reasoningTokens: count(usage.thinking_tokens),
+            }
+          : undefined,
+        ...(result?.structured_output === undefined
+          ? {}
+          : { structuredOutput: result.structured_output }),
+      });
+      return events;
+    }
+    const step = asRecord(event.step_update);
+    if (event.event === 'step_update' && step) {
+      if (typeof step.text_delta === 'string' && step.text_delta) {
+        textSeen = true;
+        return [{ kind: 'text', text: step.text_delta, delta: true, raw: event }];
+      }
+      if (step.step_type === 'tool') {
+        const info = asRecord(step.tool_info);
+        const index = typeof step.step_index === 'number' ? step.step_index : -1;
+        const events: HarnessEvent[] = [];
+        const call: HarnessEvent = {
+          kind: 'tool_call',
+          id: String(index),
+          name: String(step.tool_name ?? info?.name ?? 'tool'),
+          input: info?.parameters,
+          raw: event,
+        };
+        if (step.state === 'ACTIVE' && !tools.has(index)) {
+          tools.add(index);
+          events.push(call);
+        }
+        if (step.state === 'DONE' || step.state === 'ERROR') {
+          if (!tools.delete(index)) events.push(call);
+          const error = info?.error ?? step.error;
+          const detail = asRecord(error);
+          const errorText = detail
+            ? [detail.type, detail.message].filter((v) => typeof v === 'string' && v).join(': ') ||
+              contentText(error)
+            : contentText(error);
+          events.push({
+            kind: 'tool_result',
+            id: String(index),
+            output: [contentText(info?.output), errorText].filter(Boolean).join('\n'),
+            isError: step.state === 'ERROR' || Boolean(error),
+            raw: event,
+          });
+        }
+        return events.length ? events : [{ kind: 'unknown', raw: event }];
       }
     }
     return [{ kind: 'unknown', raw: event }];

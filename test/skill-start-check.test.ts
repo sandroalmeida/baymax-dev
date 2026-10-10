@@ -78,12 +78,13 @@ const completes: Harness = async ({ phase, id, taskFile, root }) => {
 };
 
 describe('the harness a stage names and the agent whose folder it reads', () => {
-  it('reads Claude and Codex, and no other', () => {
+  it('reads Claude, Codex and Antigravity', () => {
     expect(alignAgentOfHarness('claude')).toBe('claude');
     expect(alignAgentOfHarness('claude-code')).toBe('claude');
     expect(alignAgentOfHarness(' Claude-Code ')).toBe('claude');
     expect(alignAgentOfHarness('codex')).toBe('codex');
-    for (const other of ['opencode', 'homelab', 'agy', '']) {
+    expect(alignAgentOfHarness('agy')).toBe('agy');
+    for (const other of ['opencode', 'homelab', '']) {
       expect(alignAgentOfHarness(other)).toBeNull();
     }
   });

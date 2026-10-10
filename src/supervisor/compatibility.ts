@@ -4,6 +4,11 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { PipelineStageConfig } from '../db/types.js';
 import { sandboxFlag } from '../types/sandbox.js';
+import { AGY_REPLY_REASON } from '../types/agy.js';
+
+export function unsupportedReplyReason(harness: string): string | undefined {
+  return harness.toLowerCase() === 'agy' ? AGY_REPLY_REASON : undefined;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -114,6 +119,21 @@ export function stageCommand(stage: PipelineStageConfig): StageCommand | null {
       binary: 'codex',
       helpArgs: ['exec', '--help'],
       flags: [...flags, '--output-schema', '--json'],
+    };
+  }
+  if (harness === 'agy') {
+    return {
+      binary: 'agy',
+      helpArgs: ['--help'],
+      flags: [
+        '--model',
+        '--output-format',
+        '--json-schema',
+        '--print-timeout',
+        '-p',
+        ...(stage.effort ? ['--effort'] : []),
+        ...(stage.sandbox ? [stage.sandbox === 'sandbox' ? '--sandbox' : '--mode'] : []),
+      ],
     };
   }
   if (harness === 'opencode' || harness === 'homelab') {

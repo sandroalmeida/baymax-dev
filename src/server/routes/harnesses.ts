@@ -6,6 +6,7 @@ import { HarnessModelStore } from '../../db/harnessModels.js';
 import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator/phases/refine.js';
 import { getModelCatalog, refreshModelCatalog } from '../../supervisor/modelDiscovery.js';
 import { verifyCatalogModel } from '../../supervisor/modelVerification.js';
+import { agyEffortProblem } from '../../types/agy.js';
 
 const modelRequestSchema = z.object({
   harness: z.string().trim().min(1, 'harness is required'),
@@ -70,6 +71,13 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     if (!SUPPORTED_HARNESSES.includes(parsed.data.harness.toLowerCase())) {
       badRequest(reply, new UnsupportedHarnessError(parsed.data.harness).message);
       return null;
+    }
+    if (parsed.data.harness.toLowerCase() === 'agy') {
+      const problem = agyEffortProblem(parsed.data.effort);
+      if (problem) {
+        badRequest(reply, problem);
+        return null;
+      }
     }
     return parsed.data;
   };

@@ -71,7 +71,7 @@ describe('stageCommand', () => {
       '-p',
     ]);
     expect(stageCommand(stage('homelab'))!.binary).toBe('opencode');
-    expect(stageCommand(stage('agy'))).toBeNull();
+    expect(stageCommand(stage('agy'))).toMatchObject({ binary: 'agy', helpArgs: ['--help'] });
   });
 
   it('checks exactly the flags the adapters emit for a stage', () => {
@@ -234,8 +234,8 @@ describe('HarnessCompatibilityChecker', () => {
   });
 
   it('reports a harness with no adapter', async () => {
-    const issues = await checker(runner({})).checkStage('review', stage('agy'));
-    expect(issues).toEqual([expect.objectContaining({ kind: 'no-adapter', harness: 'agy' })]);
+    const issues = await checker(runner({})).checkStage('review', stage('unknown'));
+    expect(issues).toEqual([expect.objectContaining({ kind: 'no-adapter', harness: 'unknown' })]);
   });
 
   it('reads each CLI once per start and reports each distinct issue once across pipelines', async () => {

@@ -157,7 +157,7 @@ supervisor.spawnProcess({
 
   describe('adapter resolution', () => {
     it('resolves every supported harness name', () => {
-      for (const harness of ['claude', 'claude-code', 'codex', 'opencode']) {
+      for (const harness of ['claude', 'claude-code', 'codex', 'opencode', 'agy']) {
         expect(() => resolveHarnessAdapter({ harness, model: 'm' })).not.toThrow();
       }
       expect(() =>
@@ -165,10 +165,7 @@ supervisor.spawnProcess({
       ).not.toThrow();
     });
 
-    it('rejects agy and unknown names instead of silently running Claude Code', () => {
-      expect(() => resolveHarnessAdapter({ harness: 'agy', model: 'm' })).toThrow(
-        /"agy".*no adapter/,
-      );
+    it('rejects unknown names instead of silently running Claude Code', () => {
       for (const harness of ['claud', 'gpt', 'antigravity']) {
         let error: unknown;
         try {
@@ -191,7 +188,7 @@ supervisor.spawnProcess({
             taskFilePath: taskPath,
             workingDirectory: tempDir,
             skipGitCheck: true,
-            stageConfig: { harness: 'agy', model: 'm' },
+            stageConfig: { harness: 'unknown', model: 'm' },
           }),
         ).rejects.toThrow(UnsupportedHarnessError);
         expect(spawn).not.toHaveBeenCalled();

@@ -71,10 +71,20 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(hub.companions).toEqual(['../implementation-plan.html', '../index.html']);
     });
 
-    it('extracts all 8 milestones with IDs, titles, weeks, goals, and statuses', () => {
+    it('extracts the eight implementation milestones and the ad-hoc reports section', () => {
       const hub = parseCatalogHub(catalogHtml, catalogPath);
 
-      expect(hub.milestones).toHaveLength(8);
+      expect(hub.milestones.map((milestone) => milestone.id)).toEqual([
+        'm1',
+        'm2',
+        'm3',
+        'm4',
+        'm5',
+        'm6',
+        'm7',
+        'm8',
+        'ad-hoc',
+      ]);
 
       const [m1, m2, m3, m4, m5, m6, m7, m8] = hub.milestones;
 
@@ -284,7 +294,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       const hub = await discoverMilestones(
         path.join(await findGitRoot(process.cwd()), 'docs', 'tasks', 'index.html'),
       );
-      expect(hub.milestones.length).toBe(8);
+      expect(hub.milestones.map((milestone) => milestone.id)).toContain('ad-hoc');
       expect(hub.title).toBe('Implementation tasks — Baymax');
       expect(hub.filePath).toContain(path.join('docs', 'tasks', 'index.html'));
     });

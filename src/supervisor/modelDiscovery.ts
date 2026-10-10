@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
 import {
   HarnessModelStore,
@@ -12,14 +14,27 @@ import { UNSANDBOXED_MODES, sandboxModes } from '../types/sandbox.js';
 import { probeAllHomeLabServers } from './homelabProbe.js';
 import type { HomeLabProbeOptions } from './types.js';
 
+const execFileAsync = promisify(execFile);
+const defaultAgyRunner: HelpRunner = async (binary, args) => {
+  if (args[0] === '--help') return defaultHelpRunner(binary, args);
+  // A partial listing from a failed process cannot make absences authoritative.
+  const { stdout } = await execFileAsync(binary, args, {
+    timeout: 10_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  return stdout;
+};
+
 /** Harnesses a pipeline stage can name, in the order the catalog lists them. */
-export const CATALOG_HARNESSES = ['claude', 'codex', 'opencode', 'homelab'] as const;
+export const CATALOG_HARNESSES = ['claude', 'codex', 'opencode', 'homelab', 'agy'] as const;
 
 export interface ModelDiscoveryOptions {
   /** Codex keeps its model list here; defaults to `~/.codex/models_cache.json`. */
   codexCachePath?: string;
   /** Runs `<binary> --help`; defaults to the compatibility preflight's runner. */
   helpRunner?: HelpRunner;
+  /** Runs the installed Antigravity CLI's read-only listing/help; injectable for fixtures. */
+  agyRunner?: HelpRunner;
   /** Home-lab probe options (servers, fetch, timeout). */
   homelab?: HomeLabProbeOptions;
 }
@@ -115,6 +130,36 @@ export async function readClaudeEfforts(helpRunner: HelpRunner): Promise<SourceR
   }
 }
 
+/** Tab-separated model slugs/display names printed by `agy models` (CLI 1.3.1). */
+export function parseAgyModels(listing: string): DiscoveredModel[] {
+  const models = new Map<string, DiscoveredModel>();
+  for (const line of listing.split(/\r?\n/)) {
+    const match = /^([a-z0-9][a-z0-9._:/-]*)\t(.+)$/.exec(line.trim());
+    if (match) models.set(match[1]!, { model: match[1]!, displayName: match[2]!.trim() });
+  }
+  return [...models.values()];
+}
+
+export async function readAgyModels(run: HelpRunner): Promise<SourceReport> {
+  try {
+    const listing = await run('agy', ['models']);
+    const models = parseAgyModels(listing);
+    if (!models.length) throw new Error('agy models returned no recognizable model listing');
+    const help = await run('agy', ['--help']);
+    const levels = /--effort[^\n]*\(([^)]+)\)/.exec(help)?.[1]?.split('|');
+    if (!levels?.length || levels.some((level) => !/^[a-z]+$/.test(level)))
+      throw new Error('agy --help documents no effort list');
+    return { harness: 'agy', complete: true, models, efforts: levels };
+  } catch (error) {
+    return {
+      harness: 'agy',
+      complete: false,
+      models: [],
+      error: `Antigravity discovery: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
 /** Models loaded on the home-lab servers; complete only when every server answered. */
 export async function readHomeLabModels(options?: HomeLabProbeOptions): Promise<SourceReport> {
   const summary = await probeAllHomeLabServers(options);
@@ -172,6 +217,7 @@ export async function refreshModelCatalog(
       options.codexCachePath ?? path.join(os.homedir(), '.codex', 'models_cache.json'),
     ),
     readHomeLabModels(options.homelab),
+    readAgyModels(options.agyRunner ?? options.helpRunner ?? defaultAgyRunner),
   ]);
   const store = new HarnessModelStore(db);
   for (const report of reports) {

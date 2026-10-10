@@ -5,6 +5,7 @@ import { ClaudeCodeAdapter } from '../../supervisor/adapters/claude.js';
 import { CodexAdapter } from '../../supervisor/adapters/codex.js';
 import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
 import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
+import { AgyAdapter } from '../../supervisor/adapters/agy.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { requireRepositoryDirectory } from '../repository.js';
 import { InvalidStageSandboxError, sandboxProblem } from '../../types/sandbox.js';
@@ -27,15 +28,13 @@ import type {
   RefinementPhaseResult,
 } from '../types.js';
 
-export const SUPPORTED_HARNESSES = ['claude', 'claude-code', 'codex', 'opencode', 'homelab'];
+export const SUPPORTED_HARNESSES = ['claude', 'claude-code', 'codex', 'opencode', 'homelab', 'agy'];
 
 /** A pipeline stage names a harness Baymax has no adapter for; dispatch must stop, not guess. */
 export class UnsupportedHarnessError extends Error {
   constructor(readonly harness: string) {
     super(
-      harness === 'agy'
-        ? 'Harness "agy" (Antigravity) is detected but has no adapter yet; choose another harness for this stage'
-        : `Unsupported harness "${harness}"; supported harnesses: ${SUPPORTED_HARNESSES.join(', ')}`,
+      `Unsupported harness "${harness}"; supported harnesses: ${SUPPORTED_HARNESSES.join(', ')}`,
     );
   }
 }
@@ -58,6 +57,9 @@ export function resolveHarnessAdapter(
   const sandbox = stageConfig?.sandbox;
   const problem = sandboxProblem(harness, sandbox);
   if (problem) throw new InvalidStageSandboxError(`Invalid pipeline stage sandbox: ${problem}`);
+
+  if (harness === 'agy')
+    return new AgyAdapter({ model, reasoningEffort: effort, sandbox, supervisor });
 
   if (harness === 'codex') {
     return new CodexAdapter({

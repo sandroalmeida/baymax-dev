@@ -39,6 +39,7 @@ export interface AgentAlignmentView {
 const AGENT_NAMES: Record<string, string> = {
   claude: 'Claude',
   codex: 'Codex',
+  agy: 'Antigravity',
   opencode: 'OpenCode',
   homelab: 'Home-lab',
 };
@@ -49,9 +50,10 @@ export const agentName = (agent: string): string => AGENT_NAMES[agent] ?? agent;
  * The agent whose folder a stage's harness reads its skills from, or null for a harness Baymax
  * writes no skill for. It is the daemon's rule (`alignAgentOfHarness`, `src/skills/install.ts`).
  */
-export function alignAgentOfHarness(harness: string): 'claude' | 'codex' | null {
+export function alignAgentOfHarness(harness: string): 'claude' | 'codex' | 'agy' | null {
   const name = harness.trim().toLowerCase();
   if (name === 'claude' || name === 'claude-code') return 'claude';
+  if (name === 'agy') return 'agy';
   return name === 'codex' ? 'codex' : null;
 }
 

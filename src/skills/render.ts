@@ -1,7 +1,7 @@
 import type { SkillRecord } from '../db/types.js';
 
 /** The agents Baymax can write a skill for: each has a known folder and a known file format. */
-export const ALIGN_AGENTS = ['claude', 'codex'] as const;
+export const ALIGN_AGENTS = ['claude', 'codex', 'agy'] as const;
 export type AlignAgent = (typeof ALIGN_AGENTS)[number];
 
 /** Agents Baymax runs but writes no skill for, each with the reason it gives. */
@@ -14,10 +14,11 @@ export const UNSUPPORTED_ALIGN_AGENTS: Record<string, string> = {
 export const AGENT_SKILLS_DIR: Record<AlignAgent, readonly string[]> = {
   claude: ['.claude', 'skills'],
   codex: ['.codex', 'skills'],
+  agy: ['.gemini', 'antigravity-cli', 'skills'],
 };
 
 /** What an agent writes before the name of a skill to call it. */
-const SKILL_REFERENCE_PREFIX: Record<AlignAgent, string> = { claude: '/', codex: '$' };
+const SKILL_REFERENCE_PREFIX: Record<AlignAgent, string> = { claude: '/', codex: '$', agy: '/' };
 
 export const SKILL_FILE = 'SKILL.md';
 export const OPENAI_YAML_FILE = 'agents/openai.yaml';

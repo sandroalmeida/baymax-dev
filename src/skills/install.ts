@@ -130,6 +130,7 @@ export function isAlignAgent(agent: string): agent is AlignAgent {
 export function alignAgentOfHarness(harness: string): AlignAgent | null {
   const name = harness.trim().toLowerCase();
   if (name === 'claude' || name === 'claude-code') return 'claude';
+  if (name === 'agy') return 'agy';
   return name === 'codex' ? 'codex' : null;
 }
 

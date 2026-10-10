@@ -42,6 +42,12 @@ const CATALOG: EditorCatalogHarness[] = [
     ],
   },
   { harness: 'homelab', efforts: [], models: [{ model: 'gemma-4-26b' }] },
+  {
+    harness: 'agy',
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    sandboxModes: ['sandbox', 'accept-edits', 'plan'],
+    models: [{ model: 'gemini-3.8-flash-low', verificationStatus: 'verified' }],
+  },
 ];
 
 const select = (testId: string) => screen.getByTestId(testId) as HTMLSelectElement;
@@ -51,6 +57,27 @@ const choose = (testId: string, value: string) =>
   fireEvent.change(screen.getByTestId(testId), { target: { value } });
 
 describe('pipeline editor helpers (M7.3·3)', () => {
+  it('preserves a verified Antigravity stage with native effort and permission choices', () => {
+    const form = formFromPipeline();
+    form.name = 'Antigravity';
+    for (const phase of ['refine', 'implement', 'review', 'rework'] as const)
+      form.stages[phase] = {
+        harness: 'agy',
+        model: 'gemini-3.8-flash-low',
+        effort: 'low',
+        sandbox: 'accept-edits',
+      };
+    expect(formProblem(form)).toBeNull();
+    expect(staleEffortProblem(form, undefined, CATALOG)).toBeNull();
+    expect(buildPipelineRequest(form)).toMatchObject({
+      refine: {
+        harness: 'agy',
+        model: 'gemini-3.8-flash-low',
+        effort: 'low',
+        sandbox: 'accept-edits',
+      },
+    });
+  });
   it('offers per-model efforts first, then the harness efforts, else none', () => {
     expect(effortOptions(CATALOG, 'codex', 'gpt-6.1-sol')).toEqual(['low', 'high', 'ultra']);
     expect(effortOptions(CATALOG, 'claude', 'claude-opus-5-5')).toEqual([
@@ -247,7 +274,7 @@ describe('pipeline editor in the cockpit (M7.3·3)', () => {
     const agy = Array.from(select('stage-refine-harness').options).find(
       (option) => option.value === 'agy',
     )!;
-    expect(agy.disabled).toBe(true);
+    expect(agy.disabled).toBe(false);
   });
 
   it('registers a missing model: verified becomes selected, failed stays unselectable', async () => {

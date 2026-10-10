@@ -68,6 +68,10 @@ describe('harness model catalog (M7.2·1)', () => {
   const options = (): ModelDiscoveryOptions => ({
     codexCachePath: cachePath,
     helpRunner: async () => CLAUDE_HELP,
+    agyRunner: async (_binary, args) =>
+      args[0] === 'models'
+        ? 'gemini-flash\tGemini Flash'
+        : '--effort low|medium|high|xhigh|max (low|medium|high|xhigh|max)',
     homelab: { servers: SERVERS, fetchFn: homelabFetch(homelab), timeoutMs: 200 },
   });
   const models = (harness: string) => new HarnessModelStore(dbManager.getDatabase()).list(harness);
@@ -133,6 +137,7 @@ describe('harness model catalog (M7.2·1)', () => {
           'codex',
           'opencode',
           'homelab',
+          'agy',
         ]);
         const byHarness = Object.fromEntries(harnesses.map((entry) => [entry.harness, entry]));
         expect(byHarness.claude!.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);

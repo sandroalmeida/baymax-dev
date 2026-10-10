@@ -152,10 +152,10 @@ describe('register and verify models (M7.2·2)', () => {
         const res = await app.inject({
           method: 'POST',
           url: '/api/harnesses/models',
-          payload: { harness: 'agy', model: 'gemini-3' },
+          payload: { harness: 'unknown', model: 'gemini-3' },
         });
         expect(res.statusCode).toBe(400);
-        expect(res.json().error.message).toContain('has no adapter yet');
+        expect(res.json().error.message).toContain('Unsupported harness');
         expect(cwds).toEqual([]);
       } finally {
         await app.close();
@@ -332,12 +332,12 @@ exit 1
           url: '/api/pipelines',
           payload: {
             ...body('No adapter', 'base'),
-            review: { skill: 'review-report', harness: 'agy', model: 'gemini-3' },
+            review: { skill: 'review-report', harness: 'unknown', model: 'gemini-3' },
           },
         });
         expect(noAdapter.statusCode).toBe(400);
         expect(noAdapter.json().error.message).toBe(
-          'Stage "review": Harness "agy" (Antigravity) is detected but has no adapter yet; choose another harness for this stage',
+          'Stage "review": Unsupported harness "unknown"; supported harnesses: claude, claude-code, codex, opencode, homelab, agy',
         );
         expect((await create('Unverified', 'base')).statusCode).toBe(201);
         expect((await create('Verified', 'good')).statusCode).toBe(201);

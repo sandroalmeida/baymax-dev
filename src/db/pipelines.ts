@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
 import { PHASE_BUILTIN_SKILL, SKILL_PHASES } from '../types/phaseSkills.js';
 import { sandboxProblem } from '../types/sandbox.js';
+import { agyEffortProblem } from '../types/agy.js';
 import type {
   CreatePipelineInput,
   PipelineRecord,
@@ -33,6 +34,10 @@ export function validateStageConfig(stageName: string, config: PipelineStageConf
   // Checked on the stage as it will be saved, so a harness change cannot keep the old harness's mode.
   const problem = sandboxProblem(config.harness, config.sandbox);
   if (problem) throw new Error(`Pipeline stage "${stageName}": ${problem}`);
+  if (config.harness.toLowerCase() === 'agy') {
+    const effortProblem = agyEffortProblem(config.effort);
+    if (effortProblem) throw new Error(`Pipeline stage "${stageName}": ${effortProblem}`);
+  }
   if (config.skill !== undefined && (typeof config.skill !== 'string' || !config.skill.trim())) {
     throw new Error(`Pipeline stage "${stageName}" requires a skill`);
   }

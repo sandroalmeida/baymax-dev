@@ -25,7 +25,11 @@ import { unalignedMessage, unalignedStages, type UnalignedStage } from '../skill
 import { recordExecutionCost } from '../cost/ledger.js';
 import { estimateTokenUsage, parseTokenUsage, tokenUsageFromEvents } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
-import { HarnessCompatibilityChecker, replyCommand } from '../supervisor/compatibility.js';
+import {
+  HarnessCompatibilityChecker,
+  replyCommand,
+  unsupportedReplyReason,
+} from '../supervisor/compatibility.js';
 import { runRefinementPhase, resolveHarnessAdapter } from './phases/refine.js';
 import { runImplementationPhase } from './phases/implement.js';
 import { runReviewPhase } from './phases/review.js';
@@ -1056,8 +1060,10 @@ export class DrainCoordinator {
     // Decided from the harness first, before an adapter is built for it.
     if (!replyCommand(stageConfig)) {
       throw new SessionUnavailableError(
-        `Reply is not available for ${continued.harness} stages: their sessions cannot be continued`,
-        `${continued.harness} sessions cannot be continued`,
+        unsupportedReplyReason(continued.harness) ??
+          `Reply is not available for ${continued.harness} stages: their sessions cannot be continued`,
+        unsupportedReplyReason(continued.harness) ??
+          `${continued.harness} sessions cannot be continued`,
       );
     }
     let adapter: HarnessAdapter;

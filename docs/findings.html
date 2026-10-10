@@ -1,0 +1,757 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Findings notes — Baymax</title>
+<link rel="stylesheet" href="theme.css" />
+<style>
+  table.findings td { vertical-align: top; }
+  table.findings td:first-child code, table.findings td:last-child { white-space: nowrap; }
+  table.findings td p { margin: 6px 0 0; }
+  table.findings .where { color: var(--muted); font-size: .88rem; }
+  table.findings .badge, table.closed .badge { white-space: nowrap; }
+  table.closed td { vertical-align: top; }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Planning · Findings notes</div>
+    <h1>Findings notes</h1>
+    <p style="color:var(--muted); margin: 8px 0 0; font-style: italic;">
+      What reviews found outside the task they were reviewing, and what is true of each today. Living document.
+    </p>
+    <div class="meta-row">
+      <span><b>Owner</b> — Sandro Almeida</span>
+      <span><b>Coverage</b> — M1 to M8 (74 notes)</span>
+      <span><b>Last checked</b> — 2026-10-09, at commit <code>b9a6589</code></span>
+      <span><b>Companions</b> — <a href="tasks/index.html"><code>tasks/index.html</code></a>, <a href="implementation-plan.html"><code>implementation-plan.html</code></a></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <b>TL;DR.</b> One row for each finding the reviews of M6, M7 and M8 recorded: 50 are open and 15 are closed.
+    Of the open ones, <b>3 are live</b> (data ends up wrong, or a run does the wrong thing, on the system as it is),
+    <b>42 are open</b>, <b>4 wait for the owner's decision</b> and
+    <b>1 could not be checked</b> by reading. No task is filed for any of them: this page is where they
+    are kept until the owner asks for one.
+  </div>
+
+  <nav class="toc">
+    <div class="toc-title">On this page</div>
+    <ol>
+      <li><a href="#how">How to read and keep this page</a></li>
+      <li><a href="#live">Live now</a> · 3</li>
+      <li><a href="#first-test">Before the first test of M8</a></li>
+      <li><a href="#engine">Run engine, halts and replies</a> · 7</li>
+      <li><a href="#git">Git and finalize</a> · 3</li>
+      <li><a href="#harness">Agent processes and the harness smoke</a> · 7</li>
+      <li><a href="#cost">Cost ledger</a> · 2</li>
+      <li><a href="#skills">Skills and alignment</a> · 3</li>
+      <li><a href="#cockpit">Cockpit</a> · 11</li>
+      <li><a href="#pipelines">Pipelines, models and projects</a> · 4</li>
+      <li><a href="#tests">Tests and CI</a> · 9</li>
+      <li><a href="#docs">Docs</a> · 4</li>
+      <li><a href="#closed">Closed</a> · 15</li>
+      <li><a href="#small">Small notes on a task's own code</a></li>
+      <li><a href="#not-here">Not on this page</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="how">How to read and keep this page</h2>
+  <p>A finding is something a review saw outside the task it was reviewing: a defect, a measured cost, a gap
+     in what can be traced, or a choice that is the owner's. Reviews record them and do not file tasks. This
+     page has one row for each, grouped by the part of the system it touches.</p>
+  <table>
+    <thead><tr><th style="width:16%">State</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><span class="badge badge--bad">Open · live</span></td><td>Open, and it bites on the system as it is: data or run state ends up wrong, or a run does something the owner did not ask for, in normal use.</td></tr>
+      <tr><td><span class="badge badge--warn">Open</span></td><td>Still in the code or the document. It needs a certain situation to show, or it costs clarity, time or a number and not an action.</td></tr>
+      <tr><td><span class="badge badge--slate">Decision</span></td><td>The code does what it was written to do. Whether it should is the owner's to say; the fix follows the answer.</td></tr>
+      <tr><td><span class="badge">Not checked</span></td><td>Recorded, and it could not be settled by reading the code. The reason is in the row.</td></tr>
+      <tr><td><span class="badge badge--good">Fixed</span></td><td>A later change closed it. The row names the task and the commit.</td></tr>
+    </tbody>
+  </table>
+  <ul>
+    <li><b>Checked</b> is the day the row was last held against the code. On 2026-10-09 every row was read
+        against the code and the documents at <code>b9a6589</code>. Nothing was run, so a row says what the code
+        does when read, not what a test showed. The numbers in a row are the review's own measurements.</li>
+    <li><b>Where</b> names files and symbols and no line numbers, so a row stays right when code moves. Search
+        this page by a file or a symbol before recording a finding, so that one defect has one row.</li>
+    <li>When a finding is fixed, move its row to <a href="#closed">Closed</a> with the task or the commit. When
+        it becomes a task, link the report from the row and keep the row until the report is Done.</li>
+    <li>The full text of a finding, with its measurements, is in the Findings section of the report under
+        <b>Found in</b>, and in the review notes of that report's PR writeup.</li>
+    <li>The runs that drain the task catalog still add each new finding as one line to the milestone's
+        <code>notes.md</code>. A line there has no state. Add a row here when a run has recorded findings, and
+        give it a state by reading the code.</li>
+  </ul>
+
+  <h2 id="live">Live now</h2>
+  <div class="callout callout--bad">
+    <b>3 findings give a wrong result on the system as it is.</b>
+    <ul>
+      <li><a href="#f-01"><code>F-01</code></a> — The queue can be edited while a run is halted, and a retry then starts whichever task is first</li>
+      <li><a href="#f-11"><code>F-11</code></a> — A character split across two pipe reads becomes U+FFFD</li>
+      <li><a href="#f-18"><code>F-18</code></a> — The subscription share of every cost row is 0</li>
+    </ul>
+  </div>
+
+  <h2 id="first-test">Before the first test of M8</h2>
+  <p>What the M8 reviews left for the owner, collected from the reports' shipped notes, and the rows of this
+     page a first real run is most likely to meet. None of it is new here.</p>
+  <ul>
+    <li><b>The first start is refused until the skills are aligned.</b> Since <a href="tasks/m8/m8.6-skill-alignment/task-refuse-to-start-on-skill-drift.html"><code>M8.6·2</code></a>
+        a run starts only when the copy of each stage's skill that Claude Code or Codex would read is the one
+        Baymax stores. On a machine where Align was never applied, every such stage is refused. The README gives
+        the one apply that clears it; it replaces the hand-written <code>SKILL.md</code> files and copies each
+        to a backup first. If a skill folder is a link, see <a href="#f-22"><code>F-22</code></a>.</li>
+    <li><b>No real agent has yet read a skill file that Baymax wrote.</b> Every test uses a stand-in CLI. The
+        first real phase after Align is the first time (<a href="tasks/m8/m8.6-skill-alignment/task-render-and-install-skills-per-agent.html"><code>M8.6·1</code></a>).</li>
+    <li><b>The live harness smoke has not been run since 2026-10-01.</b> It spends tokens, so no review ran it.
+        <code>docs/harness-compatibility.html</code> keeps its old skills column until
+        <code>npm run smoke:harnesses</code> is run. Its probe does not send what a phase sends
+        (<a href="#f-16"><code>F-16</code></a>), so the first real phase is also the first test of a skill with the outcome instruction.</li>
+    <li><b>The suite was run on Node 25.2.1 only.</b> <code>.nvmrc</code> pins 22, and GitHub Actions uses it
+        (<a href="#f-38"><code>F-38</code></a>).</li>
+    <li><b>Do not reorder or clear the queue while a run is halted.</b> A retry then starts whichever task is
+        first (<a href="#f-01"><code>F-01</code></a>).</li>
+    <li><b>A reviewer that writes anything after “promoted to QA”</b> in its heading is read as a failed round,
+        and finalize halts as <code>REVIEW_GATE_FAILED</code>; an Approve gets past it (<a href="#f-06"><code>F-06</code></a>).</li>
+    <li><b>A report that quotes “Needs human input”</b> in a callout halts the run when it is on the queue,
+        whatever its status (<a href="#f-02"><code>F-02</code></a>).</li>
+    <li><b>Agent output with accents, symbols or emoji</b> can show a replacement character in a transcript
+        (<a href="#f-11"><code>F-11</code></a>).</li>
+    <li><b>In the cost view,</b> the subscription share is always $0.00 (<a href="#f-18"><code>F-18</code></a>), and the README's
+        sentence on estimates is out of date (<a href="#f-50"><code>F-50</code></a>).</li>
+    <li><b><code>npm run ci</code> takes about three minutes,</b> nearly all of it one test file (<a href="#f-44"><code>F-44</code></a>).</li>
+  </ul>
+
+  <h2 id="engine">Run engine, halts and replies</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-01">
+        <td><code>F-01</code></td>
+        <td><b>The queue can be edited while a run is halted, and a retry then starts whichever task is first</b>
+          <p>Queue edits are refused only while a run is running or paused. After a reorder during a halt, a retry for the halted task reads the queue again and takes it from the top. The cockpit does not lock the queue on a halt, and the halt dialog can be closed. In the review's run the retry halted on the other task as <code>FOREIGN_GIT_CONFLICT</code>. A reply or a clarify does check for an unfinished task ahead.</p>
+          <p class="where"><b>Where</b> — the <code>preHandler</code> of <code>queueRoutes</code> in <code>src/server/routes/queue.ts</code>; <code>isRunning</code>, <code>resolve</code>, <code>run</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>handleReorderQueue</code> in <code>ui/src/App.tsx</code></p>
+          <p class="where"><b>Fix</b> — Refuse queue edits while halted, or refuse a retry when the halted task is no longer next.</p></td>
+        <td><a href="tasks/m8/m8.4-same-session-reply/task-continue-a-halted-session-with-reply.html"><code>M8.4·1</code></a></td>
+        <td><span class="badge badge--bad">Open · live</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-02">
+        <td><code>F-02</code></td>
+        <td><b>A report that quotes “Needs human input” in a callout halts the run, at any status</b>
+          <p>The pattern matches the phrase anywhere inside any callout, and the check runs before the status is looked at. So a Done report whose review quotes the phrase halts the run when it is on the queue. One of this repository's 117 reports matches today: the #M6.2·3 report, which is Done.</p>
+          <p class="where"><b>Where</b> — <code>NEEDS_HUMAN_INPUT_REGEX</code>, <code>evaluateTaskContent</code> in <code>src/orchestrator/stateMachine.ts</code>; <code>src/orchestrator/clarification.ts</code></p>
+          <p class="where"><b>Fix</b> — Match only a warn callout titled “Needs human input”, in both patterns.</p></td>
+        <td><a href="tasks/m6/m6.2-trusted-execution/task-make-halt-resolution-and-recovery-durable.html"><code>M6.2·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-03">
+        <td><code>F-03</code></td>
+        <td><b>Every page of a transcript reads and parses the whole file</b>
+          <p>A page request loads the file, decodes it to one string and parses from the first line, on the daemon's one thread. Seconds near 500 MB, and above about 537 MB the route answers 500. Only very large transcripts show it.</p>
+          <p class="where"><b>Where</b> — <code>readTranscript</code> in <code>src/orchestrator/transcript.ts</code>; the transcript route in <code>src/server/routes/executions.ts</code></p>
+          <p class="where"><b>Fix</b> — Read from a byte offset, or keep a small index of line positions.</p></td>
+        <td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-save-and-serve-run-transcripts.html"><code>M8.1·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-04">
+        <td><code>F-04</code></td>
+        <td><b>A halt a phase runner returns hides a commit the agent made in that phase</b>
+          <p>After a phase, HEAD is checked before the halt only for a reply turn or a halt the agent's report raised. For any other runner halt (time limit, exit code, badge) the commit is not looked for, so the halt does not name it. The README says a commit in any phase halts as <code>UNAUTHORIZED_COMMITS_DETECTED</code>. It needs an agent that both commits and fails.</p>
+          <p class="where"><b>Where</b> — <code>DrainCoordinator.run</code>, <code>assertPhaseLeftRepositorySafe</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>isReportHalt</code> in <code>src/orchestrator/outcomeReport.ts</code></p>
+          <p class="where"><b>Fix</b> — Make the same check before any runner halt. Which halt wins is the owner's to say.</p></td>
+        <td><a href="tasks/m8/m8.3-outcome-contract/task-require-a-structured-outcome-report.html"><code>M8.3·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-05">
+        <td><code>F-05</code></td>
+        <td><b>A resume does not check the installed CLIs</b>
+          <p>The harness preflight runs at a start only. A retry after a CLI lost a flag runs the phase and fails with the CLI's own message. A resume does check Git, the remote and, since #M8.6·2, the skills. The cost is a less clear halt, not lost work.</p>
+          <p class="where"><b>Where</b> — <code>assertHarnessesCompatible</code>, <code>resolve</code> in <code>src/orchestrator/drainCoordinator.ts</code></p>
+          <p class="where"><b>Fix</b> — Call the preflight in <code>resolve</code>, beside the skill check.</p></td>
+        <td><a href="tasks/m8/m8.3-outcome-contract/task-require-a-structured-outcome-report.html"><code>M8.3·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-06">
+        <td><code>F-06</code></td>
+        <td><b>A passing review heading with text after “promoted to QA” is read as a failed round</b>
+          <p>A promotion is read only when the phrase ends the heading. A full stop or “(round 2)” after it makes the heading count as failed, and finalize halts as <code>REVIEW_GATE_FAILED</code>. It fails closed, and an Approve gets past it. 13 of 1,011 passing headings in sibling projects had that shape.</p>
+          <p class="where"><b>Where</b> — <code>extractReviewVerdictHeadings</code> in <code>src/orchestrator/reviewHeadings.ts</code>; <code>evaluateReportReviewGate</code> in <code>src/orchestrator/evaluator.ts</code>; the seeded review skill in <code>src/db/seeds/skillTexts/reviewReport.ts</code></p>
+          <p class="where"><b>Fix</b> — One regex, or one sentence in the review skill. The owner's choice.</p></td>
+        <td><a href="tasks/m8/m8.3-outcome-contract/task-count-review-rounds-from-run-records.html"><code>M8.3·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-07">
+        <td><code>F-07</code></td>
+        <td><b>A reply turn that fails before its CLI names a session blocks every later reply</b>
+          <p>The failed turn becomes the task's newest execution with no session ID, and a reply continues the newest execution only. So each later reply answers 409, though the session the turn tried to continue was never touched. It fails closed; the owner retries in a new session.</p>
+          <p class="where"><b>Where</b> — <code>prepareReply</code>, <code>sessionToContinue</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>latestForQueueItem</code> in <code>src/db/executions.ts</code>; <code>ui/src/replyAvailability.ts</code></p>
+          <p class="where"><b>Fix</b> — If wanted: step back along <code>continuesExecutionId</code>, and stop at a turn another session answered.</p></td>
+        <td><a href="tasks/m8/m8.4-same-session-reply/task-continue-a-halted-session-with-reply.html"><code>M8.4·1</code></a></td>
+        <td><span class="badge badge--slate">Decision</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="git">Git and finalize</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-08">
+        <td><code>F-08</code></td>
+        <td><b>A Git call can wait on a credential prompt</b>
+          <p><code>execGit</code> sets nothing that turns a prompt off, so a push that asks for credentials can stall finalize for about 15 minutes: three attempts of 5 minutes each. A stop or an abort does end the call in flight.</p>
+          <p class="where"><b>Where</b> — <code>execGit</code> in <code>src/catalog/git.ts</code>; <code>pushBranch</code> in <code>src/orchestrator/gitCommit.ts</code></p>
+          <p class="where"><b>Fix</b> — Two defaults in <code>execGit</code>'s environment: <code>GIT_TERMINAL_PROMPT=0</code> and SSH <code>BatchMode</code>, with a way for the owner to override them.</p></td>
+        <td><a href="tasks/m6/m6.2-trusted-execution/task-harden-git-finalize-against-push-failures.html"><code>M6.2·6</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-09">
+        <td><code>F-09</code></td>
+        <td><b>A stop during a slow commit hook leaves a commit the daemon never recorded</b>
+          <p>The <code>git commit</code> of finalize takes no abort signal, and finalize records the commit only after the call returns. With a commit hook longer than the 10 s the daemon gives itself to stop, the commit lands and no record names it. The Done commit goes the same way.</p>
+          <p class="where"><b>Where</b> — <code>executeAtomicCommitAndPush</code> in <code>src/orchestrator/gitCommit.ts</code>; <code>finalize</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>src/server/shutdown.ts</code></p>
+          <p class="where"><b>Fix</b> — Record the intended commit before running it and reconcile after, or pass the stop signal to the commit.</p></td>
+        <td><a href="tasks/m6/m6.2-trusted-execution/task-make-halt-resolution-and-recovery-durable.html"><code>M6.2·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-10">
+        <td><code>F-10</code></td>
+        <td><b>A failed <code>git fetch</code> at the start of finalize halts as <code>HARNESS_EXECUTION_FAILED</code></b>
+          <p>No harness ran. Finalize fetches first, the failed fetch throws a plain error, and the loop gives any error outside the Git and finalize classes the harness reason. It needs the remote to be unreachable; a retry works once it is back.</p>
+          <p class="where"><b>Where</b> — <code>finalize</code>, <code>assertRemoteState</code>, <code>gitSafetyReason</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>getRemoteDivergence</code> in <code>src/catalog/git.ts</code></p>
+          <p class="where"><b>Fix</b> — A halt reason of its own for the fetch.</p></td>
+        <td><a href="tasks/m8/m8.4-same-session-reply/task-continue-a-halted-session-with-reply.html"><code>M8.4·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="harness">Agent processes and the harness smoke</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-11">
+        <td><code>F-11</code></td>
+        <td><b>A character split across two pipe reads becomes U+FFFD</b>
+          <p>Each chunk of a CLI's stdout and stderr is decoded on its own. A multi-byte character cut by a read boundary is replaced, and the damaged text goes to the event parser, the saved transcript, the last message and the outcome report. It needs only non-ASCII output longer than one pipe read; how often a boundary lands inside a character was not measured.</p>
+          <p class="where"><b>Where</b> — <code>ProcessSupervisor.spawnProcess</code> in <code>src/supervisor/supervisor.ts</code> (the two <code>chunk.toString()</code> calls); read by <code>src/supervisor/adapters/claude.ts</code> and <code>codex.ts</code></p>
+          <p class="where"><b>Fix</b> — <code>setEncoding('utf8')</code> or one <code>StringDecoder</code> for each stream, and a test that cuts a character.</p></td>
+        <td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-run-harnesses-with-structured-output.html"><code>M8.1·2</code></a></td>
+        <td><span class="badge badge--bad">Open · live</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-12">
+        <td><code>F-12</code></td>
+        <td><b>A daemon killed with SIGKILL leaves its agent processes running</b>
+          <p>Harnesses are started detached and swept from the process's exit handler, which a SIGKILL skips. After the restart the run is restored as <code>DAEMON_STOPPED</code> and takes a retry, with nothing checking for a process that survived. No record holds a process ID.</p>
+          <p class="where"><b>Where</b> — <code>spawnProcess</code>, <code>ensureGlobalExitHandler</code> in <code>src/supervisor/supervisor.ts</code>; <code>restore</code> in <code>src/orchestrator/drainCoordinator.ts</code></p>
+          <p class="where"><b>Fix</b> — Keep each harness's process group ID, and signal it or refuse on it in <code>restore()</code>.</p></td>
+        <td><a href="tasks/m6/m6.2-trusted-execution/task-make-halt-resolution-and-recovery-durable.html"><code>M6.2·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-13">
+        <td><code>F-13</code></td>
+        <td><b>The harness smoke judges a timed-out run by its exit code</b>
+          <p>A CLI that hangs and exits 0 when it is stopped is reported <code>ruled-out</code> where it should be <code>inconclusive</code>. The smoke decides on the exit code and then on the token, and never reads <code>timedOut</code>, though the adapter's result carries it.</p>
+          <p class="where"><b>Where</b> — <code>runHarnessSmoke</code> in <code>src/supervisor/smoke.ts</code>; <code>toHarnessResult</code> in <code>src/supervisor/invocation.ts</code></p>
+          <p class="where"><b>Fix</b> — About two lines: read a timeout as <code>inconclusive</code> and name it in the evidence.</p></td>
+        <td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-record-every-phase-execution.html"><code>M8.1·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-14">
+        <td><code>F-14</code></td>
+        <td><b>A CLI that never started is recorded with exit code 1</b>
+          <p>A failed spawn resolves with <code>exitCode: 1</code>, a code no process reported, and nothing says the process never ran. The execution record stores that 1 and the run details page shows <code>exit 1</code>. Rare in a run, because a start refuses a queue whose CLI is missing.</p>
+          <p class="where"><b>Where</b> — <code>ProcessSupervisor.spawnProcess</code> in <code>src/supervisor/supervisor.ts</code>; <code>toHarnessResult</code>; <code>recordingAdapter</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>ui/src/components/RunDetailsView.tsx</code></p>
+          <p class="where"><b>Fix</b> — Flag a failed spawn on the result, store no exit code, update the test that pins the 1.</p></td>
+        <td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-record-every-phase-execution.html"><code>M8.1·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-15">
+        <td><code>F-15</code></td>
+        <td><b>The smoke looks for its marker in all of stdout, which now holds tool output</b>
+          <p>A probe can read <code>confirmed</code> because a tool read the skill file, not because the agent answered with the token. <code>lastMessage</code> is on the adapter's result and the smoke does not read it.</p>
+          <p class="where"><b>Where</b> — <code>runHarnessSmoke</code> in <code>src/supervisor/smoke.ts</code>; <code>HarnessExecutionResult.lastMessage</code> in <code>src/supervisor/types.ts</code></p>
+          <p class="where"><b>Fix</b> — Two lines: read <code>lastMessage ?? stdout</code>, and one test.</p></td>
+        <td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-run-harnesses-with-structured-output.html"><code>M8.1·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-16">
+        <td><code>F-16</code></td>
+        <td><b>The smoke's slash probe does not send what a real phase sends</b>
+          <p>The probe sends the bare slash command, without the schema flag or the outcome instruction. That a skill still loads with the instruction appended is shown only by the first real phase.</p>
+          <p class="where"><b>Where</b> — <code>runHarnessSmoke</code>, <code>defaultExecutor</code>, <code>PROBE_COMMAND</code> in <code>src/supervisor/smoke.ts</code></p>
+          <p class="where"><b>Fix</b> — Send the probe through the same outcome request a phase uses.</p></td>
+        <td><a href="tasks/m8/m8.3-outcome-contract/task-require-a-structured-outcome-report.html"><code>M8.3·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-17">
+        <td><code>F-17</code></td>
+        <td><b>A harness smoke that is refused opens the daemon's database first</b>
+          <p>The script reads the stored skills from the database before <code>runHarnessSmoke</code> looks for <code>BAYMAX_HARNESS_SMOKE</code>. The database is opened to read only, and a refused run leaves <code>baymax.db-shm</code> and an empty <code>baymax.db-wal</code> beside it. No harm follows.</p>
+          <p class="where"><b>Where</b> — <code>src/smokeHarnesses.ts</code>; <code>storedPhaseSkills</code>, <code>runHarnessSmoke</code> in <code>src/supervisor/smoke.ts</code></p>
+          <p class="where"><b>Fix</b> — One line: look for the flag before the database is read.</p></td>
+        <td><a href="tasks/m8/m8.6-skill-alignment/task-refuse-to-start-on-skill-drift.html"><code>M8.6·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="cost">Cost ledger</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-18">
+        <td><code>F-18</code></td>
+        <td><b>The subscription share of every cost row is 0</b>
+          <p><code>apportionSubscriptionsForTask</code> has no caller. Every row is written with <code>sub_split_usd</code> 0, so the cost view's “Subsidized Amortization” is always $0.00 and the total is the direct API spend alone. The vision promises both.</p>
+          <p class="where"><b>Where</b> — <code>apportionSubscriptionsForTask</code> in <code>src/cost/amortization.ts</code>; <code>recordPhaseCost</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>ui/src/components/CostBreakdownView.tsx</code></p>
+          <p class="where"><b>Fix</b> — One call in <code>recordPhaseCost</code>, after the owner decides the basis, the window and the harness name (rows store <code>claude</code>, the seeded subscription covers <code>claude-code</code>).</p></td>
+        <td><a href="tasks/m6/m6.4-release-proof/task-record-costs-from-actual-phase-runs.html"><code>M6.4·1</code></a></td>
+        <td><span class="badge badge--bad">Open · live</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-19">
+        <td><code>F-19</code></td>
+        <td><b>A price entered for an OpenCode model named “gemma” or “qwen” is ignored</b>
+          <p><code>calculateExecutionCost</code> forces $0.00 when the harness is OpenCode and the model's name holds either word, whatever price the owner entered. A <code>homelab</code> stage is costed as OpenCode too. On a default install only the seeded home-lab models match, and those are meant to be free.</p>
+          <p class="where"><b>Where</b> — <code>calculateExecutionCost</code> in <code>src/cost/ledger.ts</code>; <code>toHarnessKind</code> in <code>src/orchestrator/drainCoordinator.ts</code></p>
+          <p class="where"><b>Fix</b> — Take out one clause: home-lab rate cards already carry <code>isHomelab</code>.</p></td>
+        <td><a href="tasks/m7/m7.2-model-catalog/task-let-users-enter-model-prices.html"><code>M7.2·4</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="skills">Skills and alignment</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-20">
+        <td><code>F-20</code></td>
+        <td><b>A skill's name and description can hold a line break, so two versions can share one content hash</b>
+          <p>The store and the routes accept a line break in both fields, and the hash joins the fields with a newline. Nothing compares hashes, so nothing goes wrong today. What the note feared is closed: #M8.6·1 writes both fields as quoted strings, so a line break cannot add a front-matter line.</p>
+          <p class="where"><b>Where</b> — <code>skillContentHash</code>, <code>text</code> in <code>src/db/skills.ts</code>; <code>nameSchema</code>, <code>descriptionSchema</code> in <code>src/server/routes/skills.ts</code></p>
+          <p class="where"><b>Fix</b> — Refuse a line break in both fields, in the store and both schemas, with tests.</p></td>
+        <td><a href="tasks/m8/m8.5-skill-registry/task-store-phase-skills-in-the-database.html"><code>M8.5·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-21">
+        <td><code>F-21</code></td>
+        <td><b>Three kinds of value the registry accepts are not read back as stored by a YAML 1.1 reader</b>
+          <p><code>name:</code> is written without quotes, so a key such as <code>true</code>, <code>123</code> or <code>2026-10-08</code> is read as a boolean, a number or a date. U+2028 and U+2029 are written as they are, and a reader takes each for a line break. The short description is cut at 60 UTF-16 units and can split a character. It needs someone to store such a skill and apply it; the four built-in skills are not affected.</p>
+          <p class="where"><b>Where</b> — <code>renderSkillFile</code>, <code>yamlString</code>, <code>shortDescription</code> in <code>src/skills/render.ts</code>; <code>SKILL_KEY_PATTERN</code> in <code>src/db/skills.ts</code></p>
+          <p class="where"><b>Fix</b> — A line or two each, with test rows. The owner chooses between quoting every <code>name:</code> and refusing such keys.</p></td>
+        <td><a href="tasks/m8/m8.6-skill-alignment/task-render-and-install-skills-per-agent.html"><code>M8.6·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-22">
+        <td><code>F-22</code></td>
+        <td><b>For a skill folder that is a link, the refusal asks for an Align that is refused too</b>
+          <p>A refused start ends “Align the skill in the Skills tab, then try again”. For a copy that is <code>refused</code> (a skill folder that is a symbolic link, as a dotfiles folder would have it) the apply answers 409 too, and the Skills tab offers no Align. The README says a link is refused, and not what clears it: put a folder where the link is, then align. On this machine the eight skill folders are folders.</p>
+          <p class="where"><b>Where</b> — <code>unalignedMessage</code> in <code>src/skills/startCheck.ts</code>; <code>src/skills/install.ts</code>; <code>ui/src/components/SkillAlignment.tsx</code>; <code>README.md</code></p>
+          <p class="where"><b>Fix</b> — Another ending for the sentence when a stage is refused, one README sentence, one test.</p></td>
+        <td><a href="tasks/m8/m8.6-skill-alignment/task-refuse-to-start-on-skill-drift.html"><code>M8.6·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="cockpit">Cockpit</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-23">
+        <td><code>F-23</code></td>
+        <td><b>Clear Queue during a paused run shows Idle and empties the terminal before the daemon refuses</b>
+          <p>The button is off only while a run is running. During a pause, confirming it sets Idle and empties the terminal, and then sends the request the daemon answers with 409; only the task list is put back. By reading, Idle shows briefly, until the next read of the run state. Not run for this page.</p>
+          <p class="where"><b>Where</b> — <code>confirmClear</code> in <code>ui/src/components/QueueControls.tsx</code>; <code>onClear</code> in <code>ui/src/App.tsx</code></p>
+          <p class="where"><b>Fix</b> — Turn Clear off while paused, or change the state only after the request succeeds.</p></td>
+        <td><a href="tasks/m6/m6.3-live-cockpit/task-connect-terminal-and-execution-controls.html"><code>M6.3·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-24">
+        <td><code>F-24</code></td>
+        <td><b>The staging drawer keeps ticked and staged tasks by task ID</b>
+          <p>Two reports that share an ID are ticked and staged together. The drawer now hides Done tasks and lists duplicate IDs in its issues box, so it shows only when two reports that are not Done share an ID.</p>
+          <p class="where"><b>Where</b> — <code>CatalogStagingManager</code> in <code>ui/src/components/CatalogStagingDrawer.tsx</code>; <code>stagedTaskIds</code> in <code>ui/src/App.tsx</code></p>
+          <p class="where"><b>Fix</b> — Key the drawer by <code>href</code>.</p></td>
+        <td><a href="tasks/m6/m6.3-live-cockpit/task-filesystem-based-task-discovery.html"><code>M6.3·4</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-25">
+        <td><code>F-25</code></td>
+        <td><b>The cockpit's <code>.badge</code> and <code>.text-muted</code> classes have no CSS</b>
+          <p>The one stylesheet the cockpit loads defines none of them, so status badges show as plain text. The classes are on about 33 elements in 9 components, up from 17 in 5 when it was recorded.</p>
+          <p class="where"><b>Where</b> — <code>ui/src/theme.css</code>; among the users <code>QueueTable.tsx</code>, <code>PipelineListView.tsx</code>, <code>CostBreakdownView.tsx</code>, <code>HarnessRegistryView.tsx</code></p>
+          <p class="where"><b>Fix</b> — A dozen CSS rules.</p></td>
+        <td><a href="tasks/m7/m7.2-model-catalog/task-let-users-enter-model-prices.html"><code>M7.2·4</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-26">
+        <td><code>F-26</code></td>
+        <td><b>The cockpit's Runtime counter restarts from 00:00 on every return to the cockpit</b>
+          <p>The counter adds one a second since the header was mounted, and the cockpit is mounted only while its tab shows. Display only; nothing reads it.</p>
+          <p class="where"><b>Where</b> — <code>CockpitHeader</code> in <code>ui/src/components/CockpitHeader.tsx</code> (<code>internalElapsed</code>); <code>ui/src/App.tsx</code></p>
+          <p class="where"><b>Fix</b> — Compute it from the running execution's <code>startedAt</code>.</p></td>
+        <td><a href="tasks/m8/m8.2-run-details-ui/task-show-run-history-with-exact-command.html"><code>M8.2·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-27">
+        <td><code>F-27</code></td>
+        <td><b>A transcript reader can be left behind the newest line with Jump to end showing</b>
+          <p><code>checkFollowing</code> only turns following off. A reader who closes a tool result at the end is then 28 to 33 px behind when the next line comes (17 of 17 tries in the review, when that line ends a turn or is an empty tool result).</p>
+          <p class="where"><b>Where</b> — <code>checkFollowing</code>, <code>followingRef</code> in <code>ui/src/components/TranscriptView.tsx</code></p>
+          <p class="where"><b>Fix</b> — One line and a test: <code>if (element) followingRef.current = isAtEnd(element);</code></p></td>
+        <td><a href="tasks/m8/m8.2-run-details-ui/task-show-live-and-saved-transcripts.html"><code>M8.2·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-28">
+        <td><code>F-28</code></td>
+        <td><b>The run details page says a reply is not possible for about a second after a halt</b>
+          <p>When a halt arrives while the page is open, it reads “the task's newest run is still going” until its next 2 s poll, and then shows the reply box. Nothing wrong can be done while it shows.</p>
+          <p class="where"><b>Where</b> — <code>RunDetailsView</code> in <code>ui/src/components/RunDetailsView.tsx</code> (<code>replyCheck</code>, <code>load</code>); <code>ui/src/replyAvailability.ts</code></p>
+          <p class="where"><b>Fix</b> — About three lines and a test: read again when the halt changes, and show nothing until that read is back.</p></td>
+        <td><a href="tasks/m8/m8.4-same-session-reply/task-add-a-reply-box-to-halts.html"><code>M8.4·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-29">
+        <td><code>F-29</code></td>
+        <td><b>A halt that followed no agent's run speaks of a session and a conversation</b>
+          <p>After a failure in finalize under a reason a reply answers, the notice says a retry starts “in a new session, without this conversation” and the button reads “Retry in a new session”. No session was involved. Nothing behaves differently. The wording is what #M8.4·2 specified, so the owner may read this as a decision.</p>
+          <p class="where"><b>Where</b> — <code>replyUnavailableText</code>, <code>NEW_SESSION_RETRY_LABEL</code> in <code>ui/src/replyAvailability.ts</code>; <code>retryStartsNewSession</code> in <code>ui/src/components/HaltModal.tsx</code></p>
+          <p class="where"><b>Fix</b> — A few lines and a test: for that case keep “Retry Task” and drop the second sentence.</p></td>
+        <td><a href="tasks/m8/m8.4-same-session-reply/task-add-a-reply-box-to-halts.html"><code>M8.4·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-30">
+        <td><code>F-30</code></td>
+        <td><b>The console does not show what the daemon answered to a halt resolution</b>
+          <p>The cockpit prints one fixed <code>[RESOLVE]</code> line for each action and drops the message the daemon returns. So the owner cannot see there whether a clarify continued the refine session or which check failed. An approval is printed as “Retry requested”, and nothing says a note went with a retry.</p>
+          <p class="where"><b>Where</b> — <code>resolveHalt</code> in <code>ui/src/App.tsx</code>; <code>submitHaltResolution</code> in <code>ui/src/haltResolution.ts</code>; <code>src/server/routes/haltResolution.ts</code></p>
+          <p class="where"><b>Fix</b> — A few lines and a test: print the returned message, and give approve its own wording.</p></td>
+        <td><a href="tasks/m8/m8.4-same-session-reply/task-carry-notes-and-clarifications-into-sessions.html"><code>M8.4·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-31">
+        <td><code>F-31</code></td>
+        <td><b>The pipeline editor opens outside the visible area</b>
+          <p>On the Pipelines tab the editor is drawn above the grid of cards, with no scroll and no focus. Edit on a card of the second row puts all of it above what the window shows (measured at 1440 × 800 and 1280 × 650). The Skills tab had the same defect and fixes it with <code>useOpenedInView</code>, which lives in its own file only.</p>
+          <p class="where"><b>Where</b> — <code>editing</code>, <code>PipelineEditor</code> in <code>ui/src/components/PipelineListView.tsx</code>; <code>useOpenedInView</code> in <code>ui/src/components/SkillPage.tsx</code></p>
+          <p class="where"><b>Fix</b> — Move <code>useOpenedInView</code> to a shared place and give the editor a heading that takes focus, with one test.</p></td>
+        <td><a href="tasks/m8/m8.5-skill-registry/task-add-a-skills-tab.html"><code>M8.5·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-32">
+        <td><code>F-32</code></td>
+        <td><b>The cockpit's socket hook has a sender for terminal input that nothing calls</b>
+          <p><code>sendInput</code> builds a <code>terminal:input</code> frame. No component calls it, the console is display only, and the daemon drops the frame. One test holds it. Dead code, not a defect: it is an input path the settled decision rules out.</p>
+          <p class="where"><b>Where</b> — <code>TerminalSocketManager.sendInput</code> in <code>ui/src/hooks/useTerminalSocket.ts</code>; <code>test/ui-websocket-hooks.test.ts</code></p>
+          <p class="where"><b>Fix</b> — Take out the method, its entry in what the hook returns, and five lines of the test.</p></td>
+        <td><a href="tasks/m8/m8.7-release-proof/task-amend-vision-and-architecture-docs.html"><code>M8.7·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-33">
+        <td><code>F-33</code></td>
+        <td><b>The run details page offers the reply box without showing what the agent asked</b>
+          <p>The halt's summary and questions are in the halt dialog only. On the page a turn ends as “Turn completed” with its token counts, so a Claude agent's question is visible only under Raw. The daemon already sends each execution's <code>report</code>; the page does not read it.</p>
+          <p class="where"><b>Where</b> — <code>ExecutionView</code>, <code>ReplyBox</code> in <code>ui/src/components/RunDetailsView.tsx</code>; <code>ReadableEntry</code> in <code>ui/src/components/TranscriptView.tsx</code></p>
+          <p class="where"><b>Fix</b> — If wanted: read <code>report</code> and show the summary and questions above the box, with one test. Or leave it to the dialog.</p></td>
+        <td><a href="tasks/m8/m8.4-same-session-reply/task-add-a-reply-box-to-halts.html"><code>M8.4·2</code></a></td>
+        <td><span class="badge badge--slate">Decision</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="pipelines">Pipelines, models and projects</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-34">
+        <td><code>F-34</code></td>
+        <td><b>The home-lab probe's timeout stops at the response headers</b>
+          <p><code>probeHomeLabServer</code> clears its 2 s timer as soon as the headers arrive and then reads the body with no limit. A server that stalls the body hangs the probe, and the daemon runs discovery at its start and waits for it at its stop.</p>
+          <p class="where"><b>Where</b> — <code>probeHomeLabServer</code> in <code>src/supervisor/homelabProbe.ts</code>; <code>start</code>, <code>stop</code> in <code>src/server/index.ts</code></p>
+          <p class="where"><b>Fix</b> — One or two lines: keep the timer until the body is read.</p></td>
+        <td><a href="tasks/m7/m7.2-model-catalog/task-build-a-harness-model-catalog.html"><code>M7.2·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-35">
+        <td><code>F-35</code></td>
+        <td><b>A pipeline edit cannot clear a stage's effort</b>
+          <p>The update route takes only a non-empty effort and the store merges a stage's fields, so a stage sent without one keeps what was saved. The editor refuses such an edit on a Claude or Codex stage with a message. A sandbox can be cleared with <code>null</code>; an effort cannot.</p>
+          <p class="where"><b>Where</b> — <code>updateStageConfigSchema</code> in <code>src/server/routes/pipelines.ts</code>; <code>PipelineStore.updatePipeline</code> in <code>src/db/pipelines.ts</code>; <code>ui/src/components/PipelineEditor.tsx</code></p>
+          <p class="where"><b>Fix</b> — Take <code>effort: null</code> as the sandbox does, and let the editor send it.</p></td>
+        <td><a href="tasks/m7/m7.3-pipeline-management-ui/task-edit-pipelines-stage-by-stage.html"><code>M7.3·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-36">
+        <td><code>F-36</code></td>
+        <td><b>No built-in pipeline sets a sandbox mode</b>
+          <p>#M8.1·4 gave each stage a <code>sandbox</code> field that the Claude and Codex adapters pass. The built-in pipelines set none, and an unset stage passes no flag, so what a phase may write depends on each CLI's own configuration. That is as designed.</p>
+          <p class="where"><b>Where</b> — <code>src/types/sandbox.ts</code>; <code>DEFAULT_PIPELINE_SEEDS</code> in <code>src/db/seeds/pipelines.ts</code></p>
+          <p class="where"><b>Fix</b> — If the owner wants a default: a value for each stage of the built-ins, and a migration.</p></td>
+        <td><a href="tasks/m6/m6.4-release-proof/task-verify-harness-command-compatibility.html"><code>M6.4·2</code></a></td>
+        <td><span class="badge badge--slate">Decision</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-37">
+        <td><code>F-37</code></td>
+        <td><b>Registering a project requires <code>docs/tasks/index.html</code>, which discovery does not read</b>
+          <p>A repository without that file is refused. Tasks are found from the files under <code>docs/tasks</code>. The Done step still updates the index row when the file is there, and only warns when it is not.</p>
+          <p class="where"><b>Where</b> — <code>validateCatalog</code> in <code>src/server/routes/projects.ts</code>; <code>src/orchestrator/doneMutator.ts</code></p>
+          <p class="where"><b>Fix</b> — A few lines, if the owner chooses to accept any <code>docs/tasks</code> folder.</p></td>
+        <td><a href="tasks/m6/m6.3-live-cockpit/task-filesystem-based-task-discovery.html"><code>M6.3·4</code></a></td>
+        <td><span class="badge badge--slate">Decision</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="tests">Tests and CI</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-38">
+        <td><code>F-38</code></td>
+        <td><b>Nothing tells the loop when GitHub Actions goes red, and the Node 22 pin is not enforced locally</b>
+          <p>CI on GitHub installs Node from <code>.nvmrc</code> (22). <code>npm run ci</code> runs on whatever Node is active: every review of M8 ran on 25.2.1. No skill and no daemon code waits for the Actions run of a pushed commit.</p>
+          <p class="where"><b>Where</b> — <code>.nvmrc</code>; <code>package.json</code> (<code>scripts.ci</code>, <code>engines</code>); <code>.github/workflows/ci.yml</code>; the <code>commit-push-task</code> skill, outside the repository</p>
+          <p class="where"><b>Fix</b> — A check of the Node major in the <code>ci</code> script, and a <code>gh run watch --exit-status</code> step in the commit skill.</p></td>
+        <td><a href="tasks/m6/m6.1-runtime-foundations/task-restore-green-ci-on-node-22.html"><code>M6.1·4</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-39">
+        <td><code>F-39</code></td>
+        <td><b>A test pins the number of milestones in this repository's own catalog</b>
+          <p><code>test/catalog-parser.test.ts</code> asserts exactly 8 milestones on <code>docs/tasks/index.html</code>, in two places, and 7 groups for M8. It holds today. A docs-only commit that adds a ninth milestone turns <code>main</code> red, as M7 and M8 each did.</p>
+          <p class="where"><b>Where</b> — <code>test/catalog-parser.test.ts</code>, the “Real Catalog Hub Parsing” block</p>
+          <p class="where"><b>Fix</b> — Exact shape against a fixture; loose checks on the live catalog.</p></td>
+        <td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-record-every-phase-execution.html"><code>M8.1·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-40">
+        <td><code>F-40</code></td>
+        <td><b><code>test/phase-timeout.test.ts</code> fails some of the time on a busy machine</b>
+          <p>Each phase gets 400 ms, and the stand-in CLI is a Node script that must rewrite the report and install its SIGTERM handler inside that. The review saw 1 of 4 full runs of <code>npm run ci</code> fail. Not run again on 2026-10-09.</p>
+          <p class="where"><b>Where</b> — <code>test/phase-timeout.test.ts</code> (<code>MOCK_CODEX</code>, <code>timeoutMs: 400</code>)</p>
+          <p class="where"><b>Fix</b> — A longer limit, or a shell script as the stand-in.</p></td>
+        <td><a href="tasks/m8/m8.2-run-details-ui/task-show-run-history-with-exact-command.html"><code>M8.2·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-41">
+        <td><code>F-41</code></td>
+        <td><b><code>npm test</code> runs the agent CLIs installed on the machine, 40 times</b>
+          <p>Two test files probe with the process's own <code>PATH</code>, so <code>claude</code>, <code>codex</code>, <code>opencode</code> and <code>agy</code> each run <code>--version</code> ten times in a run of the suite. No agent turn is started and no tokens are spent.</p>
+          <p class="where"><b>Where</b> — <code>test/harnesses-probing.test.ts</code>; <code>test/http-websocket-integration.test.ts</code>; <code>probeAllHarnesses</code>, <code>findExecutable</code> in <code>src/supervisor/detector.ts</code></p>
+          <p class="where"><b>Fix</b> — Tests only: put stand-ins first on <code>PATH</code> in the two files, as the release gate does.</p></td>
+        <td><a href="tasks/m8/m8.5-skill-registry/task-bind-one-skill-to-each-phase.html"><code>M8.5·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-42">
+        <td><code>F-42</code></td>
+        <td><b>The end-to-end tests' cleanup cannot end a run that is held</b>
+          <p><code>afterEach</code> waits without limit for a run to complete before it stops the daemon, and the stand-in CLI waits without limit for its <code>release</code> file. A test that fails while a phase is held would leave a process and a temporary folder for good. No test does that today: each one that holds a phase releases it before it asserts, or in a <code>finally</code>.</p>
+          <p class="where"><b>Where</b> — <code>afterEach</code> and the <code>block</code> option in <code>test/release-gate-e2e.test.ts</code>; the wait loop in <code>test/helpers/fakeHarnessCli.mjs</code></p>
+          <p class="where"><b>Fix</b> — Stop a daemon whose run does not complete in a few seconds, and let the stand-in give up when its control folder is gone.</p></td>
+        <td><a href="tasks/m8/m8.5-skill-registry/task-bind-one-skill-to-each-phase.html"><code>M8.5·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-43">
+        <td><code>F-43</code></td>
+        <td><b>One end-to-end test leaves a temporary folder behind on every run of the suite</b>
+          <p>“refuses a reply to a review halt and to a git halt” calls <code>world()</code> twice, and <code>afterEach</code> removes only the folder the one <code>directory</code> variable names. About 644 KB each run, green or red, by the review's measurement.</p>
+          <p class="where"><b>Where</b> — <code>world</code>, <code>directory</code>, <code>afterEach</code> in <code>test/release-gate-e2e.test.ts</code></p>
+          <p class="where"><b>Fix</b> — A few lines: <code>world()</code> adds each folder to a list that <code>afterEach</code> empties.</p></td>
+        <td><a href="tasks/m8/m8.5-skill-registry/task-bind-one-skill-to-each-phase.html"><code>M8.5·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-44">
+        <td><code>F-44</code></td>
+        <td><b><code>npm test</code> takes as long as one file</b>
+          <p><code>test/release-gate-e2e.test.ts</code> runs its 65 tests one after another: about 150 s of the suite's 158 s, where the other 132 files take 42.5 s (the review's measurement). No test in it is slow; each is a whole run with its own repository and daemon. Every <code>npm run ci</code> pays it.</p>
+          <p class="where"><b>Where</b> — <code>test/release-gate-e2e.test.ts</code> (six groups; <code>world</code>, <code>daemon</code>, <code>stage</code>, <code>align</code> defined inside it)</p>
+          <p class="where"><b>Fix</b> — Split the file along its six groups, with the helpers in one module. Mechanical.</p></td>
+        <td><a href="tasks/m8/m8.7-release-proof/task-prove-halt-reply-and-finish.html"><code>M8.7·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-45">
+        <td><code>F-45</code></td>
+        <td><b>The release gate's home guard misses one layout</b>
+          <p>The guard leaves out any place inside the system's temporary folder, so that it runs on a machine that keeps its temporary folder in the home. When the home itself lies inside the temporary folder, a data directory really under <code>~</code> goes unnoticed. Neither this machine nor the Actions runner has that layout.</p>
+          <p class="where"><b>Where</b> — <code>underRealHome</code> in <code>test/release-gate-e2e.test.ts</code></p>
+          <p class="where"><b>Fix</b> — One clause: apply the exception only when the home is not itself inside the temporary folder.</p></td>
+        <td><a href="tasks/m8/m8.7-release-proof/task-prove-halt-reply-and-finish.html"><code>M8.7·1</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-46">
+        <td><code>F-46</code></td>
+        <td><b>A Skills tab test went red once while the whole suite ran</b>
+          <p>“says so when two versions have the same body” waits for <code>skill-compare-same</code> at the default limit of one second, and missed it once in four full runs on 2026-10-08. Alone, the file passed 3 of 3. The test is unchanged. Whether it still fails now and then cannot be told by reading, and the suite was not run for this page; no later report saw it again.</p>
+          <p class="where"><b>Where</b> — <code>test/ui-skills-tab.test.tsx</code></p>
+          <p class="where"><b>Fix</b> — One line: a longer limit on that one wait.</p></td>
+        <td><a href="tasks/m8/m8.6-skill-alignment/task-render-and-install-skills-per-agent.html"><code>M8.6·1</code></a></td>
+        <td><span class="badge">Not checked</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="docs">Docs</h2>
+  <table class="findings">
+      <thead><tr><th style="width:7%">ID</th><th>Finding</th><th style="width:11%">Found in</th><th style="width:12%">State</th><th style="width:12%">Checked</th></tr></thead>
+    <tbody>
+      <tr id="f-47">
+        <td><code>F-47</code></td>
+        <td><b>The vision and the specs mockup still state a fixed cap of three review rounds</b>
+          <p><code>docs/vision.html</code> says “After three failed review rounds”, “capped at 3 rounds” and “Hard 3-round rework cap per task”; <code>docs/specs-mockup.html</code> says “3 failed review rounds reached” and “3 failed review attempts”. The limit is the pipeline's <code>maxReviewRounds</code>, 3 by default, and the architecture says so. #M8.7·2 changed both files and kept this wording.</p>
+          <p class="where"><b>Where</b> — <code>docs/vision.html</code>; <code>docs/specs-mockup.html</code></p>
+          <p class="where"><b>Fix</b> — Five sentences of the owner's documents.</p></td>
+        <td><a href="tasks/m7/m7.1-pipeline-model-and-execution/task-enforce-per-pipeline-review-round-limit.html"><code>M7.1·3</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-48">
+        <td><code>F-48</code></td>
+        <td><b>The architecture says a failed phase is retried once, and none is</b>
+          <p>Section 09 reads “Baymax attempts one retry before halting”. A phase that fails, or leaves the badge where it was, halts at once. The only retries the engine makes are of a push.</p>
+          <p class="where"><b>Where</b> — <code>docs/architecture.html</code>, section 09, Subprocess Runner Failure; <code>DrainCoordinator.run</code> in <code>src/orchestrator/drainCoordinator.ts</code>; <code>pushBranch</code> in <code>src/orchestrator/gitCommit.ts</code></p>
+          <p class="where"><b>Fix</b> — One sentence of the owner's document.</p></td>
+        <td><a href="tasks/m8/m8.7-release-proof/task-amend-vision-and-architecture-docs.html"><code>M8.7·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-49">
+        <td><code>F-49</code></td>
+        <td><b>The architecture's HTTP table names two routes the daemon does not have</b>
+          <p>Section 05 lists <code>POST /api/queue/stop</code> and <code>POST /api/harnesses/test</code>; neither is registered. The table has no row for pause, resume or resolve, nor for the routes M8 added (<code>/api/executions</code>, <code>/api/skills</code>, <code>/api/skill-alignment</code>). The flows of the same page name some of them.</p>
+          <p class="where"><b>Where</b> — <code>docs/architecture.html</code>, section 05; <code>src/server/routes/</code></p>
+          <p class="where"><b>Fix</b> — Take out two rows and add the missing ones. The owner's document.</p></td>
+        <td><a href="tasks/m8/m8.7-release-proof/task-amend-vision-and-architecture-docs.html"><code>M8.7·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+      <tr id="f-50">
+        <td><code>F-50</code></td>
+        <td><b>The README says the cost ledger does not flag an estimate, and it does</b>
+          <p>The Cost Attribution paragraph still says a character-count estimate is one “the ledger does not flag”. Since #M8.1·2 every row carries <code>is_estimated</code>, and the README says so in three other places.</p>
+          <p class="where"><b>Where</b> — <code>README.md</code>; <code>CostLedgerStore.insert</code> in <code>src/db/costLedger.ts</code></p>
+          <p class="where"><b>Fix</b> — One clause.</p></td>
+        <td><a href="tasks/m8/m8.7-release-proof/task-amend-vision-and-architecture-docs.html"><code>M8.7·2</code></a></td>
+        <td><span class="badge badge--warn">Open</span></td>
+        <td>2026-10-09</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="closed">Closed</h2>
+  <p>Findings that a later change closed: 15 fixed. A finding that was fixed inside the task whose
+     review raised it is here only when the notes had it as open.</p>
+  <table class="closed">
+    <thead><tr><th>What was found</th><th style="width:13%">Found in</th><th style="width:9%">State</th><th style="width:38%">How it ended</th></tr></thead>
+    <tbody>
+      <tr><td>Cancelling a process skipped its process group once the leader had exited</td><td><a href="tasks/m6/m6.2-trusted-execution/task-correct-harness-invocation-for-phase-runs.html"><code>M6.2·5</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>The group is signalled whether or not the leader is alive, and a cancel waits on the group. #M6.2·3, <code>d2d8b43</code>.</td></tr>
+      <tr><td>Emergency Halt opened the halt dialog as <code>REWORK_LIMIT_EXCEEDED</code></td><td><a href="tasks/m6/m6.3-live-cockpit/task-replace-simulated-lifecycle-progression.html"><code>M6.3·1</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>Emergency Halt sends an abort to the daemon and reads the run state again; the dialog is filled from the daemon's halt only. #M6.3·3, <code>aa28690</code>. The old <code>onHalt</code> callback is still in <code>ui/src/App.tsx</code> and nothing calls it.</td></tr>
+      <tr><td>Reset and Reset Queue cleared only the browser after a daemon halt</td><td><a href="tasks/m6/m6.3-live-cockpit/task-replace-simulated-lifecycle-progression.html"><code>M6.3·1</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>Both read the daemon's run state again and reopen the halt dialog when the run is still halted. #M6.3·3, <code>aa28690</code>.</td></tr>
+      <tr><td>Real Claude and Codex runs recorded estimated tokens the ledger could not flag</td><td><a href="tasks/m6/m6.4-release-proof/task-record-costs-from-actual-phase-runs.html"><code>M6.4·1</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>The cost row uses the usage the CLI reported, and every row says whether its counts are an estimate. #M8.1·2, <code>6efa2a6</code>. The run details page marks an estimate; the cost view does not show the flag.</td></tr>
+      <tr><td>No built-in pipeline ran with the installed CLIs</td><td><a href="tasks/m6/m6.4-release-proof/task-verify-harness-command-compatibility.html"><code>M6.4·2</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>The built-in pipelines name <code>claude-opus-5-5</code>, <code>claude-sonnet-5-5</code> and <code>gpt-6.1-sol</code>, and a model is test-called when it is registered. #M7.2·3, <code>39c47c7</code>. That the CLIs accept them rests on the smoke of 2026-10-01, not on a new run.</td></tr>
+      <tr><td>Catalog discovery warnings were never shown or logged</td><td><a href="tasks/m6/m6.3-live-cockpit/task-filesystem-based-task-discovery.html"><code>M6.3·4</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>The route logs them, and the staging drawer shows them in an issues box. #M6.3·5, <code>4d58435</code>.</td></tr>
+      <tr><td>No route listed archived pipelines</td><td><a href="tasks/m7/m7.1-pipeline-model-and-execution/task-add-pipeline-archive-and-review-rounds.html"><code>M7.1·1</code></a></td><td><span class="badge badge--good">Fixed</span></td><td><code>GET /api/pipelines?includeArchived=true</code> returns them, and the Pipelines tab uses it. #M7.3·1, <code>b0cc54e</code>.</td></tr>
+      <tr><td>The run halted on a queue item deleted after it had loaded its list</td><td><a href="tasks/m7/m7.1-pipeline-model-and-execution/task-snapshot-pipeline-when-a-task-starts.html"><code>M7.1·2</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>Before each task the run checks that the item is still queued, and skips it if not. #M7.3·2, <code>8694d9a</code>.</td></tr>
+      <tr><td>A clarification halt raised by a phase runner lost its questions</td><td><a href="tasks/m7/m7.1-pipeline-model-and-execution/task-enforce-per-pipeline-review-round-limit.html"><code>M7.1·3</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>The halt carries the runner's questions, and a clarify must give one answer for each. #M8.4·3, <code>ea1402b</code>.</td></tr>
+      <tr><td>Discovered home-lab models were filed under a harness the pipeline editor did not offer</td><td><a href="tasks/m7/m7.2-model-catalog/task-build-a-harness-model-catalog.html"><code>M7.2·1</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>The editor offers <code>homelab</code>, and such a stage runs through the home-lab adapter. #M7.3·3, <code>2898d6e</code>. By reading, the editor sets no endpoint, so a discovered model whose name is not in the adapter's fixed routing table would fail when it runs. Not tested.</td></tr>
+      <tr><td>Harness adapters dropped the timeout flag</td><td><a href="tasks/m7/m7.2-model-catalog/task-register-and-verify-custom-models.html"><code>M7.2·2</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>All three CLI adapters keep <code>timedOut</code>, and the four phase runners and the reply turn halt on it before they look at the exit code. #M8.1·1, <code>d2b45be</code>.</td></tr>
+      <tr><td>Claude block events dropped the rest of the CLI's line</td><td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-run-harnesses-with-structured-output.html"><code>M8.1·2</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>The first event of each Claude message line keeps the whole line apart from the message content, and the transcript's Raw view prints it. #M8.1·3, <code>326f832</code>.</td></tr>
+      <tr><td>A reply turn on a resumed session could be counted twice in the cost ledger</td><td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-run-harnesses-with-structured-output.html"><code>M8.1·2</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>For a CLI that reports the session's total (Codex), the turn's row is the total less what the session's earlier executions recorded. #M8.4·1, <code>e5a4a66</code>. That Claude reports the turn's own tokens rests on a measurement in the #M8.4·1 report, not on a new run.</td></tr>
+      <tr><td>A reply turn was planned without the sandbox its session ran with</td><td><a href="tasks/m8/m8.1-run-records-and-transcripts/task-set-the-sandbox-for-each-stage.html"><code>M8.1·4</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>A reply's stage is built from the continued execution's harness, model, effort and sandbox. #M8.4·1, <code>e5a4a66</code> and <code>113a3b3</code>.</td></tr>
+      <tr><td>The README counted the test suite with numbers from September</td><td><a href="tasks/m8/m8.6-skill-alignment/task-render-and-install-skills-per-agent.html"><code>M8.6·1</code></a></td><td><span class="badge badge--good">Fixed</span></td><td>Both places now read 133 test files and 2,162 tests. #M8.7·1, <code>f1a21bb</code>. The counts were brought up to date, not taken out, so the next task that adds a test makes them wrong again.</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="small">Small notes on a task's own code</h2>
+  <p>The notes of M1, M4 and M5 are remarks a task left on its own code: a choice it made, or something it fixed
+     as it went. None reports a defect. They are here as they were written and were <b>not checked again</b> on
+     2026-10-09.</p>
+  <ul>
+    <li><code>M1.0·3</code> — <code>"rootDir": "./src"</code> was taken out of <code>tsconfig.json</code> so that test files under <code>test/</code> compile. Fixed in the task.</li>
+    <li><code>M1</code> — <code>findExecutable</code> (<code>src/supervisor/detector.ts</code>) checks <code>PATH</code> with blocking file calls. Harmless in the daemon; worth changing only if probing becomes frequent or runs across slow mounts.</li>
+    <li><code>M4.3·4</code> — <code>HaltModal.tsx</code> has a fallback listener for a click outside the dialog beside the native light dismiss. Harmless.</li>
+    <li><code>M4.4·1</code> — <code>TaskIframeViewer</code> forgets that it was expanded when its tab is left.</li>
+    <li><code>M4.4·2</code> — <code>ReviewHistoryDrawer.tsx</code> closes every comment thread when the drawer is closed and opened again.</li>
+    <li><code>M5.1·1</code> — <code>src/supervisor/adapters/homelab.ts</code> looks up a home-lab server by its name in lower case.</li>
+    <li><code>M5.1·2</code> — <code>homelabProbe.ts</code> reports a latency of at least 1 ms, so a local loopback never reads as zero.</li>
+    <li><code>M5.1·3</code> — <code>HarnessRegistryView.tsx</code> writes a badge's text as one template string, so that server rendering puts no comment node inside it.</li>
+    <li><code>M5.2·1</code> — <code>getRateCard</code> (<code>src/db/rateCards.ts</code>) looks a model up exactly and then without regard to case.</li>
+  </ul>
+
+  <h2 id="not-here">Not on this page</h2>
+  <ul>
+    <li><b>The notes files stay.</b> Each milestone's <code>notes.md</code> has its findings in the order the
+        reviews recorded them:
+        <a href="tasks/m1/notes.md"><code>m1</code></a>, <a href="tasks/m4/notes.md"><code>m4</code></a>,
+        <a href="tasks/m5/notes.md"><code>m5</code></a>, <a href="tasks/m6/notes.md"><code>m6</code></a>,
+        <a href="tasks/m7/notes.md"><code>m7</code></a>, <a href="tasks/m8/notes.md"><code>m8</code></a>.
+        M2 and M3 have none. This page is the one that says what is true of each today.</li>
+    <li><b>Optional notes a review left on a task's own code</b> (a missing test, a comment, a sentence) are in
+        that task's PR writeup and are not collected here.</li>
+    <li><b>What the architecture had wrong before M8</b> beyond the two rows under <a href="#docs">Docs</a>: the
+        data model's table names and the list of socket frames. The PR writeup of
+        <a href="tasks/m8/m8.7-release-proof/task-amend-vision-and-architecture-docs.html"><code>M8.7·2</code></a>
+        lists them under “Left as it is, for the owner to decide”.</li>
+  </ul>
+
+  <footer class="doc-footer" style="margin-top:56px;">
+    <span>Baymax findings notes · Window Tide</span>
+    <span>Last updated 2026-10-09</span>
+  </footer>
+</main>
+</body>
+</html>

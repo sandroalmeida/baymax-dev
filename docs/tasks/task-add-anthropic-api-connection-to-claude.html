@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Add Anthropic API connection to Claude</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Add Anthropic API connection to Claude</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Select Anthropic API access explicitly through Baymax's existing Claude harness.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #ADHOC·5</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">upgrade</span></span>
+      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Add Anthropic Claude API access as an explicit connection for Baymax's existing Claude Code harness, so pipeline stages can use API billing with Claude's existing tools, sessions and structured execution. Keep connection selection and model discovery separate from the owner's Claude subscription connection.</p>
+
+  <h2>Details</h2>
+  <ul>
+    <li><b>Area touched:</b> Claude adapter and process environment, harness connection configuration, pipeline connection/model selection, model discovery, and execution usage records.</li>
+    <li><b>Approach:</b> Extend the existing Claude adapter with named connection profiles for Claude subscription and Anthropic API access. Resolve the selected connection's credential at launch and supply it only to that process.</li>
+    <li><b>Constraint:</b> Keep credentials out of saved pipelines, task snapshots and transcripts. Do not silently switch billing source, fall back to another connection, or alter the connection used by an already-running task.</li>
+  </ul>
+
+  <h3>Integration decision and current gaps</h3>
+  <p>The existing <a href="../../src/supervisor/adapters/claude.ts"><code>ClaudeCodeAdapter</code></a> already runs Claude Code headlessly and integrates structured events, output schemas, session resumption and usage reporting. Anthropic documents API-key authentication for the same CLI, so this task extends that adapter rather than building a separate tool-execution loop.</p>
+  <p><a href="../../src/orchestrator/stageParameters.ts"><code>stageParameters.ts</code></a> correctly rejects raw <code>env</code> and <code>apiKey</code> fields in HTTP-editable stage parameters. Preserve that restriction: add an explicit connection reference and resolve secrets through trusted connection configuration. <a href="../../src/supervisor/supervisor.ts"><code>ProcessSupervisor</code></a> currently inherits the parent environment; refinement must define how selected connections isolate conflicting authentication/provider settings.</p>
+  <ul>
+    <li>Expose named Claude connections with a stable identity, authentication/billing mode, credential reference and connection status. Let each pipeline stage choose its connection and then a model available through that connection. Existing pipeline compatibility must be handled explicitly during refinement.</li>
+    <li>Use the installed CLI's supported authentication mechanism for direct Anthropic API access. Anthropic documents <code>ANTHROPIC_API_KEY</code> and states that print mode uses it when present. Keep the key scoped to the API run; validate effective authentication and prevent inherited keys, tokens, cloud-provider settings or configuration from changing the selected route. Verify whether separate Claude configuration directories are needed.</li>
+    <li>Discover API models with authenticated, paginated <code>GET /v1/models</code> using the selected API connection. Preserve exact identifiers, available capability/lifecycle metadata and discovery freshness. Coordinate with ADHOC·2 so API availability is not inferred solely from the subscription CLI model list, and verify that the selected CLI can execute the discovered model/settings combination.</li>
+    <li>Preserve phase skills/outcomes, live/saved transcripts, structured results and session replies. Bind a resumable session to its original connection; a reply must not silently use a different account or billing source.</li>
+    <li>Display and record the selected connection and billing source alongside available tokens/cost metadata. Add configurable API spending controls, with their enforcement boundaries explained accurately. Report invalid credentials, insufficient credit, rate limits and unavailable models as actionable failures.</li>
+  </ul>
+  <p>References inspected on 2026-10-10: <a href="https://code.claude.com/docs/en/authentication">Claude Code authentication and credential precedence</a>, <a href="https://support.claude.com/en/articles/12304248-manage-api-key-environment-variables-in-claude-code">API-key billing behavior</a>, and <a href="https://platform.claude.com/docs/en/api/models/list">Anthropic Models API</a>. API usage is billed separately from Claude subscription usage. OpenCode's Anthropic provider remains an additional possible route under ADHOC·3; it is not required for this integration.</p>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">A pipeline stage can explicitly select an Anthropic API connection and run a disposable Claude phase successfully, with the effective connection, model and API billing source recorded. The owner's subscription connection remains a separate selectable route, and authentication failures do not trigger silent fallback.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The selected API connection discovers its available models through authenticated, paginated API discovery and participates in the shared update-check workflow. Choices and verification remain scoped to the connection, and API/subscription availability is not merged merely because model IDs match.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">API runs retain Claude's structured outcomes, transcripts and session handling, with available usage/cost reporting and configurable spending controls. Saved pipelines, snapshots and records contain credential references or redacted values; resumed sessions retain their connection identity.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Automated checks cover connection selection, conflicting inherited authentication, secret redaction, discovery pagination/failures, session/connection mismatches and spending/error handling. A bounded live API smoke check records the CLI version and effective route, and regression checks verify existing Claude execution behavior.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>A supported installed Claude Code version, an Anthropic Console API credential and API credit are prerequisites for live verification. Configure the credential through a trusted local mechanism; do not paste it into report content or pipeline parameters.</li>
+    <li><a href="task-discover-models-and-suggest-pipeline-upgrades.html"><b>ADHOC·2 — Discover models and suggest pipeline upgrades</b></a> owns shared refresh controls and pipeline suggestions. This report owns the Claude connection/authentication contract and authenticated Anthropic API discovery source.</li>
+    <li>Coordinate connection identities and credential references with <a href="task-complete-opencode-provider-integration.html"><b>ADHOC·3 — Complete OpenCode provider integration</b></a> where useful, while keeping this Claude integration independently deliverable.</li>
+    <li>During refinement, settle credential storage, connection defaults/migration, authentication isolation and spending-control behavior, and calibrate effort before marking Ready.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-10</span>
+  </footer>
+</main>
+</body>
+</html>

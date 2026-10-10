@@ -11,7 +11,7 @@ import {
 try {
   // BAYMAX_SMOKE_PROBE_MODEL_<HARNESS> picks the slash probe's model when a CLI's default fails.
   const probeModels = Object.fromEntries(
-    ['claude', 'codex', 'opencode'].flatMap((harness) => {
+    ['claude', 'codex', 'opencode', 'agy'].flatMap((harness) => {
       const model = process.env[`BAYMAX_SMOKE_PROBE_MODEL_${harness.toUpperCase()}`];
       return model ? [[harness, model]] : [];
     }),

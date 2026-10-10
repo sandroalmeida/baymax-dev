@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Integrate Antigravity CLI harness</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Integrate Antigravity CLI harness</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Enable Antigravity CLI as a runnable Baymax harness.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #ADHOC·1</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">upgrade</span></span>
+      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Integrate the installed Antigravity CLI (<code>agy</code>) into Baymax so it can run pipeline phases alongside Codex CLI and Claude Code. Use Antigravity as the Google harness requested after the Gemini CLI transition; Baymax currently detects its binary but cannot execute it.</p>
+
+  <h2>Details</h2>
+  <ul>
+    <li><b>Area touched:</b> Harness detection and setup guidance, the model catalog, pipeline stage selection, and the supervisor that runs each phase.</li>
+    <li><b>Approach:</b> Add an Antigravity execution adapter using the installed CLI's verified headless interface, then connect it to Baymax's existing pipeline and execution features.</li>
+    <li><b>Constraint:</b> Keep Codex and Claude workflows working. Preserve the existing <code>agy</code> harness identity and invoke the official CLI with its own authentication; do not treat a model name containing Gemini as a separate CLI.</li>
+  </ul>
+
+  <h3>Local verification — 2026-10-10</h3>
+  <p>Checks were run from this Mac. The headless prompt used an empty temporary directory outside the project, requested no tools or file access, and emitted no tool-execution events. Installation and a live response are verified; Baymax integration is still pending.</p>
+  <table>
+    <thead><tr><th>Check</th><th>Observed result</th></tr></thead>
+    <tbody>
+      <tr><td>Executable</td><td><code>/Users/sandroalmeida/.local/bin/agy</code> resolves on PATH and is executable. Commands named <code>antigravity</code> and <code>gemini</code> were not found on this shell's PATH.</td></tr>
+      <tr><td><code>agy --version</code></td><td><code>1.3.1</code>, exit 0.</td></tr>
+      <tr><td><code>agy --help</code></td><td>Documents print mode, model and effort selection, JSON/NDJSON output, schema output, conversation continuation, execution modes and sandbox support.</td></tr>
+      <tr><td><code>agy models</code></td><td>Exit 0; 18 model identifiers returned, including <code>gemini-3.8-flash-low</code>, <code>gemini-3.1-pro-high</code>, Claude models and GPT-OSS. This is a discovery snapshot, not a successful execution check of every model.</td></tr>
+      <tr><td>Live headless response</td><td>Exit 0; final result <code>status: SUCCESS</code>, response <code>BAYMAX_AGY_OK</code>, approximately 1.90 seconds reported by the CLI. A conversation ID and token usage were returned.</td></tr>
+    </tbody>
+  </table>
+  <p>Exact smoke command, executed with stdin closed:</p>
+  <pre><code>agy -p 'Reply with exactly BAYMAX_AGY_OK. Do not use tools, read files, modify files, or run commands.' --output-format stream-json --print-timeout 45s --mode plan --disable-slash-commands</code></pre>
+  <p>The CLI warned that <code>--mode plan</code> has no effect with slash-command expansion disabled. This check proves authentication and a response, not plan-mode enforcement. Refinement must verify the intended permission and skill flags together.</p>
+
+  <h3>Current integration gaps</h3>
+  <ul>
+    <li><a href="../../src/supervisor/detector.ts"><code>src/supervisor/detector.ts</code></a> already probes <code>agy</code>, and the Harness Registry has an Antigravity card. Its installation hint uses a different URL from Google's current <a href="https://antigravity.google/docs/cli/install/">installation instructions</a>; update that guidance.</li>
+    <li><a href="../../src/orchestrator/phases/refine.ts"><code>src/orchestrator/phases/refine.ts</code></a> explicitly rejects <code>agy</code> because it has no adapter. The supported harness lists in <a href="../../src/supervisor/modelDiscovery.ts"><code>modelDiscovery.ts</code></a> and <a href="../../ui/src/components/PipelineEditor.tsx"><code>PipelineEditor.tsx</code></a> also omit it.</li>
+    <li>Connect structured events to execution records, transcripts and outcome handling. Verify phase-skill delivery, conversation replies and permission settings against Antigravity's actual capabilities; these cannot be assumed from the Claude or Codex adapters.</li>
+  </ul>
+  <p>The observed NDJSON uses <code>event: init</code>, <code>event: step_update</code> and <code>event: result</code>, with the final status, conversation ID, response and usage inside <code>result</code>. Installed help lists <code>--effort low|medium|high|xhigh|max</code> and a default print timeout of <code>0s</code>; validate selected model/effort combinations and retain Baymax's bounded phase timeout. Consult the <a href="https://www.antigravity.google/docs/cli/headless/">headless reference</a>, but resolve version differences using the installed CLI and live checks.</p>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">Baymax identifies the installed Antigravity CLI as <code>agy</code>, shows its executable path/version with current setup guidance, and distinguishes a missing installation from an authentication or execution failure.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The model catalog discovers Antigravity models, and the pipeline editor can select, save and validate an Antigravity stage with a verified model and supported settings; dispatch no longer rejects it as having no adapter.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">An Antigravity phase runs headlessly in the intended repository and integrates with Baymax's command record, live/saved output, session ID, available usage and phase-outcome handling. Phase skills work, and reply/permission capabilities either work as verified or carry an explicit unsupported reason. A failed or incomplete CLI result cannot advance the task as successful.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Automated adapter/integration checks cover success, missing binary, authentication failure, invalid settings and timeout/cancellation. A disposable live Baymax phase demonstrates the selected Antigravity model and records the exact command/version/result; existing Codex and Claude checks remain green.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li><b>Authentication route for Baymax:</b> Google's <a href="https://www.antigravity.google/docs/faq/">FAQ</a> says consumer plans do not support wrapping <code>agy</code> inside third-party applications. Confirm a supported route during refinement; the <a href="https://antigravity.google/docs/cli/install/">installation documentation</a> describes Gemini API-key mode. The successful local probe does not establish the account's plan or suitability for Baymax integration.</li>
+    <li><b>Transition context:</b> Google's <a href="https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/">May 19, 2026 announcement</a> ended consumer Gemini CLI service on June 18, 2026, while retaining specified enterprise and paid API-key access. Target Antigravity here without assuming every Gemini CLI deployment was retired.</li>
+    <li><b>Refinement:</b> Estimate effort and settle model discovery, permission mapping, phase-skill delivery and same-session reply support before marking this report Ready.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-10</span>
+  </footer>
+</main>
+</body>
+</html>

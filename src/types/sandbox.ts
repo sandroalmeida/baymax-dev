@@ -3,7 +3,7 @@
  * the only list: the routes, the pipeline store, the adapters, the preflight and the editor read
  * it. A value is one of these exact strings or nothing; it is never free-form arguments.
  *
- * Read from `codex exec --help` (codex-cli 0.159.3) and `claude --help` (claude 2.1.292).
+ * Read from `codex exec --help`, `claude --help`, and `agy --help` (CLI 1.3.1).
  * OpenCode and home-lab have no verified flag, so they accept no value.
  */
 export const SANDBOX_SETTINGS = {
@@ -15,6 +15,7 @@ export const SANDBOX_SETTINGS = {
     flag: '--sandbox',
     modes: ['read-only', 'workspace-write', 'danger-full-access'],
   },
+  agy: { flag: '--sandbox', modes: ['sandbox', 'accept-edits', 'plan'] },
 } as const;
 
 export type SandboxHarness = keyof typeof SANDBOX_SETTINGS;
@@ -27,6 +28,7 @@ export function sandboxHarness(harness: string): SandboxHarness | null {
   const name = harness.trim().toLowerCase();
   if (name === 'claude' || name === 'claude-code') return 'claude';
   if (name === 'codex') return 'codex';
+  if (name === 'agy') return 'agy';
   return null;
 }
 
@@ -60,11 +62,14 @@ export class InvalidStageSandboxError extends Error {}
 
 /**
  * The arguments that carry a stage's sandbox to its CLI: none when unset, the flag and the value
- * when set. Throws for a value the harness does not list.
+ * when set (Antigravity uses a boolean flag). Throws for a value the harness does not list.
  */
 export function sandboxArgs(harness: string, mode: string | undefined | null): string[] {
   if (mode === undefined || mode === null || mode === '') return [];
   const problem = sandboxProblem(harness, mode);
   if (problem) throw new InvalidStageSandboxError(`Invalid pipeline stage sandbox: ${problem}`);
+  if (sandboxHarness(harness) === 'agy') {
+    return mode === 'sandbox' ? ['--sandbox'] : ['--mode', mode];
+  }
   return [sandboxFlag(harness)!, mode];
 }

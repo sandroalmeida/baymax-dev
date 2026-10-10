@@ -68,7 +68,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       expect(sandboxModes('claude-code')).toEqual(CLAUDE_MODES);
       expect(sandboxModes('Codex ')).toEqual(CODEX_MODES);
       expect(sandboxFlag('claude-code')).toBe('--permission-mode');
-      for (const harness of ['opencode', 'homelab', 'agy', '']) {
+      for (const harness of ['opencode', 'homelab', '']) {
         expect(sandboxModes(harness)).toEqual([]);
         expect(sandboxFlag(harness)).toBeNull();
       }

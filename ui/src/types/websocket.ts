@@ -30,7 +30,7 @@ export interface TranscriptUsage {
  */
 export type TranscriptEvent =
   | { kind: 'session'; sessionId: string; raw?: unknown }
-  | { kind: 'text'; text: string; raw?: unknown; envelope?: unknown }
+  | { kind: 'text'; text: string; delta?: boolean; raw?: unknown; envelope?: unknown }
   | {
       kind: 'tool_call';
       id?: string;

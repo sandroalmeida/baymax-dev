@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Discover models and suggest pipeline upgrades</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Discover models and suggest pipeline upgrades</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Upgrade model discovery across Claude, Codex, Antigravity, OpenCode providers, and the home lab.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #ADHOC·2</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">upgrade</span></span>
+      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>Discover new models for Claude CLI connections (including Anthropic API access), Codex CLI, Antigravity CLI, OpenCode providers, and configured home-lab servers, and provide a “Check for model updates” action that refreshes pipeline model choices and suggests upgrades or explicit local-model changes. The owner should be able to find and adopt new releases from Baymax without tracking announcements or entering model identifiers by hand.</p>
+
+  <h2>Details</h2>
+  <ul>
+    <li><b>Area touched:</b> Baymax's harness model catalog, model refresh and verification, pipeline editor, and Pipelines tab.</li>
+    <li><b>Approach:</b> Use a common discovery contract with a source for each installed CLI, configured Claude connection, OpenCode provider and home-lab server, refresh the catalog on demand, compare the results with saved pipeline models, and present changes the owner can choose to apply.</li>
+    <li><b>Scope:</b> Claude (<code>claude</code>), Codex (<code>codex</code>), Antigravity (<code>agy</code>), OpenCode (<code>opencode</code>) providers such as OpenRouter, and the home lab (<code>homelab</code>) must all participate. Preserve harness, connection, provider and server identities: the same model name exposed by different sources represents distinct routes, including separate Claude subscription and Anthropic API connections.</li>
+    <li><b>Constraint:</b> Preserve exact model identifiers and supported settings. Upgrade suggestions must be explicit and selectable; saved pipelines change when the owner applies and saves them. Tasks already running continue with their existing pipeline snapshots.</li>
+  </ul>
+
+  <h3>Discovery sources and current gaps</h3>
+  <p>Investigation on 2026-10-10 established the following starting points. Validate source behavior and CLI-version compatibility during refinement.</p>
+  <table>
+    <thead><tr><th>Harness</th><th>Current behavior and required change</th></tr></thead>
+    <tbody>
+      <tr><td>Claude CLI</td><td>Baymax currently discovers only effort levels from <code>claude --help</code>, returning no models. The installed Claude CLI <code>2.1.296</code> successfully returned structured model metadata during initialization, including aliases, <code>resolvedModel</code>, display names, and per-model effort levels. It reported Opus 5.5, Sonnet 5.5, and Haiku 5.5. Use the supported structured interface to discover future releases; this metadata check alone does not prove an inference call succeeds.</td></tr>
+      <tr><td>Anthropic API via Claude</td><td><a href="task-add-anthropic-api-connection-to-claude.html">ADHOC·5</a> supplies an explicit API connection through the existing Claude harness and authenticated, paginated <code>GET /v1/models</code> discovery. Keep its model availability, freshness and execution verification scoped to that connection; a subscription listing does not establish API availability or billing source.</td></tr>
+      <tr><td>Codex CLI</td><td>Baymax reads <code>~/.codex/models_cache.json</code>, including model IDs and supported effort levels. Reading the existing file alone does not request fresh upstream data. Determine and verify a supported way to obtain a current model listing, detect stale cache data, and report when a refresh cannot establish freshness.</td></tr>
+      <tr><td>Antigravity CLI</td><td>The installed <code>agy</code> <code>1.3.1</code> successfully listed 18 model identifiers through <code>agy models</code>. Integrate this source with the execution/model support delivered by <a href="task-integrate-antigravity-cli-harness.html">ADHOC·1 — Integrate Antigravity CLI harness</a>, retaining its exact model IDs and verifying capability metadata the CLI actually supplies.</td></tr>
+      <tr><td>OpenCode providers</td><td>OpenCode documents provider model listing and <code>opencode models --refresh</code>. <a href="task-complete-opencode-provider-integration.html">ADHOC·3</a> supplies verified provider configuration, its discovery source and execution support. Include configured providers such as OpenRouter in this shared workflow, retaining provider-qualified identifiers and checking catalog freshness versus actual execution access.</td></tr>
+      <tr><td>Home-lab servers</td><td>Baymax already queries <code>/v1/models</code>, but flattens per-server results and retains static model routes. <a href="task-enable-dynamic-home-lab-model-discovery.html">ADHOC·4</a> supplies configurable endpoints and server-scoped model discovery. Include each server's current advertised models, freshness and model-change signals; model replacement does not necessarily mean a newer or better model.</td></tr>
+    </tbody>
+  </table>
+  <p>Existing implementation points are <a href="../../src/supervisor/modelDiscovery.ts"><code>src/supervisor/modelDiscovery.ts</code></a>, <a href="../../src/db/harnessModels.ts"><code>src/db/harnessModels.ts</code></a>, <a href="../../src/server/routes/harnesses.ts"><code>src/server/routes/harnesses.ts</code></a>, and the pipeline editor/list components. Reuse the existing catalog, refresh endpoint and verification mechanism where their behavior satisfies this task.</p>
+
+  <h3>Owner workflow</h3>
+  <ul>
+    <li>Offer <b>Check for model updates</b> in the Pipelines tab and pipeline editor. A check queries the installed supported CLIs, configured OpenCode providers and registered home-lab endpoints, then refreshes model choices in the open editor without discarding unsaved edits.</li>
+    <li>Include each configured Claude connection in the check, including Anthropic API access. Keep connection-specific availability and verification results separate, and do not suggest a billing-source change as a routine model upgrade.</li>
+    <li>Show progress, newly discovered models, the last successful check for each harness/connection/provider/server, and any source failures. Keep the last known catalog when a source is offline, unauthenticated, missing, or returns a partial result. A listing failure is not evidence that its existing models disappeared.</li>
+    <li>Suggest upgrades from a saved model to a newer discovered model within the same harness/connection/provider and model family when the relationship is known. Show the current and proposed model for each affected stage, and account for the proposed model's supported effort/settings. When the relationship is ambiguous, offer the model for selection without inventing an upgrade path.</li>
+    <li>For a changed home-lab model, show the affected server and pipeline stages, preserve the exact endpoint/model identity, and ask the owner to select a replacement when the old model is absent. Keep recommendations explicit and do not classify every replacement as an upgrade.</li>
+    <li>Distinguish discovery from verified execution access. Check candidate model/settings combinations before presenting an upgrade as verified, and report rejected or unavailable combinations. Let the owner apply selected suggestions to the editor and save through the existing pipeline workflow.</li>
+    <li>Include automatic catalog refresh at daemon startup and when the editor's catalog is outdated, with the manual button available for an immediate check. Refinement should define freshness rules and bounds so repeated opens do not produce unbounded CLI calls.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">Discovery covers <code>claude</code> subscription/API connections, <code>codex</code>, <code>agy</code>, configured <code>opencode</code> providers and registered <code>homelab</code> servers through verified sources. Newly reported models become pipeline choices without changing a hard-coded release list, with exact IDs and supported capabilities retained per harness/connection/provider/server. Claude Opus 5.5, Sonnet 5.5, and Haiku 5.5 appear when reported; equivalent new models and local-model replacements also appear for the other sources.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The Pipelines tab and pipeline editor expose a working <b>Check for model updates</b> button covering all configured sources, with progress, a change summary, per-harness/connection/provider/server freshness information and actionable failures. Successful sources refresh the visible catalog while failed or partial sources preserve their last known models and unsaved pipeline edits remain intact.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Baymax suggests supported upgrades within a known harness/connection/provider/model family and flags home-lab model changes for affected stages. Each suggestion identifies the current/proposed model, connection, provider or server, and relevant setting changes. The owner can verify and apply selected changes and save them; a check alone does not rewrite a pipeline, switch billing source or change a running task snapshot.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Automated checks simulate a new release independently for Claude subscription and Anthropic API connections, Codex, Antigravity and an OpenCode provider, plus model replacements on both initial home-lab servers, and prove discovery, editor refresh and suggestions/change flags. Cover duplicate IDs across sources/connections, offline/partial results, API pagination, stale data, compatible settings and bounded automatic refresh. Live checks record the CLI versions or endpoint/connection identities and source results.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li><a href="task-integrate-antigravity-cli-harness.html"><b>ADHOC·1 — Integrate Antigravity CLI harness</b></a> supplies the Antigravity adapter, model selection and verification support, and settles its supported authentication route. Coordinate the Antigravity discovery contract across both reports so there is one source of truth; this report owns the shared update-check and upgrade-suggestion workflow.</li>
+    <li><a href="task-complete-opencode-provider-integration.html"><b>ADHOC·3 — Complete OpenCode provider integration</b></a> supplies verified OpenCode provider selection, model discovery and model/settings execution checks. Consume that source in the common refresh and upgrade workflow.</li>
+    <li><a href="task-enable-dynamic-home-lab-model-discovery.html"><b>ADHOC·4 — Enable dynamic home-lab model discovery</b></a> supplies configurable server entries, per-server model discovery and explicit local routing. Consume its model-change signals here; the shared button and pipeline suggestions remain owned by this report.</li>
+    <li><a href="task-add-anthropic-api-connection-to-claude.html"><b>ADHOC·5 — Add Anthropic API connection to Claude</b></a> supplies Claude connection identities, authentication isolation and the API discovery source. Consume its results without merging subscription/API availability or changing the selected connection during an upgrade.</li>
+    <li>Refinement must verify the current structured discovery source for each CLI, including how Codex obtains fresh model data, how model-family/version relationships are represented, and how per-model capabilities are validated. Include provider/server identity and advertised-versus-loaded local-model status in the shared contract. Calibrate effort before marking Ready.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-10</span>
+  </footer>
+</main>
+</body>
+</html>

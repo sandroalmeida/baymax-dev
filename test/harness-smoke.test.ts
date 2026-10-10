@@ -144,7 +144,7 @@ describe('harness smoke run', () => {
     expect(await fs.readFile(path.join(project, 'docs', 'keep.html'), 'utf8')).toBe('untouched');
 
     // Identical command lines run once: 2 claude (model, effort) pairs, 2 codex efforts, 2 probes.
-    expect(execute).toHaveBeenCalledTimes(6);
+    expect(execute).toHaveBeenCalledTimes(7);
     expect(matrix.versions).toEqual({ claude: 'claude 1.2.3', codex: 'codex 1.2.3' });
     const outcome = (phase: string, harness: string) =>
       matrix.cells.filter((cell) => cell.phase === phase && cell.harness === harness);
@@ -172,13 +172,9 @@ describe('harness smoke run', () => {
       ['claude', 'confirmed'],
       ['codex', 'inconclusive'],
       ['opencode', 'not-installed'],
-      ['agy', 'no-adapter'],
+      ['agy', 'inconclusive'],
     ]);
-    // Nothing runs for a harness without an adapter; the matrix says whether it is installed.
-    expect(matrix.probes[3].evidence).toBe(
-      'agy is installed; Baymax has no adapter for it, so no pipeline stage can use it',
-    );
-    expect(execute.mock.calls.some(([stage]) => stage.harness === 'agy')).toBe(false);
+    expect(execute.mock.calls.some(([stage]) => stage.harness === 'agy')).toBe(true);
     expect(matrix.probes[0].command).toBe(
       'claude --effort low --output-format stream-json --verbose -p /baymax-probe',
     );
@@ -202,7 +198,9 @@ describe('harness smoke run', () => {
     );
     // Baymax writes no skill for OpenCode or for a CLI it has no adapter for: nothing is compared.
     expect(matrix.probes[2].skills).toEqual([]);
-    expect(matrix.probes[3].skills).toEqual([]);
+    expect(matrix.probes[3].skills.map((skill) => [skill.path, skill.status])).toEqual(
+      PHASE_SKILLS.map((name) => [`~/.gemini/antigravity-cli/skills/${name}/SKILL.md`, 'missing']),
+    );
     expect(matrix.skillSource).toBe('seeds');
     expect(matrix.ranAt).toBe('2026-09-28T12:00:00.000Z');
   });

@@ -26,10 +26,8 @@ export interface EditorCatalogHarness {
   models: EditorCatalogModel[];
 }
 
-/** Harnesses a stage can run; `agy` is listed but has no adapter yet. */
-export const EDITOR_HARNESSES = ['claude', 'codex', 'opencode', 'homelab'] as const;
-export const AGY_REASON =
-  'Harness "agy" (Antigravity) is detected but has no adapter yet; choose another harness for this stage';
+/** Harnesses a stage can run. */
+export const EDITOR_HARNESSES = ['claude', 'codex', 'opencode', 'homelab', 'agy'] as const;
 
 export interface StageForm {
   harness: string;
@@ -223,7 +221,7 @@ export function staleEffortProblem(
 }
 
 /** Harnesses whose adapters pass an effort to the CLI (claude --effort, codex -c …). */
-export const EFFORT_HARNESSES = ['claude', 'claude-code', 'codex'];
+export const EFFORT_HARNESSES = ['claude', 'claude-code', 'codex', 'agy'];
 
 /**
  * One stage's version of `staleEffortProblem`. It is decided by harness, not by whether the
@@ -459,9 +457,6 @@ export function PipelineEditor({
                     {harness}
                   </option>
                 ))}
-                <option value="agy" disabled title={AGY_REASON}>
-                  agy (no adapter yet)
-                </option>
               </select>
             </label>
             <label>

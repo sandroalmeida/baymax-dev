@@ -3,7 +3,7 @@ import { resolveHarnessAdapter } from '../src/orchestrator/phases/refine.js';
 import { ProcessSupervisor } from '../src/supervisor/supervisor.js';
 
 describe('resolveHarnessAdapter supervisor handoff (#M6.2·3)', () => {
-  it.each(['claude', 'claude-code', 'codex', 'opencode', 'homelab'])(
+  it.each(['claude', 'claude-code', 'codex', 'opencode', 'homelab', 'agy'])(
     'builds the %s adapter on the supervisor it is given',
     (harness) => {
       const supervisor = new ProcessSupervisor({ autoCleanupOnExit: false });

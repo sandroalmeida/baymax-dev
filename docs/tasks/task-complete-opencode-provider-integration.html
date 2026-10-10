@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Connect OpenCode to hosted open models through explicit provider selection.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">upgrade</span></span>
-      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Effort</b> — <span class="badge badge--warn">L</span></span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -28,7 +28,7 @@
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched:</b> OpenCode execution, provider configuration, provider/model choices in pipelines, model discovery and verification, and Baymax execution records.</li>
+    <li><b>Area touched:</b> <code>src/supervisor/adapters/opencode.ts</code>, the shared local execution path in <code>src/supervisor/adapters/homelab.ts</code>, <code>src/supervisor/types.ts</code>, <code>src/supervisor/events.ts</code>, <code>src/supervisor/compatibility.ts</code>, <code>src/supervisor/invocation.ts</code>, <code>src/supervisor/modelDiscovery.ts</code>, <code>src/supervisor/modelVerification.ts</code>, <code>src/db/harnessModels.ts</code>, a new forward migration and <code>src/db/migrations/index.ts</code>, <code>src/orchestrator/phases/refine.ts</code>, <code>src/server/routes/harnesses.ts</code>, <code>src/server/routes/pipelines.ts</code>, skill rendering/alignment in <code>src/skills/</code>, and <code>ui/src/components/PipelineEditor.tsx</code>, <code>ui/src/components/SkillAlignment.tsx</code>, <code>ui/src/replyAvailability.ts</code>. Update the corresponding adapter, discovery, route, phase, alignment and UI tests plus <code>README.md</code>.</li>
     <li><b>Approach:</b> Complete the existing OpenCode adapter using the installed CLI's supported provider configuration and headless interfaces. Start with OpenRouter for hosted open models, and support configured direct provider APIs, including DeepSeek's API, through the same harness.</li>
     <li><b>Constraint:</b> Route by the explicitly selected provider or server, preserve provider-qualified model identifiers, and keep credentials out of pipeline documents and execution transcripts. Local endpoint configuration is delivered by ADHOC·4.</li>
   </ul>
@@ -44,6 +44,16 @@
   </ul>
   <p>Reference: <a href="https://opencode.ai/docs/providers/">OpenCode providers</a> and <a href="https://opencode.ai/docs/cli/">CLI documentation</a>, inspected during the 2026-10-10 investigation. This task integrates DeepSeek as a model API provider; evaluating or integrating DeepSeek Harness (<code>dsh</code>) is deferred.</p>
 
+  <h3>Refined execution and discovery contract — 2026-10-10</h3>
+  <ul>
+    <li>OpenCode <code>1.18.35</code> is installed from its official npm package. A live <code>openrouter/qwen/qwen3.7-flash</code> call returned <code>OK</code>; a second call with <code>--session</code> returned <code>CONTINUED</code> in the same session. Credentials remain in the inherited environment or native CLI store. Other configured providers, including <code>deepseek</code>, use the same <code>provider/model</code> mechanism; this report does not claim live DeepSeek access without a credential.</li>
+    <li>Always pass the validated repository directory explicitly with <code>run --dir</code>, alongside <code>--format json</code>, the exact provider-qualified model and any supported <code>--variant</code>. A disposable skill/HTML phase succeeded only after the CLI received its directory explicitly. Route by <code>homelab</code> or an explicit endpoint/server, never by a model-name substring. Replace the unsupported local endpoint environment overrides with a native inline provider configuration; local server registry and selection remain ADHOC·4.</li>
+    <li>Parse observed <code>step_start</code>, <code>text</code>, <code>tool_use</code>, <code>step_finish</code> and <code>error</code> envelopes into the common event stream. Keep original envelopes, session identity, per-step uncached/cache/output/reasoning tokens and cost metadata. Report protocol errors even if the native process exits zero; preserve its actual exit/signal/timeout. Resume only the recorded session and use the existing session mismatch guard. Step usage belongs to this invocation, including replies, and must not subtract prior turns.</li>
+    <li>Discover configured providers through strict successful <code>opencode models --refresh --verbose</code> reads, bounded to 10 seconds and 4 MiB. Parse the observed identifier line followed by its JSON metadata; malformed/failed listings are non-authoritative. Persist only allowlisted capability/provenance fields (provider, family, release date, tool-call support, context/output limits, variants and base pricing), never provider options, headers or credentials. Preserve exact identifiers and distinguish listing freshness from execution verification. Capability changes invalidate an old verification; identify which effort a successful verification tested.</li>
+    <li>Expose configured providers in the stage editor by their qualified model IDs and filter models by the selected provider. Show missing-provider setup guidance, failed verification details, per-model variants and the setting that was actually verified. Reject known unsupported variants before dispatch and when saving/testing a pipeline setting; do not silently fall back to a default effort.</li>
+    <li>Align OpenCode phase skills at the documented <code>~/.config/opencode/skills/&lt;key&gt;/SKILL.md</code> using the existing preview, backup and startup gate. Translate the phase's slash invocation into an explicit native skill-tool instruction. The disposable live phase loaded the skill, read its report, and changed its badge to Ready. The installed CLI has no headless output-schema flag: keep structured outcome reports explicitly unavailable in setup/editor guidance and retain badge-based phase outcomes. Session replies are supported by the verified <code>--session</code> interface.</li>
+  </ul>
+
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
     <li><label><input type="checkbox" /> <span class="label-text">A Baymax pipeline can select OpenCode, a configured OpenRouter provider, and one of its hosted open models, then run a disposable phase successfully with the exact provider/model recorded. The same provider mechanism accepts supported direct provider APIs; connection and credential failures are reported clearly.</span></label></li>
@@ -57,7 +67,7 @@
     <li>An installed supported OpenCode CLI and a configured OpenRouter account/API key are prerequisites for the live hosted-provider check. Document setup and keep these live checks separate from automated fixtures.</li>
     <li>Coordinate the source/catalog contract with <a href="task-discover-models-and-suggest-pipeline-upgrades.html"><b>ADHOC·2 — Discover models and suggest pipeline upgrades</b></a>. This report owns OpenCode provider setup, execution and its discovery source; ADHOC·2 owns the common update-check button and upgrade suggestions.</li>
     <li><a href="task-enable-dynamic-home-lab-model-discovery.html"><b>ADHOC·4 — Enable dynamic home-lab model discovery</b></a> owns configurable local endpoints, per-server discovery and local route selection. Keep the shared OpenCode execution contract consistent across both reports.</li>
-    <li>Calibrate effort and verify CLI capabilities during refinement before marking Ready.</li>
+    <li>Prerequisites satisfied for this report: OpenCode 1.18.35 installed and the existing OpenRouter environment credential used successfully. Effort L reflects adapter/event, catalog, skill gate and editor changes; no new repository library dependency is required.</li>
   </ul>
 
   <h2>Definition of done</h2>

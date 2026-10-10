@@ -39,7 +39,8 @@ export const HARNESS_METADATA: Record<HarnessKind, HarnessMetadata> = {
     name: 'Antigravity CLI',
     defaultCommand: 'agy',
     versionArgs: ['--version'],
-    installHint: 'Install Antigravity CLI via curl -fsSL https://antigravity.dev/install | sh',
+    installHint:
+      'Install Antigravity CLI using https://antigravity.google/docs/cli/install/ and sign in with agy',
   },
 };
 

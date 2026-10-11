@@ -430,21 +430,21 @@
       </li>
       <li>
         <h3>Flow 3 — Interactive Halt Resolution</h3>
-        <p><b>Trigger:</b> Agent writes <code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code> into task doc. Since M8 also: the outcome report that a Claude Code or Codex agent ends its phase with says it needs an owner decision (<code>NEEDS_OWNER_DECISION</code>) or that it stopped (<code>AGENT_HALTED</code>). That holds on exit code 0 and whatever the badge says; a run that failed or ran out of time keeps its own reason.<br>
+        <p><b>Trigger:</b> Agent writes <code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code> into task doc. Since M8 also: the requested outcome report that a Claude Code, Codex or Antigravity agent ends its phase with says it needs an owner decision (<code>NEEDS_OWNER_DECISION</code>) or that it stopped (<code>AGENT_HALTED</code>). That holds on exit code 0 and whatever the badge says; a run that failed or ran out of time keeps its own reason.<br>
            <b>Path:</b> Drain Engine detects halt marker on disk, or reads the outcome report → Halts queue → Pushes WebSocket <code>task:halt</code> event, with the agent's summary and questions when it gave them → Web Cockpit opens intervention modal.<br>
            <b>Success:</b> Developer chooses an action in the modal → Dashboard sends <code>POST /api/queue/resolve</code> with <code>retry</code>, <code>skip</code>, <code>abort</code>, <code>clarify</code>, <code>approve</code> or <code>reply</code> → for <code>clarify</code>, the server writes the answers into the task HTML document on disk → the run goes on, or ends for <code>abort</code>.</p>
       </li>
       <li>
         <h3>Flow 4 — Reply in the Agent's Session (M8)</h3>
-        <p><b>Trigger:</b> The run is halted on a reason a reply can answer (the agent asked or stopped, left the badge alone, failed, blocked on its self-check, or left an interrupted or unexpected status), and the halted execution ran on Claude Code or Codex and stored a session ID.<br>
-           <b>Path:</b> Developer writes a reply → <code>POST /api/queue/resolve</code> with <code>reply</code> → the engine continues that execution's own CLI session for one turn (<code>claude --resume &lt;id&gt; -p</code>, <code>codex exec resume &lt;id&gt;</code>), with the model, effort and sandbox its record holds and the reply as the prompt → the turn is a headless run with an execution record and a transcript of its own.<br>
-           <b>Success:</b> The turn ends; the engine re-reads the disk badge and goes on from it, as after any phase.<br>
+        <p><b>Trigger:</b> The run is halted on a reason a reply can answer (the agent asked or stopped, left the badge alone, failed, blocked on its self-check, or left an interrupted or unexpected status), and the halted execution ran on Claude Code, Codex, OpenCode or home-lab and stored a session ID. Native resume compatibility and the newest-execution/queue checks must pass; Antigravity continuation remains unsupported.<br>
+           <b>Path:</b> Developer writes a reply → <code>POST /api/queue/resolve</code> with <code>reply</code> → the engine continues that execution's own CLI session for one turn (<code>claude --resume &lt;id&gt; -p</code>, <code>codex exec resume &lt;id&gt;</code>, or <code>opencode run --session &lt;id&gt; --dir &lt;repository&gt; --format json</code> for OpenCode/home-lab), with the model, effort and sandbox its record holds and the reply as the prompt → the turn is a headless run with an execution record and a transcript of its own.<br>
+           <b>Success:</b> The turn ends; the engine applies phase timeout, native failure, repository, badge and requested-outcome safety checks and goes on from the disk status. OpenCode/home-lab outcomes remain unrequested; same-session continuation is checked independently.<br>
            <b>Failure:</b> A turn that another session answers is stopped at once; a turn that runs to its end without naming its session is not stopped, and whatever it did is in the working tree. Both halt as <code>SESSION_LOST</code>, and the other session is never continued. A reply is refused, and nothing runs, when there is no session to continue.</p>
       </li>
       <li>
         <h3>Flow 5 — Skill Alignment and the Start Check (M8)</h3>
         <p><b>Trigger:</b> Developer saves a skill in the Skills tab, or starts a queue run.<br>
-           <b>Path:</b> Skills live in SQLite, one version for each save. Align (<code>GET /api/skill-alignment</code> for the preview, <code>POST /api/skill-alignment/apply</code> to write) renders a stored skill into the skills folder of Claude Code and of Codex, after copying any file it replaces to a backup. Before a run starts, and before a halted run goes on, the engine compares the installed <code>SKILL.md</code> of the skill of every stage that runs on Claude Code or Codex with what it would write for that agent. For a stage on OpenCode or a home-lab model no skill is written and none is checked.<br>
+           <b>Path:</b> Skills live in SQLite, one version for each save. Align (<code>GET /api/skill-alignment</code> for the preview, <code>POST /api/skill-alignment/apply</code> to write) renders a stored skill into the skills folders of Claude Code, Codex, Antigravity and OpenCode, after copying any file it replaces to a backup. Before a run starts, and before a halted run goes on, the engine compares the installed <code>SKILL.md</code> of the skill of every stage with what it would write for that agent. Home-lab stages share OpenCode's <code>~/.config/opencode/skills/&lt;key&gt;/SKILL.md</code>; align OpenCode for both. Their phase prompts explicitly ask the native skill tool to load that skill.<br>
            <b>Success:</b> Every copy is the stored skill: the run starts, and each execution records the skill and version it ran.<br>
            <b>Failure:</b> A copy is missing, differs or cannot be read: the request answers <code>409</code> and names the stage, the skill and the agent; nothing runs until the developer aligns it.</p>
       </li>
@@ -491,7 +491,7 @@
       <li><code>task:stderr</code> — Real-time chunk of stderr from the active CLI process.</li>
       <li><code>task:stage_complete</code> — Emitted when a phase exits (payload: exitCode, newDiskBadge, durationMs).</li>
       <li><code>task:halt</code> — Emitted when a hard halt condition or clarification blocker is triggered. Since M8 it carries the agent's own summary and questions when the agent's outcome report gave them.</li>
-      <li><code>task:event</code> — Added in M8. One step of a Claude Code or Codex phase as Baymax read it from the CLI's JSON stream: the session, a text, a tool call, a tool result, an error or the end of a turn.</li>
+      <li><code>task:event</code> — Added in M8. One step of a Claude Code, Codex, Antigravity, OpenCode or home-lab phase as Baymax reads it from the native JSON stream: session, text, tool call/result, error or turn completion, with the native object retained in <code>raw</code>. OpenCode/home-lab runs use <code>--dir</code> and <code>--format json</code>; session IDs and streamed output are retained in execution transcripts. Antigravity text deltas render inline. These events do not imply structured outcome support for OpenCode/home-lab.</li>
     </ul>
     <p>The socket carries output and events from the daemon to the browser. A client sends only <code>subscribe</code>, <code>unsubscribe</code> and <code>ping</code>; nothing a client sends reaches a harness process, and the console in the cockpit takes no keyboard input. An owner's reply travels over HTTP (Flow 4).</p>
   </section>
@@ -712,6 +712,12 @@
           <td><b>Baymax's Own Count of Review Rounds (M8):</b> Each review that moves the badge to <code>QA</code> or back to <code>In progress</code> is recorded in SQLite as promoted or failed. The round limit uses the larger of that count and the failed-review headings in the report.</td>
           <td>Counting the headings in the report only (a reviewer that words its heading differently is not counted, and the limit never comes).</td>
           <td>Sandro Almeida</td>
+        </tr>
+        <tr>
+          <td>2026-10-11</td>
+          <td><b>Capability Amendment to the 2026-10-09 M8 Decisions:</b> Align now renders and preflights Claude Code, Codex, Antigravity and OpenCode; home-lab stages use OpenCode's skill folder and native skill tool. Native JSON events and transcripts cover all five execution routes. Same-session replies include OpenCode and home-lab via <code>opencode run --session</code>, subject to execution, queue, compatibility and session-identity checks. OpenCode/home-lab structured outcomes and Antigravity continuation remain unsupported.</td>
+          <td>Retain the original dated decisions above as historical context; current flows and capability descriptions carry this amendment.</td>
+          <td>Baymax implementation evidence · ADHOC·7</td>
         </tr>
       </tbody>
     </table>

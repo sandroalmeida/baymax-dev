@@ -30,7 +30,7 @@ const CLAUDE_HELP = `Options:
 
 function codexCache(models: Array<{ slug: string; visibility?: string; efforts?: string[] }>) {
   return JSON.stringify({
-    fetched_at: '2026-09-30T00:00:00Z',
+    fetched_at: new Date().toISOString(),
     client_version: '0.159.0',
     models: models.map((model) => ({
       slug: model.slug,
@@ -67,8 +67,10 @@ describe('harness model catalog (M7.2·1)', () => {
   let homelab: Record<string, string[] | 'offline'>;
 
   const options = (): ModelDiscoveryOptions => ({
+    automaticRefresh: true,
     codexCachePath: cachePath,
     helpRunner: async () => CLAUDE_HELP,
+    claudeModelRunner: async () => ({ models: [] }),
     agyRunner: async (_binary, args) =>
       args[0] === 'models'
         ? 'gemini-flash\tGemini Flash'
@@ -299,6 +301,7 @@ describe('harness model catalog (M7.2·1)', () => {
         dbPath: path.join(directory, 'baymax.db'),
         port: 0,
         modelDiscovery: {
+          automaticRefresh: true,
           codexCachePath: path.join(directory, 'missing.json'),
           helpRunner: async () => {
             throw new Error('ENOENT');

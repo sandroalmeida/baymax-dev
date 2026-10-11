@@ -11,6 +11,8 @@ import { SkillStore } from '../db/skills.js';
 import { getAgentsHomeDir, getTranscriptsDir } from '../db/paths.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
+import { assertHomeLabPipelineAvailable } from '../supervisor/homelabProbe.js';
+import type { HomeLabProbeOptions } from '../supervisor/types.js';
 import type { HarnessAdapter, HarnessExecutionResult } from '../supervisor/types.js';
 import type { HarnessEvent, HarnessUsage } from '../supervisor/events.js';
 import {
@@ -114,6 +116,8 @@ export interface DrainCoordinatorOptions {
     stage: PipelineStageConfig,
     supervisor: ProcessSupervisor,
   ) => HarnessAdapter;
+  /** Local route check before task start; fixtures with an adapterFactory opt in explicitly. */
+  homeLabProbe?: HomeLabProbeOptions | null;
   finalize?: (taskFilePath: string, repositoryPath: string) => Promise<void>;
   /**
    * Checks each queued pipeline's CLIs before a start. Defaults to a `--help`-based checker, and
@@ -1284,6 +1288,31 @@ export class DrainCoordinator {
         if (!current) {
           this.halt(`Unknown pipeline ID: ${item.assignedPipeline}`, 'UNEXPECTED_STATUS', item.id);
           return;
+        }
+        const initial = await new DrainStateMachine({ pipeline: current }).evaluateFile(
+          taskFilePath,
+        );
+        if (
+          initial.action === 'dispatch' &&
+          initial.phase !== 'finalize' &&
+          this.options.homeLabProbe !== null &&
+          (!this.options.adapterFactory || this.options.homeLabProbe)
+        ) {
+          try {
+            await assertHomeLabPipelineAvailable(current, {
+              ...this.options.homeLabProbe,
+              signal: this.interruptController.signal,
+            });
+          } catch (error) {
+            if (this.shouldStop()) return;
+            this.halt(
+              error instanceof Error ? error.message : String(error),
+              'HARNESS_EXECUTION_FAILED',
+              item.id,
+            );
+            return;
+          }
+          if (this.shouldStop()) return;
         }
         pipeline = queue.snapshotPipeline(item.queueId, current);
       }

@@ -57,6 +57,16 @@ const choose = (testId: string, value: string) =>
   fireEvent.change(screen.getByTestId(testId), { target: { value } });
 
 describe('pipeline editor helpers (M7.3·3)', () => {
+  it('can clear a saved OpenCode variant when switching back to the CLI default', () => {
+    const pipeline = {
+      id: 'p',
+      name: 'Hosted',
+      refine: { harness: 'opencode', model: 'openrouter/qwen/qwen3.7-flash', effort: 'high' },
+    } as Parameters<typeof formFromPipeline>[0];
+    const form = formFromPipeline(pipeline);
+    form.stages.refine.effort = '';
+    expect(buildPipelineRequest(form, pipeline)).toEqual({ refine: { effort: null } });
+  });
   it('preserves a verified Antigravity stage with native effort and permission choices', () => {
     const form = formFromPipeline();
     form.name = 'Antigravity';
@@ -408,7 +418,7 @@ describe('pipeline editor in the cockpit (M7.3·3)', () => {
     fireEvent.click(screen.getByTestId('pipeline-editor-save'));
     await waitFor(() => expect(screen.queryByTestId('pipeline-editor')).toBeNull());
     expect(daemon.bodies['PUT /api/pipelines/sol']).toEqual([
-      { refine: { harness: 'homelab', model: 'gemma-4-26b' } },
+      { refine: { harness: 'homelab', model: 'gemma-4-26b', effort: null } },
     ]);
   });
 

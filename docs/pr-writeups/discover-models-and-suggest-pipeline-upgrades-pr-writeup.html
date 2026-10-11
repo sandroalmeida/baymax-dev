@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Discover models and suggest pipeline upgrades</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Discover models and suggest pipeline upgrades</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-discover-models-and-suggest-pipeline-upgrades.html"><code>&lt;type&gt;-&lt;slug&gt;.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 23 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2605</span> / <span style="color:var(--bad)">−55</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Discover installed/native and configured API/provider/server models with separate freshness evidence. Both pipeline surfaces show conservative route-specific suggestions; the owner verifies exact settings, applies them to the editor, and saves deliberately. Refresh preserves saved pipelines and running task snapshots.</p>
+
+    </div>
+
+  <h2>Why</h2>
+  <p>New model releases were absent from Claude subscription discovery, and refreshing a cached Codex list could imply freshness without an upstream check. Owners lacked a common update and phase comparison flow across the shipped prerequisites.</p>
+  <p><b>Implements:</b> <a href="../tasks/task-discover-models-and-suggest-pipeline-upgrades.html"><code>task-discover-models-and-suggest-pipeline-upgrades.html</code></a></p>
+
+    <h2>Before &amp; after</h2>
+  <div class="grid grid-2"><div class="card"><h3 style="color:var(--bad)">Before</h3><ul><li>Claude subscription discovery collected effort help without models; Codex availability came from cached entries.</li><li>No shared pipeline update, freshness or suggestion controls.</li></ul></div><div class="card"><h3 style="color:var(--good)">After</h3><ul><li>Bounded metadata-only native discovery plus separate source success/attempt/failure records.</li><li>Known same-route upgrade relations and local replacement choices, with exact model/effort verification and explicit Apply/Save.</li></ul></div></div>
+
+    <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li><h3><span class="file">src/db/harnessModels.ts</span></h3><p>Retain Claude API rows during subscription reconciliation and carry native binding/upgrade metadata.</p></li>
+    <li><h3><span class="file">src/db/migrations/index.ts</span></h3><p>Register migration024.</p></li>
+    <li><h3><span class="file">src/server/index.ts</span></h3><p>Enable due background startup discovery and honor the explicit offline opt-out.</p></li>
+    <li><h3><span class="file">src/server/routes/harnesses.ts</span></h3><p>Validate automatic refresh requests and reuse the common single-flight refresh.</p></li>
+    <li><h3><span class="file">src/server/types.ts</span></h3><p>Document startup discovery options.</p></li>
+    <li><h3><span class="file">src/supervisor/modelDiscovery.ts</span></h3><p>Reconcile all configured source routes separately, retain partial failures, and coalesce due/manual refreshes.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">305</span> <span class="del">export async function refreshModelCatalog(</span>
+<span class="ln">306</span> <span class="del">  db: SqliteDatabase,</span>
+<span class="ln">307</span> <span class="del">  options: ModelDiscoveryOptions = {},</span>
+<span class="ln">308</span> <span class="del">): Promise&lt;ModelCatalog&gt; {</span>
+<span class="ln">309</span> <span class="del">  const reports = await Promise.all([</span>
+<span class="ln">310</span> <span class="del">    readClaudeEfforts(options.helpRunner ?? defaultHelpRunner),</span>
+<span class="ln">311</span> <span class="del">    readCodexModels(</span>
+<span class="ln">312</span> <span class="del">      options.codexCachePath ?? path.join(os.homedir(), &#x27;.codex&#x27;, &#x27;models_cache.json&#x27;),</span>
+<span class="ln">313</span> <span class="del">    ),</span>
+<span class="ln">314</span> <span class="del">    refreshHomeLabServers(db, options.homelab).then((summary): SourceReport =&gt; ({</span>
+<span class="ln">315</span> <span class="del">      harness: &#x27;homelab&#x27;,</span>
+<span class="ln">316</span> <span class="del">      models: [],</span>
+<span class="ln">317</span> <span class="del">      complete: false,</span>
+<span class="ln">318</span> <span class="del">      ...(summary.servers.some((server) =&gt; !server.online)</span>
+<span class="ln">319</span> <span class="del">        ? {</span>
+<span class="ln">320</span> <span class="del">            error: summary.servers</span>
+<span class="ln">321</span> <span class="del">              .filter((server) =&gt; !server.online)</span>
+<span class="ln">322</span> <span class="del">              .map((server) =&gt; `${server.server}: ${server.error}`)</span>
+<span class="ln">323</span> <span class="del">              .join(&#x27;; &#x27;),</span>
+<span class="ln">324</span> <span class="del">          }</span>
+<span class="ln">325</span> <span class="del">        : {}),</span>
+<span class="ln">326</span> <span class="del">    })),</span>
+<span class="ln">327</span> <span class="del">    readAgyModels(options.agyRunner ?? options.helpRunner ?? defaultAgyRunner),</span>
+<span class="ln">328</span> <span class="del">    readOpenCodeModels(options.opencodeRunner ?? options.helpRunner ?? defaultOpenCodeModelRunner),</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">515</span> <span class="add">export function refreshModelCatalog(</span>
+<span class="ln">516</span> <span class="add">  db: SqliteDatabase,</span>
+<span class="ln">517</span> <span class="add">  options: ModelDiscoveryOptions = {},</span>
+<span class="ln">518</span> <span class="add">  automatic = false,</span>
+<span class="ln">519</span> <span class="add">): Promise&lt;ModelCatalog&gt; {</span>
+<span class="ln">520</span> <span class="add">  const active = refreshes.get(db);</span>
+<span class="ln">521</span> <span class="add">  if (active) return active;</span>
+<span class="ln">522</span> <span class="add">  if (</span>
+<span class="ln">523</span> <span class="add">    automatic &amp;&amp;</span>
+<span class="ln">524</span> <span class="add">    (options.automaticRefresh === false ||</span>
+<span class="ln">525</span> <span class="add">      (process.env.BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH === &#x27;1&#x27; &amp;&amp;</span>
+<span class="ln">526</span> <span class="add">        options.automaticRefresh !== true) ||</span>
+<span class="ln">527</span> <span class="add">      sourceTimestampFresh(new ModelDiscoverySourceStore(db).attemptedAt()))</span>
+<span class="ln">528</span> <span class="add">  )</span>
+<span class="ln">529</span> <span class="add">    return Promise.resolve(getModelCatalog(db, options.claude));</span>
+<span class="ln">530</span> <span class="add">  const work = performModelRefresh(db, options)</span>
+<span class="ln">531</span> <span class="add">    .then((catalog) =&gt; ({ ...catalog, refreshing: false }))</span>
+<span class="ln">532</span> <span class="add">    .finally(() =&gt; {</span>
+<span class="ln">533</span> <span class="add">      refreshes.delete(db);</span>
+<span class="ln">534</span> <span class="add">    });</span>
+<span class="ln">535</span> <span class="add">  refreshes.set(db, work);</span>
+<span class="ln">536</span> <span class="add">  return work;</span>
+<span class="ln">537</span> <span class="add">}</span>
+<span class="ln">538</span> <span class="add"></span>
+<span class="ln">539</span> <span class="add">/** Refreshes registered sources independently. Late results cannot overwrite URL edits. */</span>
+<span class="ln">540</span> <span class="add">export async function refreshHomeLabServers(db: SqliteDatabase, options?: HomeLabProbeOptions) {</span>
+<span class="ln">541</span> <span class="add">  const store = new HomeLabServerStore(db);</span>
+<span class="ln">542</span> <span class="add">  const servers =</span>
+<span class="ln">543</span> <span class="add">    options?.servers ??</span>
+<span class="ln">544</span> <span class="add">    Object.fromEntries(</span></code></pre></div></div></li>
+    <li><h3><span class="file">src/supervisor/modelVerification.ts</span></h3><p>Match subscription identity and reject late verification when capabilities or effort metadata changes.</p></li>
+    <li><h3><span class="file">src/supervisor/supervisor.ts</span></h3><p>Support supervised bidirectional metadata-only stdin transport.</p></li>
+    <li><h3><span class="file">src/supervisor/types.ts</span></h3><p>Declare the supervised stdin lifecycle.</p></li>
+    <li><h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3><p>Handle common update refresh in offline cockpit fixtures.</p></li>
+    <li><h3><span class="file">test/model-catalog.test.ts</span></h3><p>Declare fresh cache metadata and explicit offline/startup fixtures.</p></li>
+    <li><h3><span class="file">ui/src/components/PipelineEditor.tsx</span></h3><p>Refresh without resetting the form and apply one phase while preserving serialized routing and deadlines.</p></li>
+    <li><h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3><p>Display saved-phase suggestions and open the matching editor with the current catalog.</p></li>
+    <li><h3><span class="file">vitest.config.ts</span></h3><p>Disable real automatic discovery in ordinary test daemons.</p></li>
+    <li><h3><span class="file">src/db/migrations/024_model_discovery_sources.ts</span></h3><p>Persist independent source observations with a narrowly scoped rollback.</p></li>
+    <li><h3><span class="file">src/db/modelDiscoverySources.ts</span></h3><p>Retain last-success identities on failure and recompute source freshness.</p></li>
+    <li><h3><span class="file">src/supervisor/nativeModelDiscovery.ts</span></h3><p>Bound native Claude initialization and paginated Codex metadata listing, with child cleanup and no inference.</p></li>
+    <li><h3><span class="file">src/types/modelUpdates.ts</span></h3><p>Compare known upgrade relationships only within a fresh complete source route and supported settings.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="com">— new file —</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">52</span> <span class="add">function explicitlyLacksTools(capabilities: UpdateModel[&#x27;capabilities&#x27;]): boolean {</span>
+<span class="ln">53</span> <span class="add">  const native = capabilities?.nativeCapabilities?.tool_call;</span>
+<span class="ln">54</span> <span class="add">  return (</span>
+<span class="ln">55</span> <span class="add">    capabilities?.toolCall === false ||</span>
+<span class="ln">56</span> <span class="add">    native === false ||</span>
+<span class="ln">57</span> <span class="add">    (native !== null &amp;&amp;</span>
+<span class="ln">58</span> <span class="add">      typeof native === &#x27;object&#x27; &amp;&amp;</span>
+<span class="ln">59</span> <span class="add">      &#x27;supported&#x27; in native &amp;&amp;</span>
+<span class="ln">60</span> <span class="add">      native.supported === false)</span>
+<span class="ln">61</span> <span class="add">  );</span>
+<span class="ln">62</span> <span class="add">}</span>
+<span class="ln">63</span> <span class="add">export interface UpdateCatalog {</span>
+<span class="ln">64</span> <span class="add">  harnesses: Array&lt;{ harness: string; models: UpdateModel[]; efforts?: string[] }&gt;;</span>
+<span class="ln">153</span> <span class="add">  const source = catalog.sources?.find((entry) =&gt; entry.id === route);</span>
+<span class="ln">154</span> <span class="add">  if (</span>
+<span class="ln">155</span> <span class="add">    !source?.complete ||</span>
+<span class="ln">156</span> <span class="add">    !source.fresh ||</span>
+<span class="ln">157</span> <span class="add">    !sourceTimestampFresh(source.lastSuccessfulAt) ||</span>
+<span class="ln">158</span> <span class="add">    ((harness === &#x27;codex&#x27; || source.upstreamFetchedAt !== undefined) &amp;&amp;</span>
+<span class="ln">159</span> <span class="add">      !sourceTimestampFresh(source.upstreamFetchedAt))</span>
+<span class="ln">160</span> <span class="add">  )</span>
+<span class="ln">161</span> <span class="add">    return [];</span>
+<span class="ln">162</span> <span class="add">  const rows = catalog.harnesses.find((entry) =&gt; entry.harness === catalogHarness)?.models ?? [];</span>
+<span class="ln">181</span> <span class="add">  const candidates = rows.filter(</span>
+<span class="ln">182</span> <span class="add">    (entry) =&gt;</span>
+<span class="ln">183</span> <span class="add">      inRoute(entry) &amp;&amp;</span>
+<span class="ln">184</span> <span class="add">      !entry.stale &amp;&amp;</span>
+<span class="ln">185</span> <span class="add">      !entry.capabilities?.hidden &amp;&amp;</span>
+<span class="ln">186</span> <span class="add">      !explicitlyLacksTools(entry.capabilities) &amp;&amp;</span>
+<span class="ln">187</span> <span class="add">      entry.verificationStatus !== &#x27;failed&#x27; &amp;&amp;</span>
+<span class="ln">188</span> <span class="add">      ![&#x27;retired&#x27;, &#x27;deprecated&#x27;].includes(entry.capabilities?.lifecycle ?? &#x27;&#x27;) &amp;&amp;</span>
+<span class="ln">189</span> <span class="add">      !(</span>
+<span class="ln">190</span> <span class="add">        entry.capabilities?.deprecatedAt &amp;&amp;</span>
+<span class="ln">191</span> <span class="add">        Date.parse(entry.capabilities.deprecatedAt) &lt;= Date.now()</span>
+<span class="ln">192</span> <span class="add">      ) &amp;&amp;</span>
+<span class="ln">193</span> <span class="add">      !(entry.capabilities?.retiresAt &amp;&amp; Date.parse(entry.capabilities.retiresAt) &lt;= Date.now()) &amp;&amp;</span>
+<span class="ln">194</span> <span class="add">      source.modelIds.includes(entry.model),</span>
+<span class="ln">195</span> <span class="add">  );</span>
+<span class="ln">196</span> <span class="add">  return candidates.flatMap((candidate) =&gt; {</span>
+<span class="ln">197</span> <span class="add">    if (</span></code></pre></div></div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/types/modelUpdates.ts:52</span></div>
+        <p><b>[SAME-CLASS] Shared eligibility covers the current advertised tool-support forms</b></p>
+        <p>Count/method: I enumerated the six discovery adapters used by common refresh across five catalog harnesses and inspected their persisted per-model capability fields. The two current representations are normalized <code>toolCall</code> and raw API <code>nativeCapabilities.tool_call</code>; the gate now covers all three negative forms (<code>toolCall:false</code>, <code>tool_call:false</code>, and <code>tool_call:{supported:false}</code>). One comparator serves both pipeline surfaces and all four phases, including Apply-time rechecking. Whole-set coverage opportunity: the shared gate and its source/store and panel regressions consistently cover these representations, preserve compatible siblings and unknown-support choices as unverified, and reject previously verified incompatible candidates. Independent adapted probes pass both raw negative shapes before/after a fake text-only verification, plus boolean-true, object-true and unknown siblings; receipt <code>/tmp/baymax-model-updates-review-round-3-probes.json</code>. The required missing/invalid/future/independently expired Codex upstream cases and normalized-provider case also pass. No remaining same-class blocker was found.</p>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/types/modelUpdates.ts:173</span></div>
+        <p><b>[SAME-CLASS] P2 — Apply the tool-support gate to Claude API metadata too</b></p>
+        <p>The new filter excludes <code>capabilities.toolCall: false</code>, but the shipped Claude API discovery stores advertised capabilities under <code>nativeCapabilities</code> (<code>src/db/claudeConnections.ts:115</code>). A newer API model advertising <code>nativeCapabilities.tool_call: false</code> is therefore still suggested. The offline reproduction also covers <code>tool_call: { supported: false }</code>. In both cases a text-only exit-zero verification is recorded as verified, the comparator returns <code>verified: true</code> with no blocked reason, and Save validation accepts the selection. The panel's Apply handler uses that comparator, so no downstream contract prevents applying this known incompatible phase model. Normalize or interpret all current advertised tool-support representations before eligibility; retain unknown support as unverified until explicitly checked, and keep compatible siblings eligible. Add discovery-to-comparator and panel regressions for the negative API forms, including an already verified candidate.</p>
+        <p><b>Whole-set scope:</b> I counted the six discovery adapters used by the refresh path across five catalog harnesses: native Claude, native Codex, Antigravity, OpenCode, Claude API and home lab. OpenCode exposes the normalized <code>toolCall</code> field; Claude API retains the raw <code>nativeCapabilities.tool_call</code> field. Those are the two current per-model tool-support representations. The original normalized-field defect is fixed; one raw API representation remains uncovered, with two negative shapes preserved by its source. One shared candidate gate feeds both pipeline surfaces and all four phases. The whole-set fix is to cover those representations consistently in common eligibility and its regressions, preserving route identities and the existing explicit verification/save workflow. No new provider integration or blanket tool-verification redesign is required.</p>
+        <p>Reproduction: <code>/tmp/baymax-model-updates-review-round-2-probes.mjs</code>; receipt <code>/tmp/baymax-model-updates-review-round-2-probes.json</code>, cases <code>boolean_false</code> and <code>supported_false</code>. The real source/store/verification/save functions ran with self-created fixtures, mocked listing and a fake adapter; zero real inference requests.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed in src/types/modelUpdates.ts: one shared eligibility helper rejects normalized toolCall:false and API nativeCapabilities.tool_call:false or {supported:false}. Both surfaces and every phase consume it, including Apply-time rechecking. Real authenticated-listing fixtures pass through the shipped API source/store and a fake text-only verification; known incompatible candidates remain excluded after verification, while compatible and unknown siblings remain available for explicit verification. Panel fixtures cover both negative forms, unverified/already verified evidence, all four phases, and metadata changes after rendering. No inference requests were made.</p></div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/types/modelUpdates.ts:140</span></div>
+        <p><b>[SAME-CLASS] P2 — Recheck the upstream timestamp on cached Codex suggestions</b></p>
+        <p>The shared comparator rechecks <code>lastSuccessfulAt</code> but trusts the cached <code>fresh</code> boolean for <code>upstreamFetchedAt</code>. A source whose upstream timestamp was 14 minutes old at refresh still returns a verified suggestion two minutes later: upstream freshness is false while the successful Baymax listing is only two minutes old. The editor's Apply handler calls this same comparator and therefore still applies the candidate, violating the 15-minute upstream-freshness and current-source contract. Recompute every timestamp required by the source at comparison/Apply time, including a required valid Codex upstream timestamp; cover missing, future, invalid and independently expired upstream evidence in comparator and editor tests.</p>
+        <p><b>Whole-set scope:</b> I counted all <code>upstreamFetchedAt</code> producers and suggestion consumers: native Codex is the one source carrying this additional upstream freshness constraint; one shared eligibility gate serves both pipeline panels and all four phases. The whole set is the shared gate and its cached-panel regression coverage, within this report. Reproduction: <code>/tmp/baymax-model-updates-review-round-1-probes.mjs</code>, <code>cached_codex_upstream_age</code>.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Resolved in src/types/modelUpdates.ts: recompute last-success and required Codex upstream timestamps on every comparison and Apply. Missing, invalid, future and independently expired upstream timestamps suppress candidates even when the cached fresh boolean and Baymax timestamp remain current. Comparator and open-panel Apply regressions cover all four cases.</p></div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/types/modelUpdates.ts:161</span></div>
+        <p><b>[SAME-CLASS] P2 — Respect advertised phase capabilities before suggesting an upgrade</b></p>
+        <p>A same-provider, same-family later-release candidate with <code>capabilities.toolCall: false</code> is emitted as an upgrade without a blocked reason. The existing OpenCode Verify and Save paths reject that exact candidate because Baymax phases require tool calls; the panel instead offers Verify and reports a generic authentication/catalog error. Carry this capability in the shared update type and exclude the candidate or show its known incompatibility with Verify/Apply disabled. Add a regression proving a compatible sibling remains eligible and an explicitly incompatible candidate cannot be offered as a supported upgrade.</p>
+        <p><b>Whole-set scope:</b> I compared the existing <code>openCodeSettingProblem</code>, Verify request validation and <code>catalogModelProblem</code> gates with every suggestion producer. There is one missing shared candidate-capability gate; it affects every OpenCode provider advertising <code>toolCall: false</code>, across both pipeline surfaces and four phases. Five provider sources are configured in the live receipt; this is a data-driven class, not a fixed model list. The whole-set fix stays in the shared comparator/type and tests, without changing provider integration. Reproduction: <code>/tmp/baymax-model-updates-review-round-1-probes.mjs</code>, <code>unsupported_provider_tool_calls</code>; the same fixture is suggested by the comparator and rejected by Save validation.</p>
+      <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Resolved in src/types/modelUpdates.ts: carry toolCall in shared capability metadata and exclude every candidate explicitly advertising false, across all configured sources, providers, panels and phases. Comparator/UI fixtures retain a compatible sibling while excluding the text-only candidate; unknown capabilities still require explicit execution verification.</p></div>
+      </div>
+    </li>
+    <li><h3><span class="file">test/model-updates.test.ts</span></h3><p>Cover all sources, connection duplicates, independent failures/pagination, source age, coalescing, metadata/account invalidation, rollback, and real queue snapshots.</p></li>
+    <li><h3><span class="file">test/native-model-discovery.test.ts</span></h3><p>Exercise subprocess RPC pagination, partial/duplicate/repeated cursor rejection, output/deadline bounds and cleanup without inference messages.</p></li>
+    <li><h3><span class="file">test/ui-model-updates.test.tsx</span></h3><p>Exercise Verify/Apply/Save across all phases, deadline/route/unsaved-field preservation, late results and aged Apply refusal.</p></li>
+    <li><h3><span class="file">ui/src/components/ModelUpdatesPanel.tsx</span></h3><p>Display progress/source evidence, verify exact settings, and recheck freshness before explicit Apply.</p></li>
+    <li><h3><span class="file">test/release-gate-e2e.test.ts</span></h3><p>Give two inherited multi-process API reply/account-change fixtures the existing 60-second end-to-end test allowance after they exceeded the default five seconds under load. Behavioral assertions and production invocation deadlines remain enforced.</p></li>
+  </ol>
+  <p>README.md documents discovery scheduling, offline deployment and explicit Verify/Apply/Save. No saved pipeline or execution schema changed.</p>
+
+    <h2>Focus areas for review</h2>
+  <div class="grid grid-2"><div class="card"><h3>Source identity and completeness</h3><p>Native metadata RPC is bounded and does not start a conversation. A successful Baymax attempt cannot establish Codex upstream freshness. Failed sources retain prior rows, and Claude API and subscription ownership remain distinct.</p></div><div class="card"><h3>Selection and persistence</h3><p>Route identity, supported effort and current metadata govern suggestions and verification. Apply only changes editor model/effort; existing Save retains deadlines/routing and running snapshots.</p></div></div>
+
+    <h2>Test plan</h2>
+  <table><thead><tr><th>Scenario</th><th>Expectation / evidence</th><th>Status</th></tr></thead><tbody><tr><td>AC1: dynamic discovery</td><td>Native/API fixtures independently report releases; live Opus/Sonnet/Haiku5.5 available on subscription and API routes.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>AC2: shared refresh and source evidence</td><td>Both controls preserve unsaved fields; per-source failures retain last success and catalog.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>AC3: exact route/settings and deliberate saves</td><td>All four phase UI tests Verify/Apply/Save; saved timeouts/connection preserved, queue snapshot unchanged by refresh; stale/unknown relations excluded.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>AC4: boundaries and regressions</td><td>Real subprocess metadata fixtures cover pagination, failure, loops, duplicates, deadlines/output, cleanup. Common ledger covers both local servers, API partial pagination and coalesced due attempts.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Full local CI</td><td>Test Files  144 passed (144) / Tests  2378 passed (2378) / Duration  174.42s (transform 6.23s, setup 0ms, import 21.85s, tests 418.07s, environment 4.33s); Node25.2.1/npm11.17 on this machine (pinned Node22 not revalidated).</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Live metadata-only sources</td><td>2026-10-11: Claude2.1.296 subscription17 + API14, Codex0.159.3 models10 with recent upstream timestamp, Antigravity1.3.3 models18, OpenCode1.18.35 providers5/models525, llm-server and tesla-server each1 at http://server:8080/v1. Every source complete/fresh; zero inference requests. Evidence /tmp/baymax-model-updates-live-evidence.json.</td><td><span class="badge badge--warn">Manual</span></td></tr><tr><td>Rework1</td><td>Required upstream freshness checked at comparison/Apply; missing, invalid, future and independent expiry covered. Tool-incompatible provider candidates excluded, compatible sibling retained. Full rework CI2:144files/2388tests,181.56s. CI1 timed out two inherited multi-process fixtures at default5s under load; align them to existing60s end-to-end test allowance.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Rework2</td><td>Normalized and raw API negative tool-support shapes excluded across phases and both panels, before/after verification and at cached Apply. Compatible siblings retained; unknown support remains unverified. Full CI1:144files/2396tests. Receipt /tmp/baymax-model-updates-rework-2-ci-1.log.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Round 3 independent review</td><td>All prior blocker probes pass; both raw API negative shapes excluded before/after fake text-only verification, boolean-true/object-true/unknown siblings retained as unverified, all four phases covered. Full CI:144files/2396tests,186.69s. Node25.2.1/npm11.17; pinned Node22 remains unvalidated. Receipts /tmp/baymax-model-updates-review-round-3-ci.log and /tmp/baymax-model-updates-review-round-3-probes.json.</td><td><span class="badge badge--good">Pass</span></td></tr></tbody></table><p>CI1 caught two integration regressions (editor registered-model render timing; offline startup fixture). Both corrected and targeted checks passed before fresh full CI2.</p>
+
+    <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-10-11 after independent review; manual QA waived by the authorized drain loop.</p>
+  <div class="callout callout--good">
+    <b>Review 2026-10-11 — confidence 93 — Approved → QA</b>
+    <p>Round 3: no blocking findings. The three prior blockers are resolved in shared eligibility, and independent offline probes and full local CI confirm the current behavior. All four acceptance criteria are supported. Report promoted to QA; awaiting QA before <code>$commit-push-task</code>. Independent CI: 144 files / 2,396 tests, 186.69s; receipt <code>/tmp/baymax-model-updates-review-round-3-ci.log</code>. Preserve the single existing architecture follow-up as separate work.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-10-11</b><p>Round2: raw API tool-support eligibility fixed centrally; one blocker fixed and one validation note answered. Eight discovery/comparator/panel regressions pass, including already verified and cached Apply cases. Full rework CI1 passed144files/2396tests. Original review preserved below; ready for isolated re-review.</p></div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-11 — confidence 88 — Changes requested</b>
+    <p>Round 2: one remaining blocker is inline at <code>src/types/modelUpdates.ts:173</code>. Claude API raw tool-support metadata bypasses the normalized candidate gate and can become a verified, applicable upgrade. Independent CI and probes confirm the two original fixes; the remaining defect is derivable from the shipped source contract. Report returned to In progress for <code>$address-report-review task-discover-models-and-suggest-pipeline-upgrades.html</code>.</p>
+  </div>
+
+  <div class="callout callout--good"><b>Review feedback addressed 2026-10-11</b><p>Two blockers fixed; two general notes answered without scope expansion. Comparator and panel regressions cover required upstream timestamps and tool-call incompatibility. Full rework CI2 passed144files/2388tests in181.56s; ready for re-review. Receipt: /tmp/baymax-model-updates-rework-1-ci-2.log.</p></div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-11 — confidence 84 — Changes requested</b>
+    <p>Two blocking findings in the shared suggestion eligibility logic are inline above. Independent full CI is green, but targeted probes reproduce expired Codex upstream eligibility and an incompatible OpenCode upgrade. Report returned to In progress for <code>$address-report-review task-discover-models-and-suggest-pipeline-upgrades.html</code>.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[COSMETIC] Round 3 independent validation and assumptions</b></p>
+    <p>The frozen root, <code>main</code>, and contained same-checkout report/writeup paths were verified before review, CI/probe imports and document writes. AC1 is backed by native/configured source parsing, route-scoped catalog state and independent new-release fixtures; AC2 by both update surfaces, per-source observations, shared refresh and unsaved-form preservation; AC3 by conservative route/settings eligibility, explicit Verify/Apply/Save, all four phase regressions and unchanged saved/queued snapshot coverage; AC4 by native subprocess bounds/cleanup, pagination/partial/offline/source-age fixtures and the supplied sanitized source receipt. Independent <code>npm run ci</code> passed typecheck, lint, formatting, build and 144 files / 2,396 tests in 186.69s. Log: <code>/tmp/baymax-model-updates-review-round-3-ci.log</code>. Independent probes: <code>/tmp/baymax-model-updates-review-round-3-probes.mjs</code> and <code>/tmp/baymax-model-updates-review-round-3-probes.json</code>.</p>
+    <p>Confidence is 93: all checked criteria have supporting code and tests, and independent current-behavior probes confirm every prior blocker is resolved. Node 25.2.1/npm 11.17.0 were used; pinned Node 22 is not installed/validated locally. The dated implementation contract supersedes the explicitly historical gaps. The supplied live receipt records 11 complete/fresh sources at its 2026-10-11 check time and zero inference requests; it does not establish present freshness or execution access. Review made no real inference/paid Verify/live execution calls and inspected no private credential/auth contents; the adapted probes use self-created offline fixtures and a fake adapter. No unresolved product ambiguity or human-input halt is needed. The existing single architecture follow-up remains separate and nonblocking; no new follow-up or scope expansion was added. All six author replies, prior review notes and callouts are retained.</p>
+  </div>
+
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[COSMETIC] Round 2 independent validation and assumptions</b></p>
+    <p>The frozen repository root, <code>main</code>, and contained same-checkout inputs/outputs were verified before the review phases and document writes. The four checked criteria retain supporting code/tests: native/configured listing and scoped source records support AC1; both update surfaces and unsaved-form tests support AC2; explicit Verify/Apply/Save and snapshot coverage support AC3 except the inline capability defect; subprocess, failure, pagination, source-age and UI fixtures plus sanitized live evidence support AC4. Independent <code>npm run ci</code> passed typecheck, lint, formatting, build and all 144 files / 2,388 tests in 184.90s; receipt <code>/tmp/baymax-model-updates-review-round-2-ci.log</code>. Node 25.2.1/npm 11.17.0 were used; pinned Node 22 remains unvalidated locally. The two inherited multi-process test allowances changed to 60 seconds match the existing end-to-end allowance; their assertions and production deadlines are unchanged.</p>
+    <p>Independent probes confirm missing, invalid, future and independently expired Codex upstream timestamps are rejected, and normalized tool-incompatible OpenCode candidates are excluded while a compatible sibling remains eligible. The preserved author replies accurately describe those fixes, but their all-source capability claim does not cover the raw API form above. Confidence is 88: broad behavior and CI pass, while AC3 still admits a model whose source explicitly says tools are unsupported.</p>
+    <p>Assumptions: the dated implementation contract supersedes the historical starting gaps; the supplied live receipt establishes discovery availability at its recorded 2026-10-11 time, not execution access or freshness at review time. All 11 recorded sources were complete/fresh and the native/live receipts record zero inference requests. Review inspected no private credential/auth contents and initiated no real inference or verification calls; all new probes use self-created offline fixtures. The remaining issue is code-derived and needs no owner decision. Preserve the existing architecture FOLLOW-UP TASK as separate work; no duplicate follow-up is added.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Preserved the independent CI and assumptions as audit evidence. Rework2 closes the raw API capability gap with eight regressions; full local CI passed 144 files / 2,396 tests. Node25.2.1/npm11.17 were used; pinned Node22 remains unvalidated. Architecture upkeep remains the existing single adjacent follow-up for post-ship filing; no duplicate or broader API integration was added.</p></div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[COSMETIC] Independent validation and review assumptions</b></p>
+    <p>Frozen repository boundary and main were verified before preflight, review context, test imports and document writes. The four checked criteria have supporting code and tests: native/configured discovery and the source ledger support AC1; the shared panels and preservation tests support AC2; explicit Verify/Apply/Save and snapshot tests support AC3, with the two blocking exceptions above; subprocess/source/UI fixtures and sanitized live metadata support AC4, with regression coverage still needed for those exceptions. Independent <code>npm run ci</code> passed typecheck, lint, formatting, build and all 144 test files / 2,378 tests in 199.23s; receipt <code>/tmp/baymax-model-updates-review-round-1-ci.log</code>. Review probes: <code>/tmp/baymax-model-updates-review-round-1-probes.mjs</code>. Node 25.2.1/npm 11.17.0 were used; no nvm Node 22 runtime is installed, so pinned Node 22 remains unvalidated locally.</p>
+    <p>The 2026-10-11 implementation contract supersedes the explicitly historical starting gaps. The supplied live receipt records all 11 configured sources complete/current at its recorded check time, exact source/version identities and zero inference requests; it establishes discovery, not paid execution access. No private credential/auth files were inspected and no real verification calls were initiated by review. No product ambiguity or human-input halt is needed; both findings are derivable implementation defects. Confidence is 84 because the broad behavior and CI pass, while AC3's supported/current suggestion guarantee is not yet met.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Independent validation retained as audit evidence. Both derivable AC3 defects are fixed with regression coverage; full rework CI2 passed144files/2388tests in181.56s. Node25.2.1/npm11.17 were used; the documented Node22 validation limitation remains explicit. Live receipts establish listing availability only; no paid verification was added to discovery.</p></div>
+      </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[ADJACENT] Architecture discovery documentation</b></p>
+    <p>FOLLOW-UP TASK: <b>Update architecture model discovery and source identity documentation</b> — <code>docs/architecture.html</code>'s model refresh API entry still describes a Codex-cache/Claude-help/home-lab-only refresh and its catalog response omits the shipped connection/provider/server observations. Update those architecture contracts to reflect native metadata listing, scoped source freshness/failures and separate execution verification, preserving explicit route selection and task snapshots. This inherited documentation upkeep spans the prerequisite integrations; README documents this report's new behavior, so the architecture update is separate work and does not block this review.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Architecture discovery documentation is separate inherited upkeep across the prerequisite integrations. Keep this FOLLOW-UP TASK note; after passing review and shipping, the drain will file one Open report in this exact scoped catalog, excluded from the frozen snapshot. This reply makes no architecture changes in the current bundle.</p></div>
+      </div>
+
+
+    <h2>Rollout</h2>
+  <p>Direct commit after independent approval. Automatic discovery is enabled by default; use the documented offline opt-out when needed. Migration024 rollback drops only discovery observations/attempt state; revert the catalog/UI code together. Pipelines and execution history remain intact.</p>
+
+    <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-11</span>
+  </footer>
+</main>
+</body>
+</html>

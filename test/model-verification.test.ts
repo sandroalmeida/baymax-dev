@@ -173,6 +173,11 @@ describe('register and verify models (M7.2·2)', () => {
       await fs.writeFile(
         path.join(bin, 'claude'),
         `#!/bin/sh
+if [ "$1" = "--setting-sources" ]; then shift 2; fi
+if [ "$1" = "auth" ]; then
+  echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","email":"fixture@example.test","orgId":"org-fixture"}'
+  exit 0
+fi
 model=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "--model" ]; then model="$2"; fi

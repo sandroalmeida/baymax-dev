@@ -136,9 +136,20 @@ export async function verifyCatalogModel(
     throw new Error('Claude API connection/model changed; refresh discovery first');
   if (route && entry?.stale)
     throw new Error('This route is unavailable; refresh server discovery first');
+  const subscription = entry?.capabilities?.subscriptionBinding;
   const binding = claudeRoute
     ? (await registry.prepare(claudeRoute.connectionId)).binding
-    : undefined;
+    : subscription
+      ? (await registry.prepare()).binding
+      : undefined;
+  if (
+    subscription &&
+    (binding?.revision !== subscription.revision ||
+      binding?.accountFingerprint !== subscription.accountFingerprint)
+  )
+    throw new Error(
+      'Claude subscription account/configuration changed; refresh discovery before verification',
+    );
   if (claudeRoute && binding?.revision !== claudeRoute.revision)
     throw new Error('Claude API connection changed before verification; refresh discovery');
   const execution = route
@@ -155,17 +166,28 @@ export async function verifyCatalogModel(
           parameters: { connection: claudeRoute.connectionId },
           claudeConnection: binding,
         }
-      : stage;
+      : subscription
+        ? { ...stage, parameters: { connection: 'subscription' }, claudeConnection: binding }
+        : stage;
   const outcome = await runVerificationCall(execution, options);
   const current = store.get(stage.harness, stage.model)!;
   // A verification of an old endpoint cannot attest to a newly discovered route.
   if (
-    (route || claudeRoute) &&
-    (current.stale || JSON.stringify(current.capabilities) !== JSON.stringify(entry?.capabilities))
+    current.stale ||
+    JSON.stringify(current.capabilities) !== JSON.stringify(entry?.capabilities) ||
+    JSON.stringify(current.efforts) !== JSON.stringify(entry?.efforts)
   )
     return current;
   if (claudeRoute && registry.revision(claudeRoute.connectionId) !== claudeRoute.revision)
     return current;
+  if (subscription) {
+    const latest = (await registry.prepare()).binding;
+    if (
+      latest.revision !== binding?.revision ||
+      latest.accountFingerprint !== binding?.accountFingerprint
+    )
+      return current;
+  }
   store.recordVerification(stage.harness, stage.model, outcome.passed, outcome.error, stage.effort);
   return store.get(stage.harness, stage.model)!;
 }

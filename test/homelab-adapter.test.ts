@@ -25,10 +25,17 @@ describe('HomeLabAdapter and Static Endpoint Configuration', () => {
       `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const prompt = args[args.length - 1];
+const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
+const provider = config.provider?.['baymax-local'];
+if (args[0] === 'models') {
+ const model = Object.keys(provider.models)[0];
+ process.stdout.write('baymax-local/'+model+'\\n'+JSON.stringify({id:model,providerID:'baymax-local',name:model,variants:{}})+'\\n');
+ process.exit(0);
+}
 
 process.stdout.write('ARGS:' + JSON.stringify(args) + '\\n');
-process.stdout.write('BASE_URL:' + (process.env.OPENAI_BASE_URL || 'none') + '\\n');
-process.stdout.write('OPENCODE_URL:' + (process.env.OPENCODE_BASE_URL || 'none') + '\\n');
+process.stdout.write('BASE_URL:' + (provider?.options.baseURL || 'none') + '\\n');
+process.stdout.write('OPENCODE_URL:' + (provider?.options.baseURL || 'none') + '\\n');
 process.stdout.write('SERVER:' + (process.env.HOMELAB_SERVER || 'none') + '\\n');
 process.stdout.write('MODEL:' + (process.env.HOMELAB_MODEL || 'none') + '\\n');
 process.stdout.write('PROMPT:' + prompt + '\\n');
@@ -161,12 +168,14 @@ process.exit(0);
       adapter.dispose();
     });
 
-    it('builds environment with OPENAI_BASE_URL and OPENCODE_BASE_URL set to Tailscale endpoint', () => {
+    it('builds native provider configuration for the Tailscale endpoint', () => {
       const adapter = new HomeLabAdapter({ model: 'gemma-4-26b' });
       const env = adapter.buildEnv();
 
-      expect(env.OPENAI_BASE_URL).toBe('http://llm-server:8080/v1');
-      expect(env.OPENCODE_BASE_URL).toBe('http://llm-server:8080/v1');
+      expect(
+        JSON.parse(env.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].options.baseURL,
+      ).toBe('http://llm-server:8080/v1');
+      expect(env.OPENCODE_BASE_URL).toBeUndefined();
       expect(env.HOMELAB_SERVER).toBe('llm-server');
       expect(env.HOMELAB_MODEL).toBe('gemma-4-26b');
       adapter.dispose();
@@ -177,7 +186,7 @@ process.exit(0);
       const args = adapter.buildArgs('solve problem');
 
       expect(args).toContain('--model');
-      expect(args).toContain('qwen-3.8-27b');
+      expect(args).toContain('baymax-local/qwen-3.8-27b');
       expect(args[args.length - 1]).toBe('solve problem');
       adapter.dispose();
     });
@@ -185,11 +194,13 @@ process.exit(0);
     it('supports execution-level model and endpoint overrides', () => {
       const adapter = new HomeLabAdapter({ model: 'gemma-4-26b' });
       const env = adapter.buildEnv({ model: 'qwen-3.8-27b' });
-      expect(env.OPENAI_BASE_URL).toBe('http://tesla-server:8080/v1');
+      expect(
+        JSON.parse(env.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].options.baseURL,
+      ).toBe('http://tesla-server:8080/v1');
       expect(env.HOMELAB_SERVER).toBe('tesla-server');
 
       const args = adapter.buildArgs('test task', { model: 'qwen-3.8-27b' });
-      expect(args).toContain('qwen-3.8-27b');
+      expect(args).toContain('baymax-local/qwen-3.8-27b');
       adapter.dispose();
     });
 
@@ -213,7 +224,7 @@ process.exit(0);
   describe('Orchestrator resolveHarnessAdapter Integration', () => {
     it('resolves HomeLabAdapter when stage specifies gemma-4-26b model', () => {
       const adapter = resolveHarnessAdapter({
-        harness: 'opencode',
+        harness: 'homelab',
         model: 'gemma-4-26b',
       });
 
@@ -224,7 +235,7 @@ process.exit(0);
 
     it('resolves HomeLabAdapter when stage specifies qwen-3.8-27b model', () => {
       const adapter = resolveHarnessAdapter({
-        harness: 'opencode',
+        harness: 'homelab',
         model: 'qwen-3.8-27b',
       });
 

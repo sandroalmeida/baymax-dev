@@ -184,7 +184,7 @@ describe('Transcripts written by a queue run (M8.1·3)', () => {
       }
       const adapterOptions = { binaryPath: binary, model: stage.model, supervisor };
       return stage.harness === 'claude'
-        ? new ClaudeCodeAdapter(adapterOptions)
+        ? new ClaudeCodeAdapter({ ...adapterOptions, connectionRegistry: null })
         : new CodexAdapter(adapterOptions);
     };
 

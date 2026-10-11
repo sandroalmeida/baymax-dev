@@ -1,283 +1,182 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   HomeLabAdapter,
-  createHomeLabAdapter,
-  HOMELAB_SERVERS,
-  STATIC_MODEL_ROUTING,
   normalizeEndpointUrl,
   resolveHomeLabEndpoint,
-  OpenCodeAdapter,
+  ProcessSupervisor,
 } from '../src/supervisor/index.js';
 import { resolveHarnessAdapter } from '../src/orchestrator/phases/refine.js';
+import { assertHomeLabPipelineAvailable } from '../src/supervisor/homelabProbe.js';
+import type { PipelineRecord } from '../src/db/types.js';
 
-describe('HomeLabAdapter and Static Endpoint Configuration', () => {
-  let tmpDir: string;
-  let mockOpenCodeScript: string;
+const listing: typeof fetch = async () =>
+  new Response(JSON.stringify({ data: [{ id: '/models/new-model.gguf' }, { id: 'qwen-next' }] }));
 
-  beforeAll(() => {
-    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'baymax-homelab-test-')));
-    mockOpenCodeScript = path.join(tmpDir, 'mock-opencode');
+describe('HomeLab explicit discovered routes', () => {
+  let directory: string;
+  let binary: string;
+  let supervisor: ProcessSupervisor;
+  beforeEach(() => {
+    directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'baymax-local-route-')));
+    binary = path.join(directory, 'opencode');
     fs.writeFileSync(
-      mockOpenCodeScript,
+      binary,
       `#!/usr/bin/env node
-const args = process.argv.slice(2);
-const prompt = args[args.length - 1];
-const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
-const provider = config.provider?.['baymax-local'];
-if (args[0] === 'models') {
- const model = Object.keys(provider.models)[0];
- process.stdout.write('baymax-local/'+model+'\\n'+JSON.stringify({id:model,providerID:'baymax-local',name:model,variants:{}})+'\\n');
- process.exit(0);
-}
-
-process.stdout.write('ARGS:' + JSON.stringify(args) + '\\n');
-process.stdout.write('BASE_URL:' + (provider?.options.baseURL || 'none') + '\\n');
-process.stdout.write('OPENCODE_URL:' + (provider?.options.baseURL || 'none') + '\\n');
-process.stdout.write('SERVER:' + (process.env.HOMELAB_SERVER || 'none') + '\\n');
-process.stdout.write('MODEL:' + (process.env.HOMELAB_MODEL || 'none') + '\\n');
-process.stdout.write('PROMPT:' + prompt + '\\n');
-process.exit(0);
+const c=JSON.parse(process.env.OPENCODE_CONFIG_CONTENT); const provider=c.provider['baymax-local']; const m=Object.keys(provider.models)[0];
+if(process.argv[2]==='models') { process.stdout.write('baymax-local/'+m+'\\n'+JSON.stringify({id:m,name:m,providerID:'baymax-local',variants:{}})+'\\n'); }
+else {process.stdout.write(JSON.stringify({type:'text',sessionID:'ses_local',part:{text:JSON.stringify({model:m,url:provider.options.baseURL,server:process.env.HOMELAB_SERVER})}})+'\\n');}
 `,
       { mode: 0o755 },
     );
-    fs.chmodSync(mockOpenCodeScript, 0o755);
+    supervisor = new ProcessSupervisor();
   });
-
-  afterAll(() => {
-    if (fs.existsSync(tmpDir)) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+  afterEach(() => {
+    supervisor.destroy();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
-
-  describe('Static Constants & Server Definitions', () => {
-    it('defines fixed Tailscale endpoints for llm-server and tesla-server', () => {
-      expect(HOMELAB_SERVERS['llm-server']).toBeDefined();
-      expect(HOMELAB_SERVERS['llm-server'].url).toBe('http://llm-server:8080/v1');
-      expect(HOMELAB_SERVERS['llm-server'].defaultModel).toBe('gemma-4-26b');
-
-      expect(HOMELAB_SERVERS['tesla-server']).toBeDefined();
-      expect(HOMELAB_SERVERS['tesla-server'].url).toBe('http://tesla-server:8080/v1');
-      expect(HOMELAB_SERVERS['tesla-server'].defaultModel).toBe('qwen-3.8-27b');
+  const adapter = (options = {}) =>
+    new HomeLabAdapter({
+      model: '/models/new-model.gguf',
+      server: 'node-3',
+      endpointUrl: 'http://node-3:8080/v1',
+      fetchFn: listing,
+      supervisor,
+      binaryPath: binary,
+      ...options,
     });
 
-    it('maps known model identifiers to designated static servers', () => {
-      expect(STATIC_MODEL_ROUTING['gemma-4-26b'].url).toBe('http://llm-server:8080/v1');
-      expect(STATIC_MODEL_ROUTING['gemma-4-26b'].server).toBe('llm-server');
-
-      expect(STATIC_MODEL_ROUTING['gemma-26b'].url).toBe('http://llm-server:8080/v1');
-      expect(STATIC_MODEL_ROUTING['gemma-26b'].server).toBe('llm-server');
-
-      expect(STATIC_MODEL_ROUTING['qwen-3.8-27b'].url).toBe('http://tesla-server:8080/v1');
-      expect(STATIC_MODEL_ROUTING['qwen-3.8-27b'].server).toBe('tesla-server');
-
-      expect(STATIC_MODEL_ROUTING['qwen-27b'].url).toBe('http://tesla-server:8080/v1');
-      expect(STATIC_MODEL_ROUTING['qwen-27b'].server).toBe('tesla-server');
+  it('normalizes a configured endpoint without permitting credentials or non-HTTP URLs', () => {
+    expect(normalizeEndpointUrl('http://node-3:8080/')).toBe('http://node-3:8080/v1');
+    expect(normalizeEndpointUrl('http://node-3:8080/custom/v1/')).toBe(
+      'http://node-3:8080/custom/v1',
+    );
+    for (const url of [
+      'file:///tmp',
+      'http://a:b@node-3',
+      'http://node-3?key=a',
+      'http://node-3#fragment',
+    ])
+      expect(() => normalizeEndpointUrl(url)).toThrow();
+  });
+  it('never derives a server or model from a family name', () => {
+    expect(() => resolveHomeLabEndpoint('gemma-4-26b')).toThrow('explicit endpoint');
+    expect(() => resolveHomeLabEndpoint(undefined, 'http://node-3:8080')).toThrow(
+      'exact advertised',
+    );
+    expect(resolveHomeLabEndpoint('arbitrary', 'http://new-node:8080', 'stable-node')).toEqual({
+      url: 'http://new-node:8080/v1',
+      server: 'stable-node',
+      model: 'arbitrary',
     });
   });
-
-  describe('URL Normalization', () => {
-    it('appends /v1 if missing and preserves existing /v1 suffix', () => {
-      expect(normalizeEndpointUrl('http://llm-server:8080')).toBe('http://llm-server:8080/v1');
-      expect(normalizeEndpointUrl('http://llm-server:8080/')).toBe('http://llm-server:8080/v1');
-      expect(normalizeEndpointUrl('http://llm-server:8080/v1')).toBe('http://llm-server:8080/v1');
-      expect(normalizeEndpointUrl('http://tesla-server:8080/v1/')).toBe(
-        'http://tesla-server:8080/v1',
+  it('uses exact advertised IDs, saved endpoints and stable server IDs for native invocation', async () => {
+    const route = adapter();
+    const result = await route.execute('hello', directory);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toEqual({
+      model: '/models/new-model.gguf',
+      url: 'http://node-3:8080/v1',
+      server: 'node-3',
+    });
+  });
+  it.each(['endpointUrl', 'baseUrl'] as const)(
+    'uses endpoint ahead of conflicting %s for task preflight and actual phase invocation',
+    async (alias) => {
+      const parameters = {
+        server: 'node-3',
+        endpoint: 'http://node-3:8080',
+        [alias]: 'http://wrong-node:8080/v1',
+      };
+      const stage = { harness: 'homelab', model: '/models/new-model.gguf', parameters };
+      const queried: string[] = [];
+      const fetchFn: typeof fetch = async (input) => {
+        queried.push(String(input));
+        return listing(input);
+      };
+      await assertHomeLabPipelineAvailable(
+        {
+          id: 'fixture',
+          name: 'Fixture',
+          maxReviewRounds: 3,
+          isDefault: false,
+          isBuiltin: false,
+          createdAt: '',
+          updatedAt: '',
+          refine: stage,
+          implement: stage,
+          review: stage,
+          rework: stage,
+        } satisfies PipelineRecord,
+        { fetchFn },
       );
-    });
-
-    it('throws error on empty or invalid url string', () => {
-      expect(() => normalizeEndpointUrl('')).toThrow('Endpoint URL must be a non-empty string');
-      // @ts-expect-error test invalid type
-      expect(() => normalizeEndpointUrl(null)).toThrow('Endpoint URL must be a non-empty string');
-    });
-  });
-
-  describe('Static Routing Resolution (Architecture Decision 10)', () => {
-    it('statically binds Gemma 4 26B to llm-server', () => {
-      const res = resolveHomeLabEndpoint('gemma-4-26b');
-      expect(res.server).toBe('llm-server');
-      expect(res.url).toBe('http://llm-server:8080/v1');
-      expect(res.model).toBe('gemma-4-26b');
-    });
-
-    it('statically binds Qwen 3.8 27B to tesla-server', () => {
-      const res = resolveHomeLabEndpoint('qwen-3.8-27b');
-      expect(res.server).toBe('tesla-server');
-      expect(res.url).toBe('http://tesla-server:8080/v1');
-      expect(res.model).toBe('qwen-3.8-27b');
-    });
-
-    it('resolves explicit server names directly', () => {
-      const llm = resolveHomeLabEndpoint(undefined, undefined, 'llm-server');
-      expect(llm.server).toBe('llm-server');
-      expect(llm.url).toBe('http://llm-server:8080/v1');
-      expect(llm.model).toBe('gemma-4-26b');
-
-      const tesla = resolveHomeLabEndpoint(undefined, undefined, 'tesla-server');
-      expect(tesla.server).toBe('tesla-server');
-      expect(tesla.url).toBe('http://tesla-server:8080/v1');
-      expect(tesla.model).toBe('qwen-3.8-27b');
-    });
-
-    it('resolves explicit custom endpoint override', () => {
-      const custom = resolveHomeLabEndpoint('custom-model', 'http://node-3.mesh:8000');
-      expect(custom.url).toBe('http://node-3.mesh:8000/v1');
-      expect(custom.model).toBe('custom-model');
-    });
-
-    it('rejects dynamic cluster load-balancing on unmapped models without explicit endpoint', () => {
-      expect(() => resolveHomeLabEndpoint('unmapped-cluster-model')).toThrow(
-        /Dynamic load balancing is disabled/,
-      );
-    });
-
-    it('rejects unknown server names', () => {
-      expect(() => resolveHomeLabEndpoint(undefined, undefined, 'random-server')).toThrow(
-        /Unknown home-lab server "random-server"/,
-      );
-    });
-
-    it('throws when no routing parameters are passed', () => {
-      expect(() => resolveHomeLabEndpoint()).toThrow(
-        /HomeLab adapter requires at least one of model, server, or explicit endpointUrl/,
-      );
-    });
-  });
-
-  describe('HomeLabAdapter Implementation', () => {
-    it('initializes with OpenCode kind and specialized name', () => {
-      const adapter = new HomeLabAdapter({ model: 'gemma-4-26b' });
-      expect(adapter.kind).toBe('opencode');
-      expect(adapter.name).toBe('HomeLab OpenCode');
-
-      const config = adapter.getEndpointConfig();
-      expect(config.server).toBe('llm-server');
-      expect(config.url).toBe('http://llm-server:8080/v1');
-      adapter.dispose();
-    });
-
-    it('creates adapter instance via createHomeLabAdapter factory', () => {
-      const adapter = createHomeLabAdapter({ model: 'qwen-3.8-27b' });
-      expect(adapter).toBeInstanceOf(HomeLabAdapter);
-      const config = adapter.getEndpointConfig();
-      expect(config.server).toBe('tesla-server');
-      expect(config.url).toBe('http://tesla-server:8080/v1');
-      adapter.dispose();
-    });
-
-    it('builds native provider configuration for the Tailscale endpoint', () => {
-      const adapter = new HomeLabAdapter({ model: 'gemma-4-26b' });
-      const env = adapter.buildEnv();
-
       expect(
-        JSON.parse(env.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].options.baseURL,
-      ).toBe('http://llm-server:8080/v1');
-      expect(env.OPENCODE_BASE_URL).toBeUndefined();
-      expect(env.HOMELAB_SERVER).toBe('llm-server');
-      expect(env.HOMELAB_MODEL).toBe('gemma-4-26b');
-      adapter.dispose();
-    });
-
-    it('builds args passing correct model flag', () => {
-      const adapter = new HomeLabAdapter({ model: 'qwen-3.8-27b' });
-      const args = adapter.buildArgs('solve problem');
-
-      expect(args).toContain('--model');
-      expect(args).toContain('baymax-local/qwen-3.8-27b');
-      expect(args[args.length - 1]).toBe('solve problem');
-      adapter.dispose();
-    });
-
-    it('supports execution-level model and endpoint overrides', () => {
-      const adapter = new HomeLabAdapter({ model: 'gemma-4-26b' });
-      const env = adapter.buildEnv({ model: 'qwen-3.8-27b' });
-      expect(
-        JSON.parse(env.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].options.baseURL,
-      ).toBe('http://tesla-server:8080/v1');
-      expect(env.HOMELAB_SERVER).toBe('tesla-server');
-
-      const args = adapter.buildArgs('test task', { model: 'qwen-3.8-27b' });
-      expect(args).toContain('baymax-local/qwen-3.8-27b');
-      adapter.dispose();
-    });
-
-    it('executes subprocess with Tailscale environment and model flags', async () => {
-      const adapter = new HomeLabAdapter({
-        model: 'gemma-4-26b',
-        binaryPath: mockOpenCodeScript,
-      });
-
-      const result = await adapter.execute('test homelab prompt', tmpDir);
+        (resolveHarnessAdapter(stage, directory, supervisor) as HomeLabAdapter).getEndpointConfig()
+          .url,
+      ).toBe('http://node-3:8080/v1');
+      const route = adapter({ ...parameters, fetchFn });
+      const result = await route.execute('hello', directory, parameters);
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('BASE_URL:http://llm-server:8080/v1');
-      expect(result.stdout).toContain('OPENCODE_URL:http://llm-server:8080/v1');
-      expect(result.stdout).toContain('SERVER:llm-server');
-      expect(result.stdout).toContain('MODEL:gemma-4-26b');
-      expect(result.stdout).toContain('PROMPT:test homelab prompt');
-      adapter.dispose();
-    });
+      expect(JSON.parse(result.stdout.trim()).url).toBe('http://node-3:8080/v1');
+      expect(queried).toEqual(['http://node-3:8080/v1/models', 'http://node-3:8080/v1/models']);
+    },
+  );
+  it('keeps the chosen server when a model changes explicitly', () => {
+    const route = adapter();
+    expect(
+      route.buildArgs('hello', {
+        model: 'qwen-next',
+        server: 'node-3',
+        endpointUrl: 'http://node-3:8080/v1',
+      }),
+    ).toContain('baymax-local/qwen-next');
   });
-
-  describe('Orchestrator resolveHarnessAdapter Integration', () => {
-    it('resolves HomeLabAdapter when stage specifies gemma-4-26b model', () => {
-      const adapter = resolveHarnessAdapter({
-        harness: 'homelab',
-        model: 'gemma-4-26b',
-      });
-
-      expect(adapter).toBeInstanceOf(HomeLabAdapter);
-      const homelab = adapter as HomeLabAdapter;
-      expect(homelab.getEndpointConfig().server).toBe('llm-server');
-    });
-
-    it('resolves HomeLabAdapter when stage specifies qwen-3.8-27b model', () => {
-      const adapter = resolveHarnessAdapter({
-        harness: 'homelab',
-        model: 'qwen-3.8-27b',
-      });
-
-      expect(adapter).toBeInstanceOf(HomeLabAdapter);
-      const homelab = adapter as HomeLabAdapter;
-      expect(homelab.getEndpointConfig().server).toBe('tesla-server');
-    });
-
-    it('resolves HomeLabAdapter when stage parameters specify llm-server endpoint', () => {
-      const adapter = resolveHarnessAdapter({
-        harness: 'opencode',
-        model: 'custom',
-        parameters: { endpoint: 'http://llm-server:8080' },
-      });
-
-      expect(adapter).toBeInstanceOf(HomeLabAdapter);
-      const homelab = adapter as HomeLabAdapter;
-      expect(homelab.getEndpointConfig().url).toBe('http://llm-server:8080/v1');
-    });
-
-    it('resolves regular OpenCodeAdapter for non-homelab models and endpoints', () => {
-      const adapter = resolveHarnessAdapter({
-        harness: 'opencode',
-        model: 'deepseek-coder-v2',
-      });
-
-      expect(adapter).toBeInstanceOf(OpenCodeAdapter);
-      expect(adapter).not.toBeInstanceOf(HomeLabAdapter);
-    });
+  it('refuses unavailable or offline models before any native process starts', async () => {
+    await expect(adapter({ model: 'old-model' }).execute('hello', directory)).rejects.toThrow(
+      'no longer advertised',
+    );
+    await expect(
+      adapter({
+        fetchFn: async () => {
+          throw new Error('offline');
+        },
+      }).execute('hello', directory),
+    ).rejects.toThrow('unavailable');
+    expect(supervisor.getActiveProcesses()).toHaveLength(0);
   });
-
-  describe('Mutation Safeguards', () => {
-    it('strictly locks llm-server URL to http://llm-server:8080/v1', () => {
-      const expected = 'http://llm-server:8080/v1';
-      expect(HOMELAB_SERVERS['llm-server'].url).toBe(expected);
-      expect(resolveHomeLabEndpoint('gemma-4-26b').url).toBe(expected);
-    });
-
-    it('strictly locks tesla-server URL to http://tesla-server:8080/v1', () => {
-      const expected = 'http://tesla-server:8080/v1';
-      expect(HOMELAB_SERVERS['tesla-server'].url).toBe(expected);
-      expect(resolveHomeLabEndpoint('qwen-3.8-27b').url).toBe(expected);
+  it('accounts for endpoint discovery in the phase deadline even if fetch ignores abort', async () => {
+    const route = adapter({ fetchFn: () => new Promise<Response>(() => {}), timeoutMs: 50 });
+    const start = Date.now();
+    const result = await route.execute('hello', directory);
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBe(124);
+    expect(Date.now() - start).toBeLessThan(300);
+    expect(supervisor.getActiveProcesses()).toHaveLength(0);
+  });
+  it('cancels endpoint discovery before native execution', async () => {
+    const route = adapter({ fetchFn: () => new Promise<Response>(() => {}) });
+    const run = route.execute('hello', directory);
+    setTimeout(() => supervisor.killAll(), 30);
+    const result = await run;
+    expect(result.exitCode).toBe(130);
+    expect(supervisor.getActiveProcesses()).toHaveLength(0);
+  });
+  it('dispatches arbitrary registered servers through the existing phase factory', () => {
+    const route = resolveHarnessAdapter(
+      {
+        harness: 'homelab',
+        model: 'brand-new',
+        parameters: { server: 'new-id', endpointUrl: 'http://new-node:8080/v1' },
+      },
+      directory,
+      supervisor,
+    ) as HomeLabAdapter;
+    expect(route.getEndpointConfig()).toEqual({
+      url: 'http://new-node:8080/v1',
+      server: 'new-id',
+      model: 'brand-new',
     });
   });
 });

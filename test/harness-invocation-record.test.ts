@@ -197,6 +197,8 @@ describe('Harness adapters report their invocation and how the process ended (M8
     const adapter = new HomeLabAdapter({
       binaryPath: binary,
       model: 'gemma-4-26b',
+      server: 'llm-server',
+      fetchFn: async () => new Response(JSON.stringify({ data: [{ id: 'gemma-4-26b' }] })),
       modelRunner: localModels,
     });
     const invocations: HarnessInvocation[] = [];

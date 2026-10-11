@@ -1,3 +1,5 @@
+import { ClaudeConnectionRegistry, supervisedClaudeAuth } from '../supervisor/claudeConnections.js';
+import type { ClaudeConnectionBinding } from '../types/claudeConnection.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -89,6 +91,8 @@ interface ExecutionOutput {
 interface ReportedUsage {
   usage?: HarnessUsage;
   renderedFromEvents?: boolean;
+  billingMode?: ClaudeConnectionBinding['billingMode'];
+  reportedApiCostUsd?: number;
 }
 
 export interface DrainRunStatus {
@@ -118,6 +122,8 @@ export interface DrainCoordinatorOptions {
   ) => HarnessAdapter;
   /** Local route check before task start; fixtures with an adapterFactory opt in explicitly. */
   homeLabProbe?: HomeLabProbeOptions | null;
+  /** Trusted connections; fake adapter tests opt in explicitly. */
+  claudeConnections?: ClaudeConnectionRegistry | null;
   finalize?: (taskFilePath: string, repositoryPath: string) => Promise<void>;
   /**
    * Checks each queued pipeline's CLIs before a start. Defaults to a `--help`-based checker, and
@@ -1061,6 +1067,31 @@ export class DrainCoordinator {
       ...(continued.sandbox ? { sandbox: continued.sandbox } : {}),
       ...(sameHarness && stage?.parameters ? { parameters: stage.parameters } : {}),
     };
+    if (
+      ['claude', 'claude-code'].includes(continued.harness.toLowerCase()) &&
+      this.options.claudeConnections !== null &&
+      (!this.options.adapterFactory || this.options.claudeConnections)
+    ) {
+      if (!continued.connection)
+        throw new SessionUnavailableError(
+          'This Claude session has no saved connection identity; retry starts a fresh phase',
+          'missing Claude connection identity',
+        );
+      stageConfig.parameters = { ...stageConfig.parameters, connection: continued.connection.id };
+      stageConfig.claudeConnection = continued.connection;
+      try {
+        await (this.options.claudeConnections ?? new ClaudeConnectionRegistry()).prepare(
+          continued.connection.id,
+          continued.command,
+          10_000,
+          continued.connection,
+          supervisedClaudeAuth(this.processSupervisor, repositoryPath),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Claude connection is unavailable';
+        throw new SessionUnavailableError(message, message);
+      }
+    }
     // Decided from the harness first, before an adapter is built for it.
     if (!replyCommand(stageConfig)) {
       throw new SessionUnavailableError(
@@ -1074,7 +1105,12 @@ export class DrainCoordinator {
     try {
       adapter =
         this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??
-        resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor);
+        resolveHarnessAdapter(
+          stageConfig,
+          repositoryPath,
+          this.processSupervisor,
+          this.options.claudeConnections,
+        );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new SessionUnavailableError(message, message);
@@ -1313,6 +1349,45 @@ export class DrainCoordinator {
             return;
           }
           if (this.shouldStop()) return;
+        }
+        if (
+          initial.action === 'dispatch' &&
+          initial.phase !== 'finalize' &&
+          this.options.claudeConnections !== null &&
+          (!this.options.adapterFactory || this.options.claudeConnections)
+        ) {
+          try {
+            const registry = this.options.claudeConnections ?? new ClaudeConnectionRegistry();
+            const bindings = new Map<string, ClaudeConnectionBinding>();
+            for (const phase of ['refine', 'implement', 'review', 'rework'] as const) {
+              const stage = current[phase];
+              if (!['claude', 'claude-code'].includes(stage.harness.toLowerCase())) continue;
+              const connection = String(stage.parameters?.connection ?? 'subscription');
+              if (!bindings.has(connection))
+                bindings.set(
+                  connection,
+                  (
+                    await registry.prepare(
+                      connection,
+                      'claude',
+                      10_000,
+                      undefined,
+                      supervisedClaudeAuth(this.processSupervisor, repositoryPath),
+                    )
+                  ).binding,
+                );
+              if (this.shouldStop()) return;
+              current[phase] = { ...stage, claudeConnection: bindings.get(connection)! };
+            }
+          } catch (error) {
+            if (this.shouldStop()) return;
+            this.halt(
+              error instanceof Error ? error.message : 'Claude authentication failed',
+              'HARNESS_EXECUTION_FAILED',
+              item.id,
+            );
+            return;
+          }
         }
         pipeline = queue.snapshotPipeline(item.queueId, current);
       }
@@ -1591,7 +1666,12 @@ export class DrainCoordinator {
     const reported: ReportedUsage = {};
     const harnessAdapter =
       this.options.adapterFactory?.(phase, stageConfig, this.processSupervisor) ??
-      resolveHarnessAdapter(stageConfig, repositoryPath, this.processSupervisor);
+      resolveHarnessAdapter(
+        stageConfig,
+        repositoryPath,
+        this.processSupervisor,
+        this.options.claudeConnections,
+      );
     const output = this.executionOutput(
       executionId,
       item.id,
@@ -1678,6 +1758,7 @@ export class DrainCoordinator {
       reportsSessionUsage: adapter.reportsSessionUsage,
       execute: async (prompt, cwd, options) => {
         const started = Date.now();
+        let connection: ClaudeConnectionBinding | undefined;
         const finish = (result?: HarnessExecutionResult) =>
           this.writeExecution(executionId, (store) =>
             store.finish(executionId, {
@@ -1690,6 +1771,7 @@ export class DrainCoordinator {
               timedOut: result?.timedOut === true,
               durationMs: result?.durationMs ?? Date.now() - started,
               // Only a run that was asked for a report can have given one.
+              reportedCostUsd: result?.reportedCostUsd,
               report: options?.outputSchema ? parseOutcomeReport(result?.structuredOutput) : null,
             }),
           );
@@ -1698,7 +1780,8 @@ export class DrainCoordinator {
         try {
           const result = await adapter.execute(prompt, cwd, {
             ...options,
-            onInvocation: (invocation) =>
+            onInvocation: (invocation) => {
+              connection = invocation.connection;
               this.writeExecution(executionId, (store) =>
                 store.start({
                   id: executionId,
@@ -1714,12 +1797,14 @@ export class DrainCoordinator {
                   sandbox: stageConfig.sandbox,
                   ...this.skillStarted(store, phase, stageConfig, continuesExecutionId),
                   continuesExecutionId,
+                  connection,
                   command: invocation.command,
                   args: invocation.args,
                   cwd: invocation.cwd,
                   env: invocation.env,
                 }),
-              ),
+              );
+            },
             onEvent: (event) => {
               // Written as it arrives, so a run cut off mid-phase still leaves its session ID. A
               // turn that was to continue a session stores only that session: one that another
@@ -1742,6 +1827,15 @@ export class DrainCoordinator {
               ? this.turnUsage(result.usage, continuesExecutionId)
               : result?.usage;
           reported.renderedFromEvents = result?.renderedFromEvents;
+          reported.billingMode = connection?.billingMode;
+          if (connection?.billingMode === 'api' && result?.reportedCostUsd !== undefined) {
+            const previous = continuesExecutionId
+              ? new ExecutionStore(this.options.db.getDatabase()).get(continuesExecutionId)
+                  ?.reportedCostUsd
+              : 0;
+            if (previous !== undefined && previous !== null && result.reportedCostUsd >= previous)
+              reported.reportedApiCostUsd = result.reportedCostUsd - previous;
+          }
           finish(result);
           await this.recordReviewVerdict(executionId, taskFilePath, reviewBefore);
           return result;
@@ -2032,6 +2126,8 @@ export class DrainCoordinator {
         phase,
         harness,
         model: stageConfig.model,
+        billingMode: result.billingMode,
+        reportedApiCostUsd: result.reportedApiCostUsd,
         tokens: this.phaseTokens(result, harness),
         db: this.options.db.getDatabase(),
         multiplexer: this.options.multiplexer,

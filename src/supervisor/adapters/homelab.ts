@@ -5,144 +5,48 @@ import type {
   HomeLabEndpointConfig,
   HomeLabExecuteOptions,
 } from '../types.js';
+import { probeHomeLabServer } from '../homelabProbe.js';
 import { OpenCodeAdapter } from './opencode.js';
+import { effectiveHomeLabEndpoint, normalizeEndpointUrl } from '../../types/homeLabRoute.js';
+export { normalizeEndpointUrl } from '../../types/homeLabRoute.js';
 
 export const HOMELAB_SERVERS: Record<string, HomeLabEndpointConfig> = {
   'llm-server': {
     name: 'llm-server',
     url: 'http://llm-server:8080/v1',
-    defaultModel: 'gemma-4-26b',
-    description: 'Private home-lab inference node for Gemma 4 26B',
+    defaultModel: '',
+    description: 'Initial private inference endpoint',
   },
   'tesla-server': {
     name: 'tesla-server',
     url: 'http://tesla-server:8080/v1',
-    defaultModel: 'qwen-3.8-27b',
-    description: 'Private home-lab inference node for Qwen 3.8 27B',
+    defaultModel: '',
+    description: 'Initial private inference endpoint',
   },
 } as const;
 
-export const STATIC_MODEL_ROUTING: Record<
-  string,
-  { url: string; server: string; defaultModel: string }
-> = {
-  'gemma-4-26b': {
-    url: HOMELAB_SERVERS['llm-server'].url,
-    server: HOMELAB_SERVERS['llm-server'].name,
-    defaultModel: 'gemma-4-26b',
-  },
-  'gemma-26b': {
-    url: HOMELAB_SERVERS['llm-server'].url,
-    server: HOMELAB_SERVERS['llm-server'].name,
-    defaultModel: 'gemma-4-26b',
-  },
-  'qwen-3.8-27b': {
-    url: HOMELAB_SERVERS['tesla-server'].url,
-    server: HOMELAB_SERVERS['tesla-server'].name,
-    defaultModel: 'qwen-3.8-27b',
-  },
-  'qwen-27b': {
-    url: HOMELAB_SERVERS['tesla-server'].url,
-    server: HOMELAB_SERVERS['tesla-server'].name,
-    defaultModel: 'qwen-3.8-27b',
-  },
-};
-
 /**
- * Normalizes an endpoint URL ensuring the /v1 path suffix required by OpenAI-compatible endpoints.
- */
-export function normalizeEndpointUrl(endpoint: string): string {
-  if (!endpoint || typeof endpoint !== 'string') {
-    throw new Error('Endpoint URL must be a non-empty string');
-  }
-
-  let cleaned = endpoint.trim();
-  // Remove trailing slashes
-  while (cleaned.endsWith('/')) {
-    cleaned = cleaned.slice(0, -1);
-  }
-
-  if (!cleaned.endsWith('/v1')) {
-    cleaned = `${cleaned}/v1`;
-  }
-
-  return cleaned;
-}
-
-/**
- * Resolves static endpoint configuration from a model identifier, explicit server, or explicit endpoint.
- * Enforces Architecture Decision 10: static explicit assignment, rejecting unconfigured dynamic dispatch.
+ * Resolves an explicit route, preserving the exact API model. Family-name inference is forbidden.
  */
 export function resolveHomeLabEndpoint(
   model?: string,
   explicitEndpoint?: string,
   server?: string,
 ): { url: string; server: string; model: string } {
-  // 1. Explicit endpoint parameter override
-  if (explicitEndpoint && explicitEndpoint.trim().length > 0) {
-    const normalizedUrl = normalizeEndpointUrl(explicitEndpoint);
-    let inferredServer = server ?? 'custom';
-    if (!server) {
-      if (normalizedUrl.includes('llm-server')) {
-        inferredServer = 'llm-server';
-      } else if (normalizedUrl.includes('tesla-server')) {
-        inferredServer = 'tesla-server';
-      }
-    }
-    const resolvedModel =
-      model ??
-      (inferredServer in HOMELAB_SERVERS
-        ? HOMELAB_SERVERS[inferredServer].defaultModel
-        : 'default');
-
-    return {
-      url: normalizedUrl,
-      server: inferredServer,
-      model: resolvedModel,
-    };
-  }
-
-  // 2. Explicit server parameter
-  if (server && server.trim().length > 0) {
-    const srv = server.trim().toLowerCase();
-    const config = HOMELAB_SERVERS[srv];
-    if (config) {
-      return {
-        url: config.url,
-        server: config.name,
-        model: model ?? config.defaultModel,
-      };
-    }
-    throw new Error(
-      `Unknown home-lab server "${server}". Static routing requires a known server (llm-server, tesla-server) or explicit endpoint URL.`,
-    );
-  }
-
-  // 3. Static model routing table lookup
-  if (model && model.trim().length > 0) {
-    const normalizedModel = model.trim().toLowerCase();
-    const route = STATIC_MODEL_ROUTING[normalizedModel];
-    if (route) {
-      return {
-        url: route.url,
-        server: route.server,
-        model,
-      };
-    }
-    throw new Error(
-      `No static home-lab route for model "${model}". Static routing requires explicit mapping or known models (gemma-4-26b, qwen-3.8-27b). Dynamic load balancing is disabled.`,
-    );
-  }
-
+  // eslint-disable-next-line no-control-regex -- Advertised model IDs must be safe CLI strings.
+  if (!model || !model.trim() || /[\s\x00-\x1f]/.test(model))
+    throw new Error('HomeLab requires an exact advertised model ID; discover and select a model');
+  if (explicitEndpoint)
+    return { url: normalizeEndpointUrl(explicitEndpoint), server: server ?? 'custom', model };
+  if (server && HOMELAB_SERVERS[server]) return { url: HOMELAB_SERVERS[server].url, server, model };
   throw new Error(
-    'HomeLab adapter requires at least one of model, server, or explicit endpointUrl to resolve routing.',
+    'HomeLab requires an explicit endpoint URL and exact model; choose a registered server (legacy initial server IDs remain supported)',
   );
 }
 
 /**
  * Adapter for private home-lab inference servers over Tailscale using OpenCode CLI.
- * Enforces static deterministic routing (llm-server for Gemma 4 26B, tesla-server for Qwen 3.8 27B)
- * without dynamic load balancing.
+ * Checks the saved endpoint without substituting servers or models.
  */
 export class HomeLabAdapter extends OpenCodeAdapter {
   override readonly kind: HarnessKind = 'opencode';
@@ -152,7 +56,7 @@ export class HomeLabAdapter extends OpenCodeAdapter {
   constructor(options?: HomeLabAdapterOptions) {
     const target = resolveHomeLabEndpoint(
       options?.model,
-      options?.endpointUrl ?? options?.baseUrl,
+      effectiveHomeLabEndpoint(options),
       options?.server,
     );
 
@@ -172,22 +76,21 @@ export class HomeLabAdapter extends OpenCodeAdapter {
     server: string;
     model: string;
   } {
-    const explicitEndpoint = options?.endpointUrl ?? options?.baseUrl;
+    const explicitEndpoint = effectiveHomeLabEndpoint(options);
     const explicitServer = options?.server;
     const model = options?.model;
 
     if (explicitEndpoint || explicitServer || model) {
       return resolveHomeLabEndpoint(
         model ?? this.homelabOptions.model,
-        explicitEndpoint ??
-          (model ? undefined : (this.homelabOptions.endpointUrl ?? this.homelabOptions.baseUrl)),
-        explicitServer ?? (model ? undefined : this.homelabOptions.server),
+        explicitEndpoint ?? effectiveHomeLabEndpoint(this.homelabOptions),
+        explicitServer ?? this.homelabOptions.server,
       );
     }
 
     return resolveHomeLabEndpoint(
       this.homelabOptions.model,
-      this.homelabOptions.endpointUrl ?? this.homelabOptions.baseUrl,
+      effectiveHomeLabEndpoint(this.homelabOptions),
       this.homelabOptions.server,
     );
   }
@@ -229,13 +132,67 @@ export class HomeLabAdapter extends OpenCodeAdapter {
     cwd: string,
     options?: HomeLabExecuteOptions,
   ): Promise<HarnessExecutionResult> {
+    const started = Date.now();
+    const supervisor = this.getSupervisor();
+    const revision = supervisor.getCancellationRevision();
+    const timeoutMs =
+      options?.timeoutMs ?? this.homelabOptions.timeoutMs ?? supervisor.options.defaultTimeoutMs;
     const target = this.resolveTarget(options);
-
-    return super.execute(prompt, cwd, {
-      ...options,
-      model: options?.model ?? this.homelabOptions.model ?? target.model,
-      baseUrl: target.url,
+    const interrupted = (): HarnessExecutionResult | undefined => {
+      const canceled = revision !== supervisor.getCancellationRevision();
+      const timedOut = Boolean(timeoutMs && Date.now() - started >= timeoutMs);
+      if (!canceled && !timedOut) return undefined;
+      return {
+        exitCode: canceled ? 130 : 124,
+        stdout: '',
+        stderr: canceled ? 'HomeLab discovery canceled' : 'HomeLab discovery timed out',
+        durationMs: Date.now() - started,
+        timedOut,
+      };
+    };
+    const before = interrupted();
+    if (before) return before;
+    const controller = new AbortController();
+    let interval: ReturnType<typeof setInterval> | undefined;
+    const canceled = new Promise<undefined>((resolve) => {
+      interval = setInterval(() => {
+        if (interrupted()) {
+          controller.abort();
+          resolve(undefined);
+        }
+      }, 10);
     });
+    let health;
+    try {
+      health = await Promise.race([
+        probeHomeLabServer(target.server, target.url, {
+          fetchFn: this.homelabOptions.fetchFn,
+          signal: controller.signal,
+          timeoutMs: Math.max(1, Math.min(2000, timeoutMs ?? 2000)),
+        }),
+        canceled,
+      ]);
+    } finally {
+      clearInterval(interval);
+      controller.abort();
+    }
+    const stopped = interrupted();
+    if (stopped) return stopped;
+    if (!health?.online)
+      throw new Error(
+        `HomeLab server "${target.server}" is unavailable at ${target.url}; refresh discovery or fix the saved endpoint`,
+      );
+    if (!health.models.includes(target.model))
+      throw new Error(
+        `HomeLab model "${target.model}" is no longer advertised by "${target.server}"; refresh discovery and choose a model explicitly`,
+      );
+    const result = await super.execute(prompt, cwd, {
+      ...options,
+      model: target.model,
+      baseUrl: target.url,
+      timeoutMs: timeoutMs ? Math.max(1, timeoutMs - (Date.now() - started)) : undefined,
+    });
+    return { ...result, durationMs: Date.now() - started };
   }
 }
 

@@ -133,7 +133,7 @@ describe('Why a harness run failed, in event mode (M8.1·2)', () => {
     process.env.MOCK_FAILURE = 'claude-quiet';
     const taskFile = path.join(tmpDir, 'task-quiet.html');
     fs.writeFileSync(taskFile, report('Ready'));
-    const adapter = new ClaudeCodeAdapter({ binaryPath: binary });
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null, binaryPath: binary });
 
     const result = await runImplementationPhase({
       taskFilePath: taskFile,
@@ -155,7 +155,10 @@ describe('Why a harness run failed, in event mode (M8.1·2)', () => {
     process.env.MOCK_FAILURE = 'stderr-only';
     const outcome = await runVerificationCall(
       { harness: 'claude', model: 'm' },
-      { adapterFactory: () => new ClaudeCodeAdapter({ binaryPath: binary }) },
+      {
+        adapterFactory: () =>
+          new ClaudeCodeAdapter({ connectionRegistry: null, binaryPath: binary }),
+      },
     );
 
     expect(outcome).toEqual({ passed: false, error: 'fatal: cannot reach the provider' });

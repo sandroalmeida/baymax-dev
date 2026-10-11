@@ -30,6 +30,8 @@ export interface SupervisorSpawnOptions {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   stdin?: string;
+  /** Keep JSON-RPC metadata transports open for dependent requests. */
+  stdinOpen?: boolean;
   detached?: boolean;
   /** Private native CLI listing capture; omitted for normal streamed agent runs. */
   stdoutFileDescriptor?: number;
@@ -64,6 +66,8 @@ export interface ActiveProcess {
   startedAt: number;
   kill(signal?: NodeJS.Signals): boolean;
   cancel?(options?: CancellationOptions): Promise<CancellationResult>;
+  writeStdin?(input: string): boolean;
+  endStdin?(): void;
 }
 
 export interface HarnessExecutionResult {

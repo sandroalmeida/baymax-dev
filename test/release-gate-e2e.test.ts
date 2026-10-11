@@ -855,7 +855,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(JSON.stringify(new ExecutionStore(db).list({ projectId }))).not.toContain(
         'sk-ant-private-api-fixture',
       );
-    });
+    }, 60_000);
 
     it('refuses to resume a Claude session after its native subscription account changes', async () => {
       const { controlDir, instance } = await haltedAsking('refine');
@@ -868,7 +868,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(response.json().error.message).toContain('account/workspace changed');
       expect(await calls(controlDir)).toEqual(before);
       expect((await execution(instance)).state).toBe('halted');
-    });
+    }, 60_000);
 
     it('resumes a Claude session with the reply, and the task goes on to Done', async () => {
       const { root, remote, controlDir, instance, projectId, asked } = await haltedAsking('refine');

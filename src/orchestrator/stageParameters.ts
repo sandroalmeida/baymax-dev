@@ -15,6 +15,10 @@ const httpUrl = z
  */
 export const stageParametersSchema = z
   .object({
+    connection: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/)
+      .optional(),
     endpoint: httpUrl.optional(),
     endpointUrl: httpUrl.optional(),
     baseUrl: httpUrl.optional(),

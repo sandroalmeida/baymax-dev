@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Complete OpenCode provider integration</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Complete OpenCode provider integration</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-complete-opencode-provider-integration.html"><code>task-complete-opencode-provider-integration.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (reviewed implementation bundle)</span>
+      <span><b>Files</b> — 46 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1987</span> / <span style="color:var(--bad)">−348</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr"><h3>TL;DR</h3><p>OpenCode stages now execute their exact configured provider/model through native CLI authentication, receive model-specific variants from its current catalog, load aligned skills and emit saved events, session IDs and usage. Hosted Qwen/Gemma models keep their selected provider. Local execution uses an explicit endpoint/server and native inline configuration; server management remains ADHOC·4.</p></div>
+
+  <h2>Why</h2><p>The old adapter emitted plain output and guessed local routing from model names. Baymax could neither discover configured hosted providers nor verify native skill delivery, per-model variants or session replies.</p><p><b>Implements:</b> <a href="../tasks/task-complete-opencode-provider-integration.html"><code>task-complete-opencode-provider-integration.html</code></a></p><h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Plain run output with endpoint override variables and no configured provider discovery.</li>
+        <li>Qwen/Gemma names could select a local route even when a hosted provider was requested.</li>
+        <li>OpenCode skills and session replies were labeled unsupported.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Native provider/model IDs, verified variants, explicit directory and structured events.</li>
+        <li>Hosted and explicitly local routes share a checked execution contract.</li>
+        <li>Catalog capabilities, tested setting, native session and per-step usage.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">Old excerpts come from HEAD; new excerpts come from this working tree.</p>
+
+  <ol class="steps">
+<li><h3><span class="file">README.md</span></h3><p>Document native authentication, provider/model selection, discovery, skill alignment, outcomes and observed live compatibility.</p></li>
+<li><h3><span class="file">src/db/harnessModels.ts</span></h3><p>Persist safe capability metadata and the tested effort; invalidate all stale verification fields when capabilities change. An authoritative native listing marks missing discovered and registered qualified OpenCode IDs unavailable while retaining pipeline selections and test history.</p></li>
+<li><h3><span class="file">src/db/migrations/index.ts</span></h3><p>Register migration 021 after the existing model-effort migration.</p></li>
+<li><h3><span class="file">src/db/pipelines.ts</span></h3><p>Allow an explicit null effort update to clear a previously saved variant.</p></li>
+<li><h3><span class="file">src/db/types.ts</span></h3><p>Represent clearable effort in partial stage updates.</p></li>
+<li><h3><span class="file">src/orchestrator/phases/refine.ts</span></h3><p>Route hosted models by provider and local models only by explicit harness, endpoint or server selection.</p></li>
+<li><h3><span class="file">src/server/routes/harnesses.ts</span></h3><p>Reject malformed provider IDs and known unsupported variants before model verification mutates the catalog.</p></li>
+<li><h3><span class="file">src/server/routes/pipelines.ts</span></h3><p>Validate OpenCode model/variant choices while preserving explicitly local stages and unrelated legacy stage edits.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">99</span> <span class="del">    const harness = (change.harness ?? existing?.[stage].harness ?? &#x27;&#x27;).trim();</span>
+<span class="ln">100</span> <span class="del">    const model = (change.model ?? existing?.[stage].model ?? &#x27;&#x27;).trim();</span>
+<span class="ln">101</span> <span class="del">    const entry = catalog.get(harness, model);</span>
+<span class="ln">102</span> <span class="del">    if (!entry) {</span>
+<span class="ln">103</span> <span class="del">      // Registering would not help a harness Baymax cannot run: say that instead.</span>
+<span class="ln">104</span> <span class="del">      if (!SUPPORTED_HARNESSES.includes(harness.toLowerCase())) {</span>
+<span class="ln">105</span> <span class="del">        return `Stage &quot;${stage}&quot;: ${new UnsupportedHarnessError(harness).message}`;</span>
+<span class="ln">106</span> <span class="del">      }</span>
+<span class="ln">107</span> <span class="del">      return `Stage &quot;${stage}&quot;: model &quot;${model}&quot; is not in the ${harness} model catalog; register it first`;</span>
+<span class="ln">108</span> <span class="del">    }</span>
+<span class="ln">109</span> <span class="del">    if (entry.verificationStatus === &#x27;failed&#x27;) {</span>
+<span class="ln">110</span> <span class="del">      return `Stage &quot;${stage}&quot;: model &quot;${model}&quot; failed its ${harness} verification${entry.verificationError ? `: ${entry.verificationError}` : &#x27;&#x27;}`;</span>
+<span class="ln">111</span> <span class="del">    }</span>
+<span class="ln">112</span> <span class="del">  }</span>
+<span class="ln">113</span> <span class="del">  return null;</span>
+<span class="ln">114</span> <span class="del">}</span>
+<span class="ln">115</span> <span class="del"></span>
+<span class="ln">116</span> <span class="del">/**</span>
+<span class="ln">117</span> <span class="del"> * A stage may only name a skill the registry holds. Only the stages a request sets a skill for</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">118</span> <span class="add">    const harness = (change.harness ?? existing?.[stage].harness ?? &#x27;&#x27;).trim();</span>
+<span class="ln">119</span> <span class="add">    const model = (change.model ?? existing?.[stage].model ?? &#x27;&#x27;).trim();</span>
+<span class="ln">120</span> <span class="add">    const identityChanged = change.harness !== undefined || change.model !== undefined;</span>
+<span class="ln">121</span> <span class="add">    if (!identityChanged &amp;&amp; harness.toLowerCase() !== &#x27;opencode&#x27;) continue;</span>
+<span class="ln">122</span> <span class="add">    const entry = catalog.get(harness, model);</span>
+<span class="ln">123</span> <span class="add">    // The store replaces a phase&#x27;s parameter object: new inline parameters win over a</span>
+<span class="ln">124</span> <span class="add">    // new top-level override, which wins over that phase&#x27;s saved parameters.</span>
+<span class="ln">125</span> <span class="add">    const parameters =</span>
+<span class="ln">126</span> <span class="add">      change.parameters ??</span>
+<span class="ln">127</span> <span class="add">      requested.stageOverrides?.[stage] ??</span>
+<span class="ln">128</span> <span class="add">      existing?.[stage].parameters ??</span>
+<span class="ln">129</span> <span class="add">      existing?.stageOverrides?.[stage];</span>
+<span class="ln">130</span> <span class="add">    const local = Boolean(</span>
+<span class="ln">131</span> <span class="add">      parameters?.server || parameters?.endpoint || parameters?.endpointUrl || parameters?.baseUrl,</span>
+<span class="ln">132</span> <span class="add">    );</span>
+<span class="ln">133</span> <span class="add">    if (harness.toLowerCase() === &#x27;opencode&#x27; &amp;&amp; !local) {</span>
+<span class="ln">134</span> <span class="add">      if (</span>
+<span class="ln">135</span> <span class="add">        entry?.stale &amp;&amp;</span>
+<span class="ln">136</span> <span class="add">        (!existing || existing[stage].harness !== harness || existing[stage].model !== model)</span>
+<span class="ln">137</span> <span class="add">      )</span>
+<span class="ln">138</span> <span class="add">        return `Stage &quot;${stage}&quot;: OpenCode model &quot;${model}&quot; is no longer available in its provider listing; choose a current model`;</span>
+<span class="ln">139</span> <span class="add">      const effort =</span>
+<span class="ln">140</span> <span class="add">        change.effort === null ? undefined : (change.effort ?? existing?.[stage].effort);</span>
+<span class="ln">141</span> <span class="add">      const problem =</span>
+<span class="ln">142</span> <span class="add">        openCodeModelProblem(model) ?? (entry ? openCodeSettingProblem(entry, effort) : null);</span>
+<span class="ln">143</span> <span class="add">      if (problem) return `Stage &quot;${stage}&quot;: ${problem}`;</span>
+<span class="ln">144</span> <span class="add">    }</span>
+<span class="ln">145</span> <span class="add">    if (!entry) {</span>
+<span class="ln">146</span> <span class="add">      // Registering would not help a harness Baymax cannot run: say that instead.</span>
+<span class="ln">147</span> <span class="add">      if (!SUPPORTED_HARNESSES.includes(harness.toLowerCase())) {</span>
+<span class="ln">148</span> <span class="add">        return `Stage &quot;${stage}&quot;: ${new UnsupportedHarnessError(harness).message}`;</span>
+<span class="ln">149</span> <span class="add">      }</span>
+<span class="ln">150</span> <span class="add">      return `Stage &quot;${stage}&quot;: model &quot;${model}&quot; is not in the ${harness} model catalog; register it first`;</span>
+<span class="ln">151</span> <span class="add">    }</span>
+<span class="ln">152</span> <span class="add">    if (entry.verificationStatus === &#x27;failed&#x27;) {</span>
+<span class="ln">153</span> <span class="add">      return `Stage &quot;${stage}&quot;: model &quot;${model}&quot; failed its ${harness} verification${entry.verificationError ? `: ${entry.verificationError}` : &#x27;&#x27;}`;</span>
+<span class="ln">154</span> <span class="add">    }</span>
+<span class="ln">155</span> <span class="add">  }</span>
+<span class="ln">156</span> <span class="add">  return null;</span>
+<span class="ln">157</span> <span class="add">}</span>
+<span class="ln">158</span> <span class="add"></span>
+<span class="ln">159</span> <span class="add">/**</span>
+<span class="ln">160</span> <span class="add"> * A stage may only name a skill the registry holds. Only the stages a request sets a skill for</span>
+<span class="ln">161</span> <span class="add"> * are checked: no skill can be deleted, so a saved key is one that exists.</span>
+<span class="ln">162</span> <span class="add"> */</span>
+<span class="ln">163</span> <span class="add">export function stageSkillProblem(</span>
+<span class="ln">164</span> <span class="add">  skills: SkillStore,</span>
+<span class="ln">165</span> <span class="add">  requested: Partial&lt;Record&lt;StageName, { skill?: string } | undefined&gt;&gt;,</span></code></pre></div></div><div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">src/server/routes/pipelines.ts:120</span></div><p><b>[SAME-CLASS] [P2] Validate the effective top-level local overrides</b> Both create/update schemas accept <code>stageOverrides.&lt;phase&gt;</code>, and <code>PipelineStore</code> merges those settings before inline stage parameters, but this validator reads only <code>change.parameters</code> or the saved parameters. A disposable migrated database returned <code>201</code> for an OpenCode <code>qwen-local</code> pipeline with inline <code>parameters.endpoint</code> and <code>400</code> with the equivalent top-level override (the error demands a hosted provider/model). All four supported selectors—<code>endpoint</code>, <code>endpointUrl</code>, <code>baseUrl</code>, <code>server</code>—also fail a hosted-to-local <code>PUT</code> using top-level overrides. Resolve effective parameters with the store's precedence before classifying a route; include parameter/override changes when determining what needs validation. Add create/update regressions for the accepted override form and for clearing a local route. Evidence: <code>/tmp/baymax-opencode-review-round-2-routing.log</code>. Further instances: <b>1 additional route caller</b> (<code>PUT</code>, beyond the <code>POST</code> reproduction), <b>0 additional implementations of this catalog validator</b>; the shared loop affects all four phases and all four selectors. Counted with <code>rg</code> for <code>catalogModelProblem</code>/<code>stageOverrides</code> and by comparing the schemas, both callers and both store merge paths. Covering the full accepted request-shape set is a small normalization/validation and regression change; it does not require the future home-lab registry or materially expand this implementation.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed validation to use new inline parameters, then new top-level phase overrides, then saved settings, matching PipelineStore precedence. Parameter/override edits trigger validation. Real API regressions cover all four phases and selectors for create, hosted-to-local updates, route clearing, and inline replacement precedence.</p></div></div><div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/pipelines.ts:121</span></div><p><b>[SAME-CLASS] [P2] Recognize every supported explicit local endpoint alias</b> The adapter and stage schema accept <code>endpoint</code>, <code>endpointUrl</code>, <code>baseUrl</code> and <code>server</code>, but this predicate recognizes only <code>endpoint</code>/<code>server</code>. In an in-memory migrated database, an existing OpenCode stage with model <code>qwen-local</code> and either <code>parameters.endpointUrl</code> or <code>parameters.baseUrl</code> resolves to HomeLab, yet <code>{ refine: { effort: null } }</code> is rejected with the hosted provider/model requirement; the same edit succeeds for <code>endpoint</code>/<code>server</code>. Preserve the adapter's full explicit-local classification here and add regression coverage for all four accepted selections. Same-class count: two affected aliases at this one predicate, with <b>0 further code instances</b> found by comparing the endpoint/server predicates using <code>rg</code> in the schema, route validator and adapter resolver. Covering the entire set is a small validation/test change and does not materially grow this report.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed src/server/routes/pipelines.ts to recognize endpoint, endpointUrl, baseUrl and server, matching adapter dispatch. Parameterized catalog regressions cover creation and saved effort clearing for every alias.</p></div></div></li>
+<li><h3><span class="file">src/skills/install.ts</span></h3><p>Map OpenCode and home-lab stages to the native OpenCode skill alignment gate.</p></li>
+<li><h3><span class="file">src/skills/render.ts</span></h3><p>Render native OpenCode skills at its documented global skill path.</p></li>
+<li><h3><span class="file">src/supervisor/adapters/homelab.ts</span></h3><p>Use the shared native inline provider configuration and JSON invocation path for explicit local endpoints.</p></li>
+<li><h3><span class="file">src/supervisor/adapters/opencode.ts</span></h3><p>Run exact native provider/model/variant commands in the validated directory with session, event and error handling.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">34</span> <span class="del">  buildArgs(prompt: string, options?: OpenCodeExecuteOptions): string[] {</span>
+<span class="ln">35</span> <span class="del">    const args: string[] = [&#x27;run&#x27;];</span>
+<span class="ln">36</span> <span class="del"></span>
+<span class="ln">37</span> <span class="del">    const model = options?.model ?? this.options.model;</span>
+<span class="ln">38</span> <span class="del">    if (model) {</span>
+<span class="ln">39</span> <span class="del">      args.push(&#x27;--model&#x27;, model);</span>
+<span class="ln">40</span> <span class="del">    }</span>
+<span class="ln">41</span> <span class="del"></span>
+<span class="ln">42</span> <span class="del">    const extraArgs = options?.extraArgs ?? this.options.extraArgs;</span>
+<span class="ln">43</span> <span class="del">    if (extraArgs &amp;&amp; extraArgs.length &gt; 0) {</span>
+<span class="ln">44</span> <span class="del">      args.push(...extraArgs);</span>
+<span class="ln">45</span> <span class="del">    }</span>
+<span class="ln">46</span> <span class="del"></span>
+<span class="ln">47</span> <span class="del">    args.push(prompt);</span>
+<span class="ln">48</span> <span class="del">    return args;</span>
+<span class="ln">49</span> <span class="del">  }</span>
+<span class="ln">50</span> <span class="del"></span>
+<span class="ln">51</span> <span class="del">  /** The variables this adapter sets on top of the inherited environment. */</span>
+<span class="ln">52</span> <span class="del">  buildAddedEnv(options?: OpenCodeExecuteOptions): NodeJS.ProcessEnv {</span>
+<span class="ln">53</span> <span class="del">    const env: NodeJS.ProcessEnv = { ...options?.env };</span>
+<span class="ln">54</span> <span class="del"></span>
+<span class="ln">55</span> <span class="del">    const baseUrl = options?.baseUrl ?? this.options.baseUrl;</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">53</span> <span class="add">  buildArgs(prompt: string, options?: OpenCodeExecuteOptions, cwd?: string): string[] {</span>
+<span class="ln">54</span> <span class="add">    const args: string[] = [&#x27;run&#x27;];</span>
+<span class="ln">55</span> <span class="add"></span>
+<span class="ln">56</span> <span class="add">    const model = this.effectiveModel(options);</span>
+<span class="ln">57</span> <span class="add">    if (model) {</span>
+<span class="ln">58</span> <span class="add">      const problem = openCodeModelProblem(model);</span>
+<span class="ln">59</span> <span class="add">      if (problem) throw new Error(problem);</span>
+<span class="ln">60</span> <span class="add">      args.push(&#x27;--model&#x27;, model);</span>
+<span class="ln">61</span> <span class="add">    }</span>
+<span class="ln">62</span> <span class="add"></span>
+<span class="ln">63</span> <span class="add">    const variant = options?.reasoningEffort ?? this.options.reasoningEffort;</span>
+<span class="ln">64</span> <span class="add">    if (variant) args.push(&#x27;--variant&#x27;, variant);</span>
+<span class="ln">65</span> <span class="add">    if (options?.resumeSessionId) args.push(&#x27;--session&#x27;, options.resumeSessionId);</span>
+<span class="ln">66</span> <span class="add"></span>
+<span class="ln">67</span> <span class="add">    const extraArgs = options?.extraArgs ?? this.options.extraArgs;</span>
+<span class="ln">68</span> <span class="add">    if (extraArgs &amp;&amp; extraArgs.length &gt; 0) {</span>
+<span class="ln">69</span> <span class="add">      args.push(...extraArgs);</span>
+<span class="ln">70</span> <span class="add">    }</span>
+<span class="ln">71</span> <span class="add"></span>
+<span class="ln">72</span> <span class="add">    if (cwd) args.push(&#x27;--dir&#x27;, cwd);</span>
+<span class="ln">73</span> <span class="add">    args.push(&#x27;--format&#x27;, &#x27;json&#x27;, &#x27;--&#x27;, openCodePrompt(prompt));</span>
+<span class="ln">74</span> <span class="add">    return args;</span>
+<span class="ln">75</span> <span class="add">  }</span>
+<span class="ln">76</span> <span class="add"></span>
+<span class="ln">77</span> <span class="add">  private effectiveModel(options?: OpenCodeExecuteOptions): string | undefined {</span>
+<span class="ln">78</span> <span class="add">    const model = options?.model ?? this.options.model;</span>
+<span class="ln">79</span> <span class="add">    const baseUrl = options?.baseUrl ?? this.options.baseUrl;</span>
+<span class="ln">80</span> <span class="add">    return baseUrl &amp;&amp; model ? `baymax-local/${model}` : model;</span>
+<span class="ln">81</span> <span class="add">  }</span></code></pre></div></div><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">86</span> <span class="del">    const binary = options?.binaryPath ?? this.options.binaryPath ?? &#x27;opencode&#x27;;</span>
+<span class="ln">87</span> <span class="del">    const args = this.buildArgs(prompt, options);</span>
+<span class="ln">88</span> <span class="del">    const env = this.buildEnv(options);</span>
+<span class="ln">89</span> <span class="del">    const timeoutMs = options?.timeoutMs ?? this.options.timeoutMs;</span>
+<span class="ln">90</span> <span class="del">    options?.onInvocation?.(describeInvocation(binary, args, cwd, this.buildAddedEnv(options)));</span>
+<span class="ln">91</span> <span class="del"></span>
+<span class="ln">92</span> <span class="del">    const result = await this.supervisor.spawnProcess({</span>
+<span class="ln">93</span> <span class="del">      command: binary,</span>
+<span class="ln">94</span> <span class="del">      args,</span>
+<span class="ln">95</span> <span class="del">      cwd,</span>
+<span class="ln">96</span> <span class="del">      env,</span>
+<span class="ln">97</span> <span class="del">      timeoutMs,</span>
+<span class="ln">98</span> <span class="del">      onStdout: (chunk: string) =&gt; {</span>
+<span class="ln">99</span> <span class="del">        this.emit(&#x27;stdout&#x27;, chunk);</span>
+<span class="ln">100</span> <span class="del">        this.emit(&#x27;data:stdout&#x27;, chunk);</span>
+<span class="ln">101</span> <span class="del">        options?.onStdoutChunk?.(chunk);</span>
+<span class="ln">102</span> <span class="del">      },</span>
+<span class="ln">103</span> <span class="del">      onStderr: (chunk: string) =&gt; {</span>
+<span class="ln">104</span> <span class="del">        this.emit(&#x27;stderr&#x27;, chunk);</span>
+<span class="ln">105</span> <span class="del">        this.emit(&#x27;data:stderr&#x27;, chunk);</span>
+<span class="ln">106</span> <span class="del">        options?.onStderrChunk?.(chunk);</span>
+<span class="ln">107</span> <span class="del">      },</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">138</span> <span class="add">    const startedAt = Date.now();</span>
+<span class="ln">139</span> <span class="add">    const cancellationRevision = this.supervisor.getCancellationRevision();</span>
+<span class="ln">140</span> <span class="add"></span>
+<span class="ln">141</span> <span class="add">    const binary = options?.binaryPath ?? this.options.binaryPath ?? &#x27;opencode&#x27;;</span>
+<span class="ln">142</span> <span class="add">    const args = this.buildArgs(prompt, options, cwd);</span>
+<span class="ln">143</span> <span class="add">    const env = { ...this.buildEnv(options), PWD: cwd };</span>
+<span class="ln">144</span> <span class="add">    const timeoutMs =</span>
+<span class="ln">145</span> <span class="add">      options?.timeoutMs ?? this.options.timeoutMs ?? this.supervisor.options.defaultTimeoutMs;</span>
+<span class="ln">146</span> <span class="add">    const deadline = timeoutMs &amp;&amp; timeoutMs &gt; 0 ? startedAt + timeoutMs : undefined;</span>
+<span class="ln">147</span> <span class="add">    const stopped = (error?: OpenCodeModelRunError): HarnessExecutionResult | undefined =&gt; {</span>
+<span class="ln">148</span> <span class="add">      const canceled =</span>
+<span class="ln">149</span> <span class="add">        error?.result.canceled ||</span>
+<span class="ln">150</span> <span class="add">        cancellationRevision !== this.supervisor.getCancellationRevision();</span>
+<span class="ln">151</span> <span class="add">      const timedOut =</span>
+<span class="ln">152</span> <span class="add">        error?.phaseTimedOut === true || (deadline !== undefined &amp;&amp; Date.now() &gt;= deadline);</span>
+<span class="ln">153</span> <span class="add">      if (!canceled &amp;&amp; !timedOut) return undefined;</span>
+<span class="ln">154</span> <span class="add">      const message = canceled</span>
+<span class="ln">155</span> <span class="add">        ? &#x27;OpenCode execution canceled during model validation&#x27;</span>
+<span class="ln">156</span> <span class="add">        : &#x27;OpenCode execution timed out during model validation&#x27;;</span>
+<span class="ln">157</span> <span class="add">      return {</span>
+<span class="ln">158</span> <span class="add">        exitCode: canceled ? 130 : 124,</span>
+<span class="ln">159</span> <span class="add">        stdout: &#x27;&#x27;,</span>
+<span class="ln">160</span> <span class="add">        stderr: message,</span>
+<span class="ln">161</span> <span class="add">        errorText: message,</span>
+<span class="ln">162</span> <span class="add">        durationMs: Date.now() - startedAt,</span>
+<span class="ln">163</span> <span class="add">        timedOut,</span>
+<span class="ln">164</span> <span class="add">        signal: error?.result.signal ?? null,</span>
+<span class="ln">165</span> <span class="add">        processExitCode: error?.result.exitCode ?? null,</span>
+<span class="ln">166</span> <span class="add">      };</span>
+<span class="ln">167</span> <span class="add">    };</span>
+<span class="ln">168</span> <span class="add">    const stoppedBeforeValidation = stopped();</span>
+<span class="ln">169</span> <span class="add">    if (stoppedBeforeValidation) return stoppedBeforeValidation;</span>
+<span class="ln">170</span> <span class="add">    const model = this.effectiveModel(options);</span>
+<span class="ln">171</span> <span class="add">    if (model) {</span>
+<span class="ln">172</span> <span class="add">      const provider = model.slice(0, model.indexOf(&#x27;/&#x27;));</span>
+<span class="ln">173</span> <span class="add">      const runner = this.options.modelRunner ?? defaultOpenCodeModelRunner;</span>
+<span class="ln">174</span> <span class="add">      let models;</span>
+<span class="ln">175</span> <span class="add">      try {</span>
+<span class="ln">176</span> <span class="add">        models = parseOpenCodeModels(</span>
+<span class="ln">177</span> <span class="add">          await runner(binary, [&#x27;models&#x27;, provider, &#x27;--verbose&#x27;], cwd, env, {</span>
+<span class="ln">178</span> <span class="add">            supervisor: this.supervisor,</span>
+<span class="ln">179</span> <span class="add">            timeoutMs: deadline === undefined ? undefined : Math.max(1, deadline - Date.now()),</span>
+<span class="ln">180</span> <span class="add">          }),</span>
+<span class="ln">181</span> <span class="add">        );</span>
+<span class="ln">182</span> <span class="add">      } catch (error) {</span>
+<span class="ln">183</span> <span class="add">        const interrupted = stopped(error instanceof OpenCodeModelRunError ? error : undefined);</span>
+<span class="ln">184</span> <span class="add">        if (interrupted) return interrupted;</span>
+<span class="ln">185</span> <span class="add">        // eslint-disable-next-line preserve-caught-error -- Native provider errors may contain credentials.</span>
+<span class="ln">186</span> <span class="add">        throw new Error(</span>
+<span class="ln">187</span> <span class="add">          `OpenCode provider &quot;${provider}&quot; is unavailable or its model listing failed. Configure it with opencode auth login or its documented environment key, then refresh the model catalog.`,</span>
+<span class="ln">188</span> <span class="add">        );</span>
+<span class="ln">189</span> <span class="add">      }</span>
+<span class="ln">190</span> <span class="add">      const interrupted = stopped();</span>
+<span class="ln">191</span> <span class="add">      if (interrupted) return interrupted;</span>
+<span class="ln">192</span> <span class="add">      const selected = models.find((entry) =&gt; entry.model === model);</span>
+<span class="ln">193</span> <span class="add">      if (!selected)</span>
+<span class="ln">194</span> <span class="add">        throw new Error(</span>
+<span class="ln">195</span> <span class="add">          `OpenCode model &quot;${model}&quot; is unavailable on its configured provider; refresh the model catalog`,</span>
+<span class="ln">196</span> <span class="add">        );</span>
+<span class="ln">197</span> <span class="add">      const problem = openCodeSettingProblem(</span>
+<span class="ln">198</span> <span class="add">        selected,</span>
+<span class="ln">199</span> <span class="add">        options?.reasoningEffort ?? this.options.reasoningEffort,</span>
+<span class="ln">200</span> <span class="add">      );</span>
+<span class="ln">201</span> <span class="add">      if (problem) throw new Error(problem);</span>
+<span class="ln">202</span> <span class="add">    }</span>
+<span class="ln">203</span> <span class="add">    const interrupted = stopped();</span>
+<span class="ln">204</span> <span class="add">    if (interrupted) return interrupted;</span>
+<span class="ln">205</span> <span class="add">    options?.onInvocation?.(describeInvocation(binary, args, cwd, this.buildAddedEnv(options)));</span>
+<span class="ln">206</span> <span class="add"></span>
+<span class="ln">207</span> <span class="add">    const session = new ResumedSessionGuard(options?.resumeSessionId);</span>
+<span class="ln">208</span> <span class="add">    const events = new HarnessEventStream(createOpenCodeEventParser(), {</span>
+<span class="ln">209</span> <span class="add">      onEvent: (event) =&gt; {</span>
+<span class="ln">210</span> <span class="add">        session.observe(event);</span>
+<span class="ln">211</span> <span class="add">        options?.onEvent?.(event);</span>
+<span class="ln">212</span> <span class="add">      },</span>
+<span class="ln">213</span> <span class="add">      onText: (text) =&gt; {</span>
+<span class="ln">214</span> <span class="add">        this.emit(&#x27;stdout&#x27;, text);</span>
+<span class="ln">215</span> <span class="add">        this.emit(&#x27;data:stdout&#x27;, text);</span>
+<span class="ln">216</span> <span class="add">        options?.onStdoutChunk?.(text);</span>
+<span class="ln">217</span> <span class="add">      },</span>
+<span class="ln">218</span> <span class="add">    });</span>
+<span class="ln">219</span> <span class="add"></span>
+<span class="ln">220</span> <span class="add">    const stoppedBeforeRun = stopped();</span>
+<span class="ln">221</span> <span class="add">    if (stoppedBeforeRun) return stoppedBeforeRun;</span>
+<span class="ln">222</span> <span class="add"></span>
+<span class="ln">223</span> <span class="add">    const result = await this.supervisor.spawnProcess({</span>
+<span class="ln">224</span> <span class="add">      command: binary,</span>
+<span class="ln">225</span> <span class="add">      args,</span>
+<span class="ln">226</span> <span class="add">      cwd,</span>
+<span class="ln">227</span> <span class="add">      env,</span>
+<span class="ln">228</span> <span class="add">      timeoutMs: deadline === undefined ? timeoutMs : Math.max(1, deadline - Date.now()),</span>
+<span class="ln">229</span> <span class="add">      onSpawn: (process) =&gt; session.attach(process),</span>
+<span class="ln">230</span> <span class="add">      onStdout: (chunk: string) =&gt; events.push(chunk),</span></code></pre></div></div><div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review · round 3</span> <span class="rn-loc">src/supervisor/adapters/opencode.ts:148</span></div><p><b>[SAME-CLASS] [P2] Include native model validation in the phase deadline and cancellation lifecycle</b> The new awaited <code>models &lt;provider&gt; --verbose</code> call finishes before the stage's supervisor timer starts. Its detached child in <code>src/supervisor/opencodeModels.ts:24</code> uses its own fixed 10-second bound and is absent from the phase supervisor. An offline fake native CLI delayed its valid listing by 350 ms, then changed a disposable report's badge in <code>run</code>. Through the real <code>runRefinementPhase</code> with <code>parameters.timeoutMs=100</code>, hosted OpenCode returned <code>success=true</code>, <code>shouldHalt=false</code> and <code>Ready</code> after <b>585 ms</b> while reporting only <b>52 ms</b>; the supported home-lab Qwen path did the same after <b>575 ms</b>, reporting <b>40 ms</b>. Thus a phase can start repository work after its deadline and be accepted as successful. A separate adapter reproduction found zero active supervisor processes during the listing and <code>cancelAll()</code> canceled none; its run subsequently started. The queue coordinator's interruption listener does kill a later supervised run, so this finding does <em>not</em> claim queue abort permits later paid agent work, but the in-flight listing itself remains outside cancellation. Include validation in the shared execution deadline/lifecycle, stop or cancel its process group, and prevent dispatch once the deadline/cancellation is reached; keep the strict complete-output and standalone discovery bounds. Add offline regressions for a slow listing, cancellation during listing, no subsequent agent dispatch, and inherited local execution. Evidence: <code>/tmp/baymax-opencode-review-3-preflight.log</code>. Further instances: <b>1 additional adapter</b> (<code>HomeLabAdapter.execute</code> inherits this shared path), <b>4 additional phase consumers</b> (implement, review, rework and reply beyond the refinement reproduction), and <b>0 independent implementations of native execution model preflight</b>. Counted with <code>rg</code> for <code>defaultOpenCodeModelRunner</code>, <code>modelRunner</code>, <code>spawnProcess</code> and <code>adapter.execute</code>, then reading the subclass, five phase callers, supervisor and coordinator interruption hook. The full affected set fits a bounded change to this shared preflight/deadline lifecycle with regressions; it does not require meaningful scope growth, a home-lab registry, or broader catalog policy.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed the shared native listing runner to use the phase ProcessSupervisor, private descriptor capture, bounded quiet stderr and the remaining phase budget. Cancellation/kill intent survives a graceful zero exit; batch cancellation is checked between validation and dispatch. OpenCode blocks dispatch after cancellation/deadline, spends listing time from the run budget and reports total elapsed duration. All inherited HomeLab execution and phase/reply callers use this path. Fifteen offline regressions cover all four phases on both adapters, listing cancellation with a zero exit, remaining-budget enforcement, successful duration, cancellation between processes, graceful agent cancellation and private error-output bounds. Standalone discovery retains the ten-second/4MiB bounds and complete-output capture.</p></div></div></li>
+<li><h3><span class="file">src/supervisor/compatibility.ts</span></h3><p>Check JSON, directory, model, variant and session flags against the installed OpenCode CLI.</p></li>
+<li><h3><span class="file">src/supervisor/events.ts</span></h3><p>Normalize observed OpenCode tool, text, session, error and per-step usage events while preserving original envelopes.</p></li>
+<li><h3><span class="file">src/supervisor/invocation.ts</span></h3><p>Redact inline provider configuration, including any user-defined literal credential.</p></li>
+<li><h3><span class="file">src/supervisor/modelDiscovery.ts</span></h3><p>Add strict refreshed OpenCode model listing as a catalog source; failed or malformed results remain non-authoritative.</p></li>
+<li><h3><span class="file">src/supervisor/modelVerification.ts</span></h3><p>Record the effort that a verification actually executed.</p></li>
+<li><h3><span class="file">src/supervisor/types.ts</span></h3><p>Expose model-runner injection and reasoning variant options to the native adapter.</p></li>
+<li><h3><span class="file">test/harness-compatibility.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/harness-events.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/harness-invocation-record.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/harness-smoke.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/homelab-adapter.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/model-catalog.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/opencode-adapter.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/release-gate-e2e.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/skill-alignment.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/skill-start-check.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/stage-sandbox.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/ui-halt-modal.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/ui-pipeline-editor-sandbox.test.tsx</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/ui-pipeline-editor.test.tsx</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/ui-reply-availability.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/ui-skill-alignment.test.tsx</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3><p>Retain stage parameters and top-level overrides already returned by the API, so provider edits can change the effective route.</p></li>
+<li><h3><span class="file">ui/src/components/PipelineEditor.tsx</span></h3><p>Filter qualified models by provider, show per-model variants and tested settings, and clear stale variants on supported stage updates.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">475</span> <span class="del">                    disabled={entry.verificationStatus === &#x27;failed&#x27;}</span>
+<span class="ln">476</span> <span class="del">                    title={entry.verificationError}</span>
+<span class="ln">477</span> <span class="del">                  &gt;</span>
+<span class="ln">478</span> <span class="del">                    {entry.displayName ?? entry.model} ·{&#x27; &#x27;}</span>
+<span class="ln">479</span> <span class="del">                    {entry.verificationStatus === &#x27;failed&#x27;</span>
+<span class="ln">480</span> <span class="del">                      ? `failed: ${entry.verificationError ?? &#x27;rejected&#x27;}`</span>
+<span class="ln">481</span> <span class="del">                      : (entry.verificationStatus ?? &#x27;unverified&#x27;)}</span>
+<span class="ln">482</span> <span class="del">                  &lt;/option&gt;</span>
+<span class="ln">483</span> <span class="del">                ))}</span>
+<span class="ln">484</span> <span class="del">              &lt;/select&gt;</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">586</span> <span class="add">                      disabled={</span>
+<span class="ln">587</span> <span class="add">                        entry.verificationStatus === &#x27;failed&#x27; ||</span>
+<span class="ln">588</span> <span class="add">                        entry.capabilities?.toolCall === false ||</span>
+<span class="ln">589</span> <span class="add">                        (hosted &amp;&amp; entry.stale === true)</span>
+<span class="ln">590</span> <span class="add">                      }</span>
+<span class="ln">591</span> <span class="add">                      title={entry.verificationError}</span>
+<span class="ln">592</span> <span class="add">                    &gt;</span>
+<span class="ln">593</span> <span class="add">                      {entry.displayName ?? entry.model} ·{&#x27; &#x27;}</span>
+<span class="ln">594</span> <span class="add">                      {hosted &amp;&amp; entry.stale</span>
+<span class="ln">595</span> <span class="add">                        ? &#x27;retired — unavailable in the current provider listing&#x27;</span>
+<span class="ln">596</span> <span class="add">                        : entry.verificationStatus === &#x27;failed&#x27;</span>
+<span class="ln">597</span> <span class="add">                          ? `failed: ${entry.verificationError ?? &#x27;rejected&#x27;}`</span>
+<span class="ln">598</span> <span class="add">                          : hosted &amp;&amp;</span>
+<span class="ln">599</span> <span class="add">                              entry.verificationStatus === &#x27;verified&#x27; &amp;&amp;</span>
+<span class="ln">600</span> <span class="add">                              (entry.verifiedEffort ?? &#x27;&#x27;) !== stage.effort</span>
+<span class="ln">601</span> <span class="add">                            ? &#x27;unverified for this variant&#x27;</span>
+<span class="ln">602</span> <span class="add">                            : (entry.verificationStatus ?? &#x27;unverified&#x27;)}</span>
+<span class="ln">603</span> <span class="add">                      {hosted &amp;&amp; entry.verificationStatus === &#x27;verified&#x27;</span>
+<span class="ln">604</span> <span class="add">                        ? ` · ${entry.stale ? &#x27;historically tested&#x27; : &#x27;tested&#x27;} ${entry.verifiedEffort ?? &#x27;CLI default&#x27;}`</span>
+<span class="ln">605</span> <span class="add">                        : &#x27;&#x27;}</span>
+<span class="ln">606</span> <span class="add">                    &lt;/option&gt;</span>
+<span class="ln">607</span> <span class="add">                  ))}</span>
+<span class="ln">608</span> <span class="add">              &lt;/select&gt;</span>
+<span class="ln">609</span> <span class="add">            &lt;/label&gt;</span>
+<span class="ln">610</span> <span class="add">            {efforts.length &gt; 0 &amp;&amp; (</span></code></pre></div></div><div class="diff-split" data-rework="hosted-route"><div class="ds-col ds-old"><div class="ds-h">Before — saved parameters retained</div><pre><code><span class="ln">196</span> <span class="del">      const patch: Record&lt;string, unknown&gt; = {};</span>
+<span class="ln">197</span> <span class="del">      if (now.effort !== was.effort &amp;&amp; now.effort) patch.effort = now.effort;</span>
+<span class="ln">198</span> <span class="del">      if ((now.sandbox ?? &#x27;&#x27;) !== (was.sandbox ?? &#x27;&#x27;)) patch.sandbox = now.sandbox || null;</span>
+<span class="ln">199</span> <span class="del">      Object.assign(patch, skill);</span>
+<span class="ln">200</span> <span class="del">      if (Object.keys(patch).length &gt; 0) body[name] = patch;</span>
+<span class="ln">201</span> <span class="del">    }</span>
+<span class="ln">202</span> <span class="del">  }</span>
+<span class="ln">203</span> <span class="del">  return body;</span>
+<span class="ln">204</span> <span class="del">}</span>
+<span class="ln">205</span> <span class="del"></span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After — deliberate provider transition</div><pre><code><span class="ln">219</span> <span class="add">      now.harness.toLowerCase() === &#x27;opencode&#x27; &amp;&amp;</span>
+<span class="ln">220</span> <span class="add">      isNativeModel(now.model) &amp;&amp;</span>
+<span class="ln">221</span> <span class="add">      (now.nativeProvider || now.harness !== was.harness || now.model !== was.model)</span>
+<span class="ln">222</span> <span class="add">    ) {</span>
+<span class="ln">223</span> <span class="add">      const parameters = stageParameters(original, name);</span>
+<span class="ln">224</span> <span class="add">      if (hasLocalRoute(parameters)) {</span>
+<span class="ln">225</span> <span class="add">        // Inline parameters replace the complete saved override for this phase. Keep its</span>
+<span class="ln">226</span> <span class="add">        // timeout while removing all aliases that would defeat a native provider choice.</span>
+<span class="ln">227</span> <span class="add">        body[name] = {</span>
+<span class="ln">228</span> <span class="add">          ...(body[name] as Record&lt;string, unknown&gt; | undefined),</span>
+<span class="ln">229</span> <span class="add">          parameters: Object.fromEntries(</span>
+<span class="ln">230</span> <span class="add">            Object.entries(parameters).filter(([key]) =&gt; !LOCAL_SELECTORS.includes(key)),</span>
+<span class="ln">231</span> <span class="add">          ),</span>
+<span class="ln">232</span> <span class="add">        };</span>
+<span class="ln">233</span> <span class="add">      }</span>
+<span class="ln">234</span> <span class="add">    }</span>
+<span class="ln">235</span> <span class="add">  }</span>
+<span class="ln">236</span> <span class="add">  return body;</span>
+<span class="ln">237</span> <span class="add">}</span>
+<span class="ln">238</span> <span class="add"></span>
+<span class="ln">239</span> <span class="add">/**</span>
+<span class="ln">240</span> <span class="add"> * The server merges stage fields and can&#x27;t store an empty effort, so an edit can&#x27;t clear one:</span>
+<span class="ln">241</span> <span class="add"> * a stage left on &quot;Default&quot; would keep its saved effort, possibly one its new model rejects.</span>
+<span class="ln">242</span> <span class="add"> * Where the stage offers efforts, the user must pick one instead.</span></code></pre></div></div><div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:498</span></div><p><b>[SAME-CLASS] [P2] Make hosted provider edits change the effective route</b> The new provider UI treats every <code>opencode</code> stage as hosted, while the editor form/request omits saved endpoint/server parameters. On the seeded <code>Economy Local</code> refine stage, selecting <code>openrouter/qwen/qwen3.7-flash</code> produces <code>{ refine: { harness: &quot;opencode&quot;, model: &quot;openrouter/qwen/qwen3.7-flash&quot;, effort: null } }</code>. The real API accepts it with <code>200</code>, retains <code>parameters.endpoint=http://llm-server:8080</code>, resolves <code>HomeLab OpenCode</code> and builds <code>--model baymax-local/openrouter/qwen/qwen3.7-flash</code>. The provider the UI just selected therefore does not receive the run. Retain enough effective parameter state to distinguish explicit local stages and make a deliberate hosted-provider change clear the old local routing selectors (preserving unrelated settings such as timeout), or provide an explicit route transition with accurate UI state. Prove an edited local stage dispatches to the chosen hosted provider and that an unchanged local stage retains its route. Evidence uses the current editor helper functions extracted from their TypeScript AST, the actual HTTP route/store and adapter resolver; no CLI/provider was invoked. Further instances: <b>0 additional editable provider selectors</b>, found with <code>rg</code> for <code>Choose a provider</code>, <code>hosted</code> and capability provider references across <code>ui/src</code>. This one component serves all four phases and preserves any of the four accepted local selector aliases. Covering that complete set needs bounded editor/request handling and regressions, not server management/discovery, and does not materially expand this implementation.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>The editor now shows explicit local routing and records deliberate native-provider selections. Hosted choices replace the phase parameter object, removing all four local selector aliases and preserving timeout. New UI/API/store/resolver regressions cover all phases/selectors, unchanged local edits, and deliberately choosing the same model ID. PipelineListView types now retain the parameters and stageOverrides the API already returns.</p></div></div><div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:531</span></div><p><b>[SAME-CLASS] [P2] Separate retired OpenCode choices from current verification</b> A successful refreshed listing that stops reporting a provider/model sets its discovered row to <code>stale: true</code> while retaining historical verification. This new OpenCode option rendering ignores that field. A disposable database refresh followed by a server-rendered editor produced a selectable option reading <code>Removed Qwen · verified · tested CLI default</code> for the removed model. This contradicts checked acceptance criterion 2: unavailable models must not be presented as verified choices. Explicitly label retired OpenCode entries as unavailable/historically tested, prevent choosing them as a new current model, and retain the saved selection when editing an existing pipeline. Add a refresh-removal/editor regression; do not solve this by losing verification history. Same-class count: <b>0 further OpenCode choice-rendering sites</b>, determined by searching <code>verificationStatus</code>, <code>verifiedEffort</code> and <code>.stale</code> across the UI. <code>PipelineListView</code> already identifies stale entries. Covering all affected OpenCode entries here does not materially grow the report; broader catalog lifecycle policy remains outside this change.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed PipelineEditor to disable retired OpenCode choices and label their result as unavailable and historically tested while retaining an existing saved selection. New hosted choices are rejected by route validation after authoritative removal. Database refresh/editor and catalog regressions preserve verification history and prove this behavior for discovered and pipeline-registered native IDs, including reappearance. Registered bare local models and partial/failed native listings retain their previous state.</p></div></div></li>
+<li><h3><span class="file">ui/src/components/SkillAlignment.tsx</span></h3><p>Show OpenCode alignment and reuse it for home-lab stages.</p></li>
+<li><h3><span class="file">ui/src/replyAvailability.ts</span></h3><p>Offer session replies for the verified OpenCode/home-lab continuation interface.</p></li>
+<li><h3><span class="file">src/db/migrations/021_model_capabilities.ts</span></h3><p>Add capability and tested-effort columns through a forward, reversible SQLite migration.</p></li>
+<li><h3><span class="file">src/supervisor/opencodeModels.ts</span></h3><p>Capture complete bounded native listings through private descriptors under the phase supervisor/deadline, keep metadata stderr quiet/bounded and parse only allowlisted public metadata. Standalone catalog discovery keeps its separate ten-second bound.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="com">— new file —</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">36</span> <span class="add">export const defaultOpenCodeModelRunner: OpenCodeModelRunner = async (</span>
+<span class="ln">37</span> <span class="add">  binary,</span>
+<span class="ln">38</span> <span class="add">  args,</span>
+<span class="ln">39</span> <span class="add">  cwd,</span>
+<span class="ln">40</span> <span class="add">  env,</span>
+<span class="ln">41</span> <span class="add">  options,</span>
+<span class="ln">42</span> <span class="add">) =&gt; {</span>
+<span class="ln">43</span> <span class="add">  // OpenCode 1.18.35 can exit before its pipe buffer drains. A private file descriptor</span>
+<span class="ln">44</span> <span class="add">  // gives its native model listing synchronous output without accepting truncated metadata.</span>
+<span class="ln">45</span> <span class="add">  const directory = mkdtempSync(path.join(tmpdir(), &#x27;baymax-opencode-models-&#x27;));</span>
+<span class="ln">46</span> <span class="add">  const output = path.join(directory, &#x27;models.txt&#x27;);</span>
+<span class="ln">47</span> <span class="add">  const descriptor = openSync(output, &#x27;w&#x27;, 0o600);</span>
+<span class="ln">48</span> <span class="add">  const supervisor = options?.supervisor ?? new ProcessSupervisor();</span>
+<span class="ln">49</span> <span class="add">  let active: ActiveProcess | undefined;</span>
+<span class="ln">50</span> <span class="add">  let failure: string | undefined;</span>
+<span class="ln">51</span> <span class="add">  const bound = setInterval(() =&gt; {</span>
+<span class="ln">52</span> <span class="add">    if (statSync(output).size &gt; OPENCODE_LIST_MAX_BYTES) {</span>
+<span class="ln">53</span> <span class="add">      failure = &#x27;OpenCode model listing exceeded its output limit&#x27;;</span>
+<span class="ln">54</span> <span class="add">      active?.kill(&#x27;SIGKILL&#x27;);</span>
+<span class="ln">55</span> <span class="add">    }</span>
+<span class="ln">56</span> <span class="add">  }, 25);</span>
+<span class="ln">57</span> <span class="add">  try {</span>
+<span class="ln">58</span> <span class="add">    const result = await supervisor.spawnProcess({</span>
+<span class="ln">59</span> <span class="add">      command: binary,</span>
+<span class="ln">60</span> <span class="add">      args,</span>
+<span class="ln">61</span> <span class="add">      cwd,</span>
+<span class="ln">62</span> <span class="add">      env,</span>
+<span class="ln">63</span> <span class="add">      timeoutMs: Math.min(options?.timeoutMs ?? OPENCODE_LIST_TIMEOUT_MS, OPENCODE_LIST_TIMEOUT_MS),</span>
+<span class="ln">64</span> <span class="add">      stdoutFileDescriptor: descriptor,</span>
+<span class="ln">65</span> <span class="add">      maxStderrBytes: OPENCODE_LIST_MAX_BYTES,</span>
+<span class="ln">66</span> <span class="add">      quiet: true,</span>
+<span class="ln">67</span> <span class="add">      onSpawn: (process) =&gt; {</span>
+<span class="ln">68</span> <span class="add">        active = process;</span>
+<span class="ln">69</span> <span class="add">      },</span>
+<span class="ln">70</span> <span class="add">    });</span>
+<span class="ln">71</span> <span class="add">    if (statSync(output).size &gt; OPENCODE_LIST_MAX_BYTES)</span>
+<span class="ln">72</span> <span class="add">      failure = &#x27;OpenCode model listing exceeded its output limit&#x27;;</span>
+<span class="ln">73</span> <span class="add">    if (result.outputLimitExceeded)</span>
+<span class="ln">74</span> <span class="add">      failure = &#x27;OpenCode model listing exceeded its error output limit&#x27;;</span>
+<span class="ln">75</span> <span class="add">    if (failure || result.timedOut || result.canceled || result.exitCode !== 0) {</span>
+<span class="ln">76</span> <span class="add">      const message =</span>
+<span class="ln">77</span> <span class="add">        failure ??</span>
+<span class="ln">78</span> <span class="add">        (result.timedOut</span>
+<span class="ln">79</span> <span class="add">          ? &#x27;OpenCode model listing timed out&#x27;</span>
+<span class="ln">80</span> <span class="add">          : result.canceled</span>
+<span class="ln">81</span> <span class="add">            ? &#x27;OpenCode model listing canceled&#x27;</span>
+<span class="ln">82</span> <span class="add">            : `OpenCode model listing exited ${result.exitCode}`);</span>
+<span class="ln">83</span> <span class="add">      throw new OpenCodeModelRunError(</span>
+<span class="ln">84</span> <span class="add">        message,</span>
+<span class="ln">85</span> <span class="add">        // An output-bound kill is a listing failure, rather than a user cancellation.</span>
+<span class="ln">86</span> <span class="add">        failure ? { ...result, canceled: false } : result,</span>
+<span class="ln">87</span> <span class="add">        result.timedOut &amp;&amp;</span>
+<span class="ln">88</span> <span class="add">          options?.timeoutMs !== undefined &amp;&amp;</span>
+<span class="ln">89</span> <span class="add">          options.timeoutMs &lt;= OPENCODE_LIST_TIMEOUT_MS,</span>
+<span class="ln">90</span> <span class="add">      );</span>
+<span class="ln">91</span> <span class="add">    }</span>
+<span class="ln">92</span> <span class="add">    return readFileSync(output, &#x27;utf8&#x27;);</span>
+<span class="ln">93</span> <span class="add">  } finally {</span>
+<span class="ln">94</span> <span class="add">    clearInterval(bound);</span>
+<span class="ln">95</span> <span class="add">    if (!options?.supervisor) supervisor.destroy();</span>
+<span class="ln">96</span> <span class="add">    closeSync(descriptor);</span>
+<span class="ln">97</span> <span class="add">    rmSync(directory, { recursive: true, force: true });</span>
+<span class="ln">98</span> <span class="add">  }</span>
+<span class="ln">99</span> <span class="add">};</span>
+<span class="ln">100</span> <span class="add"></span></code></pre></div></div></li>
+<li><h3><span class="file">test/fixtures/harness-events/opencode-stream.jsonl</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/opencode-catalog.test.ts</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">test/ui-opencode-providers.test.tsx</span></h3><p>Cover OpenCode native execution and update the related integration expectations.</p></li>
+<li><h3><span class="file">src/supervisor/supervisor.ts</span></h3><p>Track explicit cancellation even when a child exits zero, detect cancellation between consecutive processes, and support private stdout descriptor/bounded quiet stderr for metadata queries. Ordinary streamed processes retain their existing output path.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">143</span> <span class="del">  async cancelAll(options?: CancellationOptions): Promise&lt;Map&lt;string, CancellationResult&gt;&gt; {</span>
+<span class="ln">144</span> <span class="del">    const results = new Map&lt;string, CancellationResult&gt;();</span>
+<span class="ln">145</span> <span class="del">    const promises: Promise&lt;void&gt;[] = [];</span>
+<span class="ln">146</span> <span class="del"></span>
+<span class="ln">147</span> <span class="del">    for (const [id] of this.activeProcesses) {</span>
+<span class="ln">148</span> <span class="del">      promises.push(</span>
+<span class="ln">149</span> <span class="del">        this.cancelProcess(id, options).then((res) =&gt; {</span>
+<span class="ln">150</span> <span class="del">          results.set(id, res);</span>
+<span class="ln">151</span> <span class="del">        }),</span>
+<span class="ln">152</span> <span class="del">      );</span>
+<span class="ln">153</span> <span class="del">    }</span>
+<span class="ln">154</span> <span class="del"></span>
+<span class="ln">155</span> <span class="del">    await Promise.all(promises);</span>
+<span class="ln">156</span> <span class="del">    return results;</span>
+<span class="ln">157</span> <span class="del">  }</span>
+<span class="ln">158</span> <span class="del"></span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">153</span> <span class="add">  async cancelAll(options?: CancellationOptions): Promise&lt;Map&lt;string, CancellationResult&gt;&gt; {</span>
+<span class="ln">154</span> <span class="add">    this.cancellationRevision++;</span>
+<span class="ln">155</span> <span class="add">    const results = new Map&lt;string, CancellationResult&gt;();</span>
+<span class="ln">156</span> <span class="add">    const promises: Promise&lt;void&gt;[] = [];</span>
+<span class="ln">157</span> <span class="add"></span>
+<span class="ln">158</span> <span class="add">    for (const [id] of this.activeProcesses) {</span>
+<span class="ln">159</span> <span class="add">      promises.push(</span>
+<span class="ln">160</span> <span class="add">        this.cancelProcess(id, options).then((res) =&gt; {</span>
+<span class="ln">161</span> <span class="add">          results.set(id, res);</span>
+<span class="ln">162</span> <span class="add">        }),</span>
+<span class="ln">163</span> <span class="add">      );</span>
+<span class="ln">164</span> <span class="add">    }</span>
+<span class="ln">165</span> <span class="add"></span>
+<span class="ln">166</span> <span class="add">    await Promise.all(promises);</span>
+<span class="ln">167</span> <span class="add">    return results;</span>
+<span class="ln">168</span> <span class="add">  }</span>
+<span class="ln">169</span> <span class="add"></span></code></pre></div></div></li>
+<li><h3><span class="file">test/opencode-execution-lifecycle.test.ts</span></h3><p>Fifteen native offline regressions prove phase timeouts and cancellation prevent dispatch, all four hosted/local phases leave the report unchanged, listing time reduces the run budget, duration includes validation, and private metadata output remains bounded.</p></li>
+</ol>
+
+  <h2>Focus areas for review</h2><div class="grid grid-2"><div class="card"><h3>Provider and capability identity</h3><p>Qualified IDs and variants are preserved, known incompatible settings stop before dispatch, and only safe metadata can persist. Native 1.18.35 listing truncation required a private file descriptor; failures and oversized output never replace a source.</p></div><div class="card"><h3>Skills, sessions and local compatibility</h3><p>Inspect exact directory selection, the native skill-tool instruction, session mismatch guard and per-invocation usage. Local routing is explicit; structured outcome-schema reports remain visibly unavailable because this CLI has no supported headless schema flag.</p></div></div><h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody><tr><td>Full local CI</td><td>npm run ci: typecheck, lint, format, UI/server build and 137 files / 2262 tests passed. Log: /tmp/baymax-opencode-rework-3-ci-2.log.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Provider selection and errors</td><td>Exact hosted Qwen/Gemma/direct-provider IDs, explicit local routing, invalid provider/model/variant, missing-provider failures and secret redaction.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Events and supervision</td><td>Observed JSON recording, tool calls/results, session mismatch, native-zero protocol errors, per-step usage/cost, timeout and cancellation. Native model validation shares the phase deadline/supervisor; no agent dispatch follows timeout/cancellation, including graceful zero exits and inherited local phases. Duration includes validation.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Discovery and editor</td><td>Bounded complete listing, safe metadata, non-authoritative errors, verification invalidation, provider filtering, tested-variant labels, registered/discovered retirement and reappearance. Real UI/API/store/resolver checks cover all four phases, four local selectors and inline/top-level override precedence.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Live native phase and reply</td><td>2026-10-10: OpenCode 1.18.35; 525 models across five configured providers; openrouter/qwen/qwen3.7-flash changed a disposable report to Ready, then returned CONTINUED in the same session.</td><td><span class="badge badge--warn">Manual</span></td></tr><tr><td>Scope limitation</td><td>DeepSeek shares the native provider mechanism but was not live-tested without its credential. Configurable local discovery is ADHOC·4; common upgrade suggestions are ADHOC·2.</td><td><span class="badge badge--warn">Manual</span></td></tr></tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-10-10 after independent review at confidence 94; manual QA waived by drain-task-catalog loop policy.</p>
+  <div class="callout callout--good">
+    <b>Review 2026-10-10 — confidence 94 — Approved → QA</b>
+    <p>Independent round 4: no blocking findings. All four checked acceptance criteria have supporting implementation and tests. The native validation deadline/cancellation blocker and the earlier routing/retirement blockers are resolved; full local CI is green. Awaiting your manual QA before <code>$commit-push-task</code>. This additional review uses the owner's explicit authorization and preserves the earlier audit.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-10-10</b><p>Round 3: native model validation and agent execution now share the phase supervisor and deadline. One blocker fixed, one evidence note answered; all nine notes have replies. Fifteen native offline regressions added; full CI passed 137 files / 2262 tests. Owner authorized one additional independent review round after the earlier cap halt; previous audit remains intact.</p></div>
+  
+  <div class="callout callout--bad">
+    <b>Review 2026-10-10 — confidence 89 — Changes requested</b>
+    <p>Round 3: the complete routing and retirement rework is independently validated, and full local CI is green. A new offline reproduction shows that the native model preflight is outside the stage deadline and supervisor. Both hosted OpenCode and inherited home-lab refinement can change a report to Ready and succeed after their configured time limit has expired. One scoped execution-lifecycle blocker remains in acceptance criterion 4; report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good"><b>Review feedback addressed 2026-10-10</b><p>Round 2 routing fixes cover all four phases, four local selectors and both accepted parameter forms. The editor clears local routing on a native-provider choice while retaining unrelated settings. Retirement checks cover discovered and registered native models without losing history. All seven review notes have replies; full local CI passed 136 files / 2247 tests. Awaiting independent re-review.</p></div>
+
+  
+  <div class="callout callout--bad">
+    <b>Review 2026-10-10 — confidence 87 — Changes requested</b>
+    <p>Round 2: the earlier endpoint-alias and retired-choice blockers are resolved, and full local CI is green. Two further routing regressions remain: top-level local overrides are misclassified during pipeline validation, and choosing a hosted provider on an existing local stage preserves its hidden local route. Report returned to In progress; the new inline notes below the relevant code identify the scoped fixes.</p>
+  </div>
+
+<div class="callout callout--good"><b>Review feedback addressed 2026-10-10</b><p>Two findings fixed, two general notes answered without expanding scope. Full local CI passed 136 files / 2210 tests (243.00s); ready for re-review.</p></div>
+
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-10 — confidence 86 — Changes requested</b>
+    <p>The native adapter, skills, events and safe discovery are backed by automated and supplied live evidence. Two blocking regressions remain: supported explicit-local aliases fail valid pipeline edits, and retired OpenCode models are still offered as currently verified. Report returned to In progress; details are inline above.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  
+
+
+  <div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div><p><b>[ADJACENT] Evidence and review assumptions</b> Independent <code>npm run ci</code> passed typecheck, lint, format, UI/server build and all 136 files / 2204 tests (245.69s); log: <code>/tmp/baymax-opencode-review-round-1-ci.log</code>. <code>git diff --check</code> passed. All four checked criteria have supporting implementation/tests; the two inline findings identify incomplete edge cases in criteria 2 and 3. Supplied disposable live evidence establishes OpenCode 1.18.35, 525 models/five providers, exact <code>openrouter/qwen/qwen3.7-flash</code> dispatch, skill-tool execution, a Ready badge, and a CONTINUED reply in the same session. Native JSON usage stays per invocation and process exit remains separately recorded. Direct providers share the qualified-ID mechanism; no live DeepSeek claim is assumed. This review made no live provider call and did not inspect credentials. The <a href="https://opencode.ai/docs/cli/">official CLI documentation</a>, <a href="https://opencode.ai/docs/providers/">provider documentation</a> and <a href="https://opencode.ai/docs/skills/">skill documentation</a> support the chosen interfaces and skill location. Home-lab registry/discovery, Anthropic connectivity and common upgrade suggestions remain separate reports. No human decision is required to resolve these findings.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>The evidence and scope assumptions are retained. Both scoped blockers have been fixed; DeepSeek access is still not claimed without its credential, and subsequent home-lab registry and common suggestion work remain separate reports.</p></div></div>
+  <div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div><p>FOLLOW-UP TASK: <b>[ADJACENT] Synchronize living vision and architecture capability guidance</b> Update the current capability descriptions and M8 flows in <code>docs/vision.html</code> and <code>docs/architecture.html</code> to reflect OpenCode/home-lab skill alignment, JSON events and session replies. They still say no skill is written or checked and describe replies as Claude/Codex only. Retain dated decision history with a clear amendment, and keep unsupported structured outcome reports explicit. README documents this report's behavior adequately; this broader living-document reconciliation is nonblocking and requires no new report file here.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Accepted as separate living-document reconciliation. The drain will fold this into the existing set-scoped capability documentation follow-up if its scope already covers these documents, or file an Open task after this implementation ships. No architecture or vision edit is included in this bundle.</p></div></div>
+
+  <div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">general</span></div><p><b>[ADJACENT] Independent round 2 evidence and scope assumptions</b> <code>npm run ci</code> passed typecheck, lint, Prettier, UI/server build and all <b>136 files / 2210 tests</b>, exit 0 (Vitest 190.07s); log: <code>/tmp/baymax-opencode-review-round-2-ci.log</code>. Runtime was the available <code>Node 25.2.1</code>/<code>npm 11.17.0</code>, satisfying <code>package.json</code>'s Node &gt;=22 requirement; the README/.nvmrc recommendation is Node 22, and that runtime was not available or installed for this review. <code>git diff --check</code> passed. Canonical project inputs/outputs remained in the frozen <code>/Users/sandroalmeida/projects/baymax-dev</code> Git root on <code>main</code>. The four checked criteria are backed by the native adapter, strict capability/provenance listing, forward migration, phase skill alignment, structured event recording, same-session guard, usage, provider editor and disposable fixture tests; the new notes identify incomplete provider/route transitions in criteria 1 and 3. The prior two blockers were independently rechecked: all inline endpoint aliases are recognized, and removed discovered models are unavailable/historically tested, disabled as new choices, retained for saved edits and rejected as new API selections. Supplied live evidence still supports OpenCode 1.18.35, 525 models/five providers, the exact OpenRouter Qwen phase/Ready result and a same-session CONTINUED reply; this review did not repeat a live/paid call or inspect credentials. Direct-provider support shares the qualified-ID path; live DeepSeek access is not assumed. The <a href="https://opencode.ai/docs/cli/">official CLI</a>, <a href="https://opencode.ai/docs/providers/">provider</a> and <a href="https://opencode.ai/docs/skills/">skill</a> documentation support the chosen interfaces and native skill location. Home-lab registry/discovery, Anthropic connection and common upgrade suggestions remain separate. The earlier living vision/architecture guidance follow-up is retained without duplicating it. No ambiguity requires human input; both current findings concern existing API shapes or this report's new provider UI and can be resolved within scope.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>The evidence and scope assumptions are retained. Both scoped blockers have been fixed; DeepSeek access is still not claimed without its credential, and subsequent home-lab registry and common suggestion work remain separate reports.</p></div></div>
+
+  <div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-author">Review · round 3</span> <span class="rn-loc">general</span></div><p><b>[ADJACENT] Independent round 3 evidence and scope assumptions</b> <code>npm run ci</code> independently passed typecheck, lint, Prettier, UI/server build and all <b>136 files / 2247 tests</b>, exit 0 (Vitest <b>207.86s</b>); log: <code>/tmp/baymax-opencode-review-3-ci.log</code>. <code>git diff --check</code> passed. Runtime was the available Node 25.2.1, satisfying the package's Node &gt;=22 engine; the recommended Node 22 runtime was not installed for this review. Canonical inputs and intended outputs were rechecked against the frozen <code>/Users/sandroalmeida/projects/baymax-dev</code> Git root on <code>main</code>. All implementation changes and new files were reviewed, including the forward capability migration. Criterion 1 is supported by exact qualified adapter commands, native authentication guidance, provider filtering and supplied live route evidence. Criterion 2 is supported by strict refreshed listing, allowlisted capability/provenance storage, verification invalidation and tested-effort labels. The retirement rework covers discovered and registered native IDs, preserves registration/test history and reappearance, and leaves bare registered local IDs and failed/incomplete listings untouched. Criterion 3 is supported by native skill delivery/alignment, saved original events, recorded commands/session IDs, the resumed-session guard and per-invocation usage; all four phases/selectors and both parameter forms now have routing regressions matching store precedence. Criterion 4 has fixture coverage for errors, invalid choices, process timeouts/cancellation and exact hosted routing, but the inline note identifies a reproducible validation-stage deadline/cancellation gap those tests miss. Supplied live logs and adapter evidence establish OpenCode 1.18.35, 525 models/five providers, exact <code>openrouter/qwen/qwen3.7-flash</code> dispatch, skill loading, a Ready badge and a same-session CONTINUED reply. No paid/live provider call was repeated and no credentials were inspected. Direct providers use the same qualified-ID mechanism; live DeepSeek access is not assumed. The <a href="https://opencode.ai/docs/cli/">official CLI</a>, <a href="https://opencode.ai/docs/providers/">provider</a> and <a href="https://opencode.ai/docs/skills/">skill</a> documentation were rechecked for the selected native interfaces, inline configuration and global skill location. Home-lab server management/discovery, common upgrade suggestions and the already-recorded living vision/architecture follow-up remain separate. The execution finding is derivable from the documented phase timeout and existing supervisor contract; no human input is needed. Prior review callouts, resolved notes and author replies are preserved.</p><div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>The independent evidence and earlier resolved routing/retirement findings are preserved. The new lifecycle blocker is now fixed and covered by native offline phase/cancellation regressions; direct-provider live access and later home-lab/server/suggestion tasks retain their recorded scope.</p></div></div>
+
+  <div class="review-note review-note--praise"><div class="rn-head"><span class="rn-author">Review · round 4</span> <span class="rn-loc">general</span></div><p><b>[ADJACENT] Independent round 4 evidence and scope assumptions</b> <code>npm run ci</code> independently passed typecheck, lint, Prettier, UI/server build and all <b>137 files / 2262 tests</b>, exit 0 (Vitest <b>229.54s</b>); log: <code>/tmp/baymax-opencode-review-4-ci.log</code>. <code>git diff --check</code> passed. The available Node 25.2.1/npm 11.17.0 satisfy the package's Node &gt;=22 engine; the recommended Node 22 runtime was not installed for this review. All 46 code files and the four checked acceptance criteria were assessed in the frozen canonical <code>/Users/sandroalmeida/projects/baymax-dev</code> Git root on <code>main</code>, including path/link containment and migration 021. Exact qualified native dispatch, provider filtering, setup failures and supplied live route evidence support criterion 1. Strict refreshed listing, allowlisted capabilities, tested-effort identity, invalidation and retained retirement history support criterion 2. Native skill alignment/delivery, original saved events, command/session records, the same-session guard and invocation usage support criterion 3. Native offline supervision/error/setting tests support criterion 4. The shared validation runner now borrows the phase supervisor, keeps metadata output private and bounded, uses the remaining phase budget and blocks dispatch after timeout/cancellation, even on graceful zero exits. Its adapter reports total elapsed duration. The fifteen lifecycle regressions cover all four phases on hosted/local adapters, remaining-budget enforcement, cancellation between processes and private stderr overflow; the reply consumer shares the reviewed adapter path. Earlier routing fixes cover all four local aliases, both accepted parameter forms and deliberate hosted-provider edits; discovered/registered retirement, saved selections and reappearance preserve history. Read-only installed version/help confirmed OpenCode 1.18.35 and the selected native flags. Supplied live evidence records 525 models/five providers, exact <code>openrouter/qwen/qwen3.7-flash</code> skill execution to Ready and a CONTINUED reply in the same recorded session; no paid provider call was repeated and no credentials were inspected. The <a href="https://opencode.ai/docs/cli/">official CLI</a>, <a href="https://opencode.ai/docs/providers/">provider</a> and <a href="https://opencode.ai/docs/skills/">skill</a> documentation support the chosen interfaces and native skill location. Direct providers share qualified-ID execution; live DeepSeek access is not assumed. Home-lab registry/discovery and common upgrade suggestions remain separate reports. The existing living vision/architecture follow-up is retained without duplication. No blocking ambiguity requires human input; previous verdicts, nine resolved notes and author replies are preserved.</p></div>
+
+  <h2>Rollout</h2>
+  <ul class="timeline"><li><span class="ts">Release</span> Back up the SQLite database, restart with migration 021, and refresh configured providers.</li><li><span class="ts">Setup</span> Apply OpenCode skill alignment before starting OpenCode or home-lab stages; existing native CLI credentials remain the authentication source.</li><li><span class="ts">Validation</span> Run a disposable phase with a selected provider/model and check the recorded route and session before using the pipeline for project work.</li></ul>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-10</span>
+  </footer>
+</main>
+</body>
+</html>

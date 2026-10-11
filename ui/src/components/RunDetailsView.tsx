@@ -1,3 +1,4 @@
+import type { ClaudeConnectionBinding } from '../../../src/types/claudeConnection.js';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { daemonAnswer, describeReadFailure } from '../daemonAnswer.js';
 import {
@@ -12,6 +13,8 @@ import { TranscriptView, type TranscriptSocket } from './TranscriptView.js';
 /** An execution record as `GET /api/executions` returns it. */
 export interface ExecutionView {
   id: string;
+  connection?: ClaudeConnectionBinding | null;
+  reportedCostUsd?: number | null;
   phase: string;
   harness: string;
   model: string;
@@ -430,6 +433,35 @@ export function RunDetailsView({
                           </button>
                         </div>
                         <dl className="run-command-context">
+                          {execution.connection && (
+                            <>
+                              <dt>Connection</dt>
+                              <dd data-testid={`run-connection-${execution.id}`}>
+                                {execution.connection.name} ·{' '}
+                                {execution.connection.billingMode === 'api'
+                                  ? 'API billing'
+                                  : 'subscription'}
+                                {execution.connection.workspaceId
+                                  ? ` · workspace ${execution.connection.workspaceId}`
+                                  : ''}
+                                {execution.connection.maxBudgetUsd
+                                  ? ` · estimated invocation budget $${execution.connection.maxBudgetUsd} (can overshoot)`
+                                  : ''}
+                              </dd>
+                            </>
+                          )}
+                          {execution.connection?.billingMode === 'api' &&
+                            execution.reportedCostUsd !== null &&
+                            execution.reportedCostUsd !== undefined && (
+                              <>
+                                <dt>Conversation cost</dt>
+                                <dd>
+                                  ${execution.reportedCostUsd.toFixed(6)} · CLI estimate including
+                                  prior turns
+                                </dd>
+                              </>
+                            )}
+
                           <dt>Working directory</dt>
                           <dd data-testid={`run-cwd-${execution.id}`}>{execution.cwd}</dd>
                           <dt>Environment variables Baymax added</dt>

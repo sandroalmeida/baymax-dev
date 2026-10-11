@@ -31,6 +31,11 @@ export interface SupervisorSpawnOptions {
   timeoutMs?: number;
   stdin?: string;
   detached?: boolean;
+  /** Private native CLI listing capture; omitted for normal streamed agent runs. */
+  stdoutFileDescriptor?: number;
+  maxStderrBytes?: number;
+  /** Suppress stdout/stderr broadcast events for internal metadata queries. */
+  quiet?: boolean;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
   /** Called once the process has started, with the handle that stops it. */
@@ -46,6 +51,9 @@ export interface ProcessExecutionResult {
   stderr: string;
   durationMs: number;
   timedOut: boolean;
+  /** An explicit kill/cancel was requested, even if the child gracefully exited zero. */
+  canceled?: boolean;
+  outputLimitExceeded?: boolean;
 }
 
 export interface ActiveProcess {
@@ -196,6 +204,9 @@ export interface CodexExecuteOptions extends HarnessExecuteOptions {
 export interface OpenCodeAdapterOptions {
   binaryPath?: string;
   model?: string;
+  reasoningEffort?: string;
+  /** Injectable strict listing for adapter validation and offline fixtures. */
+  modelRunner?: import('./opencodeModels.js').OpenCodeModelRunner;
   baseUrl?: string;
   apiKey?: string;
   timeoutMs?: number;
@@ -206,6 +217,7 @@ export interface OpenCodeAdapterOptions {
 export interface OpenCodeExecuteOptions extends HarnessExecuteOptions {
   binaryPath?: string;
   model?: string;
+  reasoningEffort?: string;
   baseUrl?: string;
   apiKey?: string;
   extraArgs?: string[];

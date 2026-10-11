@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Enable dynamic home-lab model discovery</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Enable dynamic home-lab model discovery</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-enable-dynamic-home-lab-model-discovery.html"><code>task-enable-dynamic-home-lab-model-discovery.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 34 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1945</span> / <span style="color:var(--bad)">−549</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3><p>Home-lab models now belong to persistent registered servers. Discovery refreshes each endpoint independently; pipeline stages save the exact model and endpoint, and local availability is checked before a new task starts and before each native phase. Server edits and disappearance produce owner-visible evidence without changing saved or running selections.</p></div>
+
+  <h2>Why</h2><p>The live Gemma and Qwen advertisements already differ from static family aliases. Replacing a served model must require only discovery and an explicit pipeline edit.</p><p><b>Implements:</b> <a href="../tasks/task-enable-dynamic-home-lab-model-discovery.html">ADHOC·4</a>; commit prefix <code>chore:</code>, docs <code>docs:</code>.</p>
+  <h2>Before &amp; after</h2><div class="grid grid-2"><div class="card"><h3>Before</h3><p>Static aliases picked fixed servers; catalog discovery flattened duplicate model IDs and discarded per-server freshness.</p></div><div class="card"><h3>After</h3><p>Stable registry IDs, exact raw API model IDs, separate verification histories and authoritative per-server reconciliation. Missing routes fail before task/phase execution; saved choices remain explicit.</p></div></div>
+  <h2>File-by-file tour</h2><ol class="steps"><li><h3><span class="file">README.md</span></h3><p>Documents registration, discovery freshness, tool verification and explicit route recovery.</p></li><li><h3><span class="file">src/db/harnessModels.ts</span></h3><p>Adds public local route metadata and prefix-scoped authoritative reconciliation.</p></li><li><h3><span class="file">src/db/migrations/index.ts</span></h3><p>Registers migration 022.</p></li><li><h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3><p>Checks every local stage before a new task captures its immutable pipeline snapshot; interruption prevents dispatch.</p></li><li><h3><span class="file">src/server/app.ts</span></h3><p>Supplies injectable home-lab probes to the production coordinator.</p></li><li><h3><span class="file">src/server/routes/harnesses.ts</span></h3><p>Exposes registration/edit/refresh APIs and saved per-server health; rejects stale verification routes.</p></li><li><h3><span class="file">src/server/routes/pipelines.ts</span></h3><p>Checks raw model selections against their server-scoped catalog identity and exact normalized endpoint while preserving unchanged saved choices.</p></li><li><h3><span class="file">src/supervisor/adapters/homelab.ts</span></h3><p>Removes family-name inference, preserves explicit raw routes and probes exact model availability within phase deadline/cancellation before native execution.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">76</span> <span class="del">export function resolveHomeLabEndpoint(</span>
+<span class="ln">77</span> <span class="del">  model?: string,</span>
+<span class="ln">78</span> <span class="del">  explicitEndpoint?: string,</span>
+<span class="ln">79</span> <span class="del">  server?: string,</span>
+<span class="ln">80</span> <span class="del">): { url: string; server: string; model: string } {</span>
+<span class="ln">81</span> <span class="del">  // 1. Explicit endpoint parameter override</span>
+<span class="ln">82</span> <span class="del">  if (explicitEndpoint &amp;&amp; explicitEndpoint.trim().length &gt; 0) {</span>
+<span class="ln">83</span> <span class="del">    const normalizedUrl = normalizeEndpointUrl(explicitEndpoint);</span>
+<span class="ln">84</span> <span class="del">    let inferredServer = server ?? &#x27;custom&#x27;;</span>
+<span class="ln">85</span> <span class="del">    if (!server) {</span>
+<span class="ln">86</span> <span class="del">      if (normalizedUrl.includes(&#x27;llm-server&#x27;)) {</span>
+<span class="ln">87</span> <span class="del">        inferredServer = &#x27;llm-server&#x27;;</span>
+<span class="ln">88</span> <span class="del">      } else if (normalizedUrl.includes(&#x27;tesla-server&#x27;)) {</span>
+<span class="ln">89</span> <span class="del">        inferredServer = &#x27;tesla-server&#x27;;</span>
+<span class="ln">90</span> <span class="del">      }</span>
+<span class="ln">91</span> <span class="del">    }</span>
+<span class="ln">92</span> <span class="del">    const resolvedModel =</span>
+<span class="ln">93</span> <span class="del">      model ??</span>
+<span class="ln">94</span> <span class="del">      (inferredServer in HOMELAB_SERVERS</span>
+<span class="ln">95</span> <span class="del">        ? HOMELAB_SERVERS[inferredServer].defaultModel</span>
+<span class="ln">96</span> <span class="del">        : &#x27;default&#x27;);</span>
+<span class="ln">97</span> <span class="del"></span>
+<span class="ln">98</span> <span class="del">    return {</span>
+<span class="ln">99</span> <span class="del">      url: normalizedUrl,</span>
+<span class="ln">100</span> <span class="del">      server: inferredServer,</span>
+<span class="ln">101</span> <span class="del">      model: resolvedModel,</span>
+<span class="ln">102</span> <span class="del">    };</span>
+<span class="ln">103</span> <span class="del">  }</span>
+<span class="ln">104</span> <span class="del"></span>
+<span class="ln">105</span> <span class="del">  // 2. Explicit server parameter</span>
+<span class="ln">106</span> <span class="del">  if (server &amp;&amp; server.trim().length &gt; 0) {</span>
+<span class="ln">107</span> <span class="del">    const srv = server.trim().toLowerCase();</span>
+<span class="ln">108</span> <span class="del">    const config = HOMELAB_SERVERS[srv];</span>
+<span class="ln">109</span> <span class="del">    if (config) {</span>
+<span class="ln">110</span> <span class="del">      return {</span>
+<span class="ln">111</span> <span class="del">        url: config.url,</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">31</span> <span class="add">export function resolveHomeLabEndpoint(</span>
+<span class="ln">32</span> <span class="add">  model?: string,</span>
+<span class="ln">33</span> <span class="add">  explicitEndpoint?: string,</span>
+<span class="ln">34</span> <span class="add">  server?: string,</span>
+<span class="ln">35</span> <span class="add">): { url: string; server: string; model: string } {</span>
+<span class="ln">36</span> <span class="add">  // eslint-disable-next-line no-control-regex -- Advertised model IDs must be safe CLI strings.</span>
+<span class="ln">37</span> <span class="add">  if (!model || !model.trim() || /[\s\x00-\x1f]/.test(model))</span>
+<span class="ln">38</span> <span class="add">    throw new Error(&#x27;HomeLab requires an exact advertised model ID; discover and select a model&#x27;);</span>
+<span class="ln">39</span> <span class="add">  if (explicitEndpoint)</span>
+<span class="ln">40</span> <span class="add">    return { url: normalizeEndpointUrl(explicitEndpoint), server: server ?? &#x27;custom&#x27;, model };</span>
+<span class="ln">41</span> <span class="add">  if (server &amp;&amp; HOMELAB_SERVERS[server]) return { url: HOMELAB_SERVERS[server].url, server, model };</span>
+<span class="ln">42</span> <span class="add">  throw new Error(</span>
+<span class="ln">43</span> <span class="add">    &#x27;HomeLab requires an explicit endpoint URL and exact model; choose a registered server (legacy initial server IDs remain supported)&#x27;,</span>
+<span class="ln">44</span> <span class="add">  );</span>
+<span class="ln">45</span> <span class="add">}</span>
+<span class="ln">46</span> <span class="add"></span>
+<span class="ln">47</span> <span class="add">/**</span>
+<span class="ln">48</span> <span class="add"> * Adapter for private home-lab inference servers over Tailscale using OpenCode CLI.</span>
+<span class="ln">49</span> <span class="add"> * Checks the saved endpoint without substituting servers or models.</span>
+<span class="ln">50</span> <span class="add"> */</span>
+<span class="ln">51</span> <span class="add">export class HomeLabAdapter extends OpenCodeAdapter {</span>
+<span class="ln">52</span> <span class="add">  override readonly kind: HarnessKind = &#x27;opencode&#x27;;</span>
+<span class="ln">53</span> <span class="add">  override readonly name: string = &#x27;HomeLab OpenCode&#x27;;</span>
+<span class="ln">54</span> <span class="add">  private homelabOptions: HomeLabAdapterOptions;</span>
+<span class="ln">55</span> <span class="add"></span>
+<span class="ln">56</span> <span class="add">  constructor(options?: HomeLabAdapterOptions) {</span>
+<span class="ln">57</span> <span class="add">    const target = resolveHomeLabEndpoint(</span>
+<span class="ln">58</span> <span class="add">      options?.model,</span>
+<span class="ln">59</span> <span class="add">      effectiveHomeLabEndpoint(options),</span>
+<span class="ln">60</span> <span class="add">      options?.server,</span>
+<span class="ln">61</span> <span class="add">    );</span>
+<span class="ln">62</span> <span class="add"></span>
+<span class="ln">63</span> <span class="add">    super({</span>
+<span class="ln">64</span> <span class="add">      ...options,</span>
+<span class="ln">65</span> <span class="add">      model: options?.model ?? target.model,</span>
+<span class="ln">66</span> <span class="add">      baseUrl: target.url,</span></code></pre></div></div>
+
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">src/supervisor/adapters/homelab.ts:79</span></div>
+  <p><b>[SAME-CLASS] Shared effective route closes the precedence finding</b></p>
+  <p>The constructor, execute options, phase factory, all-stage task probe, pipeline API and cockpit readers now use the same endpoint-first rule, and the normalized identity helper covers affected-pipeline evidence, warnings and local verification. Both conflicting-alias regressions compare task and phase probes with the actual native invocation; equivalent accepted URLs preserve their saved parameters. Remaining instances: zero, counted by inspecting every endpoint-alias reader and endpoint comparison in the changed source and UI. The complete fix stays within the agreed explicit-routing scope and does not meaningfully grow it.</p>
+</div>
+
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/adapters/homelab.ts:101</span></div>
+  <p><b>[SAME-CLASS] [P2] Use one effective endpoint for preflight and phase execution</b></p>
+  <p>A saved stage with <code>endpoint=http://old-node:8080/v1</code> and <code>endpointUrl=http://llm-server:8080/v1</code> is not checked and executed at the same endpoint. The new-task preflight and adapter constructor choose <code>endpoint</code>, but the phase passes the allowlisted parameters again and <code>resolveTarget(options)</code> then chooses <code>endpointUrl</code> (or <code>baseUrl</code>) ahead of the constructor route. A disposable native fixture reproduced a preflight request to old-node and both the phase probe and native invocation to llm-server, with exit code 0. This can reject a working saved route or approve the availability of a route the task will not use. Define one canonical alias precedence and use the same effective route in dispatch, preflight, API validation, change evidence and cockpit verification; preserve active snapshots. Add regressions for conflicting <code>endpoint</code>/<code>endpointUrl</code> and <code>endpoint</code>/<code>baseUrl</code> values. Further instances: three new route consumers (<code>assertHomeLabPipelineAvailable</code>, <code>catalogModelProblem</code> and <code>affectedHomeLabPipelines</code>), counted by searching the modified source for endpoint-alias readers, select the endpoint-first route while execute options can switch it. Covering this set and the cockpit readers does not meaningfully grow the agreed routing scope.</p>
+<div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed the complete route-reader set with src/types/homeLabRoute.ts: endpoint takes precedence over endpointUrl, then baseUrl. The adapter constructor and actual execute options, phase factory, all-stage task preflight, API catalog check, affected-pipeline evidence and cockpit readers all use that rule. Both conflicting-alias regressions compare the actual native invocation against the task and phase probes; saved selections and active snapshots remain unchanged.</p></div>
+</div>
+</li><li><h3><span class="file">src/supervisor/homelabProbe.ts</span></h3><p>Bounds the full response, validates advertisements, reports loaded state unknown and checks complete selected pipelines.</p></li><li><h3><span class="file">src/supervisor/modelDiscovery.ts</span></h3><p>Publishes per-server catalog identities and affected pipeline evidence while independently refreshing registry servers.</p>
+<div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="com">No corresponding function exists at HEAD.</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">311</span> <span class="add">export function affectedHomeLabPipelines(</span>
+<span class="ln">312</span> <span class="add">  db: SqliteDatabase,</span>
+<span class="ln">313</span> <span class="add">): NonNullable&lt;ModelCatalog[&#x27;affectedPipelines&#x27;]&gt; {</span>
+<span class="ln">314</span> <span class="add">  const servers = new HomeLabServerStore(db);</span>
+<span class="ln">315</span> <span class="add">  return new PipelineStore(db).listPipelines().flatMap((pipeline) =&gt;</span>
+<span class="ln">316</span> <span class="add">    ([&#x27;refine&#x27;, &#x27;implement&#x27;, &#x27;review&#x27;, &#x27;rework&#x27;] as const).flatMap((phase) =&gt; {</span>
+<span class="ln">317</span> <span class="add">      const stage = pipeline[phase];</span>
+<span class="ln">318</span> <span class="add">      const params = stage.parameters ?? pipeline.stageOverrides?.[phase];</span>
+<span class="ln">319</span> <span class="add">      const endpoint = effectiveHomeLabEndpoint(params);</span>
+<span class="ln">320</span> <span class="add">      if (![&#x27;opencode&#x27;, &#x27;homelab&#x27;].includes(stage.harness.toLowerCase()) || !params?.server)</span>
+<span class="ln">321</span> <span class="add">        return [];</span>
+<span class="ln">322</span> <span class="add">      const server = servers.get(String(params.server));</span>
+<span class="ln">323</span> <span class="add">      const reason = !server</span>
+<span class="ln">324</span> <span class="add">        ? &#x27;Server is no longer registered&#x27;</span>
+<span class="ln">325</span> <span class="add">        : !homeLabEndpointsMatch(endpoint, server.url)</span>
+<span class="ln">326</span> <span class="add">          ? &#x27;Server endpoint changed; review the saved route&#x27;</span>
+<span class="ln">327</span> <span class="add">          : !server.discovery?.online</span>
+<span class="ln">328</span> <span class="add">            ? &#x27;Server discovery unavailable; last known advertisement retained&#x27;</span>
+<span class="ln">329</span> <span class="add">            : !server.discovery.models.includes(stage.model)</span>
+<span class="ln">330</span> <span class="add">              ? &#x27;Selected model is no longer advertised; choose a model explicitly&#x27;</span>
+<span class="ln">331</span> <span class="add">              : undefined;</span>
+<span class="ln">332</span> <span class="add">      return reason</span>
+<span class="ln">333</span> <span class="add">        ? [</span>
+<span class="ln">334</span> <span class="add">            {</span>
+<span class="ln">335</span> <span class="add">              pipelineId: pipeline.id,</span>
+<span class="ln">336</span> <span class="add">              phase,</span>
+<span class="ln">337</span> <span class="add">              serverId: String(params.server),</span>
+<span class="ln">338</span> <span class="add">              model: stage.model,</span>
+<span class="ln">339</span> <span class="add">              reason,</span>
+<span class="ln">340</span> <span class="add">            },</span>
+<span class="ln">341</span> <span class="add">          ]</span>
+<span class="ln">342</span> <span class="add">        : [];</span>
+<span class="ln">343</span> <span class="add">    }),</span>
+<span class="ln">344</span> <span class="add">  );</span>
+<span class="ln">345</span> <span class="add">}</span></code></pre></div></div>
+
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/supervisor/modelDiscovery.ts:324</span></div>
+  <p><b>[SAME-CLASS] [P2] Compare canonical endpoint identity rather than raw spelling</b></p>
+  <p>The pipeline API normalizes an endpoint while validating it but saves its original spelling. A pipeline selecting <code>http://llm-server:8080</code> is therefore accepted against the registered <code>http://llm-server:8080/v1</code> route, then immediately reports all four stages as “Server endpoint changed”. The cockpit likewise warns about a change and cannot find a matching catalog entry for local verification, although phase routing normalizes to the correct endpoint. This was reproduced with the actual API catalog rule and persistent pipeline store. Compare the effective, normalized HTTP(S) endpoint consistently, or canonicalize newly saved selections while preserving unchanged legacy selections and running snapshots. Cover equivalent URLs and a genuinely changed URL in regressions. Further instances: two raw endpoint equality checks, in <code>stageModelWarning</code> (PipelineListView.tsx:74) and the local verification lookup (PipelineEditor.tsx:634), counted by inspecting endpoint comparisons in the changed source and UI files. Covering the three checks does not meaningfully grow this implementation.</p>
+<div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed shared canonical endpoint comparison in affectedHomeLabPipelines, stageModelWarning and the local verification lookup. Equivalent host casing, trailing slashes and omitted /v1 compare to the registered API root; missing/invalid URLs still do not match. Persistence tests retain the original saved parameters and verify that a genuine endpoint edit still flags all four stages. Cockpit tests verify the equivalent current route successfully.</p></div>
+</div>
+</li><li><h3><span class="file">src/supervisor/modelVerification.ts</span></h3><p>Verifies actual local write/read work and successful tool results, and refuses to attest to a route edited during verification.</p></li><li><h3><span class="file">src/supervisor/types.ts</span></h3><p>Types public server freshness and injectable cancellable probes.</p></li><li><h3><span class="file">test/harness-adapter-supervisor.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/harness-invocation-record.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/harness-invocation.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/homelab-adapter.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/homelab-probe.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/model-catalog.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/opencode-catalog.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/opencode-execution-lifecycle.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/serial-drain-coordinator-integration.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/stage-parameter-ordering.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/ui-harness-registry-view.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/ui-pipeline-editor.test.tsx</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">ui/src/components/HarnessRegistryView.tsx</span></h3><p>Displays saved discovery freshness and honest advertised-versus-loaded status alongside server editing.</p></li><li><h3><span class="file">ui/src/components/PipelineEditor.tsx</span></h3><p>Offers server-before-model choices, preserves raw route parameters/time limits and runs local tool verification.</p>
+<div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">570</span> <span class="del">                data-testid={`stage-${name}-model`}</span>
+<span class="ln">571</span> <span class="del">                value={stage.model}</span>
+<span class="ln">572</span> <span class="del">                onChange={(event) =&gt; changeModel(name, event.target.value)}</span>
+<span class="ln">573</span> <span class="del">              &gt;</span>
+<span class="ln">574</span> <span class="del">                &lt;option value=&quot;&quot;&gt;Choose a model…&lt;/option&gt;</span>
+<span class="ln">575</span> <span class="del">                {(local || keptRetired) &amp;&amp; (</span>
+<span class="ln">576</span> <span class="del">                  &lt;option value={stage.model}&gt;</span>
+<span class="ln">577</span> <span class="del">                    {stage.model} ({local ? &#x27;explicit local route&#x27; : &#x27;not in catalog&#x27;})</span>
+<span class="ln">578</span> <span class="del">                  &lt;/option&gt;</span>
+<span class="ln">579</span> <span class="del">                )}</span>
+<span class="ln">580</span> <span class="del">                {models</span>
+<span class="ln">581</span> <span class="del">                  .filter((entry) =&gt; !local || entry.model !== stage.model)</span>
+<span class="ln">582</span> <span class="del">                  .map((entry) =&gt; (</span>
+<span class="ln">583</span> <span class="del">                    &lt;option</span>
+<span class="ln">584</span> <span class="del">                      key={entry.model}</span>
+<span class="ln">585</span> <span class="del">                      value={entry.model}</span>
+<span class="ln">586</span> <span class="del">                      disabled={</span>
+<span class="ln">587</span> <span class="del">                        entry.verificationStatus === &#x27;failed&#x27; ||</span>
+<span class="ln">588</span> <span class="del">                        entry.capabilities?.toolCall === false ||</span>
+<span class="ln">589</span> <span class="del">                        (hosted &amp;&amp; entry.stale === true)</span>
+<span class="ln">590</span> <span class="del">                      }</span>
+<span class="ln">591</span> <span class="del">                      title={entry.verificationError}</span>
+<span class="ln">592</span> <span class="del">                    &gt;</span>
+<span class="ln">593</span> <span class="del">                      {entry.displayName ?? entry.model} ·{&#x27; &#x27;}</span>
+<span class="ln">594</span> <span class="del">                      {hosted &amp;&amp; entry.stale</span>
+<span class="ln">595</span> <span class="del">                        ? &#x27;retired — unavailable in the current provider listing&#x27;</span>
+<span class="ln">596</span> <span class="del">                        : entry.verificationStatus === &#x27;failed&#x27;</span>
+<span class="ln">597</span> <span class="del">                          ? `failed: ${entry.verificationError ?? &#x27;rejected&#x27;}`</span>
+<span class="ln">598</span> <span class="del">                          : hosted &amp;&amp;</span>
+<span class="ln">599</span> <span class="del">                              entry.verificationStatus === &#x27;verified&#x27; &amp;&amp;</span>
+<span class="ln">600</span> <span class="del">                              (entry.verifiedEffort ?? &#x27;&#x27;) !== stage.effort</span>
+<span class="ln">601</span> <span class="del">                            ? &#x27;unverified for this variant&#x27;</span>
+<span class="ln">602</span> <span class="del">                            : (entry.verificationStatus ?? &#x27;unverified&#x27;)}</span>
+<span class="ln">603</span> <span class="del">                      {hosted &amp;&amp; entry.verificationStatus === &#x27;verified&#x27;</span>
+<span class="ln">604</span> <span class="del">                        ? ` · ${entry.stale ? &#x27;historically tested&#x27; : &#x27;tested&#x27;} ${entry.verifiedEffort ?? &#x27;CLI default&#x27;}`</span>
+<span class="ln">605</span> <span class="del">                        : &#x27;&#x27;}</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">724</span> <span class="add">                data-testid={`stage-${name}-model`}</span>
+<span class="ln">725</span> <span class="add">                value={stage.model}</span>
+<span class="ln">726</span> <span class="add">                onChange={(event) =&gt; changeModel(name, event.target.value)}</span>
+<span class="ln">727</span> <span class="add">              &gt;</span>
+<span class="ln">728</span> <span class="add">                &lt;option value=&quot;&quot;&gt;Choose a model…&lt;/option&gt;</span>
+<span class="ln">729</span> <span class="add">                {(local || keptRetired) &amp;&amp; (</span>
+<span class="ln">730</span> <span class="add">                  &lt;option value={stage.model}&gt;</span>
+<span class="ln">731</span> <span class="add">                    {stage.model} ({local ? &#x27;explicit local route&#x27; : &#x27;not in catalog&#x27;})</span>
+<span class="ln">732</span> <span class="add">                  &lt;/option&gt;</span>
+<span class="ln">733</span> <span class="add">                )}</span>
+<span class="ln">734</span> <span class="add">                {models</span>
+<span class="ln">735</span> <span class="add">                  .filter((entry) =&gt; !local || entry.model !== stage.model)</span>
+<span class="ln">736</span> <span class="add">                  .map((entry) =&gt; (</span>
+<span class="ln">737</span> <span class="add">                    &lt;option</span>
+<span class="ln">738</span> <span class="add">                      key={entry.model}</span>
+<span class="ln">739</span> <span class="add">                      value={entry.model}</span>
+<span class="ln">740</span> <span class="add">                      disabled={</span>
+<span class="ln">741</span> <span class="add">                        (!homeLab &amp;&amp; entry.verificationStatus === &#x27;failed&#x27;) ||</span>
+<span class="ln">742</span> <span class="add">                        entry.capabilities?.toolCall === false ||</span>
+<span class="ln">743</span> <span class="add">                        ((hosted || homeLab) &amp;&amp; entry.stale === true)</span>
+<span class="ln">744</span> <span class="add">                      }</span>
+<span class="ln">745</span> <span class="add">                      title={entry.verificationError}</span>
+<span class="ln">746</span> <span class="add">                    &gt;</span>
+<span class="ln">747</span> <span class="add">                      {entry.displayName ?? entry.model} ·{&#x27; &#x27;}</span>
+<span class="ln">748</span> <span class="add">                      {(hosted || homeLab) &amp;&amp; entry.stale</span>
+<span class="ln">749</span> <span class="add">                        ? &#x27;retired — unavailable in the current provider listing&#x27;</span>
+<span class="ln">750</span> <span class="add">                        : entry.verificationStatus === &#x27;failed&#x27;</span>
+<span class="ln">751</span> <span class="add">                          ? `failed: ${entry.verificationError ?? &#x27;rejected&#x27;}`</span>
+<span class="ln">752</span> <span class="add">                          : hosted &amp;&amp;</span>
+<span class="ln">753</span> <span class="add">                              entry.verificationStatus === &#x27;verified&#x27; &amp;&amp;</span>
+<span class="ln">754</span> <span class="add">                              (entry.verifiedEffort ?? &#x27;&#x27;) !== stage.effort</span>
+<span class="ln">755</span> <span class="add">                            ? &#x27;unverified for this variant&#x27;</span>
+<span class="ln">756</span> <span class="add">                            : (entry.verificationStatus ?? &#x27;unverified&#x27;)}</span>
+<span class="ln">757</span> <span class="add">                      {hosted &amp;&amp; entry.verificationStatus === &#x27;verified&#x27;</span>
+<span class="ln">758</span> <span class="add">                        ? ` · ${entry.stale ? &#x27;historically tested&#x27; : &#x27;tested&#x27;} ${entry.verifiedEffort ?? &#x27;CLI default&#x27;}`</span>
+<span class="ln">759</span> <span class="add">                        : &#x27;&#x27;}</span></code></pre></div></div>
+
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:735</span></div>
+  <p><b>[SAME-CLASS] [P2] Allow a failed local route to be selected for re-verification</b></p>
+  <p>Local model options are disabled when their latest verification failed, while <code>Test &amp; add</code> is hidden for home-lab stages and <code>Verify local tools</code> requires a selected model. If a first verification times out and the owner closes the unsaved editor, reopening it cannot select that route to retry: a rendered reproduction has the failed option disabled, the verification button disabled and no alternative test control. Refreshing the same advertisement retains the failed result, so this is a persistent cockpit dead end even after the endpoint recovers. Keep failed current routes available for an explicit retry, or expose a verification selector independent of execution selection; continue refusing to save failed routes until a successful test. Add a failed-first-test, close/reopen, successful-retry regression. Further instances: zero additional source sites, counted by inspecting the shared model picker and the sole local-verification control; the same branch is rendered for all four stages. Fixing this shared branch does not meaningfully grow scope.</p>
+<div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Fixed the shared local picker so a current failed route remains selectable for explicit verification while stale or known tool-incompatible routes stay disabled. A failed-first-test/close/reopen/successful-retry UI regression passes. An API catalog regression confirms a failed route cannot be saved and becomes eligible after successful verification.</p></div>
+</div>
+</li><li><h3><span class="file">ui/src/components/PipelineListView.tsx</span></h3><p>Flags unavailable local models, failed discovery and endpoint changes without rewriting selections.</p></li><li><h3><span class="file">src/db/homeLabServers.ts</span></h3><p>Persists stable server identities and reconciles each authoritative advertisement independently, retaining failed observations and invalidating URL verification.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="com">— new file —</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">75</span> <span class="add">  record(health: HomeLabServerHealth): void {</span>
+<span class="ln">76</span> <span class="add">    const server = this.get(health.server);</span>
+<span class="ln">77</span> <span class="add">    // An in-flight observation of an old endpoint cannot overwrite an edited server.</span>
+<span class="ln">78</span> <span class="add">    if (!server || server.url !== health.url) return;</span>
+<span class="ln">79</span> <span class="add">    const observation = {</span>
+<span class="ln">80</span> <span class="add">      ...health,</span>
+<span class="ln">81</span> <span class="add">      models: health.online ? health.models : (server.discovery?.models ?? []),</span>
+<span class="ln">82</span> <span class="add">      ...(health.online</span>
+<span class="ln">83</span> <span class="add">        ? { lastSuccessfulAt: health.checkedAt }</span>
+<span class="ln">84</span> <span class="add">        : { lastSuccessfulAt: server.lastSuccessfulAt }),</span>
+<span class="ln">85</span> <span class="add">    };</span>
+<span class="ln">86</span> <span class="add">    this.db</span>
+<span class="ln">87</span> <span class="add">      .prepare(</span>
+<span class="ln">88</span> <span class="add">        `UPDATE home_lab_servers SET discovery=?,</span>
+<span class="ln">89</span> <span class="add">      last_successful_at=CASE WHEN ? THEN ? ELSE last_successful_at END WHERE id=? AND url=?`,</span>
+<span class="ln">90</span> <span class="add">      )</span>
+<span class="ln">91</span> <span class="add">      .run(</span>
+<span class="ln">92</span> <span class="add">        JSON.stringify(observation),</span>
+<span class="ln">93</span> <span class="add">        Number(health.online),</span>
+<span class="ln">94</span> <span class="add">        health.checkedAt,</span>
+<span class="ln">95</span> <span class="add">        server.id,</span>
+<span class="ln">96</span> <span class="add">        server.url,</span>
+<span class="ln">97</span> <span class="add">      );</span>
+<span class="ln">98</span> <span class="add">    if (!health.online) return;</span>
+<span class="ln">99</span> <span class="add">    new HarnessModelStore(this.db).recordDiscovery(</span>
+<span class="ln">100</span> <span class="add">      &#x27;homelab&#x27;,</span>
+<span class="ln">101</span> <span class="add">      health.models.map((model) =&gt; ({</span>
+<span class="ln">102</span> <span class="add">        model: homeLabModelKey(server.id, model),</span>
+<span class="ln">103</span> <span class="add">        displayName: `${server.name} · ${model.split(&#x27;/&#x27;).pop() || model}`,</span>
+<span class="ln">104</span> <span class="add">        capabilities: {</span>
+<span class="ln">105</span> <span class="add">          provider: server.id,</span>
+<span class="ln">106</span> <span class="add">          localRoute: { serverId: server.id, endpointUrl: server.url, apiModel: model },</span>
+<span class="ln">107</span> <span class="add">        },</span>
+<span class="ln">108</span> <span class="add">      })),</span>
+<span class="ln">109</span> <span class="add">      true,</span>
+<span class="ln">110</span> <span class="add">      homeLabModelPrefix(server.id),</span></code></pre></div></div></li><li><h3><span class="file">src/db/migrations/022_home_lab_servers.ts</span></h3><p>Creates and seeds the persistent registry once, retaining old flattened catalog rows as stale history; includes rollback.</p></li><li><h3><span class="file">test/home-lab-discovery.test.ts</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">test/ui-home-lab-discovery.test.tsx</span></h3><p>Updates fixtures and regression coverage for the explicit discovered route contract.</p></li><li><h3><span class="file">ui/src/components/HomeLabServerEditor.tsx</span></h3><p>Provides register/edit controls with immutable server IDs and explicit URLs.</p></li><li><h3><span class="file">src/types/homeLabRoute.ts</span></h3><p>Shares endpoint alias precedence, strict API-root normalization and safe identity comparison with dispatch and the cockpit.</p></li><li><h3><span class="file">src/orchestrator/phases/refine.ts</span></h3><p>Uses the shared effective endpoint when resolving the native local adapter.</p></li></ol>
+  <h2>Focus areas for review</h2><div class="grid grid-2"><div class="card"><h3>Source identity and freshness</h3><p>Offline or malformed results retain last successful lists. Successful empty lists retire only their server's models. Endpoint edits invalidate verification, and late old observations cannot attest to a new endpoint.</p></div><div class="card"><h3>Explicit snapshot and phase lifecycle</h3><p>The new-task preflight checks all local stages before snapshot creation; running snapshots retain their endpoint. Phase checks share the absolute deadline and cancellation intent with native OpenCode validation. Legacy explicit endpoint stages remain; family-name inference is removed. This report supersedes Decision 10's fixed assignments while retaining explicit routing and no pooling.</p></div></div>
+  <h2>Test plan</h2><table><thead><tr><th>Scenario</th><th>Expectation / evidence</th><th>Status</th></tr></thead><tbody><tr><td>Registry and freshness</td><td>Persistent IDs/edit APIs, invalid URL rejection, both server replacements and last-successful times.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Identity and exact execution</td><td>Duplicate API IDs remain separate; server/model editor choices retain exact route parameters and time limits.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Change and preflight</td><td>Empty/malformed/offline partial refreshes, unavailable selections, URL-edit race, all four stage preflights before agent/snapshot, and phase timeout/cancellation.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Native live phases</td><td>2026-10-10: Gemma llm-server Ready in 9,777ms; Qwen tesla-server Ready in 82,550ms. Both emitted native skill/read/edit tool calls. Evidence: /tmp/baymax-homelab-live-evidence.json.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>npm run ci</td><td>Final retirement audit passed 139 files / 2269 tests; typecheck, lint, format, build and suite. Cycle1 lint control-ID guard annotations; cycle2 eight obsolete routing-fixture failures fixed. Cycle3 first passed 139/2268; a subsequent scoped registered-ID retirement audit added one regression and the final full check passed. No failures remain.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Round 1 rework</td><td>Both alias conflicts, equivalent endpoint identity and failed-first-test/reopen/retry regressions; full npm run ci passed 139 files / 2277 tests. Evidence: /tmp/baymax-homelab-rework-1-ci-1.log.</td><td><span class="badge badge--good">Pass</span></td></tr></tbody></table>
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-10-10 after independent approval; manual QA waived by drain-task-catalog policy.</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-10 — confidence 94 — Approved → QA</b>
+    <p>Independent round 2: no blocking findings. All four checked acceptance criteria have supporting code, regression coverage and authorized live evidence. The three prior blockers are resolved. Independent <code>npm run ci</code> passed 139 files / 2277 tests in 175.49s; QA precedes <code>$commit-push-task</code>. Nothing is committed by this review.</p>
+  </div>
+
+<div class="callout callout--good"><b>Review feedback addressed 2026-10-10</b><p>Three blockers fixed and two general notes answered; replies inline. Required local CI passed 139 files / 2277 tests. Ready for re-review.</p></div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-10 — confidence 85 — Changes requested</b>
+    <p>Three blocking findings are recorded inline: effective endpoint precedence differs between preflight and phase execution, equivalent endpoint spellings produce false route changes and block verification, and failed local tests cannot be retried after reopening the editor. Report returned to In progress. Independent local CI passed 139 files / 2269 tests.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <h3>General comments</h3>
+
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+  <p><b>[ADJACENT] Independent validation and evidence</b></p>
+  <p>Independent <code>npm run ci</code> completed successfully on system Node 25.2.1 / npm 11.17.0: typecheck, lint, formatting, build and 139 test files / 2269 tests passed (177.12s). Evidence: <code>/tmp/baymax-homelab-review-round-1-ci.log</code>. Because the initial log read preceded the final summary, a separate JSON-reporter suite audit was also completed: 2269 passed, zero failed, <code>success=true</code> in <code>/tmp/baymax-homelab-review-round-1-tests.json</code>. The README pins Node 22, which is not installed in this environment; the system runtime matches the implementer's full-CI baseline. Executable reproductions for all three findings are recorded in <code>/tmp/baymax-homelab-review-round-1-reproductions.json</code>. Reviewed authorized live evidence confirms Gemma and Qwen each reached Ready through native skill/read/edit calls with their exact advertised endpoint/model. Green existing tests and the live nominal paths do not cover the three reproduced edge cases.</p>
+<div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Responded without code change to this evidence note. The full required rework CI passed 139 files / 2277 tests on the same system runtime; the new regressions cover the three previously missing edge cases. Existing authorized Gemma/Qwen live receipts are retained; the rework changes route consistency and retry controls and does not change their native protocol.</p></div>
+</div>
+
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+  <p><b>[ADJACENT] Scope and derivable assumptions</b></p>
+  <p>This review judges ADHOC·4 server discovery and explicit local routing. The refined report authorizes replacement of Architecture Decision 10's fixed model assignments while retaining explicit server selection and no pooling. Initial server-only fallback URLs are intentional legacy behavior described in the report and README. Advertised availability with loaded state unknown is appropriate without authoritative backend telemetry. Shared pipeline-upgrade suggestions belong to ADHOC·2 and were not treated as missing work. Registry persistence, per-server duplicate IDs, authoritative empty results, failed-observation retention, endpoint-edit invalidation, stale verification races, all-stage task preflight and phase deadline/cancellation paths were inspected. No human-input ambiguity remains. The frozen catalog, repository boundary and active root were left unchanged.</p>
+<div class="rn-reply"><div class="rn-head"><span class="rn-author">Author</span></div><p>Responded without code change. The documented scope and assumptions remain valid; shared suggestions stay in ADHOC·2, loaded state remains unknown and no model substitution or pooling is introduced. The route-reader fixes cover the same behavioral set identified in this review.</p></div>
+</div>
+
+
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">general</span></div>
+  <p><b>[ADJACENT] Round 2 independent validation</b></p>
+  <p>Independently ran the complete README-defined <code>npm run ci</code> against the frozen main checkout on system Node 25.2.1 / npm 11.17.0: typecheck, lint, formatting, build and all 139 test files / 2277 tests passed, exit code 0, in 175.49s. Evidence: <code>/tmp/baymax-homelab-review-round-2-ci.log</code>. Node 22 from the repository pin is not installed here; the available runtime satisfies the declared engine and matches the implementation and first-review baseline. Supplemental compiled-code checks passed for a stalled response body, the 2 MiB response bound, unsafe URL rejection, shared alias precedence, canonical endpoint equality and migration rollback. The new regressions demonstrate failed-first-test/close/reopen/successful retry and continued API rejection of a failed current route. Existing live receipts at <code>/tmp/baymax-homelab-live-evidence.json</code> and <code>/tmp/baymax-homelab-live.log</code> independently inspected: both exact advertised Gemma and Qwen routes reached Ready with native skill/read/edit tools. No additional live model calls were needed.</p>
+</div>
+
+<div class="review-note">
+  <div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">general</span></div>
+  <p><b>[ADJACENT] Round 2 scope and derivable assumptions</b></p>
+  <p>All four checked criteria are supported: persistent stable server IDs and cockpit/API edits; scoped raw model identities with exact native routes; read-only affected-pipeline evidence, independent failed-observation retention, task preflight before snapshot capture and phase deadline/cancellation checks; replacement/duplicate/partial-discovery regressions and successful disposable phases on both initial servers. The refined report supersedes Decision 10's fixed assignments while preserving explicit routing and no pooling. Legacy server-only initial URL fallback is intentional, loaded state remains unknown without authoritative telemetry, and unverified advertisements remain distinct from tested routes. Shared upgrade suggestions belong to ADHOC·2; living architecture/vision capability guidance is already covered by Open ADHOC·7, so no duplicate follow-up is requested. No correctness ambiguity requires human input. Previous review notes, replies and verdicts remain audit history; the newest report verdict authorizes QA.</p>
+</div>
+
+<div class="review-note review-note--nit">
+  <div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">general</span></div>
+  <p><b>[ADJACENT] Review-history summary ordering</b></p>
+  <p>FOLLOW-UP TASK: Correct the cockpit review-history summary for newest-first retained verdict callouts. <code>src/catalog/reviewParser.ts:310</code> searches from the end of document-order rounds and therefore summarizes the old confidence 85 / Changes requested after a new confidence 94 / QA verdict is inserted above it. A compiled-parser reproduction against this report with the new verdict yielded <code>latestConfidence=85</code> and <code>isApproved=false</code>, while <code>extractReviewVerdictHeadings</code> correctly identified the new 94 verdict first. This is pre-existing adjacent behavior outside ADHOC·4; the finalization gate already reads the newest heading and the discovery/routing acceptance criteria are unaffected. A focused follow-up should correct the summary order while retaining the audit history and add a multiple-round regression. No follow-up file or catalog entry was created by this review.</p>
+</div>
+
+  <h2>Rollout</h2><p>Apply migration 022 at daemon startup. Register/refresh servers and explicitly edit legacy selections; no model is substituted. Down migration removes the registry; it does not rewrite selected model routes. Direct per-file commits after independent approval.</p>
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-10</span>
+  </footer>
+</main>
+</body>
+</html>

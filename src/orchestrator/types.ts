@@ -28,6 +28,7 @@ export type HaltReason =
   | 'REVIEW_GATE_FAILED'
   | 'NEEDS_OWNER_DECISION'
   | 'AGENT_HALTED'
+  | 'INVALID_OUTCOME_REPORT'
   | 'SESSION_LOST';
 
 export interface DispatchPhaseDecision {

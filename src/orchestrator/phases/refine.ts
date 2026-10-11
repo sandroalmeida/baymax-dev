@@ -73,17 +73,14 @@ export function resolveHarnessAdapter(
 
   if (harness === 'opencode' || harness === 'homelab') {
     const endpoint = params.endpoint ?? params.endpointUrl ?? params.baseUrl;
-    const isHomeLab =
-      harness === 'homelab' ||
-      Boolean(params.server) ||
-      (model && (model.toLowerCase().includes('gemma') || model.toLowerCase().includes('qwen'))) ||
-      (endpoint && (endpoint.includes('llm-server') || endpoint.includes('tesla-server')));
+    const isHomeLab = harness === 'homelab' || Boolean(params.server) || Boolean(endpoint);
 
     if (isHomeLab) {
       return new HomeLabAdapter({
         ...params,
         endpointUrl: endpoint,
         model,
+        reasoningEffort: effort,
         supervisor,
       });
     }
@@ -91,6 +88,7 @@ export function resolveHarnessAdapter(
     return new OpenCodeAdapter({
       ...params,
       model,
+      reasoningEffort: effort,
       supervisor,
     });
   }

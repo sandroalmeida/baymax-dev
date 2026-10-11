@@ -169,7 +169,7 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
       adapterFactory: (_phase, stage, supervisor): HarnessAdapter => {
         const options = { binaryPath: binary, model: stage.model, supervisor };
         return stage.harness === 'claude'
-          ? new ClaudeCodeAdapter(options)
+          ? new ClaudeCodeAdapter({ ...options, connectionRegistry: null })
           : new CodexAdapter(options);
       },
       async finalize(taskFile) {

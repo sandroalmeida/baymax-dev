@@ -23,6 +23,7 @@ export default defineConfig({
     env: {
       BAYMAX_HOME: path.join(os.tmpdir(), 'baymax-test-home'),
       BAYMAX_AGENTS_HOME: path.join(os.tmpdir(), 'baymax-test-agents-home'),
+      BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH: '1',
     },
     // Only UI tests opt in to happy-dom (per-file pragma); they never load pages over the network.
     environmentOptions: {

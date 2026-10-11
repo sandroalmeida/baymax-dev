@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { ModelUpdatesPanel, type ModelUpdatesCatalog } from './ModelUpdatesPanel.js';
 import {
   effectiveHomeLabEndpoint,
   homeLabEndpointsMatch,
@@ -18,10 +19,16 @@ export interface EditorCatalogModel {
   capabilities?: {
     provider: string;
     toolCall?: boolean;
+    nativeCapabilities?: Record<string, unknown>;
     family?: string;
     lifecycle?: string;
     retiresAt?: string;
     releaseDate?: string;
+    deprecatedAt?: string;
+    resolvedModel?: string;
+    upgradeTarget?: string;
+    hidden?: boolean;
+    subscriptionBinding?: { revision: string; accountFingerprint: string };
     claudeRoute?: {
       connectionId: string;
       apiModel: string;
@@ -130,7 +137,7 @@ export function effortOptions(
   const entry = catalog.find((candidate) => candidate.harness === harness);
   const selected = modelOptions(catalog, harness).find((candidate) => candidate.model === model);
   const own = selected?.efforts;
-  const scoped = selected?.capabilities?.claudeRoute;
+  const scoped = selected?.capabilities?.claudeRoute ?? selected?.capabilities?.subscriptionBinding;
   if (own && (own.length > 0 || scoped)) return own;
   return entry?.efforts?.length
     ? entry.efforts
@@ -427,6 +434,8 @@ export interface PipelineEditorProps {
   onCancel: () => void;
   /** A model was registered: the catalog the editor and list show should include it. */
   onCatalogEntry?: (harness: string, entry: EditorCatalogModel) => void;
+  modelUpdates?: ModelUpdatesCatalog;
+  onModelCatalog?: (catalog: ModelUpdatesCatalog) => void;
 }
 
 /**
@@ -435,13 +444,26 @@ export interface PipelineEditorProps {
  */
 export function PipelineEditor({
   pipeline,
-  catalog,
+  catalog: suppliedCatalog,
   skills,
   queueRunning = false,
   onSaved,
   onCancel,
   onCatalogEntry,
+  modelUpdates,
+  onModelCatalog,
 }: PipelineEditorProps): React.JSX.Element {
+  const [localCatalog, setCatalog] = useState(suppliedCatalog);
+  const [catalogBase, setCatalogBase] = useState(suppliedCatalog);
+  const catalog = catalogBase === suppliedCatalog ? localCatalog : suppliedCatalog;
+  const [updates, setUpdates] = useState<ModelUpdatesCatalog>(
+    () => modelUpdates ?? { harnesses: suppliedCatalog },
+  );
+  useEffect(() => {
+    setCatalog(suppliedCatalog);
+    setCatalogBase(suppliedCatalog);
+    setUpdates(modelUpdates ?? { harnesses: suppliedCatalog });
+  }, [suppliedCatalog, modelUpdates]);
   const [form, setForm] = useState<PipelineForm>(() => formFromPipeline(pipeline));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -580,6 +602,56 @@ export function PipelineEditor({
   return (
     <form className="cockpit-card pipeline-editor" data-testid="pipeline-editor" onSubmit={save}>
       <h3>{pipeline ? `Edit “${pipeline.name}”` : 'New pipeline'}</h3>
+      <ModelUpdatesPanel
+        testId="editor-model-updates"
+        catalog={{ ...updates, harnesses: catalog }}
+        automatic={Boolean(modelUpdates)}
+        onCatalog={(next) => {
+          setUpdates(next);
+          setCatalog(next.harnesses);
+          setCatalogBase(suppliedCatalog);
+          onModelCatalog?.(next);
+        }}
+        pipelines={[
+          {
+            id: pipeline?.id ?? 'new',
+            name: form.name || 'New pipeline',
+            stages: Object.fromEntries(
+              PIPELINE_STAGES.map((phase) => {
+                const stage = form.stages[phase];
+                const requested = buildPipelineRequest(form, pipeline)[phase] as
+                  { parameters?: Record<string, unknown> } | undefined;
+                return [
+                  phase,
+                  {
+                    harness: stage.harness,
+                    model: stage.model,
+                    effort:
+                      stage.effort ||
+                      (pipeline && !canClearEffort(stage, original.stages[phase])
+                        ? original.stages[phase].effort
+                        : ''),
+                    parameters: {
+                      ...(requested?.parameters ?? stageParameters(pipeline, phase)),
+                      connection: stage.connection,
+                      ...(stage.localServer
+                        ? { server: stage.localServer, endpoint: stage.localEndpoint }
+                        : {}),
+                    },
+                  },
+                ];
+              }),
+            ),
+          },
+        ]}
+        onApply={(phase, suggestion) => {
+          if (!PIPELINE_STAGES.includes(phase as PipelineStageName)) return;
+          setStage(phase as PipelineStageName, {
+            model: suggestion.proposedModel,
+            effort: suggestion.effort ?? '',
+          });
+        }}
+      />
       {queueRunning && (
         <p data-testid="pipeline-editor-running-note">
           A queue is running: saved changes apply to the next task that starts; running tasks keep
@@ -653,7 +725,10 @@ export function PipelineEditor({
                     model: entry.capabilities?.claudeRoute?.apiModel ?? entry.model,
                   }))
               : modelOptions(catalog, stage.harness)
-        ).filter((entry) => homeLab || !hosted || isNativeModel(entry.model));
+        ).filter(
+          (entry) =>
+            !entry.capabilities?.hidden && (homeLab || !hosted || isNativeModel(entry.model)),
+        );
         const provider = local
           ? ''
           : (providers[name] ?? (stage.model.includes('/') ? stage.model.split('/')[0]! : ''));

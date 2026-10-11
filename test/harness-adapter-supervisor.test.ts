@@ -8,9 +8,11 @@ describe('resolveHarnessAdapter supervisor handoff (#M6.2·3)', () => {
     (harness) => {
       const supervisor = new ProcessSupervisor({ autoCleanupOnExit: false });
       const adapter = resolveHarnessAdapter(
-        { harness, model: harness === 'homelab' ? 'gemma-4-26b' : 'm' } as Parameters<
-          typeof resolveHarnessAdapter
-        >[0],
+        {
+          harness,
+          model: harness === 'homelab' ? 'gemma-4-26b' : 'm',
+          ...(harness === 'homelab' ? { parameters: { server: 'llm-server' } } : {}),
+        } as Parameters<typeof resolveHarnessAdapter>[0],
         '/tmp',
         supervisor,
       ) as unknown as { getSupervisor(): ProcessSupervisor };

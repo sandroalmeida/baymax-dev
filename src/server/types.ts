@@ -43,7 +43,7 @@ export interface ServerOptions {
   uiDistRoot?: string;
   /**
    * Model catalog discovery sources. When set, the daemon refreshes the catalog in the
-   * background once it listens (the real daemon entry sets it; tests opt in). The refresh
+   * background once it listens by default; automaticRefresh:false explicitly opts out. The refresh
    * endpoint always uses these sources, or the defaults.
    */
   modelDiscovery?: ModelDiscoveryOptions;

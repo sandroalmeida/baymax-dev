@@ -7,7 +7,7 @@ import {
 } from '../stageParameters.js';
 import {
   applyOutcomeReport,
-  parseOutcomeReport,
+  parseRequestedOutcomeReport,
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
@@ -108,11 +108,15 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
   };
 
   let report: OutcomeReport | null;
+  let invalidOutcome: boolean;
 
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
     // A run that was not asked gave no report, whatever its last message looks like.
-    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
+    ({ report, invalid: invalidOutcome } = parseRequestedOutcomeReport(
+      request.requested,
+      res.structuredOutput,
+    ));
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -154,6 +158,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
         error: phaseTimeoutMessage('rework', executeOptions.timeoutMs),
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -175,6 +180,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
         error: `Rework harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -200,6 +206,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
             error: `Halted: Unauthorized git commits detected on main during rework (HEAD moved from ${initialCommitSha} to ${finalCommitSha}). All rework changes must remain uncommitted.`,
           },
           report,
+          invalidOutcome,
         );
       }
     } catch {
@@ -228,6 +235,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
         error: postDecision.message,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -246,6 +254,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
         finalCommitSha,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -266,6 +275,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
         error: `Task status remained 'In progress' after rework process completed with exit code 0`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -285,5 +295,6 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
       error: `Unexpected task status '${postDecision.taskStatus}' after rework phase`,
     },
     report,
+    invalidOutcome,
   );
 }

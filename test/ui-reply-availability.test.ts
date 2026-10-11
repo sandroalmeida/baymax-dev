@@ -49,8 +49,8 @@ describe('whether a halt can be answered with a reply (M8.4·2)', () => {
       expect(answers.get('claude')).toBe(true);
       expect(answers.get('claude-code')).toBe(true);
       expect(answers.get('codex')).toBe(true);
-      expect(answers.get('opencode')).toBe(false);
-      expect(answers.get('homelab')).toBe(false);
+      expect(answers.get('opencode')).toBe(true);
+      expect(answers.get('homelab')).toBe(true);
       expect(answers.get('some-other-cli')).toBe(false);
     });
   });
@@ -135,9 +135,9 @@ describe('whether a halt can be answered with a reply (M8.4·2)', () => {
     });
 
     it('says why when the harness cannot continue a session, naming it', () => {
-      expect(replyAvailability(halt, { ...HALTED, harness: 'opencode' })).toEqual({
+      expect(replyAvailability(halt, { ...HALTED, harness: 'unknown' })).toEqual({
         available: false,
-        why: 'opencode sessions cannot be continued',
+        why: 'unknown sessions cannot be continued',
       });
     });
 
@@ -145,7 +145,7 @@ describe('whether a halt can be answered with a reply (M8.4·2)', () => {
       const worst: ReplyTarget = {
         id: 'e-other',
         state: 'running',
-        harness: 'opencode',
+        harness: 'unknown',
         haltReason: 'SESSION_LOST',
         sessionId: null,
       };
@@ -158,7 +158,7 @@ describe('whether a halt can be answered with a reply (M8.4·2)', () => {
       );
       expect(
         why({ ...worst, state: 'finished', haltReason: null, id: 'e-halted', sessionId: 's' }),
-      ).toContain('opencode sessions');
+      ).toContain('unknown sessions');
     });
   });
 

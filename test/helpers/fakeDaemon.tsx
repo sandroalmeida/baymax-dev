@@ -385,7 +385,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         else daemon.modelCatalog.push({ harness: body.harness, efforts: [], models: [entry] });
         return json({ data: entry });
       }
-      if (url === '/api/harnesses/models')
+      if (url === '/api/harnesses/models' || url === '/api/harnesses/models/refresh')
         return json({ data: { harnesses: daemon.modelCatalog } });
       /** A skill at one of its versions, as the daemon returns it. */
       const skillAt = (key: string, at: FakeSkillVersion, withBody: boolean) => {

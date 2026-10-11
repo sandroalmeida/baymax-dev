@@ -196,8 +196,9 @@ describe('harness smoke run', () => {
     expect(matrix.probes[1].skills.map((skill) => [skill.path, skill.status])).toEqual(
       PHASE_SKILLS.map((name) => [`~/.codex/skills/${name}/SKILL.md`, 'missing']),
     );
-    // Baymax writes no skill for OpenCode or for a CLI it has no adapter for: nothing is compared.
-    expect(matrix.probes[2].skills).toEqual([]);
+    expect(matrix.probes[2].skills.map((skill) => [skill.path, skill.status])).toEqual(
+      PHASE_SKILLS.map((name) => [`~/.config/opencode/skills/${name}/SKILL.md`, 'missing']),
+    );
     expect(matrix.probes[3].skills.map((skill) => [skill.path, skill.status])).toEqual(
       PHASE_SKILLS.map((name) => [`~/.gemini/antigravity-cli/skills/${name}/SKILL.md`, 'missing']),
     );
@@ -334,7 +335,7 @@ describe('harness smoke run', () => {
       const page = renderMatrixHtml(matrix);
       expect(page).toContain('aligned — <code>~/.claude/skills/refine-report/SKILL.md</code>');
       expect(page).toContain('missing — <code>~/.claude/skills/review-report/SKILL.md</code>');
-      expect(page).toContain('<td>not supported</td>');
+      expect(page).toContain('~/.config/opencode/skills/refine-report/SKILL.md');
       expect(page).toContain('the seeded text at version 1, since no database');
       expect(renderMatrixHtml({ ...matrix, skillSource: 'database' })).toContain(
         'the skill the daemon’s database stores',

@@ -96,6 +96,20 @@ export function recordExecutionCost(options: RecordExecutionCostOptions): {
 
   const rateCard = rateCardStore.getRateCard(options.model);
   const calculation = calculateExecutionCost(options.tokens, rateCard, options.subSplitUsd);
+  if (options.billingMode === 'subscription') {
+    calculation.inputCostUsd = 0;
+    calculation.outputCostUsd = 0;
+    calculation.cacheReadCostUsd = 0;
+    calculation.cacheWriteCostUsd = 0;
+    calculation.apiCostUsd = 0;
+    calculation.totalCostUsd = calculation.subSplitUsd;
+  } else if (options.billingMode === 'api' && options.reportedApiCostUsd !== undefined) {
+    calculation.apiCostUsd = roundCost(options.reportedApiCostUsd);
+    calculation.totalCostUsd = roundCost(calculation.apiCostUsd + calculation.subSplitUsd);
+    calculation.isEstimated = true;
+  }
+
+  if (options.billingMode === 'api') calculation.isEstimated = true;
 
   const cacheTokens =
     (options.tokens.cacheReadTokens ?? 0) + (options.tokens.cacheWriteTokens ?? 0);
@@ -114,7 +128,7 @@ export function recordExecutionCost(options: RecordExecutionCostOptions): {
     apiCostUsd: calculation.apiCostUsd,
     subSplitUsd: calculation.subSplitUsd,
     totalCostUsd: calculation.totalCostUsd,
-    isEstimated: options.tokens.isEstimated,
+    isEstimated: calculation.isEstimated,
   });
 
   const payload: TaskCostUpdatedPayload = {

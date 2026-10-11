@@ -476,25 +476,24 @@ process.stderr.write('warning on stderr\\n');
       codex.dispose();
     });
 
-    it('leaves OpenCode as it was: same arguments, raw output, no events', async () => {
-      process.env.REPLAY_FILE = path.join(FIXTURES, 'codex-exec.jsonl');
-      const adapter = new OpenCodeAdapter({ binaryPath: replay, model: 'qwen-3.8-27b' });
+    it('normalizes OpenCode native JSON events while preserving the raw recording', async () => {
+      const recording = path.join(FIXTURES, 'opencode-stream.jsonl');
+      process.env.REPLAY_FILE = recording;
+      const adapter = new OpenCodeAdapter({ binaryPath: replay });
       const events: HarnessEvent[] = [];
       const chunks: string[] = [];
-
-      expect(adapter.buildArgs('p')).toEqual(['run', '--model', 'qwen-3.8-27b', 'p']);
+      expect(adapter.buildArgs('p')).toEqual(['run', '--format', 'json', '--', 'p']);
       const result = await adapter.execute('prompt', tmpDir, {
         onEvent: (event) => events.push(event),
         onStdoutChunk: (chunk) => chunks.push(chunk),
       });
       adapter.dispose();
-
-      // Whatever the CLI printed is passed on untouched, even lines that look like events.
-      expect(result.stdout).toBe(CODEX);
-      expect(chunks.join('')).toBe(CODEX);
-      expect(events).toEqual([]);
-      expect(result.sessionId).toBeUndefined();
-      expect(result.usage).toBeUndefined();
+      expect(result.stdout).toContain('PHASE_READY');
+      expect(chunks.join('')).toBe(result.stdout);
+      expect(events.some((event) => event.kind === 'tool_call')).toBe(true);
+      expect(result.sessionId).toBe('ses_fixture');
+      expect(result.usage?.outputTokens).toBeGreaterThan(0);
+      expect(events.some((event) => event.kind === 'turn_completed' && event.raw)).toBe(true);
     });
   });
 

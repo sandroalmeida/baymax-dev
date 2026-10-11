@@ -78,6 +78,7 @@ describe('OpenCode validation shares the execution deadline and cancellation lif
       ? new HomeLabAdapter({
           binaryPath: binary,
           model: 'gemma-4-26b',
+          fetchFn: async () => new Response(JSON.stringify({ data: [{ id: 'gemma-4-26b' }] })),
           endpointUrl: 'http://localhost:8080/v1',
           supervisor,
         })

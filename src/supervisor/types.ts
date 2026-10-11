@@ -232,16 +232,23 @@ export interface HomeLabEndpointConfig {
 
 export interface HomeLabAdapterOptions extends OpenCodeAdapterOptions {
   server?: string;
+  endpoint?: string;
   endpointUrl?: string;
+  fetchFn?: typeof fetch;
 }
 
 export interface HomeLabExecuteOptions extends OpenCodeExecuteOptions {
   server?: string;
+  endpoint?: string;
   endpointUrl?: string;
 }
 
 export interface HomeLabServerHealth {
   server: string;
+  name?: string;
+  lastSuccessfulAt?: string;
+  /** /models advertises availability; it does not prove a backend has loaded the model. */
+  loadedStatus?: 'unknown';
   url: string;
   online: boolean;
   latencyMs: number;
@@ -252,6 +259,7 @@ export interface HomeLabServerHealth {
 }
 
 export interface HomeLabProbeOptions {
+  signal?: AbortSignal;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
   servers?: Record<string, { name: string; url: string; defaultModel: string }>;

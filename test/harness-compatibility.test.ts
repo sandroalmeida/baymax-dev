@@ -75,7 +75,7 @@ describe('stageCommand', () => {
   });
 
   it('checks exactly the flags the adapters emit for a stage', () => {
-    const flagsOf = (args: string[]) => args.filter((arg) => arg.startsWith('-'));
+    const flagsOf = (args: string[]) => args.filter((arg) => arg.startsWith('-') && arg !== '--');
     expect(
       flagsOf(
         new CodexAdapter().buildArgs('p', { model: 'm', reasoningEffort: 'high', ...REPORT }),
@@ -92,9 +92,11 @@ describe('stageCommand', () => {
     expect(flagsOf(new ClaudeCodeAdapter().buildArgs('p', { model: 'm', ...REPORT }))).toEqual(
       stageCommand(stage('claude'))!.flags,
     );
-    expect(flagsOf(new OpenCodeAdapter().buildArgs('p', { model: 'm' }))).toEqual(
-      stageCommand(stage('opencode'))!.flags,
-    );
+    expect(
+      flagsOf(
+        new OpenCodeAdapter().buildArgs('p', { model: 'openrouter/qwen/qwen3.7-flash' }, '/repo'),
+      ),
+    ).toEqual(stageCommand(stage('opencode'))!.flags);
   });
 });
 
@@ -126,9 +128,10 @@ describe('the command that continues a session with a reply (M8.4·1)', () => {
       '--permission-mode',
     );
     // No adapter of these can continue a session.
-    for (const harness of ['opencode', 'homelab', 'agy']) {
+    for (const harness of ['agy']) {
       expect(replyCommand(stage(harness))).toBeNull();
     }
+    expect(replyCommand(stage('opencode'))!.flags).toContain('--session');
   });
 
   it('lists exactly the flags the adapters emit for a reply', () => {
@@ -180,7 +183,7 @@ describe('the command that continues a session with a reply (M8.4·1)', () => {
       '--resume',
     ]);
     expect(await check.checkReply('refine', stage('opencode'))).toEqual([
-      expect.objectContaining({ kind: 'no-adapter' }),
+      expect.objectContaining({ kind: 'missing-binary' }),
     ]);
   });
 });
@@ -262,7 +265,10 @@ describe('HarnessCompatibilityChecker', () => {
 
   it('re-reads a CLI once it is installed, without a restart', async () => {
     let installed = false;
-    const run = runner({ 'opencode run --help': '  -m, --model <m>', 'opencode --version': '1.0' });
+    const run = runner({
+      'opencode run --help': '  -m, --model <m>\n --dir <dir>\n --format <format>',
+      'opencode --version': '1.0',
+    });
     const check = checker(run, async () => (installed ? 'opencode@1' : null));
     expect((await check.checkStage('refine', stage('opencode')))[0].kind).toBe('missing-binary');
     installed = true;

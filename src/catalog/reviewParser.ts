@@ -11,6 +11,11 @@ import type {
   ReviewVerdict,
 } from './types.js';
 
+/** Template examples and retired markup do not belong to visible review history. */
+function withoutHtmlComments(html: string): string {
+  return html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+}
+
 /**
  * Extracts a complete <div>...</div> block from HTML starting at a specific index,
  * accurately handling arbitrary nested <div> structures by tracking opening and closing tags.
@@ -49,6 +54,7 @@ export function extractDivBlock(
  * Parses review rounds from HTML callout blocks.
  */
 export function extractReviewRounds(html: string): ReviewRound[] {
+  html = withoutHtmlComments(html);
   const rounds: ReviewRound[] = [];
   const calloutRegex = /<div\s+class="callout\s+([^"]*)"[^>]*>/gi;
   let match: RegExpExecArray | null;
@@ -146,6 +152,7 @@ export function extractReviewRounds(html: string): ReviewRound[] {
  * Parses individual review notes (inline code comments, nit, blocker, praise, findings) from HTML.
  */
 export function extractReviewComments(html: string): ReviewComment[] {
+  html = withoutHtmlComments(html);
   const comments: ReviewComment[] = [];
   const noteRegex = /<div\s+class="[^"]*\breview-note\b[^"]*"[^>]*>/gi;
   let match: RegExpExecArray | null;
@@ -307,16 +314,15 @@ export function parseReviewHistoryFromHtml(htmlContent: string): ReviewHistory {
 
   const failedRounds = rounds.filter((r) => r.isBlocker).length;
 
-  // Latest confidence: find latest round with defined confidence
-  let latestConfidence: number | undefined;
-  for (let i = rounds.length - 1; i >= 0; i--) {
-    if (rounds[i].confidence !== undefined) {
-      latestConfidence = rounds[i].confidence;
-      break;
-    }
-  }
-
-  const latestVerdict = rounds.length > 0 ? rounds[rounds.length - 1].verdict : undefined;
+  // Current documents prepend review entries. Dates also support older, oldest-first
+  // documents; stable same-date ties retain source order. Undated lifecycle entries
+  // belong to the first dated group, or source order when the whole history is undated.
+  const fallbackDate = rounds.find((round) => round.date)?.date ?? '';
+  const newestFirst = [...rounds].sort((a, b) =>
+    (b.date ?? fallbackDate).localeCompare(a.date ?? fallbackDate),
+  );
+  const latestConfidence = newestFirst.find((round) => round.confidence !== undefined)?.confidence;
+  const latestVerdict = newestFirst[0]?.verdict;
 
   const isApproved =
     latestVerdict === 'Approved' ||
@@ -379,6 +385,8 @@ export async function parseTaskReviewHistory(
       // Not a readable file path on disk, treat as raw HTML
     }
   }
+
+  content = withoutHtmlComments(content);
 
   // If a file was read and has companion link to PR writeup, attempt companion writeup parsing
   if (filePath || options?.writeupFilePath) {

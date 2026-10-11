@@ -1,3 +1,4 @@
+import { recordedHarnessFixture } from './helpers/recordedHarnessFixture.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -168,9 +169,11 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
       // The real adapters, pointed at the fake CLI.
       adapterFactory: (_phase, stage, supervisor): HarnessAdapter => {
         const options = { binaryPath: binary, model: stage.model, supervisor };
-        return stage.harness === 'claude'
-          ? new ClaudeCodeAdapter({ ...options, connectionRegistry: null })
-          : new CodexAdapter(options);
+        return recordedHarnessFixture(
+          stage.harness === 'claude'
+            ? new ClaudeCodeAdapter({ ...options, connectionRegistry: null })
+            : new CodexAdapter(options),
+        );
       },
       async finalize(taskFile) {
         await fs.writeFile(taskFile, report('A1', 'Done'));

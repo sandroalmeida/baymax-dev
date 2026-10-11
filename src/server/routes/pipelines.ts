@@ -1,6 +1,9 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PipelineStore } from '../../db/pipelines.js';
+import { homeLabModelKey } from '../../db/homeLabServers.js';
+import { normalizeEndpointUrl } from '../../supervisor/adapters/homelab.js';
+import { effectiveHomeLabEndpoint } from '../../types/homeLabRoute.js';
 import { HarnessModelStore } from '../../db/harnessModels.js';
 import { ProjectStore } from '../../db/projects.js';
 import { QueueStore } from '../../db/queue.js';
@@ -118,8 +121,8 @@ export function catalogModelProblem(
     const harness = (change.harness ?? existing?.[stage].harness ?? '').trim();
     const model = (change.model ?? existing?.[stage].model ?? '').trim();
     const identityChanged = change.harness !== undefined || change.model !== undefined;
-    if (!identityChanged && harness.toLowerCase() !== 'opencode') continue;
-    const entry = catalog.get(harness, model);
+    if (!identityChanged && !['opencode', 'homelab'].includes(harness.toLowerCase())) continue;
+    let entry = catalog.get(harness, model);
     // The store replaces a phase's parameter object: new inline parameters win over a
     // new top-level override, which wins over that phase's saved parameters.
     const parameters =
@@ -130,6 +133,31 @@ export function catalogModelProblem(
     const local = Boolean(
       parameters?.server || parameters?.endpoint || parameters?.endpointUrl || parameters?.baseUrl,
     );
+    if (['opencode', 'homelab'].includes(harness.toLowerCase()) && parameters?.server) {
+      entry = catalog.get('homelab', homeLabModelKey(String(parameters.server), model));
+      const endpoint = effectiveHomeLabEndpoint(parameters);
+      let normalizedEndpoint: string | undefined;
+      try {
+        normalizedEndpoint = endpoint ? normalizeEndpointUrl(String(endpoint)) : undefined;
+      } catch {
+        return `Stage "${stage}": select an HTTP(S) endpoint without embedded credentials, query or fragment`;
+      }
+      const sameSelection =
+        existing &&
+        existing[stage].model === model &&
+        existing[stage].harness === harness &&
+        JSON.stringify(parameters) ===
+          JSON.stringify(existing[stage].parameters ?? existing.stageOverrides?.[stage]);
+      if (
+        (!entry ||
+          entry.stale ||
+          !endpoint ||
+          entry.capabilities?.localRoute?.endpointUrl !== normalizedEndpoint) &&
+        !sameSelection
+      )
+        return `Stage "${stage}": selected server/model route is unavailable; refresh discovery and choose a current model and endpoint`;
+      if (sameSelection && (!entry || entry.stale)) continue;
+    }
     if (harness.toLowerCase() === 'opencode' && !local) {
       if (
         entry?.stale &&

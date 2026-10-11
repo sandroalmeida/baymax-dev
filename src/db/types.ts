@@ -21,6 +21,8 @@ export interface ProjectRow {
 }
 
 export interface PipelineStageConfig {
+  /** Internal task snapshot binding; HTTP stage schemas never accept it. */
+  claudeConnection?: import('../types/claudeConnection.js').ClaudeConnectionBinding;
   harness: string;
   model: string;
   effort?: string;

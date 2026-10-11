@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Stabilize OpenCode deadline fixture</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Stabilize OpenCode deadline fixture</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-stabilize-opencode-deadline-fixture.html"><code>task-stabilize-opencode-deadline-fixture.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 1 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+8</span> / <span style="color:var(--bad)">−3</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The native listing-budget regression now uses a three-second deadline with one second of listing work and 2.5 seconds of agent work. It passed the full default-worker suite and rejected a deliberate reset of the agent budget.</p>
+  </div>
+
+  <h2>Why</h2>
+<p>The old 450ms deadline could expire before the native agent started under full-suite contention, leaving the agent marker false despite correct production deadline accounting.</p><p><b>Implements:</b> <a href="../tasks/task-stabilize-opencode-deadline-fixture.html">task-stabilize-opencode-deadline-fixture.html</a></p>
+
+
+  <h2>Before &amp; after</h2>
+<div class="grid grid-2"><div class="card"><h3>Before</h3><p>The old 450ms deadline could expire before the native agent started under full-suite contention, leaving the agent marker false despite correct production deadline accounting.</p></div><div class="card"><h3>After</h3><p>The larger startup margin lets the agent start while still ensuring listing plus agent work exceeds the shared deadline. Native timeout/graceful-exit metadata, measured total duration, no completed output, and an empty process registry prove the intended lifecycle.</p></div></div>
+
+
+  <h2>File-by-file tour</h2>
+<ol class="steps"><li><h3><span class="file">test/opencode-execution-lifecycle.test.ts</span></h3><p>Updates only the existing listing-budget regression: three-second budget, one-second listing delay, 2.5-second agent delay, the reason for that timing, native exit metadata and tracked-process cleanup assertions.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">138</span> <span class="del">    const startedAt = Date.now();</span>
+<span class="ln">139</span> <span class="del">    const result = await adapter.execute(&#x27;OK&#x27;, dir, {</span>
+<span class="ln">140</span> <span class="del">      timeoutMs: 450,</span>
+<span class="ln">141</span> <span class="del">      env: { LISTING_DELAY: &#x27;150&#x27;, RUN_DELAY: &#x27;400&#x27; },</span>
+<span class="ln">142</span> <span class="del">    });</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">138</span> <span class="add">    const startedAt = Date.now();</span>
+<span class="ln">139</span> <span class="add">    // Listing + agent work exceeds the shared budget, but agent work alone fits it.</span>
+<span class="ln">140</span> <span class="add">    // The two-second startup margin avoids coupling this proof to subsecond scheduling.</span>
+<span class="ln">141</span> <span class="add">    const timeoutMs = 3000;</span>
+<span class="ln">142</span> <span class="add">    const result = await adapter.execute(&#x27;OK&#x27;, dir, {</span>
+<span class="ln">143</span> <span class="add">      timeoutMs,</span>
+<span class="ln">144</span> <span class="add">      env: { LISTING_DELAY: &#x27;1000&#x27;, RUN_DELAY: &#x27;2500&#x27; },</span>
+<span class="ln">145</span> <span class="add">    });</span></code></pre></div></div>
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Independent review round 1</span> <span class="rn-loc">test/opencode-execution-lifecycle.test.ts:139–153</span></div>
+  <p>The 1000ms listing plus 2500ms agent workload exceeds the 3000ms shared budget, while the agent alone fits a reset budget. The native agent marker, graceful exit 0, deadline-reaching total duration, no OK output and empty registry remain asserted. My disposable supervisor spy changed only the agent's native timeout to a fresh 3000ms; all preceding assertions passed and the no-OK assertion rejected its completed output. Keep that assertion: the adapter also derives <code>timedOut</code> from the elapsed shared deadline, so that flag alone would miss this mutation.</p>
+</div></li></ol>
+
+
+  <h2>Focus areas for review</h2>
+<ul><li>The combined 3.5s fixture workload exceeds the 3s shared deadline, while 2.5s agent work fits a mistakenly reset 3s budget.</li><li>The fixture uses real native processes and preserves the existing agent-started, timeout, total-duration and no-completion evidence.</li><li>The same-class census found exactly one case expecting agent startup within 450ms. Intentional 100ms no-dispatch cases and marker-synchronized cancellation cases remain separate evidence.</li><li>A disposable fixture spy gave only the native agent a new 3000ms budget; it failed the no-OK assertion after completing. The temporary file was deleted and production code was unchanged.</li></ul>
+
+
+  <h2>Test plan</h2>
+<table><thead><tr><th>Scenario</th><th>Evidence</th><th>Status</th></tr></thead><tbody><tr><td>Focused native lifecycle and adapter suites</td><td>npm test -- test/opencode-execution-lifecycle.test.ts test/opencode-adapter.test.ts: 2 files / 35 tests passed, 5.21s.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Regression strength: reset-budget mutation</td><td>Expected failure: native agent with a reset 3000ms budget completed with OK; the no-OK assertion rejected it. Receipt /tmp/baymax-deadline-budget-reset-mutation.log. Disposable test removed.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Full default-worker CI</td><td>npm run ci cycle2: type checks, lint, formatting, build and 145 files / 2430 tests passed, 233.50s. No worker override or test selection.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>First full-run timing flake</td><td>Cycle1 passed the changed lifecycle suite; only unchanged harness-invocation-record.test.ts Claude graceful SIGTERM fixture failed. The same full default-worker pipeline passed on rerun without edits. Receipt /tmp/baymax-deadline-ci-1.log.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Scope and lifecycle assertions</td><td>Only one test case changes. Agent-started, timedOut, native exit0, duration reaching the deadline, no OK output and zero active tracked processes are asserted; existing cancellation coverage remains.</td><td><span class="badge badge--good">Pass</span></td></tr></tbody></table><p>Receipt: /tmp/baymax-deadline-ci-2.log. Runtime: Node25.2.1/npm11.17.0; pinned Node22 remains unvalidated locally.</p>
+
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2><p>Committed to <code>main</code> 2026-10-11 after independent review; manual QA waived by drain-task-catalog loop policy.</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-11 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. The single-test change satisfies the refined contract, independently rejects a reset agent budget and passes the complete default-worker CI pipeline. Ready for the authorized drain's QA and <code>$commit-push-task</code> finalization.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+&lt;div class=&quot;callout callout--good&quot;&gt;
+    &lt;b&gt;Review YYYY-MM-DD — confidence NN — Approved → QA&lt;/b&gt;
+    &lt;p&gt;No blocking findings. Awaiting your manual QA before commit-push-task.&lt;/p&gt;
+  &lt;/div&gt;
+  
+-->
+  <!--
+&lt;div class=&quot;callout callout--bad&quot;&gt;
+    &lt;b&gt;Review YYYY-MM-DD — confidence NN — Changes requested&lt;/b&gt;
+    &lt;p&gt;Blocking findings below and inline above. Report returned to In progress.&lt;/p&gt;
+  &lt;/div&gt;
+  
+-->
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Independent review round 1</span> <span class="rn-loc">general</span></div>
+    <p><b>Scope and acceptance:</b> Canonical Git root and branch were checked before project reads, tests, the disposable fixture and both review edits: <code>/Users/sandroalmeida/projects/baymax-dev</code>, <code>main</code>. Report/writeup paths and their local links stay in that working tree. The real non-docs <code>git diff HEAD</code> contains only this existing test case (+8/−3). Criterion 1 is supported by the larger startup allowance, shared-deadline duration and mutation-sensitive no-completion assertion; criterion 2 by native subprocess execution, the retained cancellation cases and unchanged production sources; criterion 3 by the focused implementation receipt and independent full CI below. No interface, security, migration or production runtime behavior changes require further documentation.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Independent review round 1</span> <span class="rn-loc">general</span></div>
+    <p><b>Independent verification:</b> <code>npm run ci</code> ran without test selection or worker overrides and exited 0 on the first review run: typecheck, lint, formatting and build passed; 145 test files / 2430 tests passed; Vitest duration 200.89s. Receipt: <code>/tmp/baymax-deadline-review-1-ci.log</code>. Runtime was Node v25.2.1 / npm 11.17.0. The disposable <code>test/opencode-deadline-review-mutant.test.ts</code> gave only the native <code>run</code> subprocess a fresh 3000ms budget and exited 1 specifically at <code>expect(result.stdout).not.toContain('OK')</code>, receiving <code>OK\n</code>: 1 expected failure / 14 skipped, 4.00s. Receipt: <code>/tmp/baymax-deadline-review-1-budget-reset-mutation.log</code>. The disposable file was deleted in a finally block; the original fixture bytes and complete production/test diff were verified unchanged.</p>
+    <p>The implementation receipts were also checked: focused lifecycle/adapter suites passed 35 tests; the first complete CI run failed only the unchanged Claude graceful-SIGTERM fixture, and the second complete run passed 145 files / 2430 tests without edits. The independent full run required no retry.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Independent review round 1</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions and same-class census:</b> The refined report permits a defensible native timing budget and limits implementation to the shared listing/agent deadline regression. A search across <code>test/**/*.test.ts</code> for listing delays, agent markers, listing-budget assertions and deadlines, followed by inspection of the matching OpenCode/home-lab cases, found one native listing-plus-agent timeout case that requires an agent-started marker: the case changed here. Further same-class instances: 0. The implementation covers that complete set without meaningful scope growth. The eight 100ms no-dispatch phase cases, synchronized listing/agent cancellation cases, successful-duration case and home-lab endpoint deadline case have different proof obligations and remain intact. This interpretation agrees with the architecture's supervised native process lifecycle and the vision's CI/review gate.</p>
+    <p>The timing remains bounded by a finite native startup allowance. README and <code>.nvmrc</code> pin Node 22 for parity with hosted CI; this local run used a supported <code>&gt;=22</code> runtime, but pinned Node 22 parity was not validated locally. Those limits keep confidence at 95.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Independent review round 1</span> <span class="rn-loc">general</span></div>
+    <p><b>FOLLOW-UP TASK: [ADJACENT] Synchronize native harness termination fixtures</b> — The first implementation CI receipt records an unchanged Claude failure in <code>test/harness-invocation-record.test.ts</code>: its 400ms deadline produced SIGTERM termination instead of the expected graceful native exit 0; the complete rerun and independent complete review run passed. Handler startup before the deadline is unsynchronized, which is a plausible cause of this failure. The file parameterizes graceful-exit and forced-kill cases over Claude, Codex and OpenCode (six cases); neither waits for handler readiness. Give those fixtures native readiness evidence or a defensible startup allowance while preserving timedOut, native exit and signal assertions, then verify the complete default-worker pipeline. This is separate termination-fixture work outside the report's shared listing/agent budget case.</p>
+  </div>
+
+  <h2>Rollout</h2>
+<p>Direct commit to main after independent approval; no staged rollout required.</p>
+
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-11</span>
+  </footer>
+</main>
+</body>
+</html>

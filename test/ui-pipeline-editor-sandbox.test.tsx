@@ -185,7 +185,7 @@ describe('pipeline editor: stage sandbox (M8.1·4)', () => {
         },
       };
       expect(buildPipelineRequest(moved, PIPELINE)).toEqual({
-        review: { harness: 'opencode', model: 'big-pickle', sandbox: null },
+        review: { harness: 'opencode', model: 'big-pickle', effort: null, sandbox: null },
       });
     });
   });

@@ -13,6 +13,7 @@ export interface PipelineStageView {
   sandbox?: string;
   /** The key of the skill the stage runs. */
   skill?: string;
+  parameters?: Record<string, unknown>;
 }
 
 /** A stored skill as `GET /api/skills` lists it: what a stage can name. */
@@ -33,6 +34,7 @@ export interface PipelineView {
   implement?: PipelineStageView;
   review?: PipelineStageView;
   rework?: PipelineStageView;
+  stageOverrides?: Partial<Record<PipelineStageName, Record<string, unknown>>>;
 }
 
 interface CatalogModel {

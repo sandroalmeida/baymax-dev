@@ -1,7 +1,14 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { getAgentsHomeDir } from '../db/paths.js';
+import { ModelDiscoverySourceStore } from '../db/modelDiscoverySources.js';
+import { sourceTimestampFresh, type ModelDiscoverySource } from '../types/modelUpdates.js';
+import {
+  readNativeClaudeModels,
+  readNativeCodexModels,
+  type NativeListing,
+} from './nativeModelDiscovery.js';
 import { promisify } from 'node:util';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
 import {
@@ -39,6 +46,10 @@ const defaultAgyRunner: HelpRunner = async (binary, args) => {
 export const CATALOG_HARNESSES = ['claude', 'codex', 'opencode', 'homelab', 'agy'] as const;
 
 export interface ModelDiscoveryOptions {
+  /** Explicit offline/test deployment opt-out for startup and automatic editor checks. */
+  automaticRefresh?: boolean;
+  claudeModelRunner?: () => Promise<NativeListing>;
+  codexModelRunner?: (cachePath: string) => Promise<NativeListing>;
   claude?: ClaudeConnectionOptions;
   /** Codex keeps its model list here; defaults to `~/.codex/models_cache.json`. */
   codexCachePath?: string;
@@ -53,6 +64,7 @@ export interface ModelDiscoveryOptions {
 
 /** What one source reported: `complete` means it answered in full, so absences are meaningful. */
 export interface SourceReport {
+  upstreamFetchedAt?: string;
   harness: string;
   complete: boolean;
   models: DiscoveredModel[];
@@ -74,6 +86,9 @@ export interface CatalogHarness {
 }
 
 export interface ModelCatalog {
+  sources?: ModelDiscoverySource[];
+  lastAttemptAt?: string;
+  refreshing?: boolean;
   harnesses: CatalogHarness[];
   /** Sources that could not answer during the last refresh (only on refresh responses). */
   errors?: Array<{ harness: string; error: string }>;
@@ -240,10 +255,13 @@ export function getModelCatalog(
   const registry = new ClaudeConnectionRegistry(claude);
   const rows = store.list().map((row) => {
     const route = row.capabilities?.claudeRoute;
-    if (!route) return row;
+    const subscription = row.capabilities?.subscriptionBinding;
+    if (!route && !subscription) return row;
     let current = false;
     try {
-      current = registry.revision(route.connectionId) === route.revision;
+      current =
+        registry.revision(route?.connectionId ?? 'subscription') ===
+        (route?.revision ?? subscription?.revision);
     } catch {
       /* Unavailable connection */
     }
@@ -273,6 +291,8 @@ export function getModelCatalog(
     ];
   }
   const efforts = store.harnessEfforts();
+  const sources = new ModelDiscoverySourceStore(db);
+  const servers = new HomeLabServerStore(db).list();
   const harnesses = [
     ...CATALOG_HARNESSES,
     ...[...new Set(rows.map((row) => row.harness))].filter(
@@ -280,7 +300,20 @@ export function getModelCatalog(
     ),
   ];
   return {
-    homeLabServers: new HomeLabServerStore(db).list(),
+    sources: sources
+      .list()
+      .filter((source) =>
+        source.harness === 'homelab'
+          ? servers.some((server) => source.id === `homelab:${server.id}`)
+          : source.harness === 'claude'
+            ? connections.some(
+                (profile) => source.id === `claude:${encodeURIComponent(profile.id)}`,
+              )
+            : true,
+      ),
+    lastAttemptAt: sources.attemptedAt(),
+    refreshing: refreshes.has(db),
+    homeLabServers: servers,
     affectedPipelines: affectedHomeLabPipelines(db),
     harnesses: harnesses.map((harness) => ({
       harness,
@@ -302,15 +335,71 @@ export function getModelCatalog(
  * Asks every source what it can run and records the answers. A source that fails changes
  * nothing for its harness; the refresh itself never throws for a source failure.
  */
-export async function refreshModelCatalog(
+async function performModelRefresh(
   db: SqliteDatabase,
   options: ModelDiscoveryOptions = {},
 ): Promise<ModelCatalog> {
+  const checkedAt = new Date().toISOString();
+  const sourceStore = new ModelDiscoverySourceStore(db);
+  sourceStore.attempt();
+  const nativeReport = async (
+    harness: string,
+    run: () => Promise<NativeListing>,
+  ): Promise<SourceReport> => {
+    try {
+      const listing = await run();
+      const fresh = harness !== 'codex' || sourceTimestampFresh(listing.upstreamFetchedAt);
+      return {
+        harness,
+        complete: fresh,
+        models: fresh ? listing.models : [],
+        ...(listing.upstreamFetchedAt ? { upstreamFetchedAt: listing.upstreamFetchedAt } : {}),
+        ...(!fresh
+          ? {
+              error:
+                'Codex upstream freshness is unestablished; check CLI authentication/network and retry',
+            }
+          : {}),
+      };
+    } catch {
+      return {
+        harness,
+        complete: false,
+        models: [],
+        error: `${harness} model listing unavailable; check CLI authentication, version and network, then retry`,
+      };
+    }
+  };
+  const cachePath =
+    options.codexCachePath ?? path.join(getAgentsHomeDir(), '.codex', 'models_cache.json');
+  const native = await Promise.all([
+    nativeReport(
+      'claude',
+      options.claudeModelRunner ??
+        (options.helpRunner
+          ? async () => {
+              throw new Error('No injected model initialization');
+            }
+          : () => readNativeClaudeModels(options.claude)),
+    ),
+    nativeReport(
+      'codex',
+      options.codexModelRunner
+        ? () => options.codexModelRunner!(cachePath)
+        : options.helpRunner
+          ? async () => {
+              const report = await readCodexModels(cachePath);
+              if (!report.complete) throw new Error('Fixture cache unavailable');
+              const metadata = JSON.parse(await fs.readFile(cachePath, 'utf8')) as {
+                fetched_at?: string;
+              };
+              return { models: report.models, upstreamFetchedAt: metadata.fetched_at };
+            }
+          : () => readNativeCodexModels(cachePath),
+    ),
+  ]);
   const reports = await Promise.all([
     readClaudeEfforts(options.helpRunner ?? defaultHelpRunner),
-    readCodexModels(
-      options.codexCachePath ?? path.join(os.homedir(), '.codex', 'models_cache.json'),
-    ),
     refreshHomeLabServers(db, options.homelab).then((summary): SourceReport => ({
       harness: 'homelab',
       models: [],
@@ -332,17 +421,119 @@ export async function refreshModelCatalog(
     new ClaudeConnectionRegistry(options.claude),
   ).refresh();
   const store = new HarnessModelStore(db);
-  for (const report of reports) {
-    store.recordDiscovery(report.harness, report.models, report.complete);
+  for (const report of [...reports, ...native]) {
+    store.recordDiscovery(
+      report.harness,
+      report.models,
+      report.complete,
+      undefined,
+      report.harness === 'claude',
+    );
     if (report.efforts) store.setHarnessEfforts(report.harness, report.efforts);
+  }
+  for (const report of [...native, ...reports.filter((entry) => entry.harness === 'agy')])
+    sourceStore.record({
+      id: report.harness === 'claude' ? 'claude:subscription' : `${report.harness}:native`,
+      harness: report.harness,
+      name: report.harness === 'claude' ? 'Claude subscription' : `${report.harness} native CLI`,
+      checkedAt,
+      complete: report.complete,
+      modelIds: report.models.map((model) => model.model),
+      ...(report.error ? { error: report.error } : {}),
+      ...(report.upstreamFetchedAt ? { upstreamFetchedAt: report.upstreamFetchedAt } : {}),
+    });
+  const opencode = reports.find((report) => report.harness === 'opencode')!;
+  const providerIds = new Set([
+    ...opencode.models
+      .map((model) => model.capabilities?.provider)
+      .filter((id): id is string => Boolean(id)),
+    ...sourceStore
+      .list()
+      .filter((source) => source.harness === 'opencode')
+      .map((source) => source.id.slice('opencode:'.length)),
+  ]);
+  if (!providerIds.size) providerIds.add('configured');
+  for (const provider of providerIds) {
+    const models = opencode.models.filter((model) => model.capabilities?.provider === provider);
+    sourceStore.record({
+      id: `opencode:${provider}`,
+      harness: 'opencode',
+      name: `OpenCode · ${provider}`,
+      checkedAt,
+      complete: opencode.complete,
+      modelIds: models.map((model) => model.model),
+      ...(opencode.error ? { error: opencode.error } : {}),
+    });
+  }
+  for (const server of new HomeLabServerStore(db).list()) {
+    const observation = server.discovery;
+    sourceStore.record({
+      id: `homelab:${server.id}`,
+      harness: 'homelab',
+      name: `${server.name} · ${server.url}`,
+      checkedAt: observation?.checkedAt ?? checkedAt,
+      complete: observation?.online === true,
+      modelIds: (observation?.models ?? []).map((model) => homeLabModelKey(server.id, model)),
+      ...(!observation?.online
+        ? { error: observation?.error ?? 'Server discovery unavailable; check endpoint and retry' }
+        : {}),
+    });
+  }
+  for (const profile of getModelCatalog(db, options.claude).harnesses.find(
+    (entry) => entry.harness === 'claude',
+  )?.connections ?? []) {
+    if (profile.billingMode !== 'api') continue;
+    sourceStore.record({
+      id: `claude:${encodeURIComponent(profile.id)}`,
+      harness: 'claude',
+      name: `${profile.name} · API${profile.workspaceId ? ` · ${profile.workspaceId}` : ''}`,
+      checkedAt: profile.discovery?.checkedAt ?? checkedAt,
+      complete: profile.discovery?.online === true,
+      modelIds: (profile.discovery?.modelIds ?? []).map(
+        (model) => `claude:${encodeURIComponent(profile.id)}:${encodeURIComponent(model)}`,
+      ),
+      ...(!profile.discovery?.online
+        ? {
+            error:
+              profile.discovery?.error ??
+              profile.error ??
+              'API discovery unavailable; repair trusted credentials/configuration and retry',
+          }
+        : {}),
+    });
   }
   const errors = [
     ...claudeErrors,
-    ...reports.flatMap((report) =>
+    ...[...reports, ...native].flatMap((report) =>
       report.error ? [{ harness: report.harness, error: report.error }] : [],
     ),
   ];
   return { ...getModelCatalog(db, options.claude), ...(errors.length > 0 ? { errors } : {}) };
+}
+
+const refreshes = new WeakMap<SqliteDatabase, Promise<ModelCatalog>>();
+export function refreshModelCatalog(
+  db: SqliteDatabase,
+  options: ModelDiscoveryOptions = {},
+  automatic = false,
+): Promise<ModelCatalog> {
+  const active = refreshes.get(db);
+  if (active) return active;
+  if (
+    automatic &&
+    (options.automaticRefresh === false ||
+      (process.env.BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH === '1' &&
+        options.automaticRefresh !== true) ||
+      sourceTimestampFresh(new ModelDiscoverySourceStore(db).attemptedAt()))
+  )
+    return Promise.resolve(getModelCatalog(db, options.claude));
+  const work = performModelRefresh(db, options)
+    .then((catalog) => ({ ...catalog, refreshing: false }))
+    .finally(() => {
+      refreshes.delete(db);
+    });
+  refreshes.set(db, work);
+  return work;
 }
 
 /** Refreshes registered sources independently. Late results cannot overwrite URL edits. */

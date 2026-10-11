@@ -1,3 +1,4 @@
+import { ClaudeConnectionsView } from './ClaudeConnectionsView.js';
 import { HomeLabServerEditor } from './HomeLabServerEditor.js';
 import React, { useState, useEffect, useCallback } from 'react';
 
@@ -216,6 +217,7 @@ export function HarnessRegistryView({
         </div>
       )}
 
+      <ClaudeConnectionsView fetchFn={fetchFn} autoFetch={autoFetch} />
       {/* Section 1: Local CLI Agent Harnesses */}
       <section
         className="harness-section"

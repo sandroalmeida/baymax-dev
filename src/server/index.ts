@@ -115,9 +115,13 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
         instance.config.port = serverAddress.port;
       }
       instance.isRunning = true;
-      if (options?.modelDiscovery) {
+      if (
+        options?.modelDiscovery?.automaticRefresh !== false &&
+        (options?.modelDiscovery?.automaticRefresh === true ||
+          process.env.BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH !== '1')
+      ) {
         // Background only: a source failure (or any error) is logged and never fails the start.
-        discovery = refreshModelCatalog(db.getDatabase(), options.modelDiscovery)
+        discovery = refreshModelCatalog(db.getDatabase(), options?.modelDiscovery, true)
           .then((catalog) => {
             for (const failure of catalog.errors ?? []) {
               console.warn(`[baymax] model discovery (${failure.harness}): ${failure.error}`);

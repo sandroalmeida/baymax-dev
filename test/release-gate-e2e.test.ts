@@ -985,15 +985,10 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect((await reply(instance, 7)).statusCode).toBe(400);
 
       // A harness with no verified resume.
-      sql(instance, "UPDATE executions SET harness = 'opencode' WHERE id = ?", asked.id);
+      sql(instance, "UPDATE executions SET harness = 'unknown' WHERE id = ?", asked.id);
       const noResume = await reply(instance, 'Go on.');
       expect(noResume.statusCode).toBe(409);
-      expect(noResume.json().error.message).toContain('Reply is not available for opencode stages');
-      // Home-lab the same, decided from the harness before any adapter is built for it.
-      sql(instance, "UPDATE executions SET harness = 'homelab' WHERE id = ?", asked.id);
-      const homeLab = await reply(instance, 'Go on.');
-      expect(homeLab.statusCode).toBe(409);
-      expect(homeLab.json().error.message).toContain('Reply is not available for homelab stages');
+      expect(noResume.json().error.message).toContain('Reply is not available for unknown stages');
       sql(instance, "UPDATE executions SET harness = 'claude' WHERE id = ?", asked.id);
 
       // No stored session: there is nothing to continue, and a new session is never started.
@@ -2369,8 +2364,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       ],
       [
         'its harness cannot continue a session',
-        "UPDATE executions SET harness = 'opencode' WHERE id = ?",
-        'opencode sessions cannot be continued',
+        "UPDATE executions SET harness = 'unknown' WHERE id = ?",
+        'unknown sessions cannot be continued',
       ],
       [
         'the newest execution is not a refine execution',

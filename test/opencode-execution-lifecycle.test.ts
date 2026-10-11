@@ -136,15 +136,20 @@ describe('OpenCode validation shares the execution deadline and cancellation lif
   it('spends the listing time from the run budget and reports the total duration', async () => {
     const adapter = createAdapter('opencode');
     const startedAt = Date.now();
+    // Listing + agent work exceeds the shared budget, but agent work alone fits it.
+    // The two-second startup margin avoids coupling this proof to subsecond scheduling.
+    const timeoutMs = 3000;
     const result = await adapter.execute('OK', dir, {
-      timeoutMs: 450,
-      env: { LISTING_DELAY: '150', RUN_DELAY: '400' },
+      timeoutMs,
+      env: { LISTING_DELAY: '1000', RUN_DELAY: '2500' },
     });
     expect(fs.existsSync(path.join(dir, 'agent-started'))).toBe(true);
     expect(result.timedOut).toBe(true);
-    expect(result.durationMs).toBeGreaterThanOrEqual(440);
+    expect(result.processExitCode).toBe(0); // The native fixture handles SIGTERM gracefully.
+    expect(result.durationMs).toBeGreaterThanOrEqual(timeoutMs - 10);
     expect(result.durationMs).toBeLessThanOrEqual(Date.now() - startedAt);
     expect(result.stdout).not.toContain('OK');
+    expect(supervisor.getActiveProcesses()).toEqual([]);
     adapter.dispose();
   });
 

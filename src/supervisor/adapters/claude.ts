@@ -11,6 +11,11 @@ import { describeInvocation, toHarnessResult } from '../invocation.js';
 import { sandboxArgs } from '../../types/sandbox.js';
 import { HarnessEventStream, createClaudeEventParser } from '../events.js';
 import { ResumedSessionGuard } from '../sessionGuard.js';
+import {
+  ClaudeConnectionRegistry,
+  isolatedClaudeEnv,
+  supervisedClaudeAuth,
+} from '../claudeConnections.js';
 
 /**
  * Environment for headless `claude -p` phase runs. In print mode the process exits
@@ -107,15 +112,57 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
     }
 
     const binary = options?.binaryPath ?? this.options.binaryPath ?? 'claude';
-    const args = this.buildArgs(prompt, options);
+    let args = this.buildArgs(prompt, options);
     const timeoutMs = options?.timeoutMs ?? this.options.timeoutMs;
-    const env = { ...CLAUDE_HEADLESS_ENV, ...options?.env };
-    options?.onInvocation?.(describeInvocation(binary, args, cwd, env));
+    const started = Date.now();
+    const cancellationRevision = this.supervisor.getCancellationRevision();
+    const registry =
+      this.options.connectionRegistry === null
+        ? null
+        : (this.options.connectionRegistry ?? new ClaudeConnectionRegistry());
+    const connection = registry
+      ? await registry.prepare(
+          this.options.connection,
+          binary,
+          Math.min(timeoutMs ?? 10_000, 10_000),
+          this.options.connectionBinding,
+          supervisedClaudeAuth(this.supervisor, cwd),
+        )
+      : undefined;
+    if (this.supervisor.getCancellationRevision() !== cancellationRevision)
+      throw new Error('Claude execution canceled during authentication');
+    if (timeoutMs !== undefined && Date.now() - started >= timeoutMs)
+      throw new Error('Claude phase timed out during authentication');
+    if (connection)
+      args = [
+        ...connection.args,
+        ...(connection.binding.billingMode === 'api' ? ['--add-dir', cwd] : []),
+        ...args,
+      ];
+    const env = {
+      ...CLAUDE_HEADLESS_ENV,
+      ...options?.env,
+      ...(connection
+        ? { ...isolatedClaudeEnv({ ...process.env, ...options?.env }), ...connection.env }
+        : {}),
+    };
+    const invocation = describeInvocation(binary, args, cwd, env);
+    if (connection) invocation.connection = connection.binding;
+    options?.onInvocation?.(invocation);
+    const redact = connection?.redact ?? ((text: string) => text);
+    const stdoutRedactor = connection?.streamRedactor();
+    const stderrRedactor = connection?.streamRedactor();
+    let reportedCostUsd: number | undefined;
 
     const session = new ResumedSessionGuard(options?.resumeSessionId);
     // Listeners get readable text rendered from the events, never the raw JSON lines.
     const events = new HarnessEventStream(createClaudeEventParser(), {
       onEvent: (event) => {
+        if (event.kind === 'turn_completed' && event.raw && typeof event.raw === 'object') {
+          const cost = (event.raw as Record<string, unknown>).total_cost_usd;
+          if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0)
+            reportedCostUsd = cost;
+        }
         session.observe(event);
         options?.onEvent?.(event);
       },
@@ -128,23 +175,38 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
 
     const result = await this.supervisor.spawnProcess({
       command: binary,
+      quiet: connection?.binding.billingMode === 'api',
       args,
       cwd,
       env,
-      timeoutMs,
+      timeoutMs:
+        timeoutMs === undefined ? undefined : Math.max(1, timeoutMs - (Date.now() - started)),
       onSpawn: (process) => session.attach(process),
-      onStdout: (chunk: string) => events.push(chunk),
+      onStdout: (chunk: string) => events.push(stdoutRedactor?.push(chunk) ?? chunk),
       onStderr: (chunk: string) => {
-        this.emit('stderr', chunk);
-        this.emit('data:stderr', chunk);
-        options?.onStderrChunk?.(chunk);
+        const safe = stderrRedactor?.push(chunk) ?? chunk;
+        this.emit('stderr', safe);
+        this.emit('data:stderr', safe);
+        options?.onStderrChunk?.(safe);
       },
     });
 
+    if (stdoutRedactor) events.push(stdoutRedactor.flush());
+    if (stderrRedactor) {
+      const safe = stderrRedactor.flush();
+      if (safe) {
+        this.emit('stderr', safe);
+        this.emit('data:stderr', safe);
+        options?.onStderrChunk?.(safe);
+      }
+    }
     events.flush();
     const harnessResult = toHarnessResult(result);
     return {
       ...harnessResult,
+      durationMs: Date.now() - started,
+      stderr: redact(harnessResult.stderr),
+      reportedCostUsd,
       sessionLost: session.result(harnessResult.exitCode),
       stdout: events.text,
       sessionId: events.sessionId,

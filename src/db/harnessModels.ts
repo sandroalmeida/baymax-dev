@@ -3,6 +3,17 @@ import type { Database as SqliteDatabase } from 'better-sqlite3';
 export type HarnessModelSource = 'discovered' | 'registered';
 export type ModelVerificationStatus = 'unverified' | 'verified' | 'failed';
 
+export interface ModelCapabilities {
+  provider: string;
+  family?: string;
+  releaseDate?: string;
+  toolCall?: boolean;
+  contextLimit?: number;
+  outputLimit?: number;
+  /** Base prices per million tokens; the original provider may also have tiered pricing. */
+  prices?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+}
+
 export interface HarnessModelRecord {
   harness: string;
   model: string;
@@ -10,12 +21,15 @@ export interface HarnessModelRecord {
   source: HarnessModelSource;
   /** Effort levels this model accepts, when its harness reports them per model. */
   efforts?: string[];
+  capabilities?: ModelCapabilities;
+  /** Null means the CLI default, and is meaningful only with a verification result. */
+  verifiedEffort?: string | null;
   verificationStatus: ModelVerificationStatus;
   verificationError?: string;
   verifiedAt?: string;
   firstSeenAt: string;
   lastSeenAt: string;
-  /** A discovered model its source no longer reports; kept because pipelines may still use it. */
+  /** A model its authoritative source no longer reports; retained for saved pipelines/history. */
   stale: boolean;
 }
 
@@ -23,6 +37,7 @@ export interface DiscoveredModel {
   model: string;
   displayName?: string;
   efforts?: string[];
+  capabilities?: ModelCapabilities;
 }
 
 interface HarnessModelRow {
@@ -31,6 +46,8 @@ interface HarnessModelRow {
   display_name: string | null;
   source: HarnessModelSource;
   efforts: string | null;
+  capabilities: string | null;
+  verified_effort: string | null;
   verification_status: ModelVerificationStatus;
   verification_error: string | null;
   verified_at: string | null;
@@ -46,6 +63,10 @@ function mapRow(row: HarnessModelRow): HarnessModelRecord {
     ...(row.display_name ? { displayName: row.display_name } : {}),
     source: row.source,
     ...(row.efforts ? { efforts: JSON.parse(row.efforts) as string[] } : {}),
+    ...(row.capabilities
+      ? { capabilities: JSON.parse(row.capabilities) as ModelCapabilities }
+      : {}),
+    ...(row.verification_status === 'unverified' ? {} : { verifiedEffort: row.verified_effort }),
     verificationStatus: row.verification_status,
     ...(row.verification_error ? { verificationError: row.verification_error } : {}),
     ...(row.verified_at ? { verifiedAt: row.verified_at } : {}),
@@ -82,15 +103,25 @@ export class HarnessModelStore {
   /**
    * Records what a source reported for a harness. When the source answered completely
    * (`complete`), discovered models it no longer reports are marked stale; a partial or failed
-   * answer never marks anything stale. Registered models are never marked stale.
+   * answer never marks anything stale. OpenCode's exhaustive provider listing also marks
+   * missing registered provider/model IDs stale, retaining their registration and test history.
+   * Other registered models, including bare local OpenCode IDs, keep their existing policy.
    */
   recordDiscovery(harness: string, models: DiscoveredModel[], complete: boolean): void {
+    const metadataChanged = `excluded.capabilities IS NOT NULL AND
+      (excluded.capabilities IS NOT harness_models.capabilities OR excluded.efforts IS NOT harness_models.efforts)`;
     const upsert = this.db.prepare(
-      `INSERT INTO harness_models (harness, model, display_name, source, efforts)
-       VALUES (@harness, @model, @displayName, 'discovered', @efforts)
+      `INSERT INTO harness_models (harness, model, display_name, source, efforts, capabilities)
+       VALUES (@harness, @model, @displayName, 'discovered', @efforts, @capabilities)
        ON CONFLICT(harness, model) DO UPDATE SET
          display_name = COALESCE(excluded.display_name, harness_models.display_name),
-         efforts = COALESCE(excluded.efforts, harness_models.efforts),
+         efforts = CASE WHEN excluded.capabilities IS NOT NULL THEN excluded.efforts ELSE COALESCE(excluded.efforts, harness_models.efforts) END,
+         verification_status = CASE WHEN ${metadataChanged}
+           THEN 'unverified' ELSE harness_models.verification_status END,
+         verification_error = CASE WHEN ${metadataChanged} THEN NULL ELSE harness_models.verification_error END,
+         verified_at = CASE WHEN ${metadataChanged} THEN NULL ELSE harness_models.verified_at END,
+         verified_effort = CASE WHEN ${metadataChanged} THEN NULL ELSE harness_models.verified_effort END,
+         capabilities = COALESCE(excluded.capabilities, harness_models.capabilities),
          last_seen_at = CURRENT_TIMESTAMP,
          stale = 0`,
     );
@@ -101,6 +132,7 @@ export class HarnessModelStore {
           model: entry.model,
           displayName: entry.displayName ?? null,
           efforts: entry.efforts ? JSON.stringify(entry.efforts) : null,
+          capabilities: entry.capabilities ? JSON.stringify(entry.capabilities) : null,
         });
       }
       if (!complete) return;
@@ -109,8 +141,10 @@ export class HarnessModelStore {
         'UPDATE harness_models SET stale = 1 WHERE harness = ? AND model = ?',
       );
       for (const row of this.list(harness)) {
-        if (row.source === 'discovered' && !reported.has(row.model))
-          markStale.run(harness, row.model);
+        const authoritative =
+          row.source === 'discovered' ||
+          (harness === 'opencode' && /^[a-z0-9][a-z0-9._-]*\/[^\s]+$/i.test(row.model));
+        if (authoritative && !reported.has(row.model)) markStale.run(harness, row.model);
       }
     })();
   }
@@ -145,14 +179,26 @@ export class HarnessModelStore {
     `);
   }
 
-  recordVerification(harness: string, model: string, passed: boolean, error?: string): void {
+  recordVerification(
+    harness: string,
+    model: string,
+    passed: boolean,
+    error?: string,
+    effort?: string,
+  ): void {
     this.db
       .prepare(
         `UPDATE harness_models SET verification_status = ?, verification_error = ?,
-           verified_at = CURRENT_TIMESTAMP
+           verified_at = CURRENT_TIMESTAMP, verified_effort = ?
          WHERE harness = ? AND model = ?`,
       )
-      .run(passed ? 'verified' : 'failed', passed ? null : (error ?? null), harness, model);
+      .run(
+        passed ? 'verified' : 'failed',
+        passed ? null : (error ?? null),
+        effort ?? null,
+        harness,
+        model,
+      );
   }
 
   /** Effort levels each harness accepts regardless of model (e.g. from its `--help`). */

@@ -7,7 +7,7 @@ import {
 } from '../stageParameters.js';
 import {
   applyOutcomeReport,
-  parseOutcomeReport,
+  parseRequestedOutcomeReport,
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
@@ -106,11 +106,15 @@ export async function runImplementationPhase(
   };
 
   let report: OutcomeReport | null;
+  let invalidOutcome: boolean;
 
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
     // A run that was not asked gave no report, whatever its last message looks like.
-    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
+    ({ report, invalid: invalidOutcome } = parseRequestedOutcomeReport(
+      request.requested,
+      res.structuredOutput,
+    ));
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -152,6 +156,7 @@ export async function runImplementationPhase(
         error: phaseTimeoutMessage('implement', executeOptions.timeoutMs),
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -173,6 +178,7 @@ export async function runImplementationPhase(
         error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -198,6 +204,7 @@ export async function runImplementationPhase(
             error: `Halted: Unauthorized git commits detected on main during implementation (HEAD moved from ${initialCommitSha} to ${finalCommitSha}). All implementation changes must remain uncommitted.`,
           },
           report,
+          invalidOutcome,
         );
       }
     } catch {
@@ -226,6 +233,7 @@ export async function runImplementationPhase(
           error: `Task status remained 'In progress' after implementation process completed with exit code 0`,
         },
         report,
+        invalidOutcome,
       );
     }
 
@@ -245,6 +253,7 @@ export async function runImplementationPhase(
         error: postDecision.message,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -263,6 +272,7 @@ export async function runImplementationPhase(
         finalCommitSha,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -283,6 +293,7 @@ export async function runImplementationPhase(
         error: `Task status remained '${postDecision.taskStatus}' after implementation process completed with exit code 0`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -302,5 +313,6 @@ export async function runImplementationPhase(
       error: `Unexpected task status '${postDecision.taskStatus}' after implementation phase`,
     },
     report,
+    invalidOutcome,
   );
 }

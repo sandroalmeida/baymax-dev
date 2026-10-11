@@ -1,3 +1,4 @@
+import { migration023 } from '../src/db/migrations/023_claude_connections.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import {
@@ -621,6 +622,8 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       migration015.up(db);
       expect(columns(db, 'executions')).toContain('sandbox');
 
+      // Exercise the current store, then roll its connection extension back before 015.
+      migration023.up(db);
       const store = new ExecutionStore(db);
       const base = {
         taskFile: 'docs/tasks/a.html',
@@ -638,6 +641,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       // None was set: the record says so with null.
       expect(store.get('without')!.sandbox).toBeNull();
 
+      migration023.down(db);
       migration015.down(db);
       expect(columns(db, 'executions')).not.toContain('sandbox');
       expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(2);

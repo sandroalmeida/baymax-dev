@@ -5,6 +5,7 @@ export type ModelVerificationStatus = 'unverified' | 'verified' | 'failed';
 
 export interface ModelCapabilities {
   provider: string;
+  localRoute?: { serverId: string; endpointUrl: string; apiModel: string };
   family?: string;
   releaseDate?: string;
   toolCall?: boolean;
@@ -105,9 +106,15 @@ export class HarnessModelStore {
    * (`complete`), discovered models it no longer reports are marked stale; a partial or failed
    * answer never marks anything stale. OpenCode's exhaustive provider listing also marks
    * missing registered provider/model IDs stale, retaining their registration and test history.
+   * A scoped home-lab server listing owns registered IDs in that scope too.
    * Other registered models, including bare local OpenCode IDs, keep their existing policy.
    */
-  recordDiscovery(harness: string, models: DiscoveredModel[], complete: boolean): void {
+  recordDiscovery(
+    harness: string,
+    models: DiscoveredModel[],
+    complete: boolean,
+    modelPrefix?: string,
+  ): void {
     const metadataChanged = `excluded.capabilities IS NOT NULL AND
       (excluded.capabilities IS NOT harness_models.capabilities OR excluded.efforts IS NOT harness_models.efforts)`;
     const upsert = this.db.prepare(
@@ -141,8 +148,10 @@ export class HarnessModelStore {
         'UPDATE harness_models SET stale = 1 WHERE harness = ? AND model = ?',
       );
       for (const row of this.list(harness)) {
+        if (modelPrefix && !row.model.startsWith(modelPrefix)) continue;
         const authoritative =
           row.source === 'discovered' ||
+          (harness === 'homelab' && modelPrefix !== undefined) ||
           (harness === 'opencode' && /^[a-z0-9][a-z0-9._-]*\/[^\s]+$/i.test(row.model));
         if (authoritative && !reported.has(row.model)) markStale.run(harness, row.model);
       }

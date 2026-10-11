@@ -6,6 +6,10 @@ export type HarnessModelSource = 'discovered' | 'registered';
 export type ModelVerificationStatus = 'unverified' | 'verified' | 'failed';
 
 export interface ModelCapabilities {
+  resolvedModel?: string;
+  upgradeTarget?: string;
+  hidden?: boolean;
+  subscriptionBinding?: { revision: string; accountFingerprint: string };
   claudeRoute?: { connectionId: string; apiModel: string; revision: string; workspaceId?: string };
   lifecycle?: string;
   retiredAt?: string;
@@ -122,6 +126,7 @@ export class HarnessModelStore {
     models: DiscoveredModel[],
     complete: boolean,
     modelPrefix?: string,
+    subscriptionOnly = false,
   ): void {
     const metadataChanged = `excluded.capabilities IS NOT NULL AND
       (excluded.capabilities IS NOT harness_models.capabilities OR excluded.efforts IS NOT harness_models.efforts)`;
@@ -156,6 +161,8 @@ export class HarnessModelStore {
         'UPDATE harness_models SET stale = 1 WHERE harness = ? AND model = ?',
       );
       for (const row of this.list(harness)) {
+        if (subscriptionOnly && (row.capabilities?.claudeRoute || row.model.startsWith('claude:')))
+          continue;
         if (modelPrefix && !row.model.startsWith(modelPrefix)) continue;
         const authoritative =
           row.source === 'discovered' ||

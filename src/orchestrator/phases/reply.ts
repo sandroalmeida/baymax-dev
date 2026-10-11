@@ -9,7 +9,7 @@ import {
 } from '../stageParameters.js';
 import {
   applyOutcomeReport,
-  parseOutcomeReport,
+  parseRequestedOutcomeReport,
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
@@ -23,6 +23,7 @@ import type { ReplyPhaseOptions, ReplyPhaseResult, TaskStatus } from '../types.j
 export const REPLYABLE_HALT_REASONS: readonly string[] = [
   'NEEDS_OWNER_DECISION',
   'AGENT_HALTED',
+  'INVALID_OUTCOME_REPORT',
   'STATUS_UNCHANGED',
   'HARNESS_EXECUTION_FAILED',
   'BLOCKED_SELF_CHECK',
@@ -81,6 +82,7 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
   const before = await stateMachine.evaluateFile(options.taskFilePath);
   const startTime = Date.now();
   let report: OutcomeReport | null = null;
+  let invalidOutcome = false;
   const halted = (
     haltReason: ReplyPhaseResult['haltReason'],
     error: string,
@@ -99,6 +101,7 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
         ...run,
       },
       report,
+      invalidOutcome,
     );
 
   let res;
@@ -114,7 +117,10 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
     });
   }
   // A run that was not asked gave no report, whatever its last message looks like.
-  report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
+  ({ report, invalid: invalidOutcome } = parseRequestedOutcomeReport(
+    request.requested,
+    res.structuredOutput,
+  ));
   const run = {
     exitCode: res.exitCode,
     stdout: res.stdout,
@@ -169,5 +175,6 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
   return applyOutcomeReport<ReplyPhaseResult>(
     { success: true, shouldHalt: false, taskStatus: after.taskStatus, ...run },
     report,
+    invalidOutcome,
   );
 }

@@ -7,6 +7,7 @@ import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator
 import { getModelCatalog, refreshModelCatalog } from '../../supervisor/modelDiscovery.js';
 import { verifyCatalogModel } from '../../supervisor/modelVerification.js';
 import { agyEffortProblem } from '../../types/agy.js';
+import { openCodeModelProblem, openCodeSettingProblem } from '../../supervisor/opencodeModels.js';
 
 const modelRequestSchema = z.object({
   harness: z.string().trim().min(1, 'harness is required'),
@@ -74,6 +75,18 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
     if (parsed.data.harness.toLowerCase() === 'agy') {
       const problem = agyEffortProblem(parsed.data.effort);
+      if (problem) {
+        badRequest(reply, problem);
+        return null;
+      }
+    }
+    if (parsed.data.harness.toLowerCase() === 'opencode') {
+      const entry = app.db
+        ? new HarnessModelStore(app.db.getDatabase()).get('opencode', parsed.data.model)
+        : null;
+      const problem =
+        openCodeModelProblem(parsed.data.model) ??
+        (entry ? openCodeSettingProblem(entry, parsed.data.effort) : null);
       if (problem) {
         badRequest(reply, problem);
         return null;

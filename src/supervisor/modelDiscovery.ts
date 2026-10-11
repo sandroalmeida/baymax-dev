@@ -11,8 +11,11 @@ import {
 } from '../db/harnessModels.js';
 import { defaultHelpRunner, type HelpRunner } from './compatibility.js';
 import { UNSANDBOXED_MODES, sandboxModes } from '../types/sandbox.js';
+import { HomeLabServerStore, homeLabModelKey } from '../db/homeLabServers.js';
+import { PipelineStore } from '../db/pipelines.js';
 import { probeAllHomeLabServers } from './homelabProbe.js';
 import type { HomeLabProbeOptions } from './types.js';
+import { effectiveHomeLabEndpoint, homeLabEndpointsMatch } from '../types/homeLabRoute.js';
 import {
   defaultOpenCodeModelRunner,
   parseOpenCodeModels,
@@ -63,12 +66,21 @@ export interface CatalogHarness {
   /** Those of `sandboxModes` that run the agent without a sandbox on the daemon host. */
   unsandboxedModes: string[];
   models: HarnessModelRecord[];
+  servers?: ReturnType<HomeLabServerStore['list']>;
 }
 
 export interface ModelCatalog {
   harnesses: CatalogHarness[];
   /** Sources that could not answer during the last refresh (only on refresh responses). */
   errors?: Array<{ harness: string; error: string }>;
+  homeLabServers?: ReturnType<HomeLabServerStore['list']>;
+  affectedPipelines?: Array<{
+    pipelineId: string;
+    phase: string;
+    serverId: string;
+    model: string;
+    reason: string;
+  }>;
 }
 
 interface CodexCache {
@@ -186,9 +198,20 @@ export async function readOpenCodeModels(run: OpenCodeModelRunner): Promise<Sour
 /** Models loaded on the home-lab servers; complete only when every server answered. */
 export async function readHomeLabModels(options?: HomeLabProbeOptions): Promise<SourceReport> {
   const summary = await probeAllHomeLabServers(options);
-  const models = [...new Set(summary.servers.flatMap((server) => server.models))].map((model) => ({
-    model,
-  }));
+  const models = summary.servers.flatMap((server) =>
+    server.models.map((model) => ({
+      model: homeLabModelKey(server.server, model),
+      displayName: `${server.server} · ${model.split('/').pop() || model}`,
+      capabilities: {
+        provider: server.server,
+        localRoute: {
+          serverId: server.server,
+          endpointUrl: server.url,
+          apiModel: model,
+        },
+      },
+    })),
+  );
   const offline = summary.servers.filter((server) => !server.online);
   return {
     harness: 'homelab',
@@ -216,12 +239,15 @@ export function getModelCatalog(db: SqliteDatabase): ModelCatalog {
     ),
   ];
   return {
+    homeLabServers: new HomeLabServerStore(db).list(),
+    affectedPipelines: affectedHomeLabPipelines(db),
     harnesses: harnesses.map((harness) => ({
       harness,
       efforts: efforts[harness] ?? [],
       sandboxModes: [...sandboxModes(harness)],
       unsandboxedModes: sandboxModes(harness).filter((mode) => UNSANDBOXED_MODES.includes(mode)),
       models: rows.filter((row) => row.harness === harness),
+      ...(harness === 'homelab' ? { servers: new HomeLabServerStore(db).list() } : {}),
     })),
   };
 }
@@ -239,7 +265,19 @@ export async function refreshModelCatalog(
     readCodexModels(
       options.codexCachePath ?? path.join(os.homedir(), '.codex', 'models_cache.json'),
     ),
-    readHomeLabModels(options.homelab),
+    refreshHomeLabServers(db, options.homelab).then((summary): SourceReport => ({
+      harness: 'homelab',
+      models: [],
+      complete: false,
+      ...(summary.servers.some((server) => !server.online)
+        ? {
+            error: summary.servers
+              .filter((server) => !server.online)
+              .map((server) => `${server.server}: ${server.error}`)
+              .join('; '),
+          }
+        : {}),
+    })),
     readAgyModels(options.agyRunner ?? options.helpRunner ?? defaultAgyRunner),
     readOpenCodeModels(options.opencodeRunner ?? options.helpRunner ?? defaultOpenCodeModelRunner),
   ]);
@@ -252,4 +290,56 @@ export async function refreshModelCatalog(
     report.error ? [{ harness: report.harness, error: report.error }] : [],
   );
   return { ...getModelCatalog(db), ...(errors.length > 0 ? { errors } : {}) };
+}
+
+/** Refreshes registered sources independently. Late results cannot overwrite URL edits. */
+export async function refreshHomeLabServers(db: SqliteDatabase, options?: HomeLabProbeOptions) {
+  const store = new HomeLabServerStore(db);
+  const servers =
+    options?.servers ??
+    Object.fromEntries(
+      store
+        .list()
+        .map((server) => [server.id, { name: server.name, url: server.url, defaultModel: '' }]),
+    );
+  const summary = await probeAllHomeLabServers({ ...options, servers });
+  for (const health of summary.servers) store.record(health);
+  return { ...summary, servers: store.health().filter((server) => server.server in servers) };
+}
+
+/** Read-only change evidence; owner selections and task snapshots are never rewritten. */
+export function affectedHomeLabPipelines(
+  db: SqliteDatabase,
+): NonNullable<ModelCatalog['affectedPipelines']> {
+  const servers = new HomeLabServerStore(db);
+  return new PipelineStore(db).listPipelines().flatMap((pipeline) =>
+    (['refine', 'implement', 'review', 'rework'] as const).flatMap((phase) => {
+      const stage = pipeline[phase];
+      const params = stage.parameters ?? pipeline.stageOverrides?.[phase];
+      const endpoint = effectiveHomeLabEndpoint(params);
+      if (!['opencode', 'homelab'].includes(stage.harness.toLowerCase()) || !params?.server)
+        return [];
+      const server = servers.get(String(params.server));
+      const reason = !server
+        ? 'Server is no longer registered'
+        : !homeLabEndpointsMatch(endpoint, server.url)
+          ? 'Server endpoint changed; review the saved route'
+          : !server.discovery?.online
+            ? 'Server discovery unavailable; last known advertisement retained'
+            : !server.discovery.models.includes(stage.model)
+              ? 'Selected model is no longer advertised; choose a model explicitly'
+              : undefined;
+      return reason
+        ? [
+            {
+              pipelineId: pipeline.id,
+              phase,
+              serverId: String(params.server),
+              model: stage.model,
+              reason,
+            },
+          ]
+        : [];
+    }),
+  );
 }

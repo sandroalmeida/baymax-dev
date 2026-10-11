@@ -13,6 +13,17 @@ import {
 } from '../src/supervisor/index.js';
 
 const INHERITED = 'BAYMAX_TEST_INHERITED_ONLY';
+const localModels = async (
+  _binary: string,
+  _args: string[],
+  _cwd?: string,
+  env?: NodeJS.ProcessEnv,
+) => {
+  const model = Object.keys(
+    JSON.parse(env!.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].models,
+  )[0]!;
+  return `baymax-local/${model}\n${JSON.stringify({ id: model, providerID: 'baymax-local', name: model, variants: {} })}\n`;
+};
 
 /**
  * A stand-in CLI. It prints what it was really spawned with, so a test can compare that with the
@@ -134,12 +145,17 @@ describe('Harness adapters report their invocation and how the process ended (M8
   });
 
   it('OpenCode reports only its own variables and never an API key', async () => {
-    process.env.MOCK_REPORT_ENV = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', INHERITED].join(',');
+    process.env.MOCK_REPORT_ENV = [
+      'BAYMAX_OPENCODE_API_KEY',
+      'OPENCODE_CONFIG_CONTENT',
+      INHERITED,
+    ].join(',');
     const adapter = new OpenCodeAdapter({
       binaryPath: binary,
       model: 'm',
       baseUrl: 'http://localhost:9/v1',
       apiKey: 'sk-very-secret',
+      modelRunner: localModels,
     });
     const invocations: HarnessInvocation[] = [];
 
@@ -150,33 +166,39 @@ describe('Harness adapters report their invocation and how the process ended (M8
 
     expect(invocations).toHaveLength(1);
     expect(invocations[0]!.env).toEqual({
-      OPENAI_BASE_URL: 'http://localhost:9/v1',
-      OPENCODE_BASE_URL: 'http://localhost:9/v1',
-      OPENAI_API_KEY: REDACTED_ENV_VALUE,
-      OPENCODE_API_KEY: REDACTED_ENV_VALUE,
+      OPENCODE_CONFIG_CONTENT: REDACTED_ENV_VALUE,
+      BAYMAX_OPENCODE_API_KEY: REDACTED_ENV_VALUE,
     });
     expect(JSON.stringify(invocations[0])).not.toContain('sk-very-secret');
     // The process still received the real key and the inherited environment.
     const seen = spawned(result.stdout);
-    expect(seen.env.OPENAI_API_KEY).toBe('sk-very-secret');
-    expect(seen.env.OPENAI_BASE_URL).toBe('http://localhost:9/v1');
+    expect(seen.env.BAYMAX_OPENCODE_API_KEY).toBe('sk-very-secret');
+    expect(
+      JSON.parse(seen.env.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].options.baseURL,
+    ).toBe('http://localhost:9/v1');
     expect(seen.env[INHERITED]).toBe('from-the-daemon');
     expect(invocations[0]!.args).toEqual(seen.args);
   });
 
   it('OpenCode still spawns with the inherited environment plus its own', () => {
-    const adapter = new OpenCodeAdapter({ baseUrl: 'http://localhost:9/v1' });
+    const adapter = new OpenCodeAdapter({ model: 'local', baseUrl: 'http://localhost:9/v1' });
     const env = adapter.buildEnv();
     adapter.dispose();
 
     expect(env[INHERITED]).toBe('from-the-daemon');
     expect(env.PATH).toBe(process.env.PATH);
-    expect(env.OPENAI_BASE_URL).toBe('http://localhost:9/v1');
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].options.baseURL).toBe(
+      'http://localhost:9/v1',
+    );
   });
 
   it('HomeLab reports the routed server and model with its endpoint', async () => {
-    process.env.MOCK_REPORT_ENV = ['HOMELAB_SERVER', 'OPENAI_BASE_URL'].join(',');
-    const adapter = new HomeLabAdapter({ binaryPath: binary, model: 'gemma-4-26b' });
+    process.env.MOCK_REPORT_ENV = ['HOMELAB_SERVER', 'OPENCODE_CONFIG_CONTENT'].join(',');
+    const adapter = new HomeLabAdapter({
+      binaryPath: binary,
+      model: 'gemma-4-26b',
+      modelRunner: localModels,
+    });
     const invocations: HarnessInvocation[] = [];
 
     const result = await adapter.execute('hello', tmpDir, {
@@ -186,14 +208,16 @@ describe('Harness adapters report their invocation and how the process ended (M8
 
     expect(invocations).toHaveLength(1);
     expect(invocations[0]!.env).toEqual({
-      OPENAI_BASE_URL: 'http://llm-server:8080/v1',
-      OPENCODE_BASE_URL: 'http://llm-server:8080/v1',
+      OPENCODE_CONFIG_CONTENT: REDACTED_ENV_VALUE,
+      BAYMAX_OPENCODE_API_KEY: REDACTED_ENV_VALUE,
       HOMELAB_SERVER: 'llm-server',
       HOMELAB_MODEL: 'gemma-4-26b',
     });
     const seen = spawned(result.stdout);
     expect(seen.env.HOMELAB_SERVER).toBe('llm-server');
-    expect(seen.env.OPENAI_BASE_URL).toBe('http://llm-server:8080/v1');
+    expect(
+      JSON.parse(seen.env.OPENCODE_CONFIG_CONTENT!).provider['baymax-local'].options.baseURL,
+    ).toBe('http://llm-server:8080/v1');
     expect(invocations[0]!.args).toEqual(seen.args);
     expect(adapter.buildEnv().HOMELAB_MODEL).toBe('gemma-4-26b');
   });

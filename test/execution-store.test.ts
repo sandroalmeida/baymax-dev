@@ -88,6 +88,8 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'continues_execution_id',
       'skill_key',
       'skill_version',
+      'connection_json',
+      'reported_cost_usd',
     ]);
 
     migration011.down(db);

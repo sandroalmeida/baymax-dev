@@ -41,7 +41,31 @@ const CATALOG: EditorCatalogHarness[] = [
       },
     ],
   },
-  { harness: 'homelab', efforts: [], models: [{ model: 'gemma-4-26b' }] },
+  {
+    harness: 'homelab',
+    efforts: [],
+    servers: [
+      {
+        id: 'llm-server',
+        name: 'LLM',
+        url: 'http://llm-server:8080/v1',
+        discovery: { online: true },
+      },
+    ],
+    models: [
+      {
+        model: 'local:llm-server:gemma-4-26b',
+        capabilities: {
+          provider: 'llm-server',
+          localRoute: {
+            serverId: 'llm-server',
+            endpointUrl: 'http://llm-server:8080/v1',
+            apiModel: 'gemma-4-26b',
+          },
+        },
+      },
+    ],
+  },
   {
     harness: 'agy',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
@@ -206,6 +230,7 @@ describe('pipeline editor in the cockpit (M7.3·3)', () => {
     choose('stage-implement-effort', 'ultra');
     // review: homelab / gemma, which has no effort field
     choose('stage-review-harness', 'homelab');
+    choose('stage-review-server', 'llm-server');
     choose('stage-review-model', 'gemma-4-26b');
     expect(screen.queryByTestId('stage-review-effort')).toBeNull();
     // rework: claude / sonnet / default effort
@@ -233,7 +258,12 @@ describe('pipeline editor in the cockpit (M7.3·3)', () => {
           effort: 'ultra',
           skill: 'implement-report',
         },
-        review: { harness: 'homelab', model: 'gemma-4-26b', skill: 'review-report' },
+        review: {
+          harness: 'homelab',
+          model: 'gemma-4-26b',
+          skill: 'review-report',
+          parameters: { server: 'llm-server', endpointUrl: 'http://llm-server:8080/v1' },
+        },
         rework: { harness: 'claude', model: 'claude-sonnet-5-5', skill: 'address-report-review' },
       },
     ]);
@@ -413,12 +443,20 @@ describe('pipeline editor in the cockpit (M7.3·3)', () => {
 
     // A homelab stage ignores effort: switching to it saves, keeping no visible warning.
     choose('stage-refine-harness', 'homelab');
+    choose('stage-refine-server', 'llm-server');
     choose('stage-refine-model', 'gemma-4-26b');
     expect(screen.queryByTestId('stage-refine-stale-effort')).toBeNull();
     fireEvent.click(screen.getByTestId('pipeline-editor-save'));
     await waitFor(() => expect(screen.queryByTestId('pipeline-editor')).toBeNull());
     expect(daemon.bodies['PUT /api/pipelines/sol']).toEqual([
-      { refine: { harness: 'homelab', model: 'gemma-4-26b', effort: null } },
+      {
+        refine: {
+          harness: 'homelab',
+          model: 'gemma-4-26b',
+          effort: null,
+          parameters: { server: 'llm-server', endpointUrl: 'http://llm-server:8080/v1' },
+        },
+      },
     ]);
   });
 

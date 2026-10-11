@@ -84,6 +84,6 @@ export async function verifyCatalogModel(
 ): Promise<HarnessModelRecord> {
   const outcome = await runVerificationCall(stage, options);
   const store = new HarnessModelStore(db);
-  store.recordVerification(stage.harness, stage.model, outcome.passed, outcome.error);
+  store.recordVerification(stage.harness, stage.model, outcome.passed, outcome.error, stage.effort);
   return store.get(stage.harness, stage.model)!;
 }

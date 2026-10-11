@@ -7,6 +7,8 @@ import type { Database as SqliteDatabase } from 'better-sqlite3';
 export type ExecutionState = 'running' | 'finished' | 'interrupted';
 
 export interface ExecutionRecord {
+  connection?: import('../types/claudeConnection.js').ClaudeConnectionBinding | null;
+  reportedCostUsd?: number | null;
   /** The execution ID, shared with the execution's cost ledger row. */
   id: string;
   runId: string | null;
@@ -90,6 +92,7 @@ export interface ExecutionTokens {
 }
 
 export interface StartExecutionInput {
+  connection?: import('../types/claudeConnection.js').ClaudeConnectionBinding;
   id: string;
   runId?: string | null;
   projectId?: string | null;
@@ -111,6 +114,7 @@ export interface StartExecutionInput {
 }
 
 export interface FinishExecutionInput {
+  reportedCostUsd?: number;
   exitCode: number | null;
   signal: string | null;
   timedOut: boolean;
@@ -129,6 +133,8 @@ export const DEFAULT_EXECUTION_LIMIT = 100;
 export const MAX_EXECUTION_LIMIT = 500;
 
 interface ExecutionRow {
+  connection_json: string | null;
+  reported_cost_usd: number | null;
   id: string;
   run_id: string | null;
   project_id: string | null;
@@ -177,6 +183,12 @@ const SELECT_EXECUTIONS = `
 
 function mapRow(row: ExecutionRow): ExecutionRecord {
   return {
+    connection: row.connection_json
+      ? (JSON.parse(
+          row.connection_json,
+        ) as import('../types/claudeConnection.js').ClaudeConnectionBinding)
+      : null,
+    reportedCostUsd: row.reported_cost_usd ?? null,
     id: row.id,
     runId: row.run_id,
     projectId: row.project_id,
@@ -262,9 +274,9 @@ export class ExecutionStore {
     return this.db
       .prepare(
         `INSERT INTO executions (id, run_id, project_id, queue_id, task_id, task_file, phase,
-           harness, model, effort, sandbox, command, args_json, cwd, env_json, state, started_at)
+           harness, model, effort, sandbox, command, args_json, cwd, env_json, state, started_at, connection_json)
          VALUES (@id, @runId, @projectId, @queueId, @taskId, @taskFile, @phase, @harness, @model,
-           @effort, @sandbox, @command, @args, @cwd, @env, 'running', @startedAt)
+           @effort, @sandbox, @command, @args, @cwd, @env, 'running', @startedAt, @connection)
          ON CONFLICT(id) DO NOTHING`,
       )
       .run({
@@ -283,6 +295,7 @@ export class ExecutionStore {
         args: JSON.stringify(input.args),
         cwd: input.cwd,
         env: JSON.stringify(input.env),
+        connection: input.connection ? JSON.stringify(input.connection) : null,
         startedAt: new Date().toISOString(),
       }).changes;
   }
@@ -293,7 +306,7 @@ export class ExecutionStore {
       .prepare(
         `UPDATE executions SET state = 'finished', ended_at = @endedAt, duration_ms = @durationMs,
            exit_code = @exitCode, signal = @signal, timed_out = @timedOut,
-           outcome_report_json = @report, reported = @reported
+           outcome_report_json = @report, reported = @reported, reported_cost_usd = @reportedCost
          WHERE id = @id AND state = 'running'`,
       )
       .run({
@@ -305,6 +318,7 @@ export class ExecutionStore {
         timedOut: input.timedOut ? 1 : 0,
         report: input.report ? JSON.stringify(input.report) : null,
         reported: input.report ? 1 : 0,
+        reportedCost: input.reportedCostUsd ?? null,
       });
   }
 

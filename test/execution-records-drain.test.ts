@@ -1,3 +1,5 @@
+import { ClaudeConnectionRegistry } from '../src/supervisor/claudeConnections.js';
+import { QueueStore } from '../src/db/queue.js';
 import { OUTCOME_INSTRUCTION, OUTCOME_REPORT_SCHEMA } from '../src/orchestrator/outcomeReport.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -105,6 +107,7 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     control: { fail?: string; stall?: string; hang?: string; inProgress?: string } = {},
     // Changes each adapter before the coordinator gets it.
     wrap: (adapter: HarnessAdapter) => HarnessAdapter = (adapter) => adapter,
+    connectionRegistry?: ClaudeConnectionRegistry,
   ) {
     directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-executions-')));
     process.env[INHERITED] = 'from-the-daemon';
@@ -133,6 +136,7 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       db,
       multiplexer,
       haltSupervisor,
+      claudeConnections: connectionRegistry,
       // The real adapters, pointed at the fake CLI.
       adapterFactory: (_phase, stage, supervisor): HarnessAdapter => {
         const options = {
@@ -142,7 +146,14 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
           supervisor,
         };
         return wrap(
-          stage.harness === 'claude' ? new ClaudeCodeAdapter(options) : new CodexAdapter(options),
+          stage.harness === 'claude'
+            ? new ClaudeCodeAdapter({
+                ...options,
+                connection: String(stage.parameters?.connection ?? 'subscription'),
+                connectionBinding: stage.claudeConnection,
+                connectionRegistry: connectionRegistry ?? null,
+              })
+            : new CodexAdapter(options),
         );
       },
       async finalize(taskFile) {
@@ -209,6 +220,81 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     };
     return { root, binary, db, dbPath, projectId, calls, records, run };
   }
+
+  it('freezes API connection identity for a queued task, records native costs and refuses profile redirection between phases', async () => {
+    const credentials = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-queue-api-'));
+    try {
+      const credentialFile = path.join(credentials, 'key');
+      const configPath = path.join(credentials, 'connections.json');
+      const profile = {
+        id: 'api',
+        name: 'API fixture',
+        billingMode: 'api',
+        credentialFile,
+        workspaceId: 'wrkspc_queue',
+        maxBudgetUsd: 0.5,
+      };
+      await fs.writeFile(credentialFile, 'queue-api-private-fixture', { mode: 0o600 });
+      await fs.writeFile(configPath, JSON.stringify({ connections: [profile] }));
+      const registry = new ClaudeConnectionRegistry({
+        configPath,
+        dataDir: credentials,
+        homeDir: credentials,
+      });
+      let calls = 0;
+      const { db, run, projectId } = await setup(
+        {},
+        (adapter) => ({
+          kind: adapter.kind,
+          name: adapter.name,
+          execute: async (...args) => {
+            calls++;
+            const result = await adapter.execute(...args);
+            await fs.writeFile(
+              configPath,
+              JSON.stringify({ connections: [{ ...profile, workspaceId: 'wrkspc_changed' }] }),
+            );
+            return { ...result, reportedCostUsd: 0.007 };
+          },
+        }),
+        registry,
+      );
+      const pipelines = new PipelineStore(db.getDatabase());
+      const pipeline = pipelines.getDefaultPipeline()!;
+      pipelines.updatePipeline(
+        pipeline.id,
+        Object.fromEntries(
+          ['refine', 'implement', 'review', 'rework'].map((phase) => [
+            phase,
+            { harness: 'claude', model: 'claude-fixture', parameters: { connection: 'api' } },
+          ]),
+        ),
+      );
+      const final = (await run()).final;
+      expect(final.state).toBe('halted');
+      expect(final.message).toContain('connection changed');
+      const execution = new ExecutionStore(db.getDatabase()).list()[0]!;
+      expect(execution.connection).toMatchObject({
+        id: 'api',
+        billingMode: 'api',
+        workspaceId: 'wrkspc_queue',
+      });
+      expect(execution.reportedCostUsd).toBe(0.007);
+      expect(
+        db
+          .getDatabase()
+          .prepare('SELECT api_cost_usd FROM cost_ledger WHERE id=?')
+          .get(execution.id),
+      ).toEqual({ api_cost_usd: 0.007 });
+      const queued = new QueueStore(db.getDatabase()).list(projectId)[0]!;
+      expect(queued.pipelineSnapshot?.implement.claudeConnection?.workspaceId).toBe('wrkspc_queue');
+      // The second wrapper is reached, but its native process is refused before invocation.
+      expect(calls).toBe(2);
+      expect(new ExecutionStore(db.getDatabase()).list()).toHaveLength(1);
+    } finally {
+      await fs.rm(credentials, { recursive: true, force: true });
+    }
+  });
 
   it('writes one finished record per harness run, matching what was spawned', async () => {
     const { root, binary, db, projectId, calls, records, run } = await setup();

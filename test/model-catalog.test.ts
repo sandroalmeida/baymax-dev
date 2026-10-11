@@ -1,3 +1,4 @@
+import { homeLabModelKey } from '../src/db/homeLabServers.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -130,7 +131,9 @@ describe('harness model catalog (M7.2·1)', () => {
         const harnesses = res.json().data.harnesses as Array<{
           harness: string;
           efforts: string[];
-          models: Array<Record<string, unknown>>;
+          models: Array<
+            { capabilities?: { localRoute?: { apiModel: string } } } & Record<string, unknown>
+          >;
         }>;
         expect(harnesses.map((entry) => entry.harness)).toEqual([
           'claude',
@@ -153,10 +156,9 @@ describe('harness model catalog (M7.2·1)', () => {
             lastSeenAt: expect.any(String),
           }),
         ]);
-        expect(byHarness.homelab!.models.map((model) => model.model)).toEqual([
-          'gemma-4-26b',
-          'qwen-3.8-27b',
-        ]);
+        expect(
+          byHarness.homelab!.models.map((model) => model.capabilities?.localRoute?.apiModel),
+        ).toEqual(['gemma-4-26b', 'qwen-3.8-27b']);
         expect(byHarness.opencode).toEqual({
           harness: 'opencode',
           efforts: [],
@@ -213,7 +215,10 @@ describe('harness model catalog (M7.2·1)', () => {
       expect(codex['gpt-6-sol']!.lastSeenAt).not.toBe('2026-01-01 00:00:00');
       expect(codex['gpt-6.1-sol']!.source).toBe('discovered');
       const lab = Object.fromEntries(models('homelab').map((row) => [row.model, row.stale]));
-      expect(lab).toEqual({ 'gemma-4-26b': false, 'qwen-3.8-27b': true });
+      expect(lab).toEqual({
+        [homeLabModelKey('llm-server', 'gemma-4-26b')]: false,
+        [homeLabModelKey('llm-server', 'qwen-3.8-27b')]: true,
+      });
 
       // Reported again: no longer stale.
       await fs.writeFile(cachePath, codexCache([{ slug: 'gpt-5.5' }, { slug: 'gpt-6-sol' }]));

@@ -1,9 +1,17 @@
+import { claudeModelKey } from '../types/claudeConnection.js';
+import { PipelineStore } from './pipelines.js';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
 
 export type HarnessModelSource = 'discovered' | 'registered';
 export type ModelVerificationStatus = 'unverified' | 'verified' | 'failed';
 
 export interface ModelCapabilities {
+  claudeRoute?: { connectionId: string; apiModel: string; revision: string; workspaceId?: string };
+  lifecycle?: string;
+  retiredAt?: string;
+  retiresAt?: string;
+  deprecatedAt?: string;
+  nativeCapabilities?: Record<string, unknown>;
   provider: string;
   localRoute?: { serverId: string; endpointUrl: string; apiModel: string };
   family?: string;
@@ -152,6 +160,7 @@ export class HarnessModelStore {
         const authoritative =
           row.source === 'discovered' ||
           (harness === 'homelab' && modelPrefix !== undefined) ||
+          (harness === 'claude' && modelPrefix !== undefined) ||
           (harness === 'opencode' && /^[a-z0-9][a-z0-9._-]*\/[^\s]+$/i.test(row.model));
         if (authoritative && !reported.has(row.model)) markStale.run(harness, row.model);
       }
@@ -175,17 +184,20 @@ export class HarnessModelStore {
 
   /** Registers every model any pipeline stage names (archived pipelines included). */
   registerPipelineModels(): void {
-    const used = ['refine', 'implement', 'review', 'rework']
-      .map(
-        (stage) =>
-          `SELECT TRIM(${stage}_harness) AS harness, TRIM(${stage}_model) AS model FROM pipelines`,
-      )
-      .join(' UNION ');
-    this.db.exec(`
-      INSERT OR IGNORE INTO harness_models (harness, model, source)
-      SELECT harness, model, 'registered' FROM (${used})
-      WHERE harness <> '' AND model <> '';
-    `);
+    for (const pipeline of new PipelineStore(this.db).listPipelines({ includeArchived: true })) {
+      for (const phase of ['refine', 'implement', 'review', 'rework'] as const) {
+        const stage = pipeline[phase];
+        const harness = stage.harness.trim();
+        const model = stage.model.trim();
+        if (!harness || !model) continue;
+        const connection = String(stage.parameters?.connection ?? 'subscription');
+        const claude = ['claude', 'claude-code'].includes(harness.toLowerCase());
+        this.ensureRegistered(
+          claude && connection !== 'subscription' ? 'claude' : harness,
+          claude ? claudeModelKey(connection, model) : model,
+        );
+      }
+    }
   }
 
   recordVerification(

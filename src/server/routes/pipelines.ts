@@ -8,6 +8,7 @@ import { SkillStore } from '../../db/skills.js';
 import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator/phases/refine.js';
 import type { PipelineRecord } from '../../db/types.js';
 import { stageOverridesSchema, stageParametersSchema } from '../../orchestrator/stageParameters.js';
+import { openCodeModelProblem, openCodeSettingProblem } from '../../supervisor/opencodeModels.js';
 
 /**
  * A stage's sandbox: one of its harness's listed modes, checked against the harness when the stage
@@ -34,7 +35,7 @@ export const stageConfigSchema = z.object({
 export const updateStageConfigSchema = z.object({
   harness: z.string().trim().min(1).optional(),
   model: z.string().trim().min(1).optional(),
-  effort: z.string().trim().min(1).optional(),
+  effort: z.string().trim().min(1).nullable().optional(),
   sandbox: sandboxSchema,
   // Left out, the stage keeps its skill; a stage cannot be saved without one.
   skill: skillSchema.optional(),
@@ -90,15 +91,57 @@ type StageName = (typeof STAGES)[number];
  */
 export function catalogModelProblem(
   catalog: HarnessModelStore,
-  requested: Partial<Record<StageName, { harness?: string; model?: string } | undefined>>,
+  requested: Partial<
+    Record<
+      StageName,
+      | {
+          harness?: string;
+          model?: string;
+          effort?: string | null;
+          parameters?: Record<string, unknown>;
+        }
+      | undefined
+    >
+  > & { stageOverrides?: PipelineRecord['stageOverrides'] },
   existing?: PipelineRecord,
 ): string | null {
   for (const stage of STAGES) {
-    const change = requested[stage];
-    if (!change || (change.harness === undefined && change.model === undefined)) continue;
+    const change = requested[stage] ?? {};
+    if (
+      change.harness === undefined &&
+      change.model === undefined &&
+      change.effort === undefined &&
+      change.parameters === undefined &&
+      requested.stageOverrides?.[stage] === undefined
+    )
+      continue;
     const harness = (change.harness ?? existing?.[stage].harness ?? '').trim();
     const model = (change.model ?? existing?.[stage].model ?? '').trim();
+    const identityChanged = change.harness !== undefined || change.model !== undefined;
+    if (!identityChanged && harness.toLowerCase() !== 'opencode') continue;
     const entry = catalog.get(harness, model);
+    // The store replaces a phase's parameter object: new inline parameters win over a
+    // new top-level override, which wins over that phase's saved parameters.
+    const parameters =
+      change.parameters ??
+      requested.stageOverrides?.[stage] ??
+      existing?.[stage].parameters ??
+      existing?.stageOverrides?.[stage];
+    const local = Boolean(
+      parameters?.server || parameters?.endpoint || parameters?.endpointUrl || parameters?.baseUrl,
+    );
+    if (harness.toLowerCase() === 'opencode' && !local) {
+      if (
+        entry?.stale &&
+        (!existing || existing[stage].harness !== harness || existing[stage].model !== model)
+      )
+        return `Stage "${stage}": OpenCode model "${model}" is no longer available in its provider listing; choose a current model`;
+      const effort =
+        change.effort === null ? undefined : (change.effort ?? existing?.[stage].effort);
+      const problem =
+        openCodeModelProblem(model) ?? (entry ? openCodeSettingProblem(entry, effort) : null);
+      if (problem) return `Stage "${stage}": ${problem}`;
+    }
     if (!entry) {
       // Registering would not help a harness Baymax cannot run: say that instead.
       if (!SUPPORTED_HARNESSES.includes(harness.toLowerCase())) {

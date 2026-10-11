@@ -31,6 +31,13 @@ export function validateStageConfig(stageName: string, config: PipelineStageConf
   if (typeof config.model !== 'string' || config.model.trim().length === 0) {
     throw new Error(`Pipeline stage "${stageName}" requires a valid model string`);
   }
+  if (
+    config.parameters?.connection !== undefined &&
+    (!['claude', 'claude-code'].includes(config.harness.toLowerCase()) ||
+      typeof config.parameters.connection !== 'string' ||
+      !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(config.parameters.connection))
+  )
+    throw new Error(`Pipeline stage "${stageName}" requires a valid Claude connection ID`);
   // Checked on the stage as it will be saved, so a harness change cannot keep the old harness's mode.
   const problem = sandboxProblem(config.harness, config.sandbox);
   if (problem) throw new Error(`Pipeline stage "${stageName}": ${problem}`);
@@ -166,6 +173,8 @@ export class PipelineStore {
     if (input.review.parameters) stageOverrides.review = input.review.parameters;
     if (input.rework.parameters) stageOverrides.rework = input.rework.parameters;
 
+    for (const phase of STAGE_NAMES)
+      validateStageConfig(phase, { ...input[phase], parameters: stageOverrides[phase] });
     const hasOverrides = Object.keys(stageOverrides).length > 0;
     const stageOverridesJson = hasOverrides ? JSON.stringify(stageOverrides) : null;
 
@@ -382,6 +391,8 @@ export class PipelineStore {
     if (input.review?.parameters) mergedOverrides.review = input.review.parameters;
     if (input.rework?.parameters) mergedOverrides.rework = input.rework.parameters;
 
+    for (const phase of STAGE_NAMES)
+      validateStageConfig(phase, { ...merged[phase], parameters: mergedOverrides[phase] });
     const hasOverrides = Object.keys(mergedOverrides).length > 0;
     const stageOverridesJson = hasOverrides ? JSON.stringify(mergedOverrides) : null;
 

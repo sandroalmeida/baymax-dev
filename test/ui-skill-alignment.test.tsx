@@ -83,8 +83,8 @@ describe('skill alignment in the cockpit (#M8.6·2)', () => {
       expect(alignAgentOfHarness('claude')).toBe('claude');
       expect(alignAgentOfHarness('Claude-Code')).toBe('claude');
       expect(alignAgentOfHarness('codex')).toBe('codex');
-      expect(alignAgentOfHarness('opencode')).toBeNull();
-      expect(alignAgentOfHarness('homelab')).toBeNull();
+      expect(alignAgentOfHarness('opencode')).toBe('opencode');
+      expect(alignAgentOfHarness('homelab')).toBe('opencode');
     });
 
     it('says not checked for a stage Baymax writes no skill for, whatever the preview holds', () => {
@@ -99,8 +99,8 @@ describe('skill alignment in the cockpit (#M8.6·2)', () => {
         },
       ];
       expect(stageStanding(agents, 'codex', 'review-report')).toBe('differs');
-      expect(stageStanding(agents, 'opencode', 'review-report')).toBe('not checked');
-      expect(stageStanding(null, 'homelab', 'review-report')).toBe('not checked');
+      expect(stageStanding(agents, 'opencode', 'review-report')).toBeNull();
+      expect(stageStanding(null, 'homelab', 'review-report')).toBeNull();
       // Not read yet, or a skill the preview does not hold: nothing is claimed.
       expect(stageStanding(undefined, 'codex', 'review-report')).toBeNull();
       expect(stageStanding(agents, 'claude', 'review-report')).toBeNull();
@@ -124,13 +124,13 @@ describe('skill alignment in the cockpit (#M8.6·2)', () => {
       expect(standingsOf('skill-alignment-review-report')).toEqual([
         'Claude: missing',
         'Codex: differs',
-        'OpenCode: not supported',
+        'OpenCode: aligned',
         'Home-lab: not supported',
       ]);
       expect(standingsOf('skill-alignment-refine-report')).toEqual([
         'Claude: aligned',
         'Codex: refused',
-        'OpenCode: not supported',
+        'OpenCode: aligned',
         'Home-lab: not supported',
       ]);
       expect(screen.queryByTestId('skills-alignment-unread')).toBeNull();
@@ -156,9 +156,7 @@ describe('skill alignment in the cockpit (#M8.6·2)', () => {
         'Claude: differs — the installed copy was not written by Baymax, or was copied from another skill Align',
       );
       expect(textOf('skill-standing-codex')).toBe('Codex: refused — /home/x is a symbolic link');
-      expect(textOf('skill-standing-opencode')).toBe(
-        'OpenCode: not supported — Nothing is written for opencode',
-      );
+      expect(textOf('skill-standing-opencode')).toBe('OpenCode: aligned');
       expect(screen.getByTestId('skill-align-claude')).toBeTruthy();
       expect(screen.queryByTestId('skill-align-codex')).toBeNull();
       expect(screen.queryByTestId('skill-align-opencode')).toBeNull();
@@ -364,7 +362,7 @@ describe('skill alignment in the cockpit (#M8.6·2)', () => {
       // `claude-code` is Claude: the rework stage reads Claude's folder.
       expect(standing('standard', 'rework')).toBe('(missing)');
       for (const phase of ['refine', 'implement', 'review', 'rework']) {
-        expect(standing('local', phase)).toBe('(not checked)');
+        expect(standing('local', phase)).toBe('(aligned)');
       }
       expect(textOf('pipeline-stage-standard-review')).toBe(
         'review: codex · m · skill: review-report (differs)',
@@ -374,12 +372,12 @@ describe('skill alignment in the cockpit (#M8.6·2)', () => {
     it('shows the skill alone when the agents’ folders cannot be read, and still says not checked', async () => {
       const daemon = daemonWithSkills({ alignment: null });
       await renderLiveApp(daemon, { initialTab: 'pipelines' });
-      await screen.findByTestId('pipeline-stage-skill-local-refine');
+      await screen.findByTestId('pipeline-stage-local-refine');
       expect(textOf('pipeline-stage-standard-review')).toBe(
         'review: codex · m · skill: review-report',
       );
       expect(textOf('pipeline-stage-local-review')).toBe(
-        'review: homelab · m · skill: review-report (not checked)',
+        'review: homelab · m · skill: review-report',
       );
     });
   });

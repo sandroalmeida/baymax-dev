@@ -50,8 +50,10 @@ function mergeStage(
   existing: PipelineStageConfig,
   update?: PipelineStageUpdate,
 ): PipelineStageConfig {
-  const { sandbox, ...rest } = update ?? {};
+  const { sandbox, effort, ...rest } = update ?? {};
   const merged: PipelineStageConfig = { ...existing, ...rest };
+  if (effort === null) delete merged.effort;
+  else if (effort !== undefined) merged.effort = effort;
   if (sandbox === null) delete merged.sandbox;
   else if (sandbox !== undefined) merged.sandbox = sandbox;
   return merged;

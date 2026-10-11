@@ -63,6 +63,10 @@ let report = fs.readFileSync(reportPath, 'utf8');
 report = report.replace(/(<b>Status<\\/b> <span class="badge">)[^<]*/, '$1' + next);
 if (next === 'QA') report = report.replace('<!--verdict-->', ${JSON.stringify(PASSING_REVIEW)});
 fs.writeFileSync(reportPath, report);
+if (control.invalid === phase) {
+  process.stdout.write(JSON.stringify({type:'result',subtype:'success',is_error:false,structured_output:{outcome:'finished',summary:'raw-invalid-payload',questions:[]}})+'\\n');
+  process.stderr.write('native-validation-stderr\\n');
+}
 if (control.hang === phase) {
   process.on('SIGTERM', () => process.exit(0));
   setInterval(() => {}, 1000);
@@ -104,7 +108,13 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
 
   /** One registered repository with task A1 queued, and both CLIs replaced by the fake. */
   async function setup(
-    control: { fail?: string; stall?: string; hang?: string; inProgress?: string } = {},
+    control: {
+      fail?: string;
+      stall?: string;
+      hang?: string;
+      inProgress?: string;
+      invalid?: string;
+    } = {},
     // Changes each adapter before the coordinator gets it.
     wrap: (adapter: HarnessAdapter) => HarnessAdapter = (adapter) => adapter,
     connectionRegistry?: ClaudeConnectionRegistry,
@@ -295,6 +305,39 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       await fs.rm(credentials, { recursive: true, force: true });
     }
   });
+
+  it('halts the queue on invalid requested output and keeps native execution/transcript evidence', async () => {
+    const { root, records, calls, run } = await setup({ invalid: 'refine' });
+    const { final } = await run();
+    expect(final).toMatchObject({
+      state: 'halted',
+      haltReason: 'INVALID_OUTCOME_REPORT',
+      phase: 'refine',
+    });
+    expect((await calls()).map((call) => call.phase)).toEqual(['refine']);
+    const recorded = await records();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      state: 'finished',
+      phase: 'refine',
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      haltReason: 'INVALID_OUTCOME_REPORT',
+      reported: false,
+      report: null,
+    });
+    expect(await fs.readFile(path.join(root, 'docs/tasks/A1.html'), 'utf8')).toContain('Ready');
+    const response = await daemon!.app.inject({
+      method: 'GET',
+      url: `/api/executions/${recorded[0]!.id}/transcript`,
+    });
+    expect(response.statusCode).toBe(200);
+    const transcript = JSON.stringify(response.json());
+    expect(transcript).toContain('raw-invalid-payload');
+    expect(transcript).toContain('native-validation-stderr');
+    expect(git(root, ['log', '--oneline']).toString().trim().split('\n')).toHaveLength(1);
+  }, 30_000);
 
   it('writes one finished record per harness run, matching what was spawned', async () => {
     const { root, binary, db, projectId, calls, records, run } = await setup();

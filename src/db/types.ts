@@ -39,7 +39,8 @@ export interface PipelineStageConfig {
 }
 
 /** A stage edit: only the given fields change, and `sandbox: null` clears the stage's sandbox. */
-export type PipelineStageUpdate = Partial<Omit<PipelineStageConfig, 'sandbox'>> & {
+export type PipelineStageUpdate = Partial<Omit<PipelineStageConfig, 'sandbox' | 'effort'>> & {
+  effort?: string | null;
   sandbox?: string | null;
 };
 

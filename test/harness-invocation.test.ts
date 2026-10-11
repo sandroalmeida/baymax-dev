@@ -161,7 +161,11 @@ supervisor.spawnProcess({
         expect(() => resolveHarnessAdapter({ harness, model: 'm' })).not.toThrow();
       }
       expect(() =>
-        resolveHarnessAdapter({ harness: 'homelab', model: 'gemma-4-26b' }),
+        resolveHarnessAdapter({
+          harness: 'homelab',
+          model: 'gemma-4-26b',
+          parameters: { server: 'llm-server' },
+        }),
       ).not.toThrow();
     });
 

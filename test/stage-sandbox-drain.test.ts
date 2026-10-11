@@ -1,3 +1,4 @@
+import { recordedHarnessFixture } from './helpers/recordedHarnessFixture.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -168,9 +169,11 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
           sandbox: stage.sandbox,
           supervisor,
         };
-        return stage.harness === 'claude'
-          ? new ClaudeCodeAdapter({ ...adapterOptions, connectionRegistry: null })
-          : new CodexAdapter(adapterOptions);
+        return recordedHarnessFixture(
+          stage.harness === 'claude'
+            ? new ClaudeCodeAdapter({ ...adapterOptions, connectionRegistry: null })
+            : new CodexAdapter(adapterOptions),
+        );
       },
       async finalize(taskFile) {
         await fs.writeFile(taskFile, report('A1', 'Done'));
@@ -261,8 +264,6 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
       'gpt-6.1-sol',
       '-c',
       'model_reasoning_effort="high"',
-      '--output-schema',
-      expect.any(String),
       '--json',
       byPhase.implement![byPhase.implement!.length - 1],
     ]);

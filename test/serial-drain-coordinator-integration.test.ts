@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDatabaseManager } from '../src/db/connection.js';
+import { PipelineStore } from '../src/db/pipelines.js';
+import { QueueStore } from '../src/db/queue.js';
+import type { HomeLabProbeOptions } from '../src/supervisor/types.js';
 import { ProjectStore } from '../src/db/projects.js';
 import { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
 import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
@@ -62,6 +65,7 @@ describe('serial drain coordinator API', () => {
     writeupSymlinkPhase?: string,
     declaredPhase?: string,
     commitPhase?: string,
+    homeLabProbe?: HomeLabProbeOptions,
   ) {
     directory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-drain-'));
     const first = await repository('first', ['A1', 'A2']);
@@ -81,6 +85,7 @@ describe('serial drain coordinator API', () => {
       db,
       multiplexer,
       haltSupervisor,
+      homeLabProbe,
       adapterFactory: (phase): HarnessAdapter => ({
         kind: 'codex',
         name: 'test harness',
@@ -199,8 +204,60 @@ describe('serial drain coordinator API', () => {
     await stage(firstId, 'A1');
     await stage(firstId, 'A2');
     await stage(secondId, 'B1');
-    return { first, second, firstId, secondId, events, maximumConcurrent: () => maximumConcurrent };
+    return {
+      db,
+      first,
+      second,
+      firstId,
+      secondId,
+      events,
+      maximumConcurrent: () => maximumConcurrent,
+    };
   }
+
+  it.each(['refine', 'implement', 'review', 'rework'] as const)(
+    'checks unavailable %s local models before a new task starts',
+    async (phase) => {
+      const { db, first, firstId, events } = await setup(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { fetchFn: async () => new Response(JSON.stringify({ data: [{ id: 'replacement' }] })) },
+      );
+      const stage = { harness: 'codex', model: 'gpt', skill: 'refine-report' };
+      const pipeline = new PipelineStore(db.getDatabase()).createPipeline({
+        name: 'Local preflight',
+        refine: stage,
+        implement: { ...stage, skill: 'implement-report' },
+        review: { ...stage, skill: 'review-report' },
+        rework: { ...stage, skill: 'address-report-review' },
+        [phase]: {
+          harness: 'homelab',
+          model: 'missing-model',
+          skill: phase === 'rework' ? 'address-report-review' : `${phase}-report`,
+          parameters: { server: 'llm-server', endpointUrl: 'http://llm-server:8080/v1' },
+        },
+      });
+      const queue = new QueueStore(db.getDatabase());
+      const item = queue.list(firstId)[0]!;
+      queue.assignPipeline(firstId, item.queueId, pipeline.id);
+      await coordinator!.start(firstId);
+      const result = await coordinator!.waitForCompletion();
+      expect(result.state).toBe('halted');
+      expect(result.message).toContain(`${phase} model "missing-model" is no longer advertised`);
+      expect(events).toEqual([]);
+      expect(queue.list(firstId)[0]!.pipelineSnapshot).toBeUndefined();
+      expect(await fs.readFile(path.join(first.tasks, 'A1.html'), 'utf8')).toContain(
+        '>Open</span>',
+      );
+    },
+  );
 
   it('runs one task phase at a time and keeps the registered repository fixed', async () => {
     const { firstId, secondId, events, maximumConcurrent } = await setup();

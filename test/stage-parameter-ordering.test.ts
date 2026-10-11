@@ -8,7 +8,12 @@ import type { HarnessAdapter } from '../src/supervisor/types.js';
 // the explicit stage fields are applied after the spread and must win.
 vi.mock('../src/orchestrator/stageParameters.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/orchestrator/stageParameters.js')>()),
-  parseStageParameters: () => ({ model: 'injected-model', reasoningEffort: 'low', timeoutMs: 7 }),
+  parseStageParameters: () => ({
+    model: 'injected-model',
+    reasoningEffort: 'low',
+    timeoutMs: 7,
+    server: 'llm-server',
+  }),
 }));
 
 const { resolveHarnessAdapter } = await import('../src/orchestrator/phases/refine.js');

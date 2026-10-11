@@ -463,3 +463,43 @@ Baymax uses the **Window Tide Serial Drain Loop** for unattended task execution:
   ├─ Confidence < 90  ──> [In progress] ──> /address-report-review ──> (re-review)
   └─ Confidence >= 90 ──> [QA] ──> /commit-push-task ──> [Done] (committed & pushed)
 ```
+
+### Registered home-lab servers
+
+The Harness & Inference Registry can register a server by stable ID, display name
+and HTTP(S) endpoint, or edit its name and endpoint. Baymax seeds `llm-server` and
+`tesla-server` once; their model names are discovered from `/v1/models`, with no
+family aliases. The corresponding APIs are `GET/POST /api/homelab/servers`,
+`PUT /api/homelab/servers/:id`, and `POST /api/homelab/refresh`.
+
+A successful list (including an empty list) updates that server independently.
+An offline or malformed result retains its last successful advertised list and
+shows the failed observation and last successful time. Advertised availability
+and loaded state are separate: loaded state is unknown. Duplicate model IDs on
+different servers have separate catalog identities and verification histories.
+Changing an endpoint invalidates the old route's compatibility verification.
+
+In a pipeline, choose home lab, then a server, then its exact advertised model.
+The saved stage keeps the raw API model ID and explicit server ID/endpoint in its
+parameters. **Verify local tools** runs a disposable write/read operation through
+OpenCode; a text-only OK response is insufficient. Unverified advertisements are
+labelled separately from tested routes. OpenCode skill alignment is still required.
+A failed current model remains selectable for an explicit verification retry; a
+pipeline save rejects it until its test succeeds. Saved endpoint aliases resolve
+in the order `endpoint`, `endpointUrl`, `baseUrl` across task preflight, phase
+execution and cockpit verification. Equivalent accepted URLs compare by their
+normalized API root without rewriting saved snapshots.
+Every phase probes its saved endpoint for the exact model before starting the CLI,
+within its time limit and cancellation lifecycle. A missing model or unreachable
+endpoint produces an actionable failure; refresh and edit the affected selection.
+The catalog's `affectedPipelines` lists disappeared models, failed discovery and
+endpoint changes for shared update checks. Registry refreshes never substitute
+models or rewrite saved selections or active task snapshots.
+
+Legacy explicit endpoint stages remain saved. Model names alone no longer choose
+a server, and no default model is inferred; edit legacy stages to select a current
+registered server/model. The initial legacy server IDs still resolve their initial
+URLs when an old stage omitted its endpoint. No model loading or pooled routing is
+performed. A disposable live refinement check on 2026-10-10 exercised native skill,
+read and edit tools on both Gemma at `llm-server` and Qwen at `tesla-server` using
+their exact advertised IDs. Verification applies only to the server/model tested.

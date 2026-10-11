@@ -164,6 +164,7 @@ describe('outcome report (M8.3·1)', () => {
         const result = { success: false, shouldHalt: true, haltReason, error: 'as today' };
         expect(applyOutcomeReport(result, ASKS)).toEqual({ ...result, outcomeReport: ASKS });
         expect(applyOutcomeReport(result, HALTED)).toEqual({ ...result, outcomeReport: HALTED });
+        expect(applyOutcomeReport(result, null, true)).toEqual({ ...result, outcomeReport: null });
       }
     });
   });
@@ -314,9 +315,9 @@ describe('outcome report (M8.3·1)', () => {
       expect(stream.structuredOutput).toBeUndefined();
       stream.push(result(ASKS));
       expect(stream.structuredOutput).toEqual(ASKS);
-      // A later turn that returned none does not take the report away.
+      // A present null must remain distinguishable from missing output for validation.
       stream.push(result(null));
-      expect(stream.structuredOutput).toEqual(ASKS);
+      expect(stream.structuredOutput).toBeNull();
     });
   });
 
@@ -491,18 +492,44 @@ ${extra}</main></body></html>`,
         });
       });
 
-      it('runs as it does today on a missing or invalid report, and has none', async () => {
+      it('keeps the unreported fallback on an absent requested report', async () => {
+        const advanced = await runPhase(phase, { raw: undefined });
+        expect(advanced.result).toMatchObject({
+          success: true,
+          shouldHalt: false,
+          outcomeReport: null,
+        });
+        const stalled = await runPhase(phase, { raw: undefined, advance: false });
+        expect(stalled.result).toMatchObject({
+          success: false,
+          haltReason: 'STATUS_UNCHANGED',
+          outcomeReport: null,
+        });
+      });
+      it('halts invalid present requested reports even after a successful badge change', async () => {
         for (const raw of [
-          undefined,
+          null,
+          '',
+          42,
+          [],
           { outcome: 'finished', summary: 'x', questions: [] },
           { outcome: 'needs_owner_decision', summary: ' ', questions: ['Which?'] },
+          { outcome: 'completed', summary: 'x', questions: [3] },
           'I have a question: which table?',
         ]) {
           const advanced = await runPhase(phase, { raw });
-          expect(advanced.result).toMatchObject({ success: true, shouldHalt: false });
+          expect(advanced.result).toMatchObject({
+            success: false,
+            shouldHalt: true,
+            haltReason: 'INVALID_OUTCOME_REPORT',
+            taskStatus: phase.after[0],
+          });
           expect(advanced.result.outcomeReport).toBeNull();
           const stalled = await runPhase(phase, { raw, advance: false });
-          expect(stalled.result).toMatchObject({ success: false, haltReason: 'STATUS_UNCHANGED' });
+          expect(stalled.result).toMatchObject({
+            success: false,
+            haltReason: 'INVALID_OUTCOME_REPORT',
+          });
           expect(stalled.result.outcomeReport).toBeNull();
         }
       });
@@ -524,6 +551,27 @@ ${extra}</main></body></html>`,
           outcomeReport: ASKS,
         });
         expect(timedOut.result.error).toContain('time limit');
+      });
+
+      it('keeps native and disk safety failures ahead of invalid requested output', async () => {
+        const raw = { outcome: 'finished', summary: 'invalid', questions: [] };
+        for (const result of [{ exitCode: 7, stderr: 'native failure' }, { timedOut: true }]) {
+          const failed = await runPhase(phase, { raw, result });
+          expect(failed.result).toMatchObject({
+            success: false,
+            haltReason: 'HARNESS_EXECUTION_FAILED',
+            outcomeReport: null,
+          });
+        }
+        const disk = await runPhase(phase, {
+          raw,
+          after: ['Needs clarification', '<!-- CLARIFY\n 1. Which database?\n-->'],
+        });
+        expect(disk.result).toMatchObject({
+          success: false,
+          haltReason: 'NEEDS_CLARIFICATION',
+          outcomeReport: null,
+        });
       });
 
       it('keeps a halt read from disk whatever the report says', async () => {

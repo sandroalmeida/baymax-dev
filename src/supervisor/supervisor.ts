@@ -218,6 +218,9 @@ export class ProcessSupervisor extends EventEmitter {
           return this.killProcess(processId, sig);
         },
         cancel: (opts) => this.cancelProcess(processId, opts),
+        writeStdin: (input) =>
+          child.stdin && !child.stdin.destroyed ? child.stdin.write(input) : false,
+        endStdin: () => child.stdin?.end(),
       };
 
       const entry = {
@@ -227,14 +230,17 @@ export class ProcessSupervisor extends EventEmitter {
         canceled: false,
       };
       this.activeProcesses.set(processId, entry);
+      child.stdin?.on('error', () => {
+        /* The process close/error event owns transport failure. */
+      });
       this.emit('spawn', activeInfo);
       options.onSpawn?.(activeInfo);
 
       // Harness CLIs read piped stdin; without input they must see end-of-file, not wait on it.
       if (options.stdin && child.stdin) {
         child.stdin.write(options.stdin);
-        child.stdin.end();
-      } else {
+        if (!options.stdinOpen) child.stdin.end();
+      } else if (!options.stdinOpen) {
         child.stdin?.end();
       }
 

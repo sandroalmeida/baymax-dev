@@ -12,6 +12,8 @@ import type { HarnessAdapter } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
+export const LOCAL_VERIFY_FILE = 'baymax-local-tool-verification.txt';
+export const LOCAL_VERIFY_CONTENT = 'Baymax local tool verification';
 export const VERIFY_PROMPT = 'Reply with the single word OK.';
 export const DEFAULT_VERIFY_TIMEOUT_MS = 120_000;
 /** How much harness output a failed verification keeps. */
@@ -51,7 +53,21 @@ export async function runVerificationCall(
     // Throws UnsupportedHarnessError for a harness Baymax cannot run (callers check first).
     adapter = options.adapterFactory?.(stage) ?? resolveHarnessAdapter(stage, directory);
     const started = Date.now();
-    const result = await adapter.execute(VERIFY_PROMPT, directory, {
+    const local = stage.harness === 'homelab';
+    const prompt = local
+      ? `Use your file tools to write ${LOCAL_VERIFY_FILE} containing exactly "${LOCAL_VERIFY_CONTENT}", then read it back. Do not use a shell. Reply OK after reading it.`
+      : VERIFY_PROMPT;
+    const localTools = new Set<string>();
+    const toolNames = new Map<string, string>();
+    const result = await adapter.execute(prompt, directory, {
+      onEvent: (event) => {
+        if (event.kind === 'tool_call' && event.id) toolNames.set(event.id, event.name);
+        if (event.kind === 'tool_result' && event.id && !event.isError) {
+          const name = toolNames.get(event.id);
+          if (name && (name !== 'read' || event.output.includes(LOCAL_VERIFY_CONTENT)))
+            localTools.add(name);
+        }
+      },
       timeoutMs,
       model: stage.model,
       reasoningEffort: stage.effort,
@@ -62,7 +78,24 @@ export async function runVerificationCall(
       const bound = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)}s` : `${timeoutMs}ms`;
       return { passed: false, error: `Timed out after ${bound}` };
     }
-    if (result.exitCode === 0) return { passed: true };
+    if (result.exitCode === 0) {
+      if (local) {
+        const content = await fs
+          .readFile(path.join(directory, LOCAL_VERIFY_FILE), 'utf8')
+          .catch(() => '');
+        if (
+          content.trim() !== LOCAL_VERIFY_CONTENT ||
+          !localTools.has('read') ||
+          ![...localTools].some((tool) => ['write', 'edit', 'apply_patch'].includes(tool))
+        )
+          return {
+            passed: false,
+            error:
+              'Local tool verification did not write and read the expected fixture; text-only responses do not verify phase compatibility',
+          };
+      }
+      return { passed: true };
+    }
     const output = tail(harnessFailureText(result));
     return {
       passed: false,
@@ -82,8 +115,27 @@ export async function verifyCatalogModel(
   stage: { harness: string; model: string; effort?: string },
   options?: ModelVerificationOptions,
 ): Promise<HarnessModelRecord> {
-  const outcome = await runVerificationCall(stage, options);
   const store = new HarnessModelStore(db);
+  const entry = store.get(stage.harness, stage.model);
+  const route = entry?.capabilities?.localRoute;
+  if (route && entry?.stale)
+    throw new Error('This route is unavailable; refresh server discovery first');
+  const execution = route
+    ? {
+        ...stage,
+        harness: 'homelab',
+        model: route.apiModel,
+        parameters: { server: route.serverId, endpointUrl: route.endpointUrl },
+      }
+    : stage;
+  const outcome = await runVerificationCall(execution, options);
+  const current = store.get(stage.harness, stage.model)!;
+  // A verification of an old endpoint cannot attest to a newly discovered route.
+  if (
+    route &&
+    (current.stale || JSON.stringify(current.capabilities) !== JSON.stringify(entry?.capabilities))
+  )
+    return current;
   store.recordVerification(stage.harness, stage.model, outcome.passed, outcome.error, stage.effort);
   return store.get(stage.harness, stage.model)!;
 }

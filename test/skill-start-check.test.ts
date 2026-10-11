@@ -84,7 +84,9 @@ describe('the harness a stage names and the agent whose folder it reads', () => 
     expect(alignAgentOfHarness(' Claude-Code ')).toBe('claude');
     expect(alignAgentOfHarness('codex')).toBe('codex');
     expect(alignAgentOfHarness('agy')).toBe('agy');
-    for (const other of ['opencode', 'homelab', '']) {
+    expect(alignAgentOfHarness('opencode')).toBe('opencode');
+    expect(alignAgentOfHarness('homelab')).toBe('opencode');
+    for (const other of ['']) {
       expect(alignAgentOfHarness(other)).toBeNull();
     }
   });
@@ -247,10 +249,10 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
     };
     const pipelines = new PipelineStore(db.getDatabase());
     /** Installs skills, as the owner does with Align: every stored one unless some are named. */
-    const align = async (keys?: string[]) => {
+    const align = async (keys?: string[], agents = ['claude', 'codex']) => {
       const stored = (await call('GET', '/api/skills')).json().data as Array<{ key: string }>;
       const applied = await call('POST', '/api/skill-alignment/apply', {
-        agents: ['claude', 'codex'],
+        agents,
         keys: keys ?? stored.map((skill) => skill.key),
       });
       expect(applied.statusCode).toBe(200);
@@ -406,7 +408,7 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
       await expect(fs.stat(home())).rejects.toThrow();
     }, 20_000);
 
-    it('starts a pipeline that uses only OpenCode stages with nothing installed: its skills are not checked', async () => {
+    it('requires OpenCode skill alignment before starting a pipeline on its stages', async () => {
       const made = await world({ A1: report('A1', 'Open') });
       const local = made.pipelines.getPipelineByName('Economy Local')!;
       for (const phase of ['refine', 'implement', 'review', 'rework'] as const) {
@@ -414,12 +416,13 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
       }
       await made.stage({ A1: local.id });
 
+      expect((await made.start()).statusCode).toBe(409);
+      await made.align(undefined, ['opencode']);
       expect((await made.start()).statusCode).toBe(202);
       expect((await made.coordinator.waitForCompletion()).state).toBe('completed');
-      expect(await made.homeFiles()).toEqual({});
-      // The preview says the same of the agent: nothing is written for it, nothing is compared.
       const [opencode] = await made.preview('?agent=opencode');
-      expect(opencode).toMatchObject({ agent: 'opencode', supported: false, skills: [] });
+      expect(opencode).toMatchObject({ agent: 'opencode', supported: true });
+      expect(opencode.skills.every((skill) => skill.status === 'aligned')).toBe(true);
     }, 20_000);
 
     it('starts on a Codex copy whose SKILL.md is aligned and whose agents/openai.yaml is missing or written by hand', async () => {
@@ -448,6 +451,7 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
       const local = made.pipelines.getPipelineByName('Economy Local')!;
       // The finished task is on the default pipeline, whose skills were never installed.
       await made.stage({ A2: local.id });
+      await made.align(undefined, ['opencode']);
       expect((await made.start()).statusCode).toBe(202);
       expect((await made.coordinator.waitForCompletion()).state).toBe('completed');
     }, 20_000);
@@ -782,10 +786,10 @@ describe('the stages a run may not start on', () => {
 
   it('names a skill the registry does not hold, and reads no file for it', async () => {
     const pipeline = {
-      refine: stage('opencode'),
-      implement: stage('homelab'),
+      refine: stage('unknown'),
+      implement: stage('unknown'),
       review: stage('claude-code', 'gone'),
-      rework: stage('opencode'),
+      rework: stage('unknown'),
     };
     const unaligned = await unalignedStages([pipeline], { getSkill: () => null }, '/nowhere');
     expect(unaligned).toEqual([

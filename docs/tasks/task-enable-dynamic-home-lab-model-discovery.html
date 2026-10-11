@@ -15,13 +15,33 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Discover and select the current model on each configured home-lab server.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·4</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">upgrade</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+  <div class="callout callout--good"><b>Shipped 2026-10-10 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b><p>Published directly to main after independent round 2 confidence 94; CI139files/2277tests passed. Standalone ADHOC·4: implementation plan N/A.</p></div>
+  <div class="callout"><b>PR writeup</b> — <a href="../pr-writeups/enable-dynamic-home-lab-model-discovery-pr-writeup.html">Implementation and independent review</a></div>
+
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-10 — confidence 94 — promoted to QA</b>
+    <p>Independent round 2 found no blocking findings. All four checked acceptance criteria are supported by the implementation, regression tests and authorized live evidence; the three previous blockers are resolved. Full local CI passed 139 files / 2277 tests. QA precedes <code>$commit-push-task</code>; this review commits nothing.</p>
+  </div>
+
+  <div class="callout callout--good"><b>Review feedback addressed 2026-10-10</b><p>Three blockers fixed and two general notes answered; replies inline. Required local CI passed 139 files / 2277 tests. Ready for re-review.</p></div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-10 — confidence 85</b>
+    <ul>
+      <li>Use one effective endpoint across new-task preflight, phase execution, API validation and cockpit verification, including conflicting saved endpoint aliases.</li>
+      <li>Compare normalized endpoint identity so accepted equivalent URLs do not appear changed or prevent local verification.</li>
+      <li>Allow a failed current local route to be explicitly re-verified after reopening the pipeline editor.</li>
+    </ul>
+    <p>Independent local CI passed 139 files / 2269 tests. Report returned to In progress; see the PR writeup for inline detail.</p>
+  </div>
 
   <h2>Summary</h2>
   <p>Make home-lab model discovery and pipeline selection follow the models currently exposed by each configured server, including llm-server and tesla-server. Keep server routing explicit so model changes can be discovered and adopted without editing Baymax or silently changing a saved pipeline.</p>
@@ -59,7 +79,7 @@
     <li><b>Persistent registry:</b> add a forward SQLite migration and a server store under <code>src/db/</code>. Seed stable IDs <code>llm-server</code>/<code>tesla-server</code> once; subsequent edits change display names and validated HTTP(S) endpoint URLs, never identities. Persist latest health, last successful discovery and exact advertised model lists. Successful empty lists retire that server's models; malformed/offline results preserve its last successful list.</li>
     <li><b>Per-server catalog:</b> extend <code>src/supervisor/homelabProbe.ts</code>, <code>src/supervisor/modelDiscovery.ts</code>, <code>src/db/harnessModels.ts</code> and their types. Catalog identities include stable server ID plus exact API model ID; expose the raw API model and endpoint separately for routing. Reconcile each server independently; URL changes invalidate compatibility verification. Existing flattened rows remain historical rather than being silently routed.</li>
     <li><b>API and cockpit:</b> extend <code>src/server/routes/harnesses.ts</code> and <code>ui/src/components/HarnessRegistryView.tsx</code> with server registration/edit and refresh controls. Extend <code>ui/src/components/PipelineEditor.tsx</code> and <code>src/server/routes/pipelines.ts</code> with server-aware model choices and verification. Store the exact API model in the stage and the selected stable server ID/endpoint in allowlisted parameters. Expose affected pipeline selections after refresh for ADHOC·2; retain unavailable saved choices for deliberate owner replacement.</li>
-    <li><b>Execution:</b> replace family-name routing assumptions in <code>src/supervisor/adapters/homelab.ts</code> and use <code>src/orchestrator/phases/refine.ts</code>'s explicit route contract. Before spawning a phase, probe its saved endpoint for the exact model, within the phase deadline/cancellation lifecycle. Missing model or unreachable endpoint fails actionably; current registry edits never rewrite active task snapshots. No pooled dispatch or model loading is introduced.</li>
+    <li><b>Execution:</b> replace family-name routing assumptions in <code>src/supervisor/adapters/homelab.ts</code> and use <code>src/orchestrator/phases/refine.ts</code>'s explicit route contract. Extend <code>src/orchestrator/drainCoordinator.ts</code> and <code>src/server/app.ts</code> to check all selected local models before a new task captures its pipeline snapshot. Before spawning a phase, probe its saved endpoint for the exact model, within the phase deadline/cancellation lifecycle. Missing model or unreachable endpoint fails actionably; current registry edits never rewrite active task snapshots. No pooled dispatch or model loading is introduced.</li>
     <li><b>Compatibility proof:</b> verification must demonstrate a local OpenCode tool operation in a disposable Git directory, beyond a text-only OK response. Present advertised and execution-tested states separately, with loaded state unknown unless a backend provides authoritative telemetry. Cover registry persistence, both initial server replacements, duplicate IDs, empty/malformed/offline partial refreshes, endpoint edits, affected pipelines, and exact route/deadline behavior in existing and new tests. Run <code>npm run ci</code>; record a disposable live phase on each reachable server.</li>
     <li><b>Documentation and rollback:</b> update <code>README.md</code> with registration, discovery freshness, verification, legacy explicit routes and unavailable-model recovery. The persistent migration has a down operation; rolling back does not substitute model choices. This report supersedes Architecture Decision 10's hard-coded model/server assignments while retaining its explicit routing and no-load-balancing constraint.</li>
   </ul>
@@ -67,10 +87,10 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Home-lab server entries can be registered or edited with stable identities and explicit endpoint URLs. Baymax discovers each server's actual advertised model IDs and displays its health and discovery freshness; replacing Gemma or Qwen requires no source-code changes.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Discovered models remain associated with their server/provider, including identical model IDs on different servers. A pipeline can choose a server and one of its discovered models, and execution uses that exact endpoint/model rather than a hard-coded family alias.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A changed model list flags affected pipelines, and an unavailable selected model produces an actionable preflight failure. Offline/partial discovery preserves last known data while successful servers update. Saved selections and already-running task snapshots are not silently replaced; loaded status is distinct from advertised availability where supported.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Automated checks cover a model replacement on each initial server, duplicate IDs across servers, offline/partial results and explicit routing. Disposable live checks verify discovered IDs on the current home lab and demonstrate a compatible OpenCode phase on each selected server with the endpoint/model recorded.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Home-lab server entries can be registered or edited with stable identities and explicit endpoint URLs. Baymax discovers each server's actual advertised model IDs and displays its health and discovery freshness; replacing Gemma or Qwen requires no source-code changes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Discovered models remain associated with their server/provider, including identical model IDs on different servers. A pipeline can choose a server and one of its discovered models, and execution uses that exact endpoint/model rather than a hard-coded family alias.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A changed model list flags affected pipelines, and an unavailable selected model produces an actionable preflight failure. Offline/partial discovery preserves last known data while successful servers update. Saved selections and already-running task snapshots are not silently replaced; loaded status is distinct from advertised availability where supported.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Automated checks cover a model replacement on each initial server, duplicate IDs across servers, offline/partial results and explicit routing. Disposable live checks verify discovered IDs on the current home lab and demonstrate a compatible OpenCode phase on each selected server with the endpoint/model recorded.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

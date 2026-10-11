@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import { evaluateReportReviewGate } from '../src/orchestrator/evaluator.js';
 import {
   extractDivBlock,
   extractReviewComments,
@@ -170,6 +173,123 @@ describe('PR Writeup & Task Review History Parser', () => {
   });
 
   describe('parseReviewHistoryFromHtml', () => {
+    const approved = `<div class="callout callout--good"><b>Review 2026-10-11 — confidence 94 — Approved → QA</b><p>Current approval</p></div>`;
+    const failed = `<div class="callout callout--bad"><b>Review 2026-10-11 — confidence 85 — Changes requested</b><p>Prior failure</p></div>`;
+
+    it('selects the first same-day verdict and retains all visible history and replies', () => {
+      const note = `<div class="review-note review-note--resolved"><div class="rn-head"><span class="rn-loc">src/foo.ts:10</span></div><p>Retained finding</p><div class="rn-reply"><p>Fixed</p></div></div>`;
+      const html = approved + failed + note;
+      for (const parse of [parseReviewHistoryFromPrWriteup, parseReviewHistoryFromTaskDocument]) {
+        const history = parse(html);
+        expect(history).toMatchObject({
+          totalRounds: 2,
+          failedRounds: 1,
+          latestConfidence: 94,
+          latestVerdict: 'Promoted to QA',
+          isApproved: true,
+        });
+        expect(history.rounds.map((round) => round.summary)).toEqual([
+          'Current approval',
+          'Prior failure',
+        ]);
+        expect(history.inlineComments[0]).toMatchObject({
+          content: 'Retained finding',
+          resolved: true,
+          reply: { content: 'Fixed' },
+        });
+      }
+      expect(
+        evaluateReportReviewGate(
+          '<span><b>Status</b> <span class="badge badge--good">QA</span></span>' + html,
+        ),
+      ).toMatchObject({ authorized: true, score: 94 });
+    });
+
+    it('does not let a retained approval override the newest failure', () => {
+      expect(parseReviewHistoryFromHtml(failed + approved)).toMatchObject({
+        totalRounds: 2,
+        failedRounds: 1,
+        latestConfidence: 85,
+        latestVerdict: 'Changes requested',
+        isApproved: false,
+      });
+      expect(
+        evaluateReportReviewGate(
+          '<span><b>Status</b> <span class="badge badge--good">QA</span></span>' +
+            failed +
+            approved,
+        ).authorized,
+      ).toBe(false);
+    });
+
+    it('ignores commented verdicts and notes in every exported extraction entry point', () => {
+      const example = `<div class="callout callout--bad"><b>Review 2026-12-31 — confidence 1 — Changes requested</b><p>Template</p></div>`;
+      const note = `<div class="review-note review-note--blocker"><p>Template finding</p><div class="rn-reply"><p>Example reply</p></div></div>`;
+      const actual = approved.replace('94', '93');
+      const html = `<!-- ${example}${note} -->${actual}<!-- ${example} -->`;
+      expect(extractReviewRounds(html)).toHaveLength(1);
+      expect(extractReviewComments(html)).toEqual([]);
+      expect(parseReviewHistoryFromHtml(html)).toMatchObject({
+        totalRounds: 1,
+        failedRounds: 0,
+        latestConfidence: 93,
+        latestVerdict: 'Promoted to QA',
+        isApproved: true,
+        comments: [],
+      });
+      expect(parseReviewHistoryFromHtml(`<!-- ${example}${note} -->`).totalRounds).toBe(0);
+      expect(parseReviewHistoryFromHtml(actual + `<!-- ${example}`).totalRounds).toBe(1);
+    });
+
+    it.each([
+      ['Addressed', 'Review feedback addressed 2026-10-11', 'callout--good', false],
+      ['Shipped', 'Shipped 2026-10-11', 'callout--good', true],
+      ['Needs human input', 'Needs human input — Review 2026-10-11', 'callout--warn', false],
+    ])(
+      'preserves current %s lifecycle entries without losing prior confidence',
+      (verdict, heading, style, isApproved) => {
+        const history = parseReviewHistoryFromHtml(
+          `<div class="callout ${style}"><b>${heading}</b></div>` + approved + failed,
+        );
+        expect(history).toMatchObject({ latestVerdict: verdict, latestConfidence: 94, isApproved });
+        expect(history.totalRounds).toBe(3);
+      },
+    );
+
+    it('uses source order for undated entries and preserves dated oldest-first summaries', () => {
+      expect(
+        parseReviewHistoryFromHtml(
+          approved.replace('2026-10-11', '') + failed.replace('2026-10-11', ''),
+        ),
+      ).toMatchObject({ latestConfidence: 94, isApproved: true });
+      expect(
+        parseReviewHistoryFromHtml(failed.replace('2026-10-11', '2026-10-10') + approved),
+      ).toMatchObject({ latestConfidence: 94, isApproved: true });
+      expect(
+        parseReviewHistoryFromHtml(
+          '<div class="callout callout--good"><b>Shipped</b></div>' + approved + failed,
+        ),
+      ).toMatchObject({ latestVerdict: 'Shipped', latestConfidence: 94, isApproved: true });
+    });
+
+    it('ignores commented companion links when discovering history from disk', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-review-comments-'));
+      try {
+        const report = path.join(dir, 'task.html');
+        await fs.writeFile(path.join(dir, 'old-pr-writeup.html'), failed);
+        await fs.writeFile(
+          report,
+          `<!-- <b>PR writeup</b><a href="old-pr-writeup.html">retired</a> -->${approved}`,
+        );
+        expect(await parseTaskReviewHistory(report)).toMatchObject({
+          latestConfidence: 94,
+          isApproved: true,
+        });
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
     it('computes summary statistics, failedRounds, and separates inline from general comments', () => {
       const html = `
         <main class="page">

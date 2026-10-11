@@ -51,8 +51,9 @@ export class ProcessSupervisor extends EventEmitter {
   readonly options: SupervisorOptions;
   private activeProcesses = new Map<
     string,
-    { child: ChildProcess; info: ActiveProcess; forceKillTimer?: NodeJS.Timeout }
+    { child: ChildProcess; info: ActiveProcess; forceKillTimer?: NodeJS.Timeout; canceled: boolean }
   >();
+  private cancellationRevision = 0;
   private adapters = new Map<HarnessKind, HarnessAdapter>();
   private static registeredSupervisors = new Set<ProcessSupervisor>();
   private static exitHandlerAttached = false;
@@ -99,6 +100,11 @@ export class ProcessSupervisor extends EventEmitter {
     return Array.from(this.activeProcesses.values()).map((v) => v.info);
   }
 
+  /** Detect a batch cancellation between consecutive processes in one invocation. */
+  getCancellationRevision(): number {
+    return this.cancellationRevision;
+  }
+
   getActiveProcess(id: string): ActiveProcess | undefined {
     return this.activeProcesses.get(id)?.info;
   }
@@ -108,10 +114,12 @@ export class ProcessSupervisor extends EventEmitter {
     if (!entry || !entry.child.pid) {
       return false;
     }
+    entry.canceled = true;
     return signalProcessGroup(entry.child, signal);
   }
 
   killAll(signal: NodeJS.Signals = 'SIGTERM'): void {
+    this.cancellationRevision++;
     for (const [id] of this.activeProcesses) {
       this.killProcess(id, signal);
     }
@@ -135,12 +143,15 @@ export class ProcessSupervisor extends EventEmitter {
       entry.forceKillTimer = undefined;
     }
 
+    entry.canceled = true;
+
     const res = await cancelProcess(entry.child, options);
     res.processId = id;
     return res;
   }
 
   async cancelAll(options?: CancellationOptions): Promise<Map<string, CancellationResult>> {
+    this.cancellationRevision++;
     const results = new Map<string, CancellationResult>();
     const promises: Promise<void>[] = [];
 
@@ -170,13 +181,15 @@ export class ProcessSupervisor extends EventEmitter {
       let timer: NodeJS.Timeout | null = null;
       let forceKillTimer: NodeJS.Timeout | null = null;
       let hasClosed = false;
+      let stderrBytes = 0;
+      let outputLimitExceeded = false;
 
       let child: ChildProcess;
       try {
         child = spawn(options.command, args, {
           cwd,
           env: options.env ? { ...process.env, ...options.env } : process.env,
-          stdio: ['pipe', 'pipe', 'pipe'],
+          stdio: ['pipe', options.stdoutFileDescriptor ?? 'pipe', 'pipe'],
           // Own process group by default, so timeouts and kills reach grandchildren too.
           detached: options.detached ?? true,
         });
@@ -202,8 +215,7 @@ export class ProcessSupervisor extends EventEmitter {
         args,
         startedAt: startTime,
         kill: (sig = 'SIGTERM') => {
-          if (!child.pid) return false;
-          return signalProcessGroup(child, sig);
+          return this.killProcess(processId, sig);
         },
         cancel: (opts) => this.cancelProcess(processId, opts),
       };
@@ -212,6 +224,7 @@ export class ProcessSupervisor extends EventEmitter {
         child,
         info: activeInfo,
         forceKillTimer: undefined as NodeJS.Timeout | undefined,
+        canceled: false,
       };
       this.activeProcesses.set(processId, entry);
       this.emit('spawn', activeInfo);
@@ -243,16 +256,29 @@ export class ProcessSupervisor extends EventEmitter {
       child.stdout?.on('data', (chunk: Buffer) => {
         const str = chunk.toString();
         stdoutBuffer += str;
-        this.emit('stdout', str, processId);
-        this.emit(`stdout:${processId}`, str);
+        if (!options.quiet) {
+          this.emit('stdout', str, processId);
+          this.emit(`stdout:${processId}`, str);
+        }
         options.onStdout?.(str);
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
-        const str = chunk.toString();
+        const remaining =
+          options.maxStderrBytes === undefined
+            ? chunk.length
+            : options.maxStderrBytes - stderrBytes;
+        stderrBytes += chunk.length;
+        if (options.maxStderrBytes !== undefined && stderrBytes > options.maxStderrBytes) {
+          outputLimitExceeded = true;
+          signalProcessGroup(child, 'SIGKILL');
+        }
+        const str = chunk.subarray(0, Math.max(0, remaining)).toString();
         stderrBuffer += str;
-        this.emit('stderr', str, processId);
-        this.emit(`stderr:${processId}`, str);
+        if (!options.quiet) {
+          this.emit('stderr', str, processId);
+          this.emit(`stderr:${processId}`, str);
+        }
         options.onStderr?.(str);
       });
 
@@ -261,8 +287,10 @@ export class ProcessSupervisor extends EventEmitter {
         if (!stderrBuffer.includes(errorText)) {
           stderrBuffer += (stderrBuffer ? '\n' : '') + errorText;
         }
-        this.emit('stderr', errorText, processId);
-        this.emit(`stderr:${processId}`, errorText);
+        if (!options.quiet) {
+          this.emit('stderr', errorText, processId);
+          this.emit(`stderr:${processId}`, errorText);
+        }
         options.onStderr?.(errorText);
 
         if (this.listenerCount('error') > 0) {
@@ -289,6 +317,7 @@ export class ProcessSupervisor extends EventEmitter {
             stderr: stderrBuffer,
             durationMs,
             timedOut: false,
+            ...(entry.canceled ? { canceled: true } : {}),
           });
         }
       });
@@ -314,6 +343,8 @@ export class ProcessSupervisor extends EventEmitter {
           stderr: stderrBuffer,
           durationMs,
           timedOut,
+          ...(entry.canceled ? { canceled: true } : {}),
+          ...(outputLimitExceeded ? { outputLimitExceeded: true } : {}),
         });
       });
     });

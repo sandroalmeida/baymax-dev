@@ -539,7 +539,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         const agents = ['claude', 'codex', 'opencode', 'homelab']
           .filter((agent) => !query.get('agent') || agent === query.get('agent'))
           .map((agent) => {
-            if (agent !== 'claude' && agent !== 'codex') {
+            if (agent !== 'claude' && agent !== 'codex' && agent !== 'opencode') {
               return {
                 agent,
                 supported: false,
@@ -561,7 +561,8 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
             return {
               agent,
               supported: true,
-              skillsDir: `/home/.${agent}/skills`,
+              skillsDir:
+                agent === 'opencode' ? '/home/.config/opencode/skills' : `/home/.${agent}/skills`,
               files: standings.map(({ key, copy, registryVersion, installedVersion }) => ({
                 key,
                 file: 'SKILL.md',

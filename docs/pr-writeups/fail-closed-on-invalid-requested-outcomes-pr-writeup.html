@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Fail closed on invalid requested outcomes</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Fail closed on invalid requested outcomes</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-fail-closed-on-invalid-requested-outcomes.html"><code>task-fail-closed-on-invalid-requested-outcomes.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 20 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+446</span> / <span style="color:var(--bad)">−56</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+<p>A present requested payload that fails outcome parsing now stops an otherwise successful or status-unchanged phase as INVALID_OUTCOME_REPORT. The shared gate covers all four phases and resumed turns, while preserving operational safety precedence, native process metadata, raw transcripts, and the documented absent/unrequested fallback.</p>
+
+  </div>
+
+  <h2>Why</h2>
+<p>Invalid output was collapsed into the same null parsed result as missing output. A CLI could edit its badge correctly, return a malformed requested report, and advance the queue. ADHOC·6 deliberately closes that shared gap.</p><p><b>Implements:</b> <a href="../tasks/task-fail-closed-on-invalid-requested-outcomes.html"><code>task-fail-closed-on-invalid-requested-outcomes.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+<div class="grid grid-2"><div class="card"><h3>Before</h3><p>Invalid present requested reports were unreported and could advance when their badge changed. Claude null payloads were dropped before validation.</p></div><div class="card"><h3>After</h3><p>Presence and validity remain distinct; invalid requested output raises an explicit halt before phase advancement. Process/disk/repository safety keeps precedence.</p></div></div>
+
+  <h2>File-by-file tour</h2>
+<ol class="steps"><li><h3><span class="file">README.md</span></h3><p>Document invalid, absent and unrequested outcome behavior and safety precedence.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">181</span> <span class="del">frame), and the halt dialog shows them as text under Baymax&#x27;s own message. A run with no report, or</span>
+<span class="ln">182</span> <span class="del">one that does not hold, is recorded as unreported; an Antigravity run missing its requested schema output fails; OpenCode and</span>
+<span class="ln">183</span> <span class="del">home-lab stages are never asked for one. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,</span>
+<span class="ln">184</span> <span class="del">`homelab`, `agy`). A report reaches finalize only when its newest review</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">181</span> <span class="add">frame), and the halt dialog shows them as text under Baymax&#x27;s own message. A present requested payload that fails outcome validation halts an otherwise successful or</span>
+<span class="ln">182</span> <span class="add">status-unchanged phase as `INVALID_OUTCOME_REPORT`, even when the badge changed. This includes</span>
+<span class="ln">183</span> <span class="add">invalid outcome values, blank summaries, malformed questions, non-object JSON, blank text and</span>
+<span class="ln">184</span> <span class="add">null. The same gate applies to resumed reply turns. Native process exits, timeouts, repository</span>
+<span class="ln">185</span> <span class="add">and disk/review safety failures keep their existing priority. The invalid parsed report is</span>
+<span class="ln">186</span> <span class="add">recorded as unreported, with its explicit halt reason, native exit metadata and raw transcript</span>
+<span class="ln">187</span> <span class="add">retained. A missing (undefined) report or an unrequested report keeps the unreported fallback;</span>
+<span class="ln">188</span> <span class="add">an Antigravity run missing its requested schema output fails; OpenCode and</span>
+<span class="ln">189</span> <span class="add">home-lab stages are never asked for one. Stages must name a supported harness (`claude`, `claude-code`, `codex`, `opencode`,</span>
+<span class="ln">190</span> <span class="add">`homelab`, `agy`). A report reaches finalize only when its newest review</span></code></pre></div></div><div class="review-note review-note--nit">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:340</span></div>
+  <p><b>[SAME-CLASS] Add the new halt to the documented replyable list</b></p>
+  <p>The queue-resolve paragraph still lists seven replyable reasons and says every other halt returns 409, while the daemon and UI now both accept <code>INVALID_OUTCOME_REPORT</code>. Add this reason to that list so an operator can discover the implemented recovery action. This is nonblocking documentation lag; the new outcome behavior is accurately described above and runtime parity is tested. Count: one omitted list entry, zero further occurrences after searching the README, architecture and daemon/UI halt lists. The whole identified set is one list edit and fits without meaningful scope growth.</p>
+</div><div class="review-reply"><b>Author reply — 2026-10-11</b><p>Resolved during final documentation polish: the queue-resolve list now includes <code>INVALID_OUTCOME_REPORT</code> and the reply UI description says eight reasons. This is a prose-only correction; the reviewed daemon/UI behavior and regression evidence are unchanged.</p></div></li>
+<li><h3><span class="file">src/orchestrator/outcomeReport.ts</span></h3><p>Separate requested payload validity from missing output and enforce the common halt gate.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">117</span> <span class="del">export function applyOutcomeReport&lt;T extends ReportablePhaseResult&gt;(</span>
+<span class="ln">118</span> <span class="del">  result: T,</span>
+<span class="ln">119</span> <span class="del">  report: OutcomeReport | null,</span>
+<span class="ln">120</span> <span class="del">): T {</span>
+<span class="ln">121</span> <span class="del">  const reported = { ...result, outcomeReport: report };</span>
+<span class="ln">122</span> <span class="del">  if (!report || report.outcome === &#x27;completed&#x27;) return reported;</span>
+<span class="ln">123</span> <span class="del">  if (!result.success &amp;&amp; result.haltReason !== &#x27;STATUS_UNCHANGED&#x27;) return reported;</span>
+<span class="ln">124</span> <span class="del">  const asks = report.outcome === &#x27;needs_owner_decision&#x27;;</span>
+<span class="ln">125</span> <span class="del">  const halted: ReportablePhaseResult = {</span>
+<span class="ln">126</span> <span class="del">    ...reported,</span>
+<span class="ln">127</span> <span class="del">    success: false,</span>
+<span class="ln">128</span> <span class="del">    shouldHalt: true,</span>
+<span class="ln">129</span> <span class="del">    haltReason: asks ? &#x27;NEEDS_OWNER_DECISION&#x27; : &#x27;AGENT_HALTED&#x27;,</span>
+<span class="ln">130</span> <span class="del">    error: `${asks ? &#x27;The agent needs an owner decision&#x27; : &#x27;The agent halted&#x27;}: ${report.summary}`,</span>
+<span class="ln">131</span> <span class="del">  };</span>
+<span class="ln">132</span> <span class="del">  return halted as T;</span>
+<span class="ln">133</span> <span class="del">}</span>
+<span class="ln">134</span> <span class="del"></span>
+<span class="ln">135</span> <span class="del">/**</span>
+<span class="ln">136</span> <span class="del"> * Writes the schema where a CLI that reads it from a file can find it, and returns the path. The</span>
+<span class="ln">137</span> <span class="del"> * file is outside every repository, where it would be a foreign change, and its path is the same</span>
+<span class="ln">138</span> <span class="del"> * for every run, so a recorded command can be run again. Returns null, and says why on stderr,</span>
+<span class="ln">139</span> <span class="del"> * when the file cannot be there.</span>
+<span class="ln">140</span> <span class="del"> */</span>
+<span class="ln">141</span> <span class="del">export function ensureOutcomeSchemaFile(</span>
+<span class="ln">142</span> <span class="del">  workingDirectory: string,</span>
+<span class="ln">143</span> <span class="del">  dataDir: string | null = getDefaultBaymaxDir(),</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">126</span> <span class="add">export function applyOutcomeReport&lt;T extends ReportablePhaseResult&gt;(</span>
+<span class="ln">127</span> <span class="add">  result: T,</span>
+<span class="ln">128</span> <span class="add">  report: OutcomeReport | null,</span>
+<span class="ln">129</span> <span class="add">  invalidRequestedReport = false,</span>
+<span class="ln">130</span> <span class="add">): T {</span>
+<span class="ln">131</span> <span class="add">  const reported = { ...result, outcomeReport: report };</span>
+<span class="ln">132</span> <span class="add">  if (invalidRequestedReport &amp;&amp; (result.success || result.haltReason === &#x27;STATUS_UNCHANGED&#x27;)) {</span>
+<span class="ln">133</span> <span class="add">    return {</span>
+<span class="ln">134</span> <span class="add">      ...reported,</span>
+<span class="ln">135</span> <span class="add">      success: false,</span>
+<span class="ln">136</span> <span class="add">      shouldHalt: true,</span>
+<span class="ln">137</span> <span class="add">      haltReason: &#x27;INVALID_OUTCOME_REPORT&#x27;,</span>
+<span class="ln">138</span> <span class="add">      error: &#x27;The requested outcome report payload is invalid; the phase cannot advance&#x27;,</span>
+<span class="ln">139</span> <span class="add">    };</span>
+<span class="ln">140</span> <span class="add">  }</span>
+<span class="ln">141</span> <span class="add">  if (!report || report.outcome === &#x27;completed&#x27;) return reported;</span>
+<span class="ln">142</span> <span class="add">  if (!result.success &amp;&amp; result.haltReason !== &#x27;STATUS_UNCHANGED&#x27;) return reported;</span>
+<span class="ln">143</span> <span class="add">  const asks = report.outcome === &#x27;needs_owner_decision&#x27;;</span>
+<span class="ln">144</span> <span class="add">  const halted: ReportablePhaseResult = {</span>
+<span class="ln">145</span> <span class="add">    ...reported,</span>
+<span class="ln">146</span> <span class="add">    success: false,</span>
+<span class="ln">147</span> <span class="add">    shouldHalt: true,</span>
+<span class="ln">148</span> <span class="add">    haltReason: asks ? &#x27;NEEDS_OWNER_DECISION&#x27; : &#x27;AGENT_HALTED&#x27;,</span>
+<span class="ln">149</span> <span class="add">    error: `${asks ? &#x27;The agent needs an owner decision&#x27; : &#x27;The agent halted&#x27;}: ${report.summary}`,</span>
+<span class="ln">150</span> <span class="add">  };</span>
+<span class="ln">151</span> <span class="add">  return halted as T;</span>
+<span class="ln">152</span> <span class="add">}</span></code></pre></div></div><div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/outcomeReport.ts:77</span></div>
+  <p><b>[SAME-CLASS] The complete phase set consumes the shared gate</b></p>
+  <p>The requested/undefined/invalid distinction feeds <code>applyOutcomeReport</code> in refine, implement, review, rework and reply. Invalid payloads replace only otherwise successful or <code>STATUS_UNCHANGED</code> results; native failures, session loss, timeout, commit, disk and review safety retain priority. <code>isReportHalt</code> also makes the coordinator run its repository checks before accepting this halt. Counted all five entry points and their post-execution returns by full-file review and a parser/apply/return search: zero further ungated paths found. The whole phase set is already covered without additional scope growth.</p>
+</div></li>
+<li><h3><span class="file">src/orchestrator/phases/implement.ts</span></h3><p>Apply the shared gate without overriding native/commit/disk failures.</p></li>
+<li><h3><span class="file">src/orchestrator/phases/refine.ts</span></h3><p>Apply requested outcome validation to every post-execution refinement result.</p></li>
+<li><h3><span class="file">src/orchestrator/phases/reply.ts</span></h3><p>Validate resumed turns with the same phase gate and allow an invalid-output halt to be answered.</p></li>
+<li><h3><span class="file">src/orchestrator/phases/review.ts</span></h3><p>Gate phase completion on valid present requested output, retaining confidence/disk safety priority.</p></li>
+<li><h3><span class="file">src/orchestrator/phases/rework.ts</span></h3><p>Gate rework completion while retaining commit and review-cap safeguards.</p></li>
+<li><h3><span class="file">src/orchestrator/types.ts</span></h3><p>Name INVALID_OUTCOME_REPORT in the typed halt contract.</p></li>
+<li><h3><span class="file">src/supervisor/events.ts</span></h3><p>Preserve present Claude null output for shared validation and raw transcript retention.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">360</span> <span class="del">        ...(event.structured_output === undefined || event.structured_output === null</span>
+<span class="ln">361</span> <span class="del">          ? {}</span>
+<span class="ln">362</span> <span class="del">          : { structuredOutput: event.structured_output }),</span>
+<span class="ln">363</span> <span class="del">        raw: event,</span>
+<span class="ln">364</span> <span class="del">      });</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">360</span> <span class="add">        ...(event.structured_output === undefined</span>
+<span class="ln">361</span> <span class="add">          ? {}</span>
+<span class="ln">362</span> <span class="add">          : { structuredOutput: event.structured_output }),</span>
+<span class="ln">363</span> <span class="add">        raw: event,</span>
+<span class="ln">364</span> <span class="add">      });</span></code></pre></div></div></li>
+<li><h3><span class="file">test/execution-records-drain.test.ts</span></h3><p>Prove a real queue halts before further phases or finalize while persisting native metadata, unreported status and raw transcript.</p></li>
+<li><h3><span class="file">test/harness-events-drain.test.ts</span></h3><p>Declare recorded stream/usage fixtures as unrequested so their exact captured events remain the subject of these checks.</p></li>
+<li><h3><span class="file">test/outcome-report.test.ts</span></h3><p>Replace permissive invalid expectations and retain valid/absent/unrequested/safety precedence coverage.</p></li>
+<li><h3><span class="file">test/release-gate-e2e.test.ts</span></h3><p>Replace two intentionally permissive retry expectations with explicit invalid-payload halts and retained absent-output fallback.</p></li>
+<li><h3><span class="file">test/reply-phase.test.ts</span></h3><p>Cover every resumed phase and session/timeout precedence with invalid reports.</p></li>
+<li><h3><span class="file">test/stage-sandbox-drain.test.ts</span></h3><p>Declare pre-schema playback unrequested and retain exact sandbox/recording assertions.</p></li>
+<li><h3><span class="file">test/transcript-drain.test.ts</span></h3><p>Keep raw captured transcript replay explicitly unrequested; requested-payload persistence is covered separately.</p></li>
+<li><h3><span class="file">test/ui-reply-availability.test.ts</span></h3><p>Verify daemon/UI replyability parity for the new halt.</p></li>
+<li><h3><span class="file">ui/src/replyAvailability.ts</span></h3><p>Mirror the daemon replyability rule for invalid-output halts.</p></li>
+<li><h3><span class="file">test/helpers/recordedHarnessFixture.ts</span></h3><p>Replay pre-schema recordings as unrequested output while preserving all native event and process metadata.</p></li>
+<li><h3><span class="file">test/invalid-requested-outcomes.test.ts</span></h3><p>Run all four phases through real supervised Claude/Codex/Antigravity transport with eight invalid cases after the CLI edits its badge.</p></li></ol><p>docs/architecture.html now describes the deliberate shared outcome behavior; no execution or task schema migration was added.</p>
+
+  <h2>Focus areas for review</h2>
+<div class="grid grid-2"><div class="card"><h3>Presence and priority</h3><p>Undefined is absent; null and other parse failures are present invalid values. Gate otherwise successful/status-unchanged results while process, session, repository, disk and confidence safety retains priority. Antigravity retains its stricter adapter missing-output failure.</p></div><div class="card"><h3>Audit and continuation</h3><p>All phase return paths, including resumed turns, consume the shared gate. The existing queue safety check recognizes the new report halt; native exit/transcript evidence remains intact and no malformed parsed report is persisted as valid.</p></div></div>
+
+  <h2>Test plan</h2>
+<table><thead><tr><th>Scenario</th><th>Evidence</th><th>Status</th></tr></thead><tbody><tr><td>AC1: shared phase gate</td><td>All four runners and resumed turns halt present invalid output after expected badge edits, without advancing.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>AC2: native regression fixtures</td><td>Real supervised Claude/Codex/Antigravity fixtures cover invalid outcome, blank summary, malformed question array/value, array/number/blank/null payloads across four phases. Agy null keeps its native adapter error.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>AC3: execution and transcript evidence</td><td>Actual queue stops after refine, native exit0 retained, explicit halt persisted, raw invalid payload/stderr in transcript, no next-phase or finalize commit.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>AC4: deliberate fallback docs</td><td>README and architecture distinguish present invalid, undefined absent and unrequested reports, safety priority and Antigravity missing-output failure.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Full local CI</td><td>Test Files  145 passed (145) / Tests  2422 passed (2422) / Duration  243.69s (transform 7.12s, setup 0ms, import 25.22s, tests 525.19s, environment 5.21s); Node25.2.1/npm11.17.0. Pinned Node22 remains unvalidated locally.</td><td><span class="badge badge--good">Pass</span></td></tr></tbody></table><p>CI1 stopped at lint because four initial variable assignments were redundant; remove them and rerun the complete pipeline. CI2 exposed sixteen failures: fourteen in pre-schema playback fixtures and two old release tests explicitly expecting permissive invalid-output advancement that returned plain Codex final messages while advertising a requested report. Declare those recordings unrequested for their event/transcript/sandbox checks, preserving exact recorded events; requested validation remains covered by dedicated real supervised transport and queue fixtures. CI3 passed. Early targeted fixture setup used a malformed badge wrapper, corrected before full CI. Receipts /tmp/baymax-outcomes-ci-1.log, /tmp/baymax-outcomes-ci-2.log, /tmp/baymax-outcomes-ci-3.log and /tmp/baymax-outcomes-targeted-2.log.</p>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-10-11 after independent review; manual QA waived by drain-task-catalog loop policy.</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-11 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Isolated round 1 reviewed the full working-tree implementation and all four checked acceptance criteria. Independent <code>npm run ci</code> rerun passed 145 files / 2422 tests in 221.24s. Native fixtures and queue/transcript evidence support the requested validation gate; the first CI attempt's unrelated timing-sensitive fixture and pinned Node 22 limitation remain explicit below. Report promoted to QA; continue the authorized QA and commit/push workflow.</p>
+  </div>
+
+  <details class="review-history"><summary>Implementation placeholder before review round 1</summary>
+  <div class="callout">
+    <b>Awaiting review.</b> Run <code>/review-report &lt;report-file&gt;</code> to review the
+    uncommitted working tree against this writeup.
+  </div>
+  </details>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  &lt;div class="callout callout--good"&gt;
+    &lt;b&gt;Review YYYY-MM-DD — confidence NN — Approved → QA&lt;/b&gt;
+    &lt;p&gt;No blocking findings. Awaiting your manual QA before commit-push-task.&lt;/p&gt;
+  &lt;/div&gt;
+  -->
+  <!--
+  &lt;div class="callout callout--bad"&gt;
+    &lt;b&gt;Review YYYY-MM-DD — confidence NN — Changes requested&lt;/b&gt;
+    &lt;p&gt;Blocking findings below and inline above. Report returned to In progress.&lt;/p&gt;
+  &lt;/div&gt;
+  -->
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[SAME-CLASS] Acceptance criteria and audit retention are supported</b></p>
+    <p>All four checked criteria have implementation and regression evidence. Real production adapters/supervision run 3 transports × 4 phases × 8 invalid cases after the expected badge edit: 92 explicit shared validation halts and 4 Antigravity null cases retaining its stronger adapter-level failure. Valid, absent and unrequested behavior, status-unchanged invalid output, native/disk safety and all resumed phases are covered separately. The actual queue regression retains exit 0, signal null, timeout false, null/unreported parsed outcome, explicit halt and raw invalid/stderr transcript; it dispatches only refine and makes no finalize commit. Existing execution columns and unconstrained textual halt reasons require no migration. Counted all five phase entry points plus the coordinator recording/halt path and 96 native invalid cases; zero additional same-class failures found. The whole current behavior set fits the implemented shared gate.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[ADJACENT] Legacy playback remains a scoped test contract</b></p>
+    <p>The three recorded stream/usage, transcript and sandbox suites replay captures whose Claude final result has no structured output and whose Codex final message is plain <code>DONE</code>. The test-only <code>recordedHarnessFixture</code> wrapper deliberately omits <code>outputSchemaAs</code> while preserving the production execute binding, event handling, session/usage capabilities and original capture bytes. Those suites now verify unrequested playback, so their removed schema-flag expectation cannot establish requested-schema behavior. This is acceptable here because independent adapter argument checks, requested supervised transport cases and release/queue regressions still cover that behavior. No production adapter loses a capability and no captured event is rewritten.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[ADJACENT] Review assumptions and repository boundary</b></p>
+    <p>The refined contract deliberately defines undefined as absent, permits unrequested fallback, retains Antigravity's stronger missing-output failure and leaves <code>parseOutcomeReport</code>'s existing field rules and the badge state machine intact. Existing operator retry continues from disk status as documented; this review judges advancement within the phase/queue run before such an explicit resolution. No unresolved owner decision was needed. Canonical expected/original/root all remained <code>/Users/sandroalmeida/projects/baymax-dev</code> on <code>main</code>, with the named report, writeup and <code>docs/tasks/index.html</code> contained in that same checkout. Only this report and writeup were edited; no catalog, code, commits or project switch.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[ADJACENT] Independent CI receipts and runtime limitation</b></p>
+    <p>First full CI: 144/145 files and 2421/2422 tests passed in 216.98s; <code>/tmp/baymax-outcomes-review-round-1-ci.log</code> preserves the single unchanged OpenCode fixture failure at <code>test/opencode-execution-lifecycle.test.ts:143</code> (expected its agent-started marker under a 450ms shared deadline). The whole affected file then passed 15/15 tests in 2.56s: <code>/tmp/baymax-outcomes-review-round-1-opencode-rerun.log</code>. A second complete <code>npm run ci</code> passed typecheck, lint, format, build and all 145 files / 2422 tests in 221.24s: <code>/tmp/baymax-outcomes-review-round-1-ci-rerun.log</code>. No implementation or fixture edits occurred between these checks. The first failure is consistent with process scheduling sensitivity; no product defect was reproduced. Both full receipts are retained. Runtime was Node 25.2.1 / npm 11.17.0; the repository-pinned Node 22 runtime remains uninstalled and unvalidated locally. No live inference, paid calls or private credential/auth inspection was used.</p>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[ADJACENT] FOLLOW-UP TASK: Stabilize the OpenCode deadline fixture under suite load</b></p>
+    <p>FOLLOW-UP TASK: Make <code>test/opencode-execution-lifecycle.test.ts:136–148</code> prove that model-listing time consumes the execution budget without assuming two child processes can reach the agent marker within 450ms during the full concurrent suite. Preserve real cancellation/timeout assertions and native process evidence; use an explicit synchronization strategy or a defensible timing budget. This is one unchanged timing-sensitive fixture, outside ADHOC·6's requested-outcome scope. The isolated 15-test pass and complete green rerun support approving the current implementation while retaining this CI-reliability finding for separate work.</p>
+  </div>
+
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>[ADJACENT] FOLLOW-UP TASK: Read only actual current review rounds in catalog history</b></p>
+    <p>FOLLOW-UP TASK: In <code>src/catalog/reviewParser.ts:51–142</code> and <code>310–324</code>, ignore verdict examples inside HTML comments and establish the newest-first order used by review-report when selecting the current round. During artifact verification, the unchanged parser counted this writeup's two commented template examples and reported Changes requested after the actual QA verdict. The examples are now preserved as escaped comment text, so this writeup has one actual approved round and agrees with the report's independently authorized confidence-93 gate. No historical verdict was removed and no source was changed. This separate parser behavior is outside requested-outcome validation; current report finalization remains correctly gated.</p>
+  </div>
+
+  <h2>Rollout</h2>
+<p>Direct commit after independent approval. This intentionally changes invalid requested outcomes from permissive advancement to an explicit halt. The owner can retry, skip, abort or answer through a supported native session. No schema migration; rollback reverts the shared phase gate and matching UI/docs together.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-11</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -12,6 +12,7 @@ import { catalogModelProblem } from '../src/server/routes/pipelines.js';
 import { buildApp } from '../src/server/index.js';
 import { seedDefaultSkills } from '../src/db/seeds/skills.js';
 import { resolveHarnessAdapter } from '../src/orchestrator/phases/refine.js';
+import { HomeLabServerStore } from '../src/db/homeLabServers.js';
 import { HomeLabAdapter } from '../src/supervisor/adapters/homelab.js';
 
 const phases = ['refine', 'implement', 'review', 'rework'] as const;
@@ -110,11 +111,11 @@ describe('OpenCode discovery and verified setting identity', () => {
         refine: { harness: 'opencode', model: 'qwen-local', effort: 'high', parameters },
       } as Parameters<typeof catalogModelProblem>[2];
       expect(catalogModelProblem(store, { refine: { effort: null } }, existing)).toBeNull();
-      expect(
-        catalogModelProblem(store, {
-          refine: { harness: 'opencode', model: 'qwen-local', parameters },
-        }),
-      ).toBeNull();
+      const fresh = catalogModelProblem(store, {
+        refine: { harness: 'opencode', model: 'qwen-local', parameters },
+      });
+      if (key === 'server') expect(fresh).toContain('selected server/model route is unavailable');
+      else expect(fresh).toBeNull();
     },
   );
   it.each(['discovered', 'registered'])(
@@ -163,10 +164,20 @@ describe('OpenCode discovery and verified setting identity', () => {
       seedDefaultSkills(new SkillStore(manager.getDatabase()));
       store.register('opencode', 'qwen-local');
       store.register('opencode', MODEL);
+      new HomeLabServerStore(manager.getDatabase()).record({
+        server: 'tesla-server',
+        url: 'http://tesla-server:8080/v1',
+        online: true,
+        latencyMs: 1,
+        models: ['qwen-local'],
+        defaultModel: '',
+        checkedAt: new Date().toISOString(),
+      });
       const app = buildApp({ db: manager, logger: false });
       const parameters = {
         [selector]: selector === 'server' ? 'tesla-server' : 'http://localhost:8080/v1',
         timeoutMs: 12345,
+        ...(selector === 'server' ? { endpointUrl: 'http://tesla-server:8080/v1' } : {}),
       };
       const stages = Object.fromEntries(
         phases.map((key) => [

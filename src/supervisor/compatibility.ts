@@ -137,7 +137,11 @@ export function stageCommand(stage: PipelineStageConfig): StageCommand | null {
     };
   }
   if (harness === 'opencode' || harness === 'homelab') {
-    return { binary: 'opencode', helpArgs: ['run', '--help'], flags: ['--model'] };
+    return {
+      binary: 'opencode',
+      helpArgs: ['run', '--help'],
+      flags: ['--model', '--dir', '--format', ...(stage.effort ? ['--variant'] : [])],
+    };
   }
   return null;
 }
@@ -164,6 +168,10 @@ export function replyCommand(stage: PipelineStageConfig): StageCommand | null {
       helpArgs: ['exec', 'resume', '--help'],
       flags: [...flags, '--output-schema', '--json'],
     };
+  }
+  if (harness === 'opencode' || harness === 'homelab') {
+    const command = stageCommand(stage)!;
+    return { ...command, flags: [...command.flags, '--session'] };
   }
   return null;
 }

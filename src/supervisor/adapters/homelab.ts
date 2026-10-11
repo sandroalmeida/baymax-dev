@@ -204,21 +204,24 @@ export class HomeLabAdapter extends OpenCodeAdapter {
       baseUrl: target.url,
     });
 
-    env.OPENAI_BASE_URL = target.url;
-    env.OPENCODE_BASE_URL = target.url;
     env.HOMELAB_SERVER = target.server;
     env.HOMELAB_MODEL = target.model;
 
     return env;
   }
 
-  override buildArgs(prompt: string, options?: HomeLabExecuteOptions): string[] {
+  override buildArgs(prompt: string, options?: HomeLabExecuteOptions, cwd?: string): string[] {
     const target = this.resolveTarget(options);
 
-    return super.buildArgs(prompt, {
-      ...options,
-      model: options?.model ?? this.homelabOptions.model ?? target.model,
-    });
+    return super.buildArgs(
+      prompt,
+      {
+        ...options,
+        model: options?.model ?? this.homelabOptions.model ?? target.model,
+        baseUrl: target.url,
+      },
+      cwd,
+    );
   }
 
   override async execute(

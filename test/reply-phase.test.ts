@@ -97,6 +97,44 @@ ${extra}</main></body></html>`,
     return { result, calls };
   };
 
+  it.each([
+    ['refine', 'Open', 'Ready'],
+    ['implement', 'Ready', 'In Review'],
+    ['review', 'In Review', 'In progress'],
+    ['rework', 'In progress', 'In Review'],
+  ] as const)(
+    'rejects an invalid requested reply for %s after its badge changes',
+    async (phase, before, after) => {
+      const { result } = await reply(phase, [before, phase === 'rework' ? BAD : ''], {
+        leaves: [after, phase === 'review' || phase === 'rework' ? BAD : ''],
+        result: { structuredOutput: { outcome: 'done', summary: 'invalid reply', questions: [] } },
+      });
+      expect(result).toMatchObject({
+        success: false,
+        shouldHalt: true,
+        haltReason: 'INVALID_OUTCOME_REPORT',
+        taskStatus: after,
+        exitCode: 0,
+        stdout: 'out',
+        durationMs: 5,
+        outcomeReport: null,
+      });
+    },
+  );
+  it('retains session and timeout safety priority over invalid reply validation', async () => {
+    for (const native of [
+      { timedOut: true },
+      { sessionLost: { expected: 'session-1', reported: 'wrong' } },
+    ]) {
+      const { result } = await reply('refine', ['Open'], {
+        leaves: ['Ready'],
+        result: { ...native, structuredOutput: null },
+      });
+      expect(result.haltReason).toBe(
+        'timedOut' in native ? 'HARNESS_EXECUTION_FAILED' : 'SESSION_LOST',
+      );
+    }
+  });
   it('sends the reply as the session’s next message, with what the session ran with', async () => {
     const { result, calls } = await reply('refine', ['Open'], {
       leaves: ['Ready'],
@@ -304,6 +342,7 @@ describe('the halts a reply may answer', () => {
     expect([...REPLYABLE_HALT_REASONS].sort()).toEqual(
       [
         'AGENT_HALTED',
+        'INVALID_OUTCOME_REPORT',
         'BLOCKED_SELF_CHECK',
         'HARNESS_EXECUTION_FAILED',
         'INTERRUPTED_IMPLEMENTATION',

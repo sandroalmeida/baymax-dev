@@ -80,7 +80,11 @@ describe('Harness adapters report their invocation and how the process ended (M8
 
   it('Claude reports the binary, arguments, directory and only the variables it added', async () => {
     process.env.MOCK_REPORT_ENV = [...Object.keys(CLAUDE_HEADLESS_ENV), INHERITED].join(',');
-    const adapter = new ClaudeCodeAdapter({ binaryPath: binary, model: 'claude-opus-5-5' });
+    const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
+      binaryPath: binary,
+      model: 'claude-opus-5-5',
+    });
     const invocations: HarnessInvocation[] = [];
 
     const result = await adapter.execute('/refine-report docs/tasks/a.html', tmpDir, {
@@ -240,7 +244,7 @@ describe('Harness adapters report their invocation and how the process ended (M8
   });
 
   describe.each([
-    ['Claude', () => new ClaudeCodeAdapter({ binaryPath: binary })],
+    ['Claude', () => new ClaudeCodeAdapter({ connectionRegistry: null, binaryPath: binary })],
     ['Codex', () => new CodexAdapter({ binaryPath: binary })],
     ['OpenCode', () => new OpenCodeAdapter({ binaryPath: binary })],
   ] as const)('%s result', (_name, create) => {

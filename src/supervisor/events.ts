@@ -575,3 +575,75 @@ export function createAgyEventParser(): HarnessEventParser {
     return [{ kind: 'unknown', raw: event }];
   };
 }
+
+/** OpenCode 1.18.35 JSON output: complete text/tool parts and per-step usage, not session totals. */
+export function createOpenCodeEventParser(): HarnessEventParser {
+  let sessionSeen = false;
+  const finished = new Set<string>();
+  return (event) => {
+    const events: HarnessEvent[] = [];
+    const part = asRecord(event.part);
+    const session = event.sessionID ?? part?.sessionID;
+    if (!sessionSeen && typeof session === 'string' && session) {
+      sessionSeen = true;
+      events.push({ kind: 'session', sessionId: session, raw: event });
+    }
+    if (event.type === 'text' && typeof part?.text === 'string') {
+      events.push({ kind: 'text', text: part.text, raw: event });
+    } else if (event.type === 'tool_use') {
+      const state = asRecord(part?.state);
+      const id = typeof part?.callID === 'string' ? part.callID : undefined;
+      events.push({
+        kind: 'tool_call',
+        id,
+        name: String(part?.tool ?? 'tool'),
+        input: state?.input,
+        raw: event,
+      });
+      if (state?.status === 'completed' || state?.status === 'error') {
+        events.push({
+          kind: 'tool_result',
+          id,
+          output: contentText(state.output ?? state.error),
+          isError: state.status === 'error',
+          raw: event,
+        });
+      }
+    } else if (event.type === 'step_finish') {
+      const id = typeof part?.id === 'string' ? part.id : undefined;
+      if (id && finished.has(id)) return events;
+      if (id) finished.add(id);
+      const tokens = asRecord(part?.tokens);
+      const cache = asRecord(tokens?.cache);
+      events.push({
+        kind: 'turn_completed',
+        raw: event,
+        usage: tokens
+          ? {
+              inputTokens: count(tokens.input),
+              cachedInputTokens: count(cache?.read),
+              cacheWriteTokens: count(cache?.write),
+              outputTokens: count(tokens.output),
+              reasoningTokens: count(tokens.reasoning),
+            }
+          : undefined,
+      });
+    } else if (event.type === 'error') {
+      const error = asRecord(event.error);
+      events.push({
+        kind: 'error',
+        message: String(
+          asRecord(error?.data)?.message ??
+            error?.message ??
+            event.message ??
+            error?.name ??
+            'OpenCode execution failed',
+        ),
+        raw: event,
+      });
+    } else {
+      events.push({ kind: 'unknown', raw: event });
+    }
+    return events;
+  };
+}

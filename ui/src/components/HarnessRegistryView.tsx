@@ -1,3 +1,4 @@
+import { HomeLabServerEditor } from './HomeLabServerEditor.js';
 import React, { useState, useEffect, useCallback } from 'react';
 
 export type HarnessKind = 'claude' | 'codex' | 'opencode' | 'agy';
@@ -14,6 +15,8 @@ export interface HarnessProbeResult {
 
 export interface HomeLabServerHealth {
   server: string;
+  name?: string;
+  lastSuccessfulAt?: string;
   url: string;
   online: boolean;
   latencyMs: number;
@@ -324,11 +327,18 @@ export function HarnessRegistryView({
             </span>
           </div>
           <p className="harness-section-desc">
-            Private OpenAI-compatible server nodes routed over Tailscale. Hardware VRAM is
-            statically pinned per Architecture Decision 10 (Dynamic balancing disabled).
+            Registered OpenAI-compatible endpoints. Discovery reports advertised model availability;
+            server and model routing stays explicit, with no pooling or automatic replacement.
           </p>
         </div>
 
+        {resolveFetch() && (
+          <HomeLabServerEditor
+            servers={homelabServers}
+            fetchFn={resolveFetch()!}
+            onSaved={probeAllEndpoints}
+          />
+        )}
         <div className="harness-cards-grid" data-testid="homelab-server-grid">
           {homelabServers.length === 0 && (
             <p className="harness-empty-state" data-testid="homelab-empty">
@@ -351,7 +361,7 @@ export function HarnessRegistryView({
               >
                 <div className="harness-card-top">
                   <div className="harness-card-title-group">
-                    <h4 className="harness-card-title">{server.server}</h4>
+                    <h4 className="harness-card-title">{server.name ?? server.server}</h4>
                     <span className="harness-card-command">
                       <code>{server.url}</code>
                     </span>
@@ -382,17 +392,23 @@ export function HarnessRegistryView({
                   </div>
 
                   <div className="harness-card-field">
-                    <span className="harness-card-label">Pinned Active Model</span>
+                    <span className="harness-card-label">Loaded state</span>
                     <span
                       className="harness-card-value"
                       data-testid={`homelab-server-model-${server.server}`}
                     >
-                      <code>{server.defaultModel}</code>
+                      <span>Unknown — advertisement does not prove loaded state</span>
                     </span>
                   </div>
 
+                  <p data-testid={`homelab-server-freshness-${server.server}`}>
+                    Last successful discovery: {server.lastSuccessfulAt ?? 'never'}
+                    {!server.online && server.models.length > 0
+                      ? ' · last known advertisement; server unavailable'
+                      : ''}
+                  </p>
                   <div className="harness-card-field">
-                    <span className="harness-card-label">Available Models</span>
+                    <span className="harness-card-label">Advertised Models</span>
                     <div
                       className="harness-models-list"
                       data-testid={`homelab-server-models-list-${server.server}`}
@@ -421,7 +437,7 @@ export function HarnessRegistryView({
 
                   <div className="harness-card-footnote">
                     <small className="text-muted">
-                      Hardware node statically mapped via Tailscale · Zero API token costs
+                      Explicit inference endpoint over Tailscale · Zero API token costs
                     </small>
                   </div>
                 </div>

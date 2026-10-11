@@ -500,7 +500,7 @@ describe('release gate: a disposable end-to-end drain', () => {
     expect(await haltOf(second)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION', ...carried });
   }, 60_000);
 
-  it('puts the agent’s summary on a STATUS_UNCHANGED halt, and runs on without a report that holds', async () => {
+  it('keeps a valid completed summary on STATUS_UNCHANGED and halts a retried invalid report', async () => {
     const summary = 'I refined the report but could not write the file.';
     const { root, remote, controlDir, dbPath } = await world({
       reviews: [95],
@@ -523,8 +523,8 @@ describe('release gate: a disposable end-to-end drain', () => {
     expect((await haltOf(instance)).agentQuestions).toBeUndefined();
     expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
 
-    // Retried: Claude now returns something that is no report, and Codex ends implement with a
-    // last message that is not JSON. Neither fails the run.
+    // Retried: Claude edits the badge but returns an invalid requested outcome. The queue
+    // must stop there, before the later Codex plain-text payload or any finalize can run.
     await fs.writeFile(
       path.join(controlDir, 'control.json'),
       JSON.stringify({
@@ -541,27 +541,29 @@ describe('release gate: a disposable end-to-end drain', () => {
       payload: { action: 'retry', taskId: 'E2E·1' },
     });
     expect(retried.statusCode).toBe(200);
-    await waitFor(async () => (await execution(instance)).state === 'completed');
-    expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).toMatch(/">Done</);
+    await waitFor(async () => (await execution(instance)).haltReason === 'INVALID_OUTCOME_REPORT');
+    expect(await execution(instance)).toMatchObject({
+      state: 'halted',
+      phase: 'refine',
+      haltReason: 'INVALID_OUTCOME_REPORT',
+    });
+    expect(await haltOf(instance)).toMatchObject({
+      reason: 'INVALID_OUTCOME_REPORT',
+      message: 'The requested outcome report payload is invalid; the phase cannot advance',
+    });
+    expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).not.toMatch(/">Done</);
+    expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Ready');
 
     const records = (await recordsOf(instance, projectId)).reverse();
     expect(
       records.map((record) => [record.phase, record.haltReason, record.reported, record.report]),
     ).toEqual([
       ['refine', 'STATUS_UNCHANGED', true, { outcome: 'completed', summary, questions: [] }],
-      ['refine', null, false, null],
-      ['implement', null, false, null],
-      // A run that succeeds stores its report too.
-      [
-        'review',
-        null,
-        true,
-        { outcome: 'completed', summary: '[fake codex] review done', questions: [] },
-      ],
+      ['refine', 'INVALID_OUTCOME_REPORT', false, null],
     ]);
   }, 60_000);
 
-  it('halts as AGENT_HALTED with the agent’s reason, and runs on when a retried agent gives no report', async () => {
+  it('keeps AGENT_HALTED evidence, permits absent output and halts a retried blank summary', async () => {
     const summary = 'The Docker socket is not reachable, so CI cannot run.';
     const { root, remote, controlDir, dbPath } = await world({
       reviews: [95],
@@ -587,7 +589,8 @@ describe('release gate: a disposable end-to-end drain', () => {
     });
     expect(clarify.statusCode).toBe(409);
 
-    // Retried: refine returns no report at all, and implement one with a blank summary.
+    // Retried: absent refine output keeps the fallback, but a present implement report
+    // with a blank summary halts even after its expected badge change.
     await fs.writeFile(
       path.join(controlDir, 'control.json'),
       JSON.stringify({
@@ -604,8 +607,14 @@ describe('release gate: a disposable end-to-end drain', () => {
       payload: { action: 'retry', taskId: 'E2E·1' },
     });
     expect(retried.statusCode).toBe(200);
-    await waitFor(async () => (await execution(instance)).state === 'completed');
-    expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).toMatch(/">Done</);
+    await waitFor(async () => (await execution(instance)).haltReason === 'INVALID_OUTCOME_REPORT');
+    expect(await execution(instance)).toMatchObject({
+      state: 'halted',
+      phase: 'implement',
+      haltReason: 'INVALID_OUTCOME_REPORT',
+    });
+    expect(git(remote, ['show', `main:docs/tasks/${REPORT}`])).not.toMatch(/">Done</);
+    expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('In Review');
 
     const records = (await recordsOf(instance, projectId)).reverse();
     expect(
@@ -613,7 +622,7 @@ describe('release gate: a disposable end-to-end drain', () => {
     ).toEqual([
       ['refine', 'AGENT_HALTED', true],
       ['refine', null, false],
-      ['implement', null, false],
+      ['implement', 'INVALID_OUTCOME_REPORT', false],
     ]);
     expect(records[1]!.report).toBeNull();
     expect(records[2]!.report).toBeNull();

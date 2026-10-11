@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { readAlignment, stageStanding, type AgentAlignmentView } from './SkillAlignment.js';
 import { PipelineEditor } from './PipelineEditor.js';
+import {
+  effectiveHomeLabEndpoint,
+  homeLabEndpointsMatch,
+} from '../../../src/types/homeLabRoute.js';
 
 export const PIPELINE_STAGES = ['refine', 'implement', 'review', 'rework'] as const;
 export type PipelineStageName = (typeof PIPELINE_STAGES)[number];
@@ -38,6 +42,10 @@ export interface PipelineView {
 }
 
 interface CatalogModel {
+  capabilities?: {
+    provider: string;
+    localRoute?: { serverId: string; endpointUrl: string; apiModel: string };
+  };
   model: string;
   displayName?: string;
   efforts?: string[];
@@ -52,6 +60,7 @@ interface CatalogHarness {
   sandboxModes?: string[];
   unsandboxedModes?: string[];
   models: CatalogModel[];
+  servers?: Array<{ id: string; name: string; url: string; discovery?: { online: boolean } }>;
 }
 
 /** Why a stage's model needs attention, from the model catalog; null when nothing is wrong. */
@@ -60,6 +69,28 @@ export function stageModelWarning(
   catalog: CatalogHarness[],
 ): string | null {
   if (!stage) return null;
+  if (stage.parameters?.server) {
+    const serverId = String(stage.parameters.server);
+    const local = catalog.find((item) => item.harness === 'homelab');
+    const endpoint = effectiveHomeLabEndpoint(stage.parameters);
+    const server = local?.servers?.find((item) => item.id === serverId);
+    if (!server || !homeLabEndpointsMatch(server.url, endpoint))
+      return 'Server endpoint changed; review this saved route';
+    if (!server.discovery?.online)
+      return 'Server discovery unavailable; last known models retained';
+    const row = local?.models.find(
+      (item) =>
+        item.capabilities?.localRoute?.serverId === serverId &&
+        item.capabilities.localRoute.apiModel === stage.model,
+    );
+    if (!row || row.stale)
+      return 'Selected model is no longer advertised; choose a replacement explicitly';
+    if (row.verificationStatus === 'failed')
+      return `Local tool verification failed: ${row.verificationError ?? 'Unknown error'}`;
+    if (row.verificationStatus !== 'verified')
+      return 'Advertised model; local tools are not verified';
+    return null;
+  }
   const entry = catalog
     .find((harness) => harness.harness === stage.harness)
     ?.models.find((model) => model.model === stage.model);

@@ -170,7 +170,7 @@ describe('Automated E2E Supervisor Smoke Test (M1.4·1)', () => {
     supervisor = new ProcessSupervisor({ autoCleanupOnExit: false });
 
     // Register all harness adapters onto supervisor
-    const claudeAdapter = new ClaudeCodeAdapter({ supervisor });
+    const claudeAdapter = new ClaudeCodeAdapter({ connectionRegistry: null, supervisor });
     const codexAdapter = new CodexAdapter({ supervisor });
     const openCodeAdapter = new OpenCodeAdapter({ supervisor });
 
@@ -317,6 +317,7 @@ process.exit(0);
 
     // 3. Configure adapter using the mock CLI and shared supervisor
     const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
       supervisor,
       binaryPath: mockCliPath,
     });

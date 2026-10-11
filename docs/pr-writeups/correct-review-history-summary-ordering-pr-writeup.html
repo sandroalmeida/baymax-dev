@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Correct review-history summary ordering</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Correct review-history summary ordering</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-correct-review-history-summary-ordering.html"><code>task-correct-review-history-summary-ordering.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 2 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+138</span> / <span style="color:var(--bad)">−10</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Cockpit summaries now use the current visible verdict and confidence while retaining every historical round and finding. Commented examples cannot contribute verdicts, notes or retired companion links.</p>
+  </div>
+
+  <h2>Why</h2>
+<p>The newest-first history summary selected its last historical failure and counted commented template examples.</p><p><b>Implements:</b> <a href="../tasks/task-correct-review-history-summary-ordering.html">task-correct-review-history-summary-ordering.html</a></p>
+
+
+  <h2>Before &amp; after</h2>
+<div class="grid grid-2"><div class="card"><h3>Before</h3><p>The newest-first history summary selected its last historical failure and counted commented template examples.</p></div><div class="card"><h3>After</h3><p>The summary selects newer dates with stable newest-first same-day ties, supports older dated chronological documents, and ignores HTML comments without discarding visible history.</p></div></div>
+
+
+  <h2>File-by-file tour</h2>
+<ol class="steps"><li><h3><span class="file">src/catalog/reviewParser.ts</span></h3><p>Filter comments at all extraction and companion-link entry points; derive current summary from a separate stable date/source-order view, retaining original rounds and comments.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">309</span> <span class="del"></span>
+<span class="ln">310</span> <span class="del">  // Latest confidence: find latest round with defined confidence</span>
+<span class="ln">311</span> <span class="del">  let latestConfidence: number | undefined;</span>
+<span class="ln">312</span> <span class="del">  for (let i = rounds.length - 1; i &gt;= 0; i--) {</span>
+<span class="ln">313</span> <span class="del">    if (rounds[i].confidence !== undefined) {</span>
+<span class="ln">314</span> <span class="del">      latestConfidence = rounds[i].confidence;</span>
+<span class="ln">315</span> <span class="del">      break;</span>
+<span class="ln">316</span> <span class="del">    }</span>
+<span class="ln">317</span> <span class="del">  }</span>
+<span class="ln">318</span> <span class="del"></span>
+<span class="ln">319</span> <span class="del">  const latestVerdict = rounds.length &gt; 0 ? rounds[rounds.length - 1].verdict : undefined;</span>
+<span class="ln">320</span> <span class="del"></span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">316</span> <span class="add"></span>
+<span class="ln">317</span> <span class="add">  // Current documents prepend review entries. Dates also support older, oldest-first</span>
+<span class="ln">318</span> <span class="add">  // documents; stable same-date ties retain source order. Undated lifecycle entries</span>
+<span class="ln">319</span> <span class="add">  // belong to the first dated group, or source order when the whole history is undated.</span>
+<span class="ln">320</span> <span class="add">  const fallbackDate = rounds.find((round) =&gt; round.date)?.date ?? &#x27;&#x27;;</span>
+<span class="ln">321</span> <span class="add">  const newestFirst = [...rounds].sort((a, b) =&gt;</span>
+<span class="ln">322</span> <span class="add">    (b.date ?? fallbackDate).localeCompare(a.date ?? fallbackDate),</span>
+<span class="ln">323</span> <span class="add">  );</span>
+<span class="ln">324</span> <span class="add">  const latestConfidence = newestFirst.find((round) =&gt; round.confidence !== undefined)?.confidence;</span>
+<span class="ln">325</span> <span class="add">  const latestVerdict = newestFirst[0]?.verdict;</span>
+<span class="ln">326</span> <span class="add"></span></code></pre></div></div>
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Independent review</span> <span class="rn-loc">src/catalog/reviewParser.ts:317</span></div>
+  <p>[SAME-CLASS] The summary sorts a copy by newest date and retains source order for equal dates, with the first dated group used for undated entries. The returned rounds, comments and replies keep source order; round numbering and the failed-round count remain unchanged. Current approval/failure and Addressed, Shipped and Needs human input cases satisfy the refined contract.</p>
+</div>
+</li><li><h3><span class="file">test/review-parser.test.ts</span></h3><p>Regress current approval/failure, visible replies, lifecycle entries, comment examples and companion links, undated/source-order and legacy dated histories, and the unchanged finalization gate.</p>
+<div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">172</span> <span class="del">  describe(&#x27;parseReviewHistoryFromHtml&#x27;, () =&gt; {</span>
+<span class="ln">173</span> <span class="del">    it(&#x27;computes summary statistics, failedRounds, and separates inline from general comments&#x27;, () =&gt; {</span>
+<span class="ln">174</span> <span class="del">      const html = `</span>
+<span class="ln">175</span> <span class="del">        &lt;main class=&quot;page&quot;&gt;</span>
+<span class="ln">176</span> <span class="del">          &lt;h2&gt;File-by-file tour&lt;/h2&gt;</span>
+<span class="ln">177</span> <span class="del">          &lt;div class=&quot;review-note review-note--blocker&quot;&gt;</span>
+<span class="ln">178</span> <span class="del">            &lt;div class=&quot;rn-head&quot;&gt;&lt;span class=&quot;rn-author&quot;&gt;Review&lt;/span&gt; &lt;span class=&quot;rn-loc&quot;&gt;src/foo.ts:10&lt;/span&gt;&lt;/div&gt;</span>
+<span class="ln">179</span> <span class="del">            &lt;p&gt;Issue 1&lt;/p&gt;</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">179</span> <span class="add">    it(&#x27;selects the first same-day verdict and retains all visible history and replies&#x27;, () =&gt; {</span>
+<span class="ln">180</span> <span class="add">      const note = `&lt;div class=&quot;review-note review-note--resolved&quot;&gt;&lt;div class=&quot;rn-head&quot;&gt;&lt;span class=&quot;rn-loc&quot;&gt;src/foo.ts:10&lt;/span&gt;&lt;/div&gt;&lt;p&gt;Retained finding&lt;/p&gt;&lt;div class=&quot;rn-reply&quot;&gt;&lt;p&gt;Fixed&lt;/p&gt;&lt;/div&gt;&lt;/div&gt;`;</span>
+<span class="ln">181</span> <span class="add">      const html = approved + failed + note;</span>
+<span class="ln">182</span> <span class="add">      for (const parse of [parseReviewHistoryFromPrWriteup, parseReviewHistoryFromTaskDocument]) {</span>
+<span class="ln">183</span> <span class="add">        const history = parse(html);</span>
+<span class="ln">184</span> <span class="add">        expect(history).toMatchObject({</span>
+<span class="ln">185</span> <span class="add">          totalRounds: 2,</span>
+<span class="ln">186</span> <span class="add">          failedRounds: 1,</span>
+<span class="ln">187</span> <span class="add">          latestConfidence: 94,</span>
+<span class="ln">188</span> <span class="add">          latestVerdict: &#x27;Promoted to QA&#x27;,</span>
+<span class="ln">189</span> <span class="add">          isApproved: true,</span>
+<span class="ln">190</span> <span class="add">        });</span>
+<span class="ln">191</span> <span class="add">        expect(history.rounds.map((round) =&gt; round.summary)).toEqual([</span>
+<span class="ln">192</span> <span class="add">          &#x27;Current approval&#x27;,</span>
+<span class="ln">193</span> <span class="add">          &#x27;Prior failure&#x27;,</span>
+<span class="ln">194</span> <span class="add">        ]);</span>
+<span class="ln">195</span> <span class="add">        expect(history.inlineComments[0]).toMatchObject({</span>
+<span class="ln">196</span> <span class="add">          content: &#x27;Retained finding&#x27;,</span>
+<span class="ln">197</span> <span class="add">          resolved: true,</span>
+<span class="ln">198</span> <span class="add">          reply: { content: &#x27;Fixed&#x27; },</span>
+<span class="ln">199</span> <span class="add">        });</span></code></pre></div></div>
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Independent review</span> <span class="rn-loc">test/review-parser.test.ts:179</span></div>
+  <p>[SAME-CLASS] Eight new regression cases cover both same-day verdict directions, commented verdicts and findings, visible replies, all three lifecycle verdicts, undated/legacy dated ordering and commented companion discovery. The QA report fixtures verify that the unchanged finalization evaluator accepts current confidence 94 and blocks current confidence 85.</p>
+</div>
+</li></ol>
+
+
+  <h2>Focus areas for review</h2>
+<ul><li>Verify newest-first same-day verdicts and lifecycle summaries while preserving all visible history.</li><li>Check comment removal applies consistently to exported extractors and disk companion discovery; the finalization gate remains unchanged.</li></ul>
+
+
+  <h2>Test plan</h2>
+<table><thead><tr><th>Scenario</th><th>Evidence</th><th>Status</th></tr></thead><tbody><tr><td>Current and legacy review summaries, comments and lifecycle entries</td><td>20 parser cases in the full suite; 8 regressions added; retained-document reads now return93/QA,94/QA and93/QA.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Finalization confidence gate</td><td>QA badge fixtures verify new approval authorizes and newer failure blocks; production evaluator unchanged.</td><td><span class="badge badge--good">Pass</span></td></tr><tr><td>Complete local CI</td><td>145 files / 2430 tests passed with VITEST_MAX_WORKERS=4. The initial only-failure was the unchanged ADHOC10 deadline marker; retained first receipt /tmp/baymax-history-ci-1.log.</td><td><span class="badge badge--good">Pass</span></td></tr></tbody></table><p>Receipt: /tmp/baymax-history-ci-2.log. Runtime: Node25.2.1/npm11.17.0; pinned Node22 remains unvalidated locally.</p>
+
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2><p>Committed to <code>main</code> 2026-10-11 after independent review; manual QA waived by drain-task-catalog loop policy.</p>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-11 — confidence 94 — Approved → QA</b>
+    <p>[SAME-CLASS] No blocking findings. The parser covers the four observed defect sites and all acceptance criteria, preserves visible source-order history, and passes independent full CI. Awaiting your manual QA before <code>$commit-push-task</code>.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+&lt;div class=&quot;callout callout--good&quot;&gt;
+    &lt;b&gt;Review YYYY-MM-DD — confidence NN — Approved → QA&lt;/b&gt;
+    &lt;p&gt;No blocking findings. Awaiting your manual QA before commit-push-task.&lt;/p&gt;
+  &lt;/div&gt;
+  
+-->
+  <!--
+&lt;div class=&quot;callout callout--bad&quot;&gt;
+    &lt;b&gt;Review YYYY-MM-DD — confidence NN — Changes requested&lt;/b&gt;
+    &lt;p&gt;Blocking findings below and inline above. Report returned to In progress.&lt;/p&gt;
+  &lt;/div&gt;
+  
+-->
+
+  <h3>General comments</h3>
+
+<div class="review-note">
+  <div class="rn-head"><span class="rn-author">Independent review</span> <span class="rn-loc">general</span></div>
+  <p><b>[ADJACENT] Independent validation and bounds</b></p>
+  <p><code>VITEST_MAX_WORKERS=4 npm run ci</code> passed typecheck, lint, format, build and the entire 145-file / 2430-test suite (181.25 seconds for Vitest, exit 0). Receipt: <code>/tmp/baymax-history-review-1-ci.log</code>. The worker setting changes concurrency only; test selection and configuration were unchanged. Direct checks of all seven exports confirm comment exclusion on every semantic path and retention of a visible reply.</p>
+  <p>The local runtime was Node 25.2.1 / npm 11.17.0; the README's pinned Node 22 remains unvalidated locally. No dependency, schema, interface or auth changes were introduced. Finalization still reads the report's newest review independently, and its evaluator source is unchanged. Confidence 94 reflects complete contract coverage and green independent CI with this recorded runtime limit.</p>
+</div>
+
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Independent review</span> <span class="rn-loc">general</span></div>
+  <p><b>[SAME-CLASS] Whole-set census and assumptions</b></p>
+  <p>Searches across src, test and ui/src plus a trace of all seven review-parser exports identified three comment-sensitive semantic scans (verdict extraction, note/reply extraction and companion-link discovery) and one centralized summary-selection site: four affected sites fixed, zero further unresolved instances found. The six semantic exports delegate through these fixes; extractDivBlock is the seventh export and retains its structural index contract. Both production consumers, the task-history route and review phase, use parseTaskReviewHistory; the UI consumes its summary fields. The current parser/test scope covers the whole observed set.</p>
+  <p>Same-day source order and the first dated group for undated entries are explicit refined-report rules. Dated legacy oldest-first documents use the newer date, while visible history remains in source order. The two source writeups now parse as one confidence-93 approval and three retained rounds headed by confidence 94/QA respectively. No owner decision is needed.</p>
+</div>
+
+
+  <h2>Rollout</h2>
+<p>Direct commit to main after independent approval; no staged rollout required.</p>
+
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-11</span>
+  </footer>
+</main>
+</body>
+</html>

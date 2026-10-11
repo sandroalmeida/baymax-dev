@@ -50,6 +50,35 @@ Antigravity uses `--output-format stream-json` and a bounded `--print-timeout`. 
 
 ---
 
+### Claude subscription and optional Anthropic API connections
+
+Claude stages default to the native `claude auth login` subscription. Baymax checks the installed CLI's subscription login, clears inherited API/cloud/gateway authentication selectors, and leaves the native configuration and Keychain namespace implicit. It does not read or copy native OAuth credentials. A subscription stage records token consumption without treating the CLI's price estimate as an API charge.
+
+For optional API billing, place one API key in a private, user-owned regular file outside the repository (mode `0600`, no symlink). Add an owner-local profile to `~/.baymax/claude-connections.json` (or `$BAYMAX_HOME/claude-connections.json`):
+
+```json
+{
+  "connections": [
+    {
+      "id": "anthropic-api",
+      "name": "Anthropic API",
+      "billingMode": "api",
+      "credentialFile": "/absolute/private/path/anthropic-api-key",
+      "workspaceId": "wrkspc_REPLACE_WITH_YOUR_WORKSPACE_ID",
+      "maxBudgetUsd": 0.5
+    }
+  ]
+}
+```
+
+Replace the file and workspace references locally. An API key already scoped to one workspace may omit `workspaceId`; unscoped keys require the accessible workspace ID from the Anthropic Console. The default subscription profile is included automatically. HTTP requests accept only `parameters.connection` with an existing profile ID; they cannot supply keys, file paths, environment overrides or authentication helpers.
+
+Refresh model discovery in the Harness registry, then choose the connection in each Claude pipeline stage. API model identities and verification are scoped to the connection, credential revision and workspace. Failed or partial discovery preserves the last successful list and its timestamp; unavailable, changed or retired routes cannot become new selections. Selecting or verifying an API model incurs API usage. Availability from the Models API alone does not verify native phase execution.
+
+API execution uses the installed Claude CLI with `--bare`, a separate private configuration directory, the direct Anthropic endpoint and explicit access to the same aligned phase skills. Every API invocation passes its profile's positive `--max-budget-usd`; this is a client-side estimated limit that can overshoot, so use Anthropic account controls for account-wide limits. Authentication, credit, rate-limit and tool failures halt without changing connection. Task snapshots and execution records bind the connection, account/workspace and credential revision. Session replies keep that binding; changed or removed connections refuse continuation. Older Claude executions without a saved connection identity require a fresh phase retry.
+
+Run details show connection, billing mode, workspace and estimated budget. The CLI's `total_cost_usd` is a conversation estimate including earlier resumed turns. Baymax retains that total, charges only the new turn's delta when previous evidence exists, and marks estimates accordingly. A missing prior total uses the existing token/rate-card estimate rather than attributing the entire conversation to the reply.
+
 ## Quickstart
 
 Get up and running in under 5 minutes:

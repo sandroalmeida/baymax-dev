@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Discover and select the current model on each configured home-lab server.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">upgrade</span></span>
-      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -53,6 +53,17 @@
     <li>A changed model list flags affected pipeline selections and is consumed by ADHOC·2's shared update-check workflow. If a model disappears, present a choice to the owner; a different local model is not automatically an upgrade.</li>
     <li>Keep last known results for an unreachable server, mark their freshness honestly, and allow reachable servers to update independently. Verify model/tool compatibility through OpenCode before presenting a route as execution-ready.</li>
   </ul>
+
+  <h3>Implementation contract — refined 2026-10-10</h3>
+  <ul>
+    <li><b>Persistent registry:</b> add a forward SQLite migration and a server store under <code>src/db/</code>. Seed stable IDs <code>llm-server</code>/<code>tesla-server</code> once; subsequent edits change display names and validated HTTP(S) endpoint URLs, never identities. Persist latest health, last successful discovery and exact advertised model lists. Successful empty lists retire that server's models; malformed/offline results preserve its last successful list.</li>
+    <li><b>Per-server catalog:</b> extend <code>src/supervisor/homelabProbe.ts</code>, <code>src/supervisor/modelDiscovery.ts</code>, <code>src/db/harnessModels.ts</code> and their types. Catalog identities include stable server ID plus exact API model ID; expose the raw API model and endpoint separately for routing. Reconcile each server independently; URL changes invalidate compatibility verification. Existing flattened rows remain historical rather than being silently routed.</li>
+    <li><b>API and cockpit:</b> extend <code>src/server/routes/harnesses.ts</code> and <code>ui/src/components/HarnessRegistryView.tsx</code> with server registration/edit and refresh controls. Extend <code>ui/src/components/PipelineEditor.tsx</code> and <code>src/server/routes/pipelines.ts</code> with server-aware model choices and verification. Store the exact API model in the stage and the selected stable server ID/endpoint in allowlisted parameters. Expose affected pipeline selections after refresh for ADHOC·2; retain unavailable saved choices for deliberate owner replacement.</li>
+    <li><b>Execution:</b> replace family-name routing assumptions in <code>src/supervisor/adapters/homelab.ts</code> and use <code>src/orchestrator/phases/refine.ts</code>'s explicit route contract. Before spawning a phase, probe its saved endpoint for the exact model, within the phase deadline/cancellation lifecycle. Missing model or unreachable endpoint fails actionably; current registry edits never rewrite active task snapshots. No pooled dispatch or model loading is introduced.</li>
+    <li><b>Compatibility proof:</b> verification must demonstrate a local OpenCode tool operation in a disposable Git directory, beyond a text-only OK response. Present advertised and execution-tested states separately, with loaded state unknown unless a backend provides authoritative telemetry. Cover registry persistence, both initial server replacements, duplicate IDs, empty/malformed/offline partial refreshes, endpoint edits, affected pipelines, and exact route/deadline behavior in existing and new tests. Run <code>npm run ci</code>; record a disposable live phase on each reachable server.</li>
+    <li><b>Documentation and rollback:</b> update <code>README.md</code> with registration, discovery freshness, verification, legacy explicit routes and unavailable-model recovery. The persistent migration has a down operation; rolling back does not substitute model choices. This report supersedes Architecture Decision 10's hard-coded model/server assignments while retaining its explicit routing and no-load-balancing constraint.</li>
+  </ul>
+  <p><b>Evidence:</b> both live model endpoints rechecked successfully during refinement on 2026-10-10 with the same exact IDs above. OpenCode ADHOC·3 is now Done. Effort L reflects persistent registry, catalog, cockpit, pipeline API and phase lifecycle changes; no unresolved owner decisions remain.</p>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">

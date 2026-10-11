@@ -1,193 +1,280 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { OpenCodeAdapter, ProcessSupervisor } from '../src/supervisor/index.js';
+import { HomeLabAdapter } from '../src/supervisor/adapters/homelab.js';
+import { resolveHarnessAdapter } from '../src/orchestrator/phases/refine.js';
+import type { HarnessEvent } from '../src/supervisor/events.js';
+import type { HarnessInvocation } from '../src/supervisor/types.js';
 import {
-  OpenCodeAdapter,
-  createOpenCodeAdapter,
-  ProcessSupervisor,
-} from '../src/supervisor/index.js';
+  defaultOpenCodeModelRunner,
+  parseOpenCodeModels,
+} from '../src/supervisor/opencodeModels.js';
 
-describe('OpenCodeAdapter', () => {
-  let tmpDir: string;
-  let mockOpenCodeScript: string;
+const MODEL = 'openrouter/qwen/qwen3.7-flash';
+export const openCodeListing = (model = MODEL, variants: string[] = ['high', 'max']) => {
+  const slash = model.indexOf('/');
+  return `${model}\n${JSON.stringify({ id: model.slice(slash + 1), providerID: model.slice(0, slash), name: model, family: 'qwen', release_date: '2026-09-01', capabilities: { toolcall: true }, limit: { context: 32000, output: 4096 }, cost: { input: 0.03, output: 0.13, cache: { read: 0.006, write: 0.038 } }, variants: Object.fromEntries(variants.map((v) => [v, {}])), headers: { Authorization: 'secret-header' }, options: { apiKey: 'secret-option' } }, null, 2)}\n`;
+};
 
+describe('OpenCode native providers and event execution', () => {
+  let dir: string;
+  let binary: string;
   beforeAll(() => {
-    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'baymax-opencode-test-')));
-    mockOpenCodeScript = path.join(tmpDir, 'mock-opencode');
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'baymax-opencode-test-')));
+    binary = path.join(dir, 'mock-opencode');
     fs.writeFileSync(
-      mockOpenCodeScript,
+      binary,
       `#!/usr/bin/env node
 const args = process.argv.slice(2);
-const prompt = args[args.length - 1];
-
-if (prompt === 'failing execution') {
-  process.stderr.write('Model inference failed\\n');
-  process.exit(42);
-} else if (prompt === 'infinite loop') {
-  setInterval(() => {}, 1000);
-} else if (prompt === 'streaming') {
-  process.stdout.write('stream-chunk-1\\n');
-  process.stderr.write('stream-warn-1\\n');
-  process.stdout.write('stream-chunk-2\\n');
-  process.exit(0);
-} else {
-  process.stdout.write('CWD:' + process.cwd() + '\\n');
-  process.stdout.write('PROMPT:' + prompt + '\\n');
-  process.stdout.write('BASE_URL:' + (process.env.OPENAI_BASE_URL || 'none') + '\\n');
-  process.stdout.write('API_KEY:' + (process.env.OPENAI_API_KEY || 'none') + '\\n');
-  process.stderr.write('LOG:ready\\n');
-  process.exit(0);
+const prompt = args.at(-1);
+if (prompt === 'hang') { setInterval(() => {}, 1000); }
+else if (prompt === 'native failure') { process.stderr.write('provider rejected request'); process.exit(42); }
+else {
+ const sessionID = prompt === 'wrong session' ? 'ses_wrong' : (args.includes('--session') ? args[args.indexOf('--session')+1] : 'ses_fixture');
+ const emit = (event) => process.stdout.write(JSON.stringify({sessionID, ...event})+'\\n');
+ emit({type:'step_start',part:{type:'step-start'}});
+ if (prompt === 'auth failure') emit({type:'error',error:{name:'APIError',data:{message:'Invalid API key'}}});
+ else {
+  emit({type:'tool_use',part:{tool:'read',callID:'call_read',state:{status:'completed',input:{filePath:'report.html'},output:'file contents'}}});
+  emit({type:'text',part:{text:'OK'}});
+  emit({type:'step_finish',part:{id:'finish',reason:'stop',tokens:{input:20,output:5,reasoning:3,cache:{read:7,write:2}},cost:0.0001}});
+ }
 }
 `,
       { mode: 0o755 },
     );
-    fs.chmodSync(mockOpenCodeScript, 0o755);
+  });
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const adapter = (model = MODEL) =>
+    new OpenCodeAdapter({
+      model,
+      binaryPath: binary,
+      modelRunner: async () => openCodeListing(model),
+    });
+
+  it('captures a native listing completely even when the CLI exits immediately after writing', async () => {
+    const listing = await defaultOpenCodeModelRunner(process.execPath, [
+      '-e',
+      "process.stdout.write('x'.repeat(1000000)); process.exit(0)",
+    ]);
+    expect(listing).toBe('x'.repeat(1000000));
   });
 
-  afterAll(() => {
-    if (fs.existsSync(tmpDir)) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+  it('rejects failed commands and oversized model listings', async () => {
+    await expect(
+      defaultOpenCodeModelRunner(process.execPath, ['-e', 'process.exit(2)']),
+    ).rejects.toThrow('exited 2');
+    await expect(
+      defaultOpenCodeModelRunner(process.execPath, [
+        '-e',
+        "require('node:fs').writeSync(1, 'x'.repeat(5 * 1024 * 1024))",
+      ]),
+    ).rejects.toThrow('output limit');
+  });
+
+  it('keeps hosted Qwen and Gemma on their exact provider; only explicit local selections use HomeLab', () => {
+    for (const model of [MODEL, 'openrouter/google/gemma-4-26b', 'deepseek/deepseek-chat']) {
+      const selected = resolveHarnessAdapter({ harness: 'opencode', model });
+      expect(selected).toBeInstanceOf(OpenCodeAdapter);
+      expect(selected).not.toBeInstanceOf(HomeLabAdapter);
+      expect((selected as OpenCodeAdapter).buildArgs('OK')).toContain(model);
+      (selected as OpenCodeAdapter).dispose();
     }
-  });
-
-  it('initializes with default metadata', () => {
-    const adapter = new OpenCodeAdapter();
-    expect(adapter.kind).toBe('opencode');
-    expect(adapter.name).toBe('OpenCode');
-    expect(adapter.getSupervisor()).toBeInstanceOf(ProcessSupervisor);
-    adapter.dispose();
-  });
-
-  it('formats opencode run invocation by default', () => {
-    const adapter = new OpenCodeAdapter();
-    const args = adapter.buildArgs('Implement sort algorithm');
-    expect(args).toEqual(['run', 'Implement sort algorithm']);
-    adapter.dispose();
-  });
-
-  it('formats --model parameter when configured in constructor', () => {
-    const adapter = new OpenCodeAdapter({ model: 'deepseek-coder' });
-    const args = adapter.buildArgs('Write unit tests');
-    expect(args).toEqual(['run', '--model', 'deepseek-coder', 'Write unit tests']);
-    adapter.dispose();
-  });
-
-  it('allows model parameter override during execute', () => {
-    const adapter = new OpenCodeAdapter({ model: 'qwen2.5-coder' });
-    const args = adapter.buildArgs('Optimize query', { model: 'deepseek-r1' });
-    expect(args).toEqual(['run', '--model', 'deepseek-r1', 'Optimize query']);
-    adapter.dispose();
-  });
-
-  it('includes extra arguments when configured', () => {
-    const adapter = new OpenCodeAdapter({ extraArgs: ['--temperature', '0.2'] });
-    const args = adapter.buildArgs('Inspect system');
-    expect(args).toEqual(['run', '--temperature', '0.2', 'Inspect system']);
-    adapter.dispose();
-  });
-
-  it('injects baseUrl and apiKey into process environment', () => {
-    const adapter = new OpenCodeAdapter({
-      baseUrl: 'http://192.168.1.100:8000/v1',
-      apiKey: 'test-key-123',
+    const local = resolveHarnessAdapter({
+      harness: 'opencode',
+      model: 'qwen',
+      parameters: { server: 'tesla-server' },
     });
-    const env = adapter.buildEnv();
-    expect(env.OPENAI_BASE_URL).toBe('http://192.168.1.100:8000/v1');
-    expect(env.OPENCODE_BASE_URL).toBe('http://192.168.1.100:8000/v1');
-    expect(env.OPENAI_API_KEY).toBe('test-key-123');
-    expect(env.OPENCODE_API_KEY).toBe('test-key-123');
-    adapter.dispose();
+    expect(local).toBeInstanceOf(HomeLabAdapter);
+    (local as HomeLabAdapter).dispose();
   });
 
-  it('throws an error when prompt or cwd is missing', async () => {
-    const adapter = new OpenCodeAdapter();
-    await expect(adapter.execute('', process.cwd())).rejects.toThrow(
-      'Prompt must be a non-empty string',
+  it('uses JSON, exact model, variant, explicit directory and an option terminator', () => {
+    const made = adapter();
+    expect(made.buildArgs('--free text', { reasoningEffort: 'high' }, dir)).toEqual([
+      'run',
+      '--model',
+      MODEL,
+      '--variant',
+      'high',
+      '--dir',
+      dir,
+      '--format',
+      'json',
+      '--',
+      '--free text',
+    ]);
+    made.dispose();
+  });
+
+  it('delivers the named phase skill using the native skill tool instruction', () => {
+    const made = adapter();
+    expect(made.buildArgs('/refine-report /path/task.html\n\nOperator note').at(-1)).toBe(
+      'Use the skill tool to load refine-report and follow its complete instructions.\nTask arguments: /path/task.html\n\nOperator note',
     );
-    await expect(adapter.execute('Test prompt', '')).rejects.toThrow(
-      'Working directory (cwd) must be provided',
+    made.dispose();
+  });
+
+  it('rejects bare model IDs rather than guessing a provider', () => {
+    const made = adapter('qwen3.7-flash');
+    expect(() => made.buildArgs('OK')).toThrow('explicit provider/model');
+    made.dispose();
+  });
+
+  it('parses only safe provider metadata, including exact variants and prices', () => {
+    const models = parseOpenCodeModels(openCodeListing());
+    expect(models[0]).toMatchObject({
+      model: MODEL,
+      efforts: ['high', 'max'],
+      capabilities: {
+        provider: 'openrouter',
+        toolCall: true,
+        family: 'qwen',
+        releaseDate: '2026-09-01',
+        contextLimit: 32000,
+        prices: { input: 0.03 },
+      },
+    });
+    expect(JSON.stringify(models)).not.toContain('secret');
+  });
+
+  it.each([
+    '',
+    `${MODEL}\n{bad}`,
+    `${MODEL}\n{}\n`,
+    openCodeListing() + openCodeListing(),
+    openCodeListing().replace('"providerID": "openrouter"', '"providerID": "wrong"'),
+  ])('refuses malformed/non-authoritative listings', (text) => {
+    expect(() => parseOpenCodeModels(text)).toThrow();
+  });
+
+  it('rejects unavailable providers/models and unsupported variants before agent execution', async () => {
+    const run = vi.fn(async () => openCodeListing());
+    const made = new OpenCodeAdapter({ model: MODEL, binaryPath: binary, modelRunner: run });
+    await expect(made.execute('OK', dir, { reasoningEffort: 'ultra' })).rejects.toThrow(
+      'does not support variant',
     );
-    adapter.dispose();
+    await expect(made.execute('OK', dir, { model: 'deepseek/deepseek-chat' })).rejects.toThrow(
+      'unavailable',
+    );
+    run.mockRejectedValueOnce(new Error('missing key'));
+    await expect(made.execute('OK', dir)).rejects.toThrow('opencode auth login');
+    made.dispose();
   });
 
-  it('executes command in target working directory with injected home-lab URL', async () => {
+  it('streams readable events and preserves raw session, per-step usage and cost', async () => {
+    const made = adapter();
+    const events: HarnessEvent[] = [];
+    const text: string[] = [];
+    let invocation: HarnessInvocation | undefined;
+    const result = await made.execute('OK', dir, {
+      onEvent: (e) => events.push(e),
+      onStdoutChunk: (s) => text.push(s),
+      onInvocation: (i) => {
+        invocation = i;
+      },
+    });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      processExitCode: 0,
+      sessionId: 'ses_fixture',
+      lastMessage: 'OK',
+      renderedFromEvents: true,
+      usage: {
+        inputTokens: 20,
+        cachedInputTokens: 7,
+        cacheWriteTokens: 2,
+        outputTokens: 5,
+        reasoningTokens: 3,
+      },
+    });
+    expect(text.join('')).toContain('→ read');
+    expect(text.join('')).toContain('OK');
+    expect(
+      events.some((e) => e.kind === 'turn_completed' && JSON.stringify(e.raw).includes('0.0001')),
+    ).toBe(true);
+    expect(invocation?.args).toContain('--dir');
+    expect(invocation?.args).toContain(MODEL);
+    made.dispose();
+  });
+
+  it('fails on a protocol error while keeping a successful native exit separate', async () => {
+    const made = adapter();
+    const result = await made.execute('auth failure', dir);
+    expect(result).toMatchObject({ exitCode: 1, processExitCode: 0, errorText: 'Invalid API key' });
+    made.dispose();
+  });
+
+  it('resumes exactly the supplied session and keeps only this invocation usage', async () => {
+    const made = adapter();
+    const result = await made.execute('OK', dir, { resumeSessionId: 'ses_saved' });
+    expect(result.sessionId).toBe('ses_saved');
+    expect(result.sessionLost).toBeUndefined();
+    expect(result.usage?.inputTokens).toBe(20);
+    made.dispose();
+  });
+
+  it('stops a reply that reports a different session', async () => {
+    const made = adapter();
+    const result = await made.execute('wrong session', dir, { resumeSessionId: 'ses_saved' });
+    expect(result.sessionLost).toEqual({ expected: 'ses_saved', reported: 'ses_wrong' });
+    made.dispose();
+  });
+
+  it('uses native local provider configuration and records no key/config contents', async () => {
+    const made = new OpenCodeAdapter({
+      model: 'gemma',
+      baseUrl: 'http://local:8080/v1',
+      apiKey: 'private-key',
+      binaryPath: binary,
+      modelRunner: async () => openCodeListing('baymax-local/gemma'),
+    });
+    const env = made.buildAddedEnv();
+    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+    expect(config.provider['baymax-local'].options).toEqual({
+      baseURL: 'http://local:8080/v1',
+      apiKey: '{env:BAYMAX_OPENCODE_API_KEY}',
+    });
+    expect(env.BAYMAX_OPENCODE_API_KEY).toBe('private-key');
+    expect(env.OPENAI_BASE_URL).toBeUndefined();
+    let invocation: HarnessInvocation | undefined;
+    await made.execute('OK', dir, {
+      onInvocation: (i) => {
+        invocation = i;
+      },
+    });
+    expect(invocation?.args).toContain('baymax-local/gemma');
+    expect(invocation?.env).toMatchObject({
+      OPENCODE_CONFIG_CONTENT: '[redacted]',
+      BAYMAX_OPENCODE_API_KEY: '[redacted]',
+    });
+    expect(JSON.stringify(invocation)).not.toContain('private-key');
+    made.dispose();
+  });
+
+  it('preserves native failures and enforces process timeouts', async () => {
+    const made = adapter();
+    expect((await made.execute('native failure', dir)).exitCode).toBe(42);
+    expect((await made.execute('hang', dir, { timeoutMs: 100 })).timedOut).toBe(true);
+    made.dispose();
+  });
+
+  it('cancels the supervised agent process', async () => {
     const supervisor = new ProcessSupervisor();
-    const adapter = new OpenCodeAdapter({ supervisor });
-
-    const result = await adapter.execute('home-lab-task', tmpDir, {
-      binaryPath: mockOpenCodeScript,
-      baseUrl: 'http://homelab-node:8080/v1',
-      apiKey: 'secret-token',
+    const made = new OpenCodeAdapter({
+      model: MODEL,
+      binaryPath: binary,
+      modelRunner: async () => openCodeListing(),
+      supervisor,
     });
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(`CWD:${tmpDir}`);
-    expect(result.stdout).toContain('PROMPT:home-lab-task');
-    expect(result.stdout).toContain('BASE_URL:http://homelab-node:8080/v1');
-    expect(result.stdout).toContain('API_KEY:secret-token');
-    expect(result.stderr).toContain('LOG:ready');
-    expect(result.durationMs).toBeGreaterThanOrEqual(0);
-    adapter.dispose();
-    supervisor.destroy();
-  });
-
-  it('streams real-time stdout and stderr chunk events', async () => {
-    const adapter = new OpenCodeAdapter();
-    const stdoutEvents: string[] = [];
-    const stderrEvents: string[] = [];
-    const stdoutCallbacks: string[] = [];
-    const stderrCallbacks: string[] = [];
-
-    adapter.on('data:stdout', (chunk) => stdoutEvents.push(chunk));
-    adapter.on('data:stderr', (chunk) => stderrEvents.push(chunk));
-
-    const result = await adapter.execute('streaming', tmpDir, {
-      binaryPath: mockOpenCodeScript,
-      onStdoutChunk: (chunk) => stdoutCallbacks.push(chunk),
-      onStderrChunk: (chunk) => stderrCallbacks.push(chunk),
-    });
-
-    expect(result.exitCode).toBe(0);
-    expect(stdoutEvents.join('')).toContain('stream-chunk-1\nstream-chunk-2\n');
-    expect(stderrEvents.join('')).toContain('stream-warn-1\n');
-    expect(stdoutCallbacks.join('')).toContain('stream-chunk-1\nstream-chunk-2\n');
-    expect(stderrCallbacks.join('')).toContain('stream-warn-1\n');
-    adapter.dispose();
-  });
-
-  it('captures non-zero exit code without throwing unhandled rejection', async () => {
-    const adapter = new OpenCodeAdapter();
-
-    const result = await adapter.execute('failing execution', tmpDir, {
-      binaryPath: mockOpenCodeScript,
-    });
-
-    expect(result.exitCode).toBe(42);
-    expect(result.stderr).toContain('Model inference failed');
-    adapter.dispose();
-  });
-
-  it('handles execution timeouts', async () => {
-    const adapter = new OpenCodeAdapter();
-
-    const result = await adapter.execute('infinite loop', tmpDir, {
-      binaryPath: mockOpenCodeScript,
-      timeoutMs: 150,
-    });
-
-    expect(result.exitCode).not.toBe(0);
-    adapter.dispose();
-  });
-
-  it('supports factory function and supervisor registration', () => {
-    const adapter = createOpenCodeAdapter({ model: 'deepseek-coder' });
-    expect(adapter).toBeInstanceOf(OpenCodeAdapter);
-
-    const supervisor = new ProcessSupervisor();
-    supervisor.registerAdapter(adapter);
-    expect(supervisor.getAdapter('opencode')).toBe(adapter);
-    adapter.dispose();
+    const spawned = new Promise<void>((resolve) => supervisor.once('spawn', () => resolve()));
+    const pending = made.execute('hang', dir);
+    await spawned;
+    await supervisor.cancelAll({ signal: 'SIGTERM', gracePeriodMs: 100 });
+    expect((await pending).exitCode).not.toBe(0);
+    made.dispose();
     supervisor.destroy();
   });
 });

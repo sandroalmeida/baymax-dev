@@ -14,6 +14,8 @@ import {
 import { verifyCatalogModel } from '../../supervisor/modelVerification.js';
 import { agyEffortProblem } from '../../types/agy.js';
 import { openCodeModelProblem, openCodeSettingProblem } from '../../supervisor/opencodeModels.js';
+import { ClaudeConnectionRegistry } from '../../supervisor/claudeConnections.js';
+import { ClaudeConnectionStore } from '../../db/claudeConnections.js';
 
 const modelRequestSchema = z.object({
   harness: z.string().trim().min(1, 'harness is required'),
@@ -37,6 +39,21 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
   app.get('/api/harnesses', handler);
   app.get('/harnesses', handler);
   app.get('/api/homelab/health', homelabHealthHandler);
+  app.get('/api/claude/connections', async (_request, reply) => {
+    if (!app.db) return noDatabase(reply);
+    try {
+      return {
+        data: new ClaudeConnectionStore(
+          app.db.getDatabase(),
+          new ClaudeConnectionRegistry(app.modelDiscovery?.claude),
+        ).list(),
+      };
+    } catch {
+      return reply
+        .status(400)
+        .send({ error: { message: 'Invalid local Claude connection configuration' } });
+    }
+  });
 
   const noDatabase = (reply: FastifyReply) =>
     reply.status(500).send({
@@ -93,7 +110,9 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
   /** GET /api/harnesses/models — the model catalog: per harness, its efforts and models. */
   app.get('/api/harnesses/models', async (_request: FastifyRequest, reply: FastifyReply) => {
     if (!app.db) return noDatabase(reply);
-    return reply.status(200).send({ data: getModelCatalog(app.db.getDatabase()) });
+    return reply
+      .status(200)
+      .send({ data: getModelCatalog(app.db.getDatabase(), app.modelDiscovery?.claude) });
   });
 
   /** POST /api/harnesses/models/refresh — asks every source again, then returns the catalog. */
@@ -146,6 +165,28 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     const entry = app.db
       ? new HarnessModelStore(app.db.getDatabase()).get(parsed.data.harness, parsed.data.model)
       : null;
+    if (['claude', 'claude-code'].includes(parsed.data.harness.toLowerCase())) {
+      const route = entry?.capabilities?.claudeRoute;
+      try {
+        if (
+          (parsed.data.model.startsWith('claude:') && !route) ||
+          (route &&
+            (entry?.stale ||
+              new ClaudeConnectionRegistry(app.modelDiscovery?.claude).revision(
+                route.connectionId,
+              ) !== route.revision))
+        ) {
+          badRequest(
+            reply,
+            'Claude API connection/model is unavailable or changed; refresh discovery',
+          );
+          return null;
+        }
+      } catch {
+        badRequest(reply, 'Claude API connection is unavailable; repair trusted configuration');
+        return null;
+      }
+    }
     if (entry?.capabilities?.localRoute && entry.stale) {
       badRequest(
         reply,
@@ -165,7 +206,10 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     const input = parseModelRequest(request, reply);
     if (!input) return;
     new HarnessModelStore(app.db.getDatabase()).register(input.harness, input.model);
-    const entry = await verifyCatalogModel(app.db.getDatabase(), input, app.modelVerification);
+    const entry = await verifyCatalogModel(app.db.getDatabase(), input, {
+      claude: app.modelDiscovery?.claude,
+      ...app.modelVerification,
+    });
     return reply.status(200).send({ data: entry });
   });
 
@@ -181,7 +225,10 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         404,
       );
     }
-    const entry = await verifyCatalogModel(app.db.getDatabase(), input, app.modelVerification);
+    const entry = await verifyCatalogModel(app.db.getDatabase(), input, {
+      claude: app.modelDiscovery?.claude,
+      ...app.modelVerification,
+    });
     return reply.status(200).send({ data: entry });
   });
   app.get('/homelab/health', homelabHealthHandler);

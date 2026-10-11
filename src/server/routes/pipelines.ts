@@ -1,3 +1,5 @@
+import { ClaudeConnectionRegistry } from '../../supervisor/claudeConnections.js';
+import { claudeModelKey } from '../../types/claudeConnection.js';
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PipelineStore } from '../../db/pipelines.js';
@@ -26,24 +28,28 @@ const skillSchema = z
   .trim()
   .min(1, 'Skill is required');
 
-export const stageConfigSchema = z.object({
-  harness: z.string().trim().min(1, 'Harness is required'),
-  model: z.string().trim().min(1, 'Model is required'),
-  effort: z.string().trim().min(1).optional(),
-  sandbox: sandboxSchema.transform((value) => value ?? undefined),
-  skill: skillSchema,
-  parameters: stageParametersSchema.optional(),
-});
+export const stageConfigSchema = z
+  .object({
+    harness: z.string().trim().min(1, 'Harness is required'),
+    model: z.string().trim().min(1, 'Model is required'),
+    effort: z.string().trim().min(1).optional(),
+    sandbox: sandboxSchema.transform((value) => value ?? undefined),
+    skill: skillSchema,
+    parameters: stageParametersSchema.optional(),
+  })
+  .strict();
 
-export const updateStageConfigSchema = z.object({
-  harness: z.string().trim().min(1).optional(),
-  model: z.string().trim().min(1).optional(),
-  effort: z.string().trim().min(1).nullable().optional(),
-  sandbox: sandboxSchema,
-  // Left out, the stage keeps its skill; a stage cannot be saved without one.
-  skill: skillSchema.optional(),
-  parameters: stageParametersSchema.optional(),
-});
+export const updateStageConfigSchema = z
+  .object({
+    harness: z.string().trim().min(1).optional(),
+    model: z.string().trim().min(1).optional(),
+    effort: z.string().trim().min(1).nullable().optional(),
+    sandbox: sandboxSchema,
+    // Left out, the stage keeps its skill; a stage cannot be saved without one.
+    skill: skillSchema.optional(),
+    parameters: stageParametersSchema.optional(),
+  })
+  .strict();
 
 export const maxReviewRoundsSchema = z
   .number()
@@ -107,6 +113,7 @@ export function catalogModelProblem(
     >
   > & { stageOverrides?: PipelineRecord['stageOverrides'] },
   existing?: PipelineRecord,
+  claudeConnections = new ClaudeConnectionRegistry(),
 ): string | null {
   for (const stage of STAGES) {
     const change = requested[stage] ?? {};
@@ -121,7 +128,11 @@ export function catalogModelProblem(
     const harness = (change.harness ?? existing?.[stage].harness ?? '').trim();
     const model = (change.model ?? existing?.[stage].model ?? '').trim();
     const identityChanged = change.harness !== undefined || change.model !== undefined;
-    if (!identityChanged && !['opencode', 'homelab'].includes(harness.toLowerCase())) continue;
+    if (
+      !identityChanged &&
+      !['opencode', 'homelab', 'claude', 'claude-code'].includes(harness.toLowerCase())
+    )
+      continue;
     let entry = catalog.get(harness, model);
     // The store replaces a phase's parameter object: new inline parameters win over a
     // new top-level override, which wins over that phase's saved parameters.
@@ -130,6 +141,46 @@ export function catalogModelProblem(
       requested.stageOverrides?.[stage] ??
       existing?.[stage].parameters ??
       existing?.stageOverrides?.[stage];
+    if (parameters?.connection && !['claude', 'claude-code'].includes(harness.toLowerCase()))
+      return `Stage "${stage}": connection selectors are only supported for Claude`;
+    if (['claude', 'claude-code'].includes(harness.toLowerCase())) {
+      const connection = String(parameters?.connection ?? 'subscription');
+      const before = existing?.[stage];
+      const beforeConnection = String(
+        (before?.parameters ?? existing?.stageOverrides?.[stage])?.connection ?? 'subscription',
+      );
+      const sameSelection =
+        before &&
+        before.harness === harness &&
+        before.model === model &&
+        beforeConnection === connection;
+      try {
+        const profile = claudeConnections.profile(connection);
+        if (profile.billingMode === 'api') {
+          entry = catalog.get('claude', claudeModelKey(connection, model));
+          const route = entry?.capabilities?.claudeRoute;
+          if (
+            !route ||
+            entry?.stale ||
+            route.connectionId !== connection ||
+            route.apiModel !== model ||
+            route.revision !== claudeConnections.revision(connection) ||
+            entry?.capabilities?.lifecycle === 'retired'
+          ) {
+            if (sameSelection) continue;
+            return `Stage "${stage}": selected Claude API connection/model is unavailable; refresh discovery and choose a current model`;
+          }
+        } else if (model.startsWith('claude:')) {
+          return `Stage "${stage}": choose a subscription model alias rather than an API catalog identity`;
+        } else {
+          // Legacy claude-code registrations keep their verification history and identity.
+          entry ??= catalog.get('claude', model);
+        }
+      } catch {
+        if (sameSelection) continue;
+        return `Stage "${stage}": Claude connection is unavailable; repair trusted local configuration`;
+      }
+    }
     const local = Boolean(
       parameters?.server || parameters?.endpoint || parameters?.endpointUrl || parameters?.baseUrl,
     );
@@ -401,8 +452,12 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
     }
 
     const problem =
-      catalogModelProblem(new HarnessModelStore(app.db!.getDatabase()), parseResult.data) ??
-      stageSkillProblem(new SkillStore(app.db!.getDatabase()), parseResult.data);
+      catalogModelProblem(
+        new HarnessModelStore(app.db!.getDatabase()),
+        parseResult.data,
+        undefined,
+        new ClaudeConnectionRegistry(app.modelDiscovery?.claude),
+      ) ?? stageSkillProblem(new SkillStore(app.db!.getDatabase()), parseResult.data);
     if (problem) {
       return reply.status(400).send({
         error: { code: 'BAD_REQUEST', message: problem, statusCode: 400 },
@@ -465,6 +520,7 @@ export const pipelinesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           new HarnessModelStore(app.db!.getDatabase()),
           parseResult.data,
           existing,
+          new ClaudeConnectionRegistry(app.modelDiscovery?.claude),
         ) ?? stageSkillProblem(new SkillStore(app.db!.getDatabase()), parseResult.data);
       if (problem) {
         return reply.status(400).send({

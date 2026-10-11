@@ -19,7 +19,15 @@ export interface EditorCatalogModel {
     provider: string;
     toolCall?: boolean;
     family?: string;
+    lifecycle?: string;
+    retiresAt?: string;
     releaseDate?: string;
+    claudeRoute?: {
+      connectionId: string;
+      apiModel: string;
+      revision: string;
+      workspaceId?: string;
+    };
     localRoute?: { serverId: string; endpointUrl: string; apiModel: string };
   };
   verifiedEffort?: string | null;
@@ -36,6 +44,17 @@ export interface EditorCatalogHarness {
   /** Those of `sandboxModes` that run the agent without a sandbox on the daemon host. */
   unsandboxedModes?: string[];
   models: EditorCatalogModel[];
+  connections?: Array<{
+    id: string;
+    name: string;
+    billingMode: 'subscription' | 'api';
+    status: string;
+    workspaceId?: string;
+    maxBudgetUsd?: number;
+    error?: string;
+    discovery?: { online: boolean; checkedAt: string; error?: string; modelIds: string[] };
+    lastSuccessfulAt?: string;
+  }>;
   servers?: Array<{ id: string; name: string; url: string; discovery?: { online: boolean } }>;
 }
 
@@ -52,6 +71,7 @@ export interface StageForm {
   skill?: string;
   /** A deliberate native-provider choice replaces any previously saved local selectors. */
   nativeProvider?: boolean;
+  connection?: string;
   localServer?: string;
   localEndpoint?: string;
 }
@@ -87,7 +107,18 @@ export function modelOptions(
   catalog: EditorCatalogHarness[],
   harness: string,
 ): EditorCatalogModel[] {
-  return catalog.find((entry) => entry.harness === harness)?.models ?? [];
+  const own = catalog.find((entry) => entry.harness === harness)?.models ?? [];
+  if (!['claude', 'claude-code'].includes(harness.toLowerCase())) return own;
+  // Keep models registered under a supported legacy alias visible, alongside discovery.
+  const canonical = catalog.find((entry) => entry.harness === 'claude')?.models ?? [];
+  return [
+    ...new Map(
+      [...canonical, ...own.filter((entry) => !entry.model.startsWith('claude:'))].map((entry) => [
+        entry.model,
+        entry,
+      ]),
+    ).values(),
+  ];
 }
 
 /** Effort levels for a stage: the model's own first, else its harness's, else none. */
@@ -97,9 +128,15 @@ export function effortOptions(
   model: string,
 ): string[] {
   const entry = catalog.find((candidate) => candidate.harness === harness);
-  const own = entry?.models.find((candidate) => candidate.model === model)?.efforts;
-  if (own && own.length > 0) return own;
-  return entry?.efforts ?? [];
+  const selected = modelOptions(catalog, harness).find((candidate) => candidate.model === model);
+  const own = selected?.efforts;
+  const scoped = selected?.capabilities?.claudeRoute;
+  if (own && (own.length > 0 || scoped)) return own;
+  return entry?.efforts?.length
+    ? entry.efforts
+    : ['claude', 'claude-code'].includes(harness.toLowerCase())
+      ? (catalog.find((candidate) => candidate.harness === 'claude')?.efforts ?? [])
+      : (entry?.efforts ?? []);
 }
 
 /** The sandbox modes a stage on this harness may set, as the daemon lists them. */
@@ -137,6 +174,10 @@ export function sandboxWarnings(
 
 export function formFromPipeline(pipeline?: PipelineView): PipelineForm {
   const stage = (name: PipelineStageName): StageForm => ({
+    connection: String(
+      (pipeline?.[name]?.parameters ?? pipeline?.stageOverrides?.[name])?.connection ??
+        'subscription',
+    ),
     localServer: String(
       (pipeline?.[name]?.parameters ?? pipeline?.stageOverrides?.[name])?.server ?? '',
     ),
@@ -171,6 +212,11 @@ const stageBody = (stage: StageForm) => ({
   model: stage.model.trim(),
   ...(stage.effort ? { effort: stage.effort } : {}),
   ...(stage.sandbox ? { sandbox: stage.sandbox } : {}),
+  ...(['claude', 'claude-code'].includes(stage.harness.toLowerCase()) &&
+  stage.connection &&
+  stage.connection !== 'subscription'
+    ? { parameters: { connection: stage.connection } }
+    : {}),
   ...(stage.localServer
     ? { parameters: { server: stage.localServer, endpointUrl: stage.localEndpoint } }
     : {}),
@@ -182,6 +228,12 @@ const stageParameters = (pipeline: PipelineView | undefined, name: PipelineStage
   pipeline?.[name]?.parameters ?? pipeline?.stageOverrides?.[name] ?? {};
 const hasLocalRoute = (parameters: Record<string, unknown>) =>
   LOCAL_SELECTORS.some((key) => Boolean(parameters[key]));
+
+const canClearEffort = (now: StageForm, was: StageForm) =>
+  ['opencode', 'homelab'].includes(now.harness.toLowerCase()) ||
+  (['claude', 'claude-code'].includes(now.harness.toLowerCase()) &&
+    ((now.connection ?? 'subscription') !== 'subscription' ||
+      (was.connection ?? 'subscription') !== 'subscription'));
 
 /**
  * The request body: everything for a new pipeline; for an edit, only what changed, so the
@@ -222,9 +274,7 @@ export function buildPipelineRequest(
       body[name] = {
         ...stageBody(now),
         ...(was.sandbox && !now.sandbox ? { sandbox: null } : {}),
-        ...(was.effort && !now.effort && ['opencode', 'homelab'].includes(now.harness.toLowerCase())
-          ? { effort: null }
-          : {}),
+        ...(was.effort && !now.effort && canClearEffort(now, was) ? { effort: null } : {}),
         ...skill,
       };
     } else {
@@ -232,11 +282,36 @@ export function buildPipelineRequest(
       // re-check a stage whose model is retired (it checks only stages that set harness or model).
       const patch: Record<string, unknown> = {};
       if (now.effort !== was.effort && now.effort) patch.effort = now.effort;
-      if (!now.effort && was.effort && ['opencode', 'homelab'].includes(now.harness.toLowerCase()))
-        patch.effort = null;
+      if (!now.effort && was.effort && canClearEffort(now, was)) patch.effort = null;
       if ((now.sandbox ?? '') !== (was.sandbox ?? '')) patch.sandbox = now.sandbox || null;
       Object.assign(patch, skill);
       if (Object.keys(patch).length > 0) body[name] = patch;
+    }
+    if (
+      (now.connection ?? 'subscription') !== (was.connection ?? 'subscription') ||
+      (now.harness !== was.harness && Boolean(stageParameters(original, name).connection)) ||
+      ((now.harness !== was.harness || now.model !== was.model) &&
+        ['claude', 'claude-code'].includes(now.harness.toLowerCase()) &&
+        (now.connection ?? 'subscription') !== 'subscription')
+    ) {
+      const parameters = Object.fromEntries(
+        Object.entries(stageParameters(original, name)).filter(
+          ([key]) =>
+            key !== 'connection' &&
+            (!['claude', 'claude-code'].includes(now.harness.toLowerCase()) ||
+              !LOCAL_SELECTORS.includes(key)),
+        ),
+      );
+      body[name] = {
+        ...(body[name] as Record<string, unknown> | undefined),
+        parameters: {
+          ...parameters,
+          ...(now.localServer ? { server: now.localServer, endpointUrl: now.localEndpoint } : {}),
+          ...(['claude', 'claude-code'].includes(now.harness.toLowerCase())
+            ? { connection: now.connection ?? 'subscription' }
+            : {}),
+        },
+      };
     }
     if (
       now.localServer &&
@@ -310,7 +385,7 @@ export function stageStaleEffort(
   if (!original) return null;
   const now = form.stages[name];
   const was = formFromPipeline(original).stages[name];
-  if (now.effort || !was.effort) return null;
+  if (now.effort || !was.effort || canClearEffort(now, was)) return null;
   // Lowercased like resolveHarnessAdapter, so an API-made `Codex` stage is guarded too.
   if (!EFFORT_HARNESSES.includes(now.harness.toLowerCase())) return null;
   if (effortOptions(catalog, now.harness, now.model).length > 0) {
@@ -394,11 +469,20 @@ export function PipelineEditor({
         nativeProvider: false,
         localServer: '',
         localEndpoint: '',
+        connection: 'subscription',
       });
     };
 
   const changeModel = (name: PipelineStageName, model: string) => {
-    const allowed = effortOptions(catalog, form.stages[name].harness, model);
+    const stage = form.stages[name];
+    const scopedModel = catalog
+      .find((entry) => entry.harness === 'claude')
+      ?.models.find(
+        (entry) =>
+          entry.capabilities?.claudeRoute?.connectionId === stage.connection &&
+          entry.capabilities?.claudeRoute?.apiModel === model,
+      )?.model;
+    const allowed = effortOptions(catalog, stage.harness, scopedModel ?? model);
     const effort = allowed.includes(form.stages[name].effort) ? form.stages[name].effort : '';
     const nativeProvider =
       form.stages[name].harness.toLowerCase() === 'opencode' &&
@@ -539,12 +623,36 @@ export function PipelineEditor({
           stage.model === original.stages[name].model &&
           stage.harness === original.stages[name].harness &&
           hasLocalRoute(stageParameters(pipeline, name));
+        const claude = ['claude', 'claude-code'].includes(stage.harness.toLowerCase());
+        const connection = stage.connection ?? 'subscription';
+        const claudeCatalog = catalog.find((entry) => entry.harness === 'claude');
+        const connections = claudeCatalog?.connections ?? [
+          {
+            id: 'subscription',
+            name: 'Claude subscription',
+            billingMode: 'subscription' as const,
+            status: 'configured',
+          },
+        ];
+        const selectedConnection = connections.find((entry) => entry.id === connection);
+        const api = claude && connection !== 'subscription';
         const allModels = (
           homeLab
             ? (localCatalog?.models ?? [])
                 .filter((entry) => entry.capabilities?.localRoute?.serverId === stage.localServer)
                 .map((entry) => ({ ...entry, model: entry.capabilities!.localRoute!.apiModel }))
-            : modelOptions(catalog, stage.harness)
+            : claude
+              ? modelOptions(catalog, stage.harness)
+                  .filter((entry) =>
+                    api
+                      ? entry.capabilities?.claudeRoute?.connectionId === connection
+                      : !entry.capabilities?.claudeRoute,
+                  )
+                  .map((entry) => ({
+                    ...entry,
+                    model: entry.capabilities?.claudeRoute?.apiModel ?? entry.model,
+                  }))
+              : modelOptions(catalog, stage.harness)
         ).filter((entry) => homeLab || !hosted || isNativeModel(entry.model));
         const provider = local
           ? ''
@@ -561,7 +669,17 @@ export function PipelineEditor({
           hosted && !homeLab && provider
             ? allModels.filter((entry) => entry.model.startsWith(`${provider}/`))
             : allModels;
-        const efforts = effortOptions(catalog, stage.harness, stage.model);
+        const efforts = effortOptions(
+          catalog,
+          stage.harness,
+          api
+            ? (claudeCatalog?.models.find(
+                (entry) =>
+                  entry.capabilities?.claudeRoute?.connectionId === connection &&
+                  entry.capabilities.claudeRoute.apiModel === stage.model,
+              )?.model ?? '')
+            : stage.model,
+        );
         const sandboxes = sandboxOptions(catalog, stage.harness);
         const known = models.some((entry) => entry.model === stage.model);
         const keptRetired =
@@ -586,6 +704,90 @@ export function PipelineEditor({
                 ))}
               </select>
             </label>
+            {claude && (
+              <>
+                <label>
+                  Connection{' '}
+                  <select
+                    data-testid={`stage-${name}-connection`}
+                    value={connection}
+                    onChange={(event) =>
+                      setStage(name, { connection: event.target.value, model: '', effort: '' })
+                    }
+                  >
+                    {!selectedConnection && (
+                      <option value={connection}>{connection} (unavailable)</option>
+                    )}
+                    {connections.map((entry) => (
+                      <option
+                        key={entry.id}
+                        value={entry.id}
+                        disabled={entry.status === 'unavailable'}
+                      >
+                        {entry.name} ·{' '}
+                        {entry.billingMode === 'api' ? 'API billing' : 'subscription'}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p data-testid={`stage-${name}-billing`}>
+                  {selectedConnection?.error ??
+                    (api
+                      ? `API billing · workspace ${selectedConnection?.workspaceId ?? 'key-scoped'} · estimated invocation budget $${selectedConnection?.maxBudgetUsd ?? '?'} (can overshoot). ${selectedConnection?.discovery?.online ? 'Discovery online' : 'Refresh discovery to check availability'}`
+                      : 'Uses your native Claude subscription login. Authentication is checked before execution.')}
+                </p>
+                {api && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid={`stage-${name}-verify-api`}
+                      disabled={!stage.model || registering !== null}
+                      onClick={async () => {
+                        const entry = claudeCatalog?.models.find(
+                          (item) =>
+                            item.capabilities?.claudeRoute?.connectionId === connection &&
+                            item.capabilities.claudeRoute.apiModel === stage.model,
+                        );
+                        if (!entry) return;
+                        setRegistering(name);
+                        try {
+                          const response = await fetch('/api/harnesses/models/verify', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              harness: 'claude',
+                              model: entry.model,
+                              ...(stage.effort ? { effort: stage.effort } : {}),
+                            }),
+                          });
+                          if (!response.ok) throw new Error(await errorText(response));
+                          const verified = ((await response.json()) as { data: EditorCatalogModel })
+                            .data;
+                          onCatalogEntry?.('claude', verified);
+                          setRegisterStatus((current) => ({
+                            ...current,
+                            [name]:
+                              verified.verificationStatus === 'verified'
+                                ? 'API model verified on this connection'
+                                : `API verification failed: ${verified.verificationError ?? 'Unknown error'}`,
+                          }));
+                        } catch (error) {
+                          setRegisterStatus((current) => ({
+                            ...current,
+                            [name]: error instanceof Error ? error.message : 'Verification failed',
+                          }));
+                        } finally {
+                          setRegistering(null);
+                        }
+                      }}
+                    >
+                      Verify API model
+                    </button>
+                    {registerStatus[name] && <p role="status">{registerStatus[name]}</p>}
+                  </>
+                )}
+              </>
+            )}
             {homeLab && (
               <>
                 <label>
@@ -740,20 +942,24 @@ export function PipelineEditor({
                       disabled={
                         (!homeLab && entry.verificationStatus === 'failed') ||
                         entry.capabilities?.toolCall === false ||
-                        ((hosted || homeLab) && entry.stale === true)
+                        ((hosted || homeLab || api) && entry.stale === true) ||
+                        (api && entry.capabilities?.lifecycle === 'retired')
                       }
                       title={entry.verificationError}
                     >
                       {entry.displayName ?? entry.model} ·{' '}
-                      {(hosted || homeLab) && entry.stale
+                      {(hosted || homeLab || api) && entry.stale
                         ? 'retired — unavailable in the current provider listing'
                         : entry.verificationStatus === 'failed'
                           ? `failed: ${entry.verificationError ?? 'rejected'}`
-                          : hosted &&
+                          : (hosted || api) &&
                               entry.verificationStatus === 'verified' &&
                               (entry.verifiedEffort ?? '') !== stage.effort
                             ? 'unverified for this variant'
                             : (entry.verificationStatus ?? 'unverified')}
+                      {api && entry.capabilities?.lifecycle === 'deprecated'
+                        ? ` · deprecated${entry.capabilities.retiresAt ? `; retires ${entry.capabilities.retiresAt}` : ''}`
+                        : ''}
                       {hosted && entry.verificationStatus === 'verified'
                         ? ` · ${entry.stale ? 'historically tested' : 'tested'} ${entry.verifiedEffort ?? 'CLI default'}`
                         : ''}
@@ -822,7 +1028,7 @@ export function PipelineEditor({
                 {warning}
               </p>
             ))}
-            {!homeLab && (
+            {!homeLab && !api && (
               <div className="pipeline-editor-add-model">
                 <input
                   aria-label={`Add a ${stage.harness} model for ${name}`}

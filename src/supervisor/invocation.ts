@@ -18,7 +18,9 @@ export function describeInvocation(
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(addedEnv ?? {})) {
     if (value === undefined) continue;
-    env[name] = SECRET_ENV_NAME.test(name) ? REDACTED_ENV_VALUE : value;
+    // Native inline configuration can contain a user's literal credential as well as references.
+    env[name] =
+      SECRET_ENV_NAME.test(name) || name === 'OPENCODE_CONFIG_CONTENT' ? REDACTED_ENV_VALUE : value;
   }
   return { command, args: [...args], cwd, env };
 }

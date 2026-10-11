@@ -73,6 +73,15 @@ export function parseOutcomeReport(raw: unknown): OutcomeReport | null {
   };
 }
 
+/** Keep absent/unrequested reports distinct from present payloads that fail validation. */
+export function parseRequestedOutcomeReport(
+  requested: boolean,
+  raw: unknown,
+): { report: OutcomeReport | null; invalid: boolean } {
+  const report = requested ? parseOutcomeReport(raw) : null;
+  return { report, invalid: requested && raw !== undefined && report === null };
+}
+
 /**
  * The questions a halt lists. An agent that asks for the owner and lists no question has still
  * said what it needs in its summary, so the summary is the question.
@@ -94,9 +103,9 @@ export function agentHaltFields(
   };
 }
 
-/** True for the two halts only a report raises (see `applyOutcomeReport`). */
+/** True for halts raised by a requested report, including invalid payloads. */
 export function isReportHalt(reason: string | undefined): boolean {
-  return reason === 'NEEDS_OWNER_DECISION' || reason === 'AGENT_HALTED';
+  return ['NEEDS_OWNER_DECISION', 'AGENT_HALTED', 'INVALID_OUTCOME_REPORT'].includes(reason ?? '');
 }
 
 /** What a phase runner returns, as far as a report can change it. */
@@ -117,8 +126,18 @@ interface ReportablePhaseResult {
 export function applyOutcomeReport<T extends ReportablePhaseResult>(
   result: T,
   report: OutcomeReport | null,
+  invalidRequestedReport = false,
 ): T {
   const reported = { ...result, outcomeReport: report };
+  if (invalidRequestedReport && (result.success || result.haltReason === 'STATUS_UNCHANGED')) {
+    return {
+      ...reported,
+      success: false,
+      shouldHalt: true,
+      haltReason: 'INVALID_OUTCOME_REPORT',
+      error: 'The requested outcome report payload is invalid; the phase cannot advance',
+    };
+  }
   if (!report || report.outcome === 'completed') return reported;
   if (!result.success && result.haltReason !== 'STATUS_UNCHANGED') return reported;
   const asks = report.outcome === 'needs_owner_decision';

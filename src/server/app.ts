@@ -1,3 +1,4 @@
+import { ClaudeConnectionRegistry } from '../supervisor/claudeConnections.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyWebsocket from '@fastify/websocket';
 import { healthRoutes } from './routes/health.js';
@@ -52,6 +53,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
           haltSupervisor,
           multiplexer,
           homeLabProbe: options.modelDiscovery?.homelab,
+          claudeConnections: new ClaudeConnectionRegistry(options.modelDiscovery?.claude),
           // The start check reads the folders align writes.
           ...(options.skillAlignment?.homeDir
             ? { skillAlignment: { homeDir: options.skillAlignment.homeDir } }

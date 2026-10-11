@@ -15,13 +15,20 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Select Anthropic API access explicitly through Baymax's existing Claude harness.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·5</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--warn">Needs clarification</span></span>
       <span><b>Type</b> <span class="badge">upgrade</span></span>
-      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+  <!-- CLARIFY
+    1. Should ADHOC·5 retain optional Anthropic API support and its required live API verification, or be revised to subscription-only Claude connections? If API support remains, configure its credential through a trusted local mechanism and identify only the environment-variable or file reference, never the key.
+  -->
+  <div class="callout callout--warn">
+    <b>Needs clarification</b>
+    <p>The owner requested native subscription authentication. Local Claude Code 2.1.296 reports a signed-in claude.ai Max subscription; ANTHROPIC_API_KEY is absent and the CLI reports no API-key source. The current report separately requires authenticated API model discovery and a successful bounded live API phase. Resolve the CLARIFY question before implementation; do not reuse subscription OAuth as an API credential.</p>
+  </div>
 
   <h2>Summary</h2>
   <p>Add Anthropic Claude API access as an explicit connection for Baymax's existing Claude Code harness, so pipeline stages can use API billing with Claude's existing tools, sessions and structured execution. Keep connection selection and model discovery separate from the owner's Claude subscription connection.</p>
@@ -44,6 +51,20 @@
     <li>Display and record the selected connection and billing source alongside available tokens/cost metadata. Add configurable API spending controls, with their enforcement boundaries explained accurately. Report invalid credentials, insufficient credit, rate limits and unavailable models as actionable failures.</li>
   </ul>
   <p>References inspected on 2026-10-10: <a href="https://code.claude.com/docs/en/authentication">Claude Code authentication and credential precedence</a>, <a href="https://support.claude.com/en/articles/12304248-manage-api-key-environment-variables-in-claude-code">API-key billing behavior</a>, and <a href="https://platform.claude.com/docs/en/api/models/list">Anthropic Models API</a>. API usage is billed separately from Claude subscription usage. OpenCode's Anthropic provider remains an additional possible route under ADHOC·3; it is not required for this integration.</p>
+
+  <h3>Refinement findings — 2026-10-10</h3>
+  <ul>
+    <li><b>Observed authentication:</b> read-only <code>claude auth status --json</code>, with account identifiers omitted, reports <code>loggedIn=true</code>, <code>authMethod=claude.ai</code>, <code>apiProvider=firstParty</code>, <code>apiKeySource=null</code>, <code>subscriptionType=max</code>. The parent process has no Anthropic API key, bearer token, CLI OAuth-token variable, alternate-provider switch or configuration-directory override. No credentials were read, copied or extracted.</li>
+    <li><b>Dispatch boundary:</b> <code>src/supervisor/adapters/claude.ts</code> already preserves structured output, streaming events and native resumption; <code>src/orchestrator/phases/refine.ts</code> creates its adapter from allowlisted parameters. <code>src/orchestrator/stageParameters.ts</code> must continue rejecting raw credentials and arbitrary process environments. A future connection selector must be a stable reference whose trusted resolution happens before launch.</li>
+    <li><b>Authentication isolation:</b> <code>src/supervisor/supervisor.ts</code> currently merges parent and added environment. Selected connection profiles require explicit removal of conflicting API/bearer/OAuth/provider settings, plus a preflight of the effective native authentication mode. Anthropic documents separate <code>CLAUDE_CONFIG_DIR</code> directories for accounts. Installed <code>--bare</code> skips OAuth/keychain reads, so it cannot be applied to the subscription default. Preserve native phase-skill availability when isolating API settings.</li>
+    <li><b>Discovery and catalog identity:</b> <code>src/supervisor/modelDiscovery.ts</code>, <code>src/db/harnessModels.ts</code>, <code>src/supervisor/modelVerification.ts</code> and <code>src/server/routes/harnesses.ts</code> need connection-scoped identities/freshness/verification. The official Models API requires API authentication and uses <code>has_more</code>/<code>last_id</code> with <code>after_id</code> pagination. Only a complete successful listing can make model disappearance authoritative; partial/authentication failures retain prior data.</li>
+    <li><b>Persistence and cockpit:</b> <code>src/db/pipelines.ts</code>, <code>src/server/routes/pipelines.ts</code>, <code>ui/src/components/PipelineEditor.tsx</code> and <code>ui/src/components/HarnessRegistryView.tsx</code> carry deliberate connection choices. Existing stages must resolve to the owner's native subscription connection by default. API credentials remain trusted local references; HTTP-editable stages cannot supply literal keys, helper commands or arbitrary configuration paths.</li>
+    <li><b>Session and accounting:</b> <code>src/db/executions.ts</code>, <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/supervisor/invocation.ts</code> and <code>src/cost/ledger.ts</code> record the selected connection/billing mode and available usage without secrets. Replies use the originating execution's immutable connection identity, model and configuration; changed/removed profiles refuse resumption rather than choosing another account. Authentication/credit/rate-limit failures never cause fallback.</li>
+    <li><b>Spending boundary if API support remains:</b> installed Claude supports <code>--max-budget-usd</code> in print mode. The native limit checks a client-side estimate and can overshoot; it is per invocation, not an organization-wide hard billing cap. Preserve process deadlines/cancellation as separate limits and record the selected bounded-test setting. Do not label subscription token estimates as direct API charges.</li>
+    <li><b>Verification and rollback:</b> existing <code>test/claude-adapter.test.ts</code>, invocation/session/execution/pipeline fixtures and focused new connection-discovery tests must cover effective auth, pagination and errors, redaction, immutable replies and spending limits. Run <code>npm run ci</code>. The current API acceptance criteria also require a real credential, credit and bounded live smoke receipt; fixtures cannot replace it. New persistent connection metadata requires a forward/down migration, preserving legacy native-subscription behavior on rollback.</li>
+  </ul>
+  <p><b>Sizing:</b> L because authenticated connection identity crosses dispatch, persistence, catalog, verification, sessions, accounting and cockpit controls. The existing subscription route is usable; optional API live verification is not currently available.</p>
+  <p><b>Primary references rechecked:</b> <a href="https://code.claude.com/docs/en/authentication">Native authentication precedence and account directories</a>, <a href="https://platform.claude.com/docs/en/api/models/list">API model pagination</a>, and <a href="https://code.claude.com/docs/en/cli-reference">CLI budget controls</a>. Native authentication and help observations take precedence over assumptions about the installed CLI.</p>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">

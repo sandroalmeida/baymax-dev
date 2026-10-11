@@ -299,13 +299,16 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       }
     });
 
-    it('leaves OpenCode commands as they were', () => {
-      const adapter = resolveHarnessAdapter({ harness: 'opencode', model: 'big-pickle' });
+    it('uses native OpenCode JSON mode without a sandbox flag', () => {
+      const adapter = resolveHarnessAdapter({ harness: 'opencode', model: 'opencode/big-pickle' });
       expect(adapter).toBeInstanceOf(OpenCodeAdapter);
       expect((adapter as OpenCodeAdapter).buildArgs('p')).toEqual([
         'run',
         '--model',
-        'big-pickle',
+        'opencode/big-pickle',
+        '--format',
+        'json',
+        '--',
         'p',
       ]);
       (adapter as OpenCodeAdapter).dispose();
@@ -658,7 +661,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
       for (const [harness, model] of [
         ['claude', 'claude-opus-5-5'],
         ['codex', 'gpt-6.1-sol'],
-        ['opencode', 'big-pickle'],
+        ['opencode', 'opencode/big-pickle'],
         ['homelab', 'gemma-4-26b'],
       ]) {
         insert.run(harness, model);
@@ -739,7 +742,7 @@ describe('Stage sandbox setting (M8.1·4)', () => {
 
     it('answers 400 for any value on an OpenCode or home-lab stage', async () => {
       for (const [harness, model] of [
-        ['opencode', 'big-pickle'],
+        ['opencode', 'opencode/big-pickle'],
         ['homelab', 'gemma-4-26b'],
       ]) {
         for (const sandbox of [...CODEX_MODES, ...CLAUDE_MODES]) {

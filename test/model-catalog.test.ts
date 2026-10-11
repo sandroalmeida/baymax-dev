@@ -235,6 +235,7 @@ describe('harness model catalog (M7.2·1)', () => {
       expect(catalog.errors?.map((failure) => failure.harness).sort()).toEqual([
         'codex',
         'homelab',
+        'opencode',
       ]);
     });
 

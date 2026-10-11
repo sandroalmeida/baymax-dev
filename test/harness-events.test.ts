@@ -413,7 +413,7 @@ process.stderr.write('warning on stderr\\n');
 
     it('Claude returns readable text, the session ID and the usage, and streams both forms', async () => {
       process.env.REPLAY_FILE = path.join(FIXTURES, 'claude-stream.jsonl');
-      const adapter = new ClaudeCodeAdapter({ binaryPath: replay });
+      const adapter = new ClaudeCodeAdapter({ connectionRegistry: null, binaryPath: replay });
       const chunks: string[] = [];
       const events: HarnessEvent[] = [];
       const emitted: string[] = [];
@@ -462,7 +462,7 @@ process.stderr.write('warning on stderr\\n');
     });
 
     it('issues the event-stream flags on every Claude and Codex run', () => {
-      const claude = new ClaudeCodeAdapter();
+      const claude = new ClaudeCodeAdapter({ connectionRegistry: null });
       const codex = new CodexAdapter();
       expect(claude.buildArgs('p')).toEqual([
         '--output-format',

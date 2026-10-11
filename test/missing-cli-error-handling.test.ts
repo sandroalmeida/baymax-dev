@@ -261,6 +261,7 @@ describe('Missing CLI Binary Error Handling Tests (M1.4·2)', () => {
 
     // 1. ClaudeCodeAdapter
     const claudeAdapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
       supervisor,
       binaryPath: bogusBinary,
     });

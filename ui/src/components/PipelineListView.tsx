@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { readAlignment, stageStanding, type AgentAlignmentView } from './SkillAlignment.js';
-import { PipelineEditor } from './PipelineEditor.js';
+import { PipelineEditor, type EditorCatalogHarness } from './PipelineEditor.js';
+import { ModelUpdatesPanel, type ModelUpdatesCatalog } from './ModelUpdatesPanel.js';
 import {
   effectiveHomeLabEndpoint,
   homeLabEndpointsMatch,
@@ -41,27 +42,7 @@ export interface PipelineView {
   stageOverrides?: Partial<Record<PipelineStageName, Record<string, unknown>>>;
 }
 
-interface CatalogModel {
-  capabilities?: {
-    provider: string;
-    localRoute?: { serverId: string; endpointUrl: string; apiModel: string };
-  };
-  model: string;
-  displayName?: string;
-  efforts?: string[];
-  verificationStatus?: string;
-  verificationError?: string;
-  stale?: boolean;
-}
-
-interface CatalogHarness {
-  harness: string;
-  efforts?: string[];
-  sandboxModes?: string[];
-  unsandboxedModes?: string[];
-  models: CatalogModel[];
-  servers?: Array<{ id: string; name: string; url: string; discovery?: { online: boolean } }>;
-}
+type CatalogHarness = EditorCatalogHarness;
 
 /** Why a stage's model needs attention, from the model catalog; null when nothing is wrong. */
 export function stageModelWarning(
@@ -135,6 +116,11 @@ export function PipelineListView({
 }: PipelineListViewProps): React.JSX.Element {
   const [pipelines, setPipelines] = useState<PipelineView[]>([]);
   const [catalog, setCatalog] = useState<CatalogHarness[]>([]);
+  const [updates, setUpdates] = useState<ModelUpdatesCatalog | undefined>(undefined);
+  const receiveCatalog = (next: ModelUpdatesCatalog) => {
+    setUpdates(next);
+    setCatalog(next.harnesses);
+  };
   /** The stored skills a stage can name: undefined until they are read, null when they cannot be. */
   const [skills, setSkills] = useState<SkillOption[] | null | undefined>(undefined);
   /** How each skill stands in each agent's folder; null until it is read or when it cannot be. */
@@ -178,9 +164,9 @@ export function PipelineListView({
     try {
       const response = await fetch('/api/harnesses/models');
       if (response.ok) {
-        setCatalog(
-          ((await response.json()) as { data: { harnesses: CatalogHarness[] } }).data.harnesses,
-        );
+        const next = ((await response.json()) as { data: ModelUpdatesCatalog }).data;
+        setUpdates(next);
+        setCatalog(next.harnesses);
       }
     } catch {
       setCatalog([]);
@@ -378,11 +364,49 @@ export function PipelineListView({
           {actionError}
         </p>
       )}
+      {!editing && updates && (
+        <ModelUpdatesPanel
+          testId="list-model-updates"
+          catalog={updates}
+          automatic
+          onCatalog={receiveCatalog}
+          pipelines={pipelines
+            .filter((pipeline) => !pipeline.archivedAt)
+            .map((pipeline) => ({
+              id: pipeline.id,
+              name: pipeline.name,
+              stages: Object.fromEntries(
+                PIPELINE_STAGES.flatMap((phase) =>
+                  pipeline[phase]
+                    ? [
+                        [
+                          phase,
+                          {
+                            ...pipeline[phase]!,
+                            parameters: {
+                              ...pipeline[phase]?.parameters,
+                              ...pipeline.stageOverrides?.[phase],
+                            },
+                          },
+                        ],
+                      ]
+                    : [],
+                ),
+              ),
+            }))}
+          onOpenPipeline={(pipelineId) => {
+            const pipeline = pipelines.find((entry) => entry.id === pipelineId);
+            if (pipeline) setEditing(pipeline);
+          }}
+        />
+      )}
       {editing ? (
         <PipelineEditor
           key={editing === 'new' ? 'new' : editing.id}
           pipeline={editing === 'new' ? undefined : editing}
           catalog={catalog}
+          modelUpdates={updates}
+          onModelCatalog={receiveCatalog}
           skills={skills}
           queueRunning={queueRunning}
           onCancel={() => setEditing(null)}

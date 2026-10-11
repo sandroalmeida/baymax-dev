@@ -169,7 +169,7 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
           supervisor,
         };
         return stage.harness === 'claude'
-          ? new ClaudeCodeAdapter(adapterOptions)
+          ? new ClaudeCodeAdapter({ ...adapterOptions, connectionRegistry: null })
           : new CodexAdapter(adapterOptions);
       },
       async finalize(taskFile) {

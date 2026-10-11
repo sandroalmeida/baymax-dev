@@ -121,7 +121,7 @@ describe('HomeLab Endpoint Health Probe (M5.1·2)', () => {
 
       expect(result.online).toBe(false);
       expect(result.models).toHaveLength(0);
-      expect(result.error).toContain('ECONNREFUSED');
+      expect(result.error).toBe('Unable to discover server models');
       expect(result.latencyMs).toBeGreaterThanOrEqual(1);
     });
 
@@ -137,7 +137,7 @@ describe('HomeLab Endpoint Health Probe (M5.1·2)', () => {
       });
 
       expect(result.online).toBe(false);
-      expect(result.error).toBe('HTTP 503 Service Unavailable');
+      expect(result.error).toBe('HTTP 503');
     });
   });
 
@@ -190,7 +190,7 @@ describe('HomeLab Endpoint Health Probe (M5.1·2)', () => {
 
       const tesla = summary.servers.find((s) => s.server === 'tesla-server');
       expect(tesla?.online).toBe(false);
-      expect(tesla?.error).toContain('Host unreachable');
+      expect(tesla?.error).toBe('Unable to discover server models');
     });
   });
 

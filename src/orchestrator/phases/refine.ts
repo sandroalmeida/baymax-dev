@@ -23,6 +23,7 @@ import {
 } from '../outcomeReport.js';
 import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
+import type { ClaudeConnectionRegistry } from '../../supervisor/claudeConnections.js';
 import type {
   PipelineStageConfig,
   RefinementPhaseOptions,
@@ -47,12 +48,15 @@ export function resolveHarnessAdapter(
   stageConfig?: PipelineStageConfig,
   _workingDirectory?: string,
   supervisor?: ProcessSupervisor,
+  claudeConnections?: ClaudeConnectionRegistry | null,
 ): HarnessAdapter {
   const harness = (stageConfig?.harness ?? 'claude-code').toLowerCase();
   const model = stageConfig?.model;
   const effort = stageConfig?.effort;
   // Only allowlisted parameters reach a constructor, and never after model or effort.
   const params = parseStageParameters(stageConfig?.parameters);
+  if (params.connection && !['claude', 'claude-code'].includes(harness))
+    throw new Error('Connection selectors are only supported for Claude stages');
   // Checked again at dispatch: a stored value its harness does not list stops here, before any
   // adapter exists to put it on a command line.
   const sandbox = stageConfig?.sandbox;
@@ -101,6 +105,8 @@ export function resolveHarnessAdapter(
       reasoningEffort: effort,
       sandbox,
       supervisor,
+      connectionBinding: stageConfig?.claudeConnection,
+      connectionRegistry: claudeConnections,
     });
   }
 

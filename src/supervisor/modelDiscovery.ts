@@ -13,6 +13,8 @@ import { defaultHelpRunner, type HelpRunner } from './compatibility.js';
 import { UNSANDBOXED_MODES, sandboxModes } from '../types/sandbox.js';
 import { HomeLabServerStore, homeLabModelKey } from '../db/homeLabServers.js';
 import { PipelineStore } from '../db/pipelines.js';
+import { ClaudeConnectionStore } from '../db/claudeConnections.js';
+import { ClaudeConnectionRegistry, type ClaudeConnectionOptions } from './claudeConnections.js';
 import { probeAllHomeLabServers } from './homelabProbe.js';
 import type { HomeLabProbeOptions } from './types.js';
 import { effectiveHomeLabEndpoint, homeLabEndpointsMatch } from '../types/homeLabRoute.js';
@@ -37,6 +39,7 @@ const defaultAgyRunner: HelpRunner = async (binary, args) => {
 export const CATALOG_HARNESSES = ['claude', 'codex', 'opencode', 'homelab', 'agy'] as const;
 
 export interface ModelDiscoveryOptions {
+  claude?: ClaudeConnectionOptions;
   /** Codex keeps its model list here; defaults to `~/.codex/models_cache.json`. */
   codexCachePath?: string;
   /** Runs `<binary> --help`; defaults to the compatibility preflight's runner. */
@@ -67,6 +70,7 @@ export interface CatalogHarness {
   unsandboxedModes: string[];
   models: HarnessModelRecord[];
   servers?: ReturnType<HomeLabServerStore['list']>;
+  connections?: ReturnType<ClaudeConnectionStore['list']>;
 }
 
 export interface ModelCatalog {
@@ -228,9 +232,46 @@ export async function readHomeLabModels(options?: HomeLabProbeOptions): Promise<
 }
 
 /** The catalog as the API serves it: every known harness, its efforts and its models. */
-export function getModelCatalog(db: SqliteDatabase): ModelCatalog {
+export function getModelCatalog(
+  db: SqliteDatabase,
+  claude?: ClaudeConnectionOptions,
+): ModelCatalog {
   const store = new HarnessModelStore(db);
-  const rows = store.list();
+  const registry = new ClaudeConnectionRegistry(claude);
+  const rows = store.list().map((row) => {
+    const route = row.capabilities?.claudeRoute;
+    if (!route) return row;
+    let current = false;
+    try {
+      current = registry.revision(route.connectionId) === route.revision;
+    } catch {
+      /* Unavailable connection */
+    }
+    return current
+      ? row
+      : {
+          ...row,
+          stale: true,
+          verificationStatus: 'unverified' as const,
+          verificationError: undefined,
+          verifiedAt: undefined,
+          verifiedEffort: null,
+        };
+  });
+  let connections: ReturnType<ClaudeConnectionStore['list']>;
+  try {
+    connections = new ClaudeConnectionStore(db, registry).list();
+  } catch {
+    connections = [
+      {
+        id: 'subscription',
+        name: 'Claude subscription',
+        billingMode: 'subscription',
+        status: 'unavailable',
+        error: 'Invalid local Claude connection configuration; repair profiles before execution',
+      },
+    ];
+  }
   const efforts = store.harnessEfforts();
   const harnesses = [
     ...CATALOG_HARNESSES,
@@ -248,6 +289,11 @@ export function getModelCatalog(db: SqliteDatabase): ModelCatalog {
       unsandboxedModes: sandboxModes(harness).filter((mode) => UNSANDBOXED_MODES.includes(mode)),
       models: rows.filter((row) => row.harness === harness),
       ...(harness === 'homelab' ? { servers: new HomeLabServerStore(db).list() } : {}),
+      ...(harness === 'claude'
+        ? {
+            connections,
+          }
+        : {}),
     })),
   };
 }
@@ -281,15 +327,22 @@ export async function refreshModelCatalog(
     readAgyModels(options.agyRunner ?? options.helpRunner ?? defaultAgyRunner),
     readOpenCodeModels(options.opencodeRunner ?? options.helpRunner ?? defaultOpenCodeModelRunner),
   ]);
+  const claudeErrors = await new ClaudeConnectionStore(
+    db,
+    new ClaudeConnectionRegistry(options.claude),
+  ).refresh();
   const store = new HarnessModelStore(db);
   for (const report of reports) {
     store.recordDiscovery(report.harness, report.models, report.complete);
     if (report.efforts) store.setHarnessEfforts(report.harness, report.efforts);
   }
-  const errors = reports.flatMap((report) =>
-    report.error ? [{ harness: report.harness, error: report.error }] : [],
-  );
-  return { ...getModelCatalog(db), ...(errors.length > 0 ? { errors } : {}) };
+  const errors = [
+    ...claudeErrors,
+    ...reports.flatMap((report) =>
+      report.error ? [{ harness: report.harness, error: report.error }] : [],
+    ),
+  ];
+  return { ...getModelCatalog(db, options.claude), ...(errors.length > 0 ? { errors } : {}) };
 }
 
 /** Refreshes registered sources independently. Late results cannot overwrite URL edits. */

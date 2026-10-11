@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Require a valid requested outcome before advancing a pipeline phase.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·6</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">upgrade</span></span>
-      <span><b>Effort</b> — &lt;TBD&gt;</span>
+      <span><b>Effort</b> — <span class="badge badge--warn">M</span></span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -28,6 +28,16 @@
 
   <h2>Details</h2>
 <p>Follow-up from the approved <a href="../pr-writeups/integrate-antigravity-cli-harness-pr-writeup.html">Antigravity integration review</a>. The shared contract currently permits invalid present outcomes to be recorded as unreported; changing that behavior is separate from the harness integration.</p><ul><li><b>Area touched:</b> shared phase outcome validation for refine, implement, review and rework; Claude, Codex and Antigravity schema harnesses.</li><li><b>Approach:</b> enforce validity when an outcome was requested, name the halt reason, and update the documented unreported fallback deliberately.</li><li><b>Constraint:</b> preserve native process exit metadata and raw transcripts.</li></ul>
+<h3>Refined implementation contract — 2026-10-11</h3>
+<ul>
+  <li><b>Shared gate:</b> add requested-payload validation to <code>src/orchestrator/outcomeReport.ts</code> and pass its result through every post-execution return in <code>src/orchestrator/phases/refine.ts</code>, <code>implement.ts</code>, <code>review.ts</code> and <code>rework.ts</code>. Resume turns in <code>reply.ts</code> use the same gate so a reply cannot bypass its phase contract.</li>
+  <li><b>Presence:</b> an undefined payload is absent. Any present value, including null, blank text, non-object JSON or malformed object fields, is invalid when requested and <code>parseOutcomeReport</code> returns null. An unrequested adapter's output is ignored. Preserve the absent/unrequested unreported fallback; retain Antigravity's stronger adapter-level missing-output failure.</li>
+  <li><b>Result:</b> an otherwise successful or status-unchanged run with an invalid requested payload halts as <code>INVALID_OUTCOME_REPORT</code>, with an explicit validation message, null parsed outcome and the native exit/output/duration metadata intact. Higher-priority process, timeout, repository, commit and disk/review safety halts retain their reasons.</li>
+  <li><b>Integration:</b> extend <code>src/orchestrator/types.ts</code>, report-halt safety checks and the server/UI replyability lists consistently. No DB migration is needed: execution records already persist native exit metadata, parsed-report null/unreported status, halt reason and raw transcript.</li>
+  <li><b>Verification:</b> replace the permissive invalid-outcome expectations in <code>test/outcome-report.test.ts</code>; add real supervised Claude/Codex/Antigravity fixtures for all four phases and invalid outcome, blank summary, malformed questions and non-object payloads, editing the badge before returning. Cover valid, absent and unrequested results; priority of native failures/timeouts, unauthorized commits and disk safety; resumed turns; and an actual queue halt with retained execution/transcript evidence and no next phase/finalize.</li>
+  <li><b>Docs:</b> update <code>README.md</code> and the outcome halt contract in <code>docs/architecture.html</code> deliberately. This corrects the previously documented permissive fallback; it does not change the badge state machine, model routing or snapshot schema. Run full <code>npm run ci</code> before independent review.</li>
+</ul>
+<p>Effort M: the parser and recording contracts already exist, but five phase entry points, shared safety/reply handling and subprocess/persistence regressions need coordinated updates. No owner decision or integration prerequisite remains.</p>
 <h2>Acceptance criteria</h2>
 <ul class="checklist"><li><label><input type="checkbox" /> <span class="label-text">A present requested payload that fails <code>parseOutcomeReport</code> halts refine, implement, review and rework instead of advancing because a badge changed.</span></label></li><li><label><input type="checkbox" /> <span class="label-text">Regression fixtures cover invalid outcome values, blank summaries, malformed questions and non-object payloads for Claude, Codex and Antigravity, including a fixture that edits its badge before returning an invalid payload.</span></label></li><li><label><input type="checkbox" /> <span class="label-text">The resulting execution retains native exit metadata and raw transcripts, and the halt reason is explicit.</span></label></li><li><label><input type="checkbox" /> <span class="label-text">Documentation deliberately describes the new validation behavior and resulting unreported fallback.</span></label></li></ul>
 <h2>Dependencies</h2>

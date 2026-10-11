@@ -40,6 +40,9 @@ export interface CostBroadcaster {
 }
 
 export interface RecordExecutionCostOptions {
+  billingMode?: 'subscription' | 'api';
+  /** CLI estimate for this turn, after subtracting the prior conversation total on replies. */
+  reportedApiCostUsd?: number;
   /** One ID per harness execution; recording the same execution again returns its existing row. */
   executionId?: string;
   taskFile: string;

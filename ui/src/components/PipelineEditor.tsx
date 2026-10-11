@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
 import {
+  effectiveHomeLabEndpoint,
+  homeLabEndpointsMatch,
+} from '../../../src/types/homeLabRoute.js';
+import {
   PIPELINE_STAGES,
   type PipelineStageName,
   type PipelineView,
@@ -11,7 +15,13 @@ export interface EditorCatalogModel {
   model: string;
   displayName?: string;
   efforts?: string[];
-  capabilities?: { provider: string; toolCall?: boolean; family?: string; releaseDate?: string };
+  capabilities?: {
+    provider: string;
+    toolCall?: boolean;
+    family?: string;
+    releaseDate?: string;
+    localRoute?: { serverId: string; endpointUrl: string; apiModel: string };
+  };
   verifiedEffort?: string | null;
   verificationStatus?: string;
   verificationError?: string;
@@ -26,6 +36,7 @@ export interface EditorCatalogHarness {
   /** Those of `sandboxModes` that run the agent without a sandbox on the daemon host. */
   unsandboxedModes?: string[];
   models: EditorCatalogModel[];
+  servers?: Array<{ id: string; name: string; url: string; discovery?: { online: boolean } }>;
 }
 
 /** Harnesses a stage can run. */
@@ -41,6 +52,8 @@ export interface StageForm {
   skill?: string;
   /** A deliberate native-provider choice replaces any previously saved local selectors. */
   nativeProvider?: boolean;
+  localServer?: string;
+  localEndpoint?: string;
 }
 
 /** The built-in skill of each phase; mirrors the server's list (`src/types/phaseSkills.ts`). */
@@ -124,6 +137,13 @@ export function sandboxWarnings(
 
 export function formFromPipeline(pipeline?: PipelineView): PipelineForm {
   const stage = (name: PipelineStageName): StageForm => ({
+    localServer: String(
+      (pipeline?.[name]?.parameters ?? pipeline?.stageOverrides?.[name])?.server ?? '',
+    ),
+    localEndpoint: String(
+      effectiveHomeLabEndpoint(pipeline?.[name]?.parameters ?? pipeline?.stageOverrides?.[name]) ??
+        '',
+    ),
     harness: pipeline?.[name]?.harness ?? 'claude',
     model: pipeline?.[name]?.model ?? '',
     effort: pipeline?.[name]?.effort ?? '',
@@ -151,6 +171,9 @@ const stageBody = (stage: StageForm) => ({
   model: stage.model.trim(),
   ...(stage.effort ? { effort: stage.effort } : {}),
   ...(stage.sandbox ? { sandbox: stage.sandbox } : {}),
+  ...(stage.localServer
+    ? { parameters: { server: stage.localServer, endpointUrl: stage.localEndpoint } }
+    : {}),
 });
 
 const LOCAL_SELECTORS = ['endpoint', 'endpointUrl', 'baseUrl', 'server'];
@@ -216,7 +239,24 @@ export function buildPipelineRequest(
       if (Object.keys(patch).length > 0) body[name] = patch;
     }
     if (
+      now.localServer &&
+      (now.localServer !== was.localServer ||
+        now.localEndpoint !== was.localEndpoint ||
+        now.model !== was.model)
+    ) {
+      const parameters = Object.fromEntries(
+        Object.entries(stageParameters(original, name)).filter(
+          ([key]) => !LOCAL_SELECTORS.includes(key),
+        ),
+      );
+      body[name] = {
+        ...(body[name] as Record<string, unknown> | undefined),
+        parameters: { ...parameters, server: now.localServer, endpointUrl: now.localEndpoint },
+      };
+    }
+    if (
       now.harness.toLowerCase() === 'opencode' &&
+      !now.localServer &&
       isNativeModel(now.model) &&
       (now.nativeProvider || now.harness !== was.harness || now.model !== was.model)
     ) {
@@ -346,14 +386,24 @@ export function PipelineEditor({
     // The sandbox modes belong to the harness, so a saved one cannot carry over.
     {
       setProviders((current) => ({ ...current, [name]: '' }));
-      setStage(name, { harness, model: '', effort: '', sandbox: '', nativeProvider: false });
+      setStage(name, {
+        harness,
+        model: '',
+        effort: '',
+        sandbox: '',
+        nativeProvider: false,
+        localServer: '',
+        localEndpoint: '',
+      });
     };
 
   const changeModel = (name: PipelineStageName, model: string) => {
     const allowed = effortOptions(catalog, form.stages[name].harness, model);
     const effort = allowed.includes(form.stages[name].effort) ? form.stages[name].effort : '';
     const nativeProvider =
-      form.stages[name].harness.toLowerCase() === 'opencode' && isNativeModel(model);
+      form.stages[name].harness.toLowerCase() === 'opencode' &&
+      !form.stages[name].localServer &&
+      isNativeModel(model);
     if (nativeProvider) setProviders((current) => ({ ...current, [name]: model.split('/')[0]! }));
     setStage(name, { model, effort, nativeProvider });
   };
@@ -480,6 +530,8 @@ export function PipelineEditor({
       )}
       {PIPELINE_STAGES.map((name) => {
         const stage = form.stages[name];
+        const localCatalog = catalog.find((item) => item.harness === 'homelab');
+        const homeLab = stage.harness.toLowerCase() === 'homelab' || Boolean(stage.localServer);
         const hosted = stage.harness.toLowerCase() === 'opencode';
         const local =
           hosted &&
@@ -487,22 +539,26 @@ export function PipelineEditor({
           stage.model === original.stages[name].model &&
           stage.harness === original.stages[name].harness &&
           hasLocalRoute(stageParameters(pipeline, name));
-        const allModels = modelOptions(catalog, stage.harness).filter(
-          (entry) => !hosted || isNativeModel(entry.model),
-        );
+        const allModels = (
+          homeLab
+            ? (localCatalog?.models ?? [])
+                .filter((entry) => entry.capabilities?.localRoute?.serverId === stage.localServer)
+                .map((entry) => ({ ...entry, model: entry.capabilities!.localRoute!.apiModel }))
+            : modelOptions(catalog, stage.harness)
+        ).filter((entry) => homeLab || !hosted || isNativeModel(entry.model));
         const provider = local
           ? ''
           : (providers[name] ?? (stage.model.includes('/') ? stage.model.split('/')[0]! : ''));
         const providerIds = [
           ...new Set(
-            allModels
+            (hosted ? modelOptions(catalog, 'opencode') : allModels)
               .map((entry) => entry.capabilities?.provider ?? entry.model.split('/')[0]!)
               .filter(Boolean),
           ),
         ];
         if (provider && !providerIds.includes(provider)) providerIds.push(provider);
         const models =
-          hosted && provider
+          hosted && !homeLab && provider
             ? allModels.filter((entry) => entry.model.startsWith(`${provider}/`))
             : allModels;
         const efforts = effortOptions(catalog, stage.harness, stage.model);
@@ -530,6 +586,98 @@ export function PipelineEditor({
                 ))}
               </select>
             </label>
+            {homeLab && (
+              <>
+                <label>
+                  Server{' '}
+                  <select
+                    data-testid={`stage-${name}-server`}
+                    value={stage.localServer ?? ''}
+                    onChange={(event) => {
+                      const server = localCatalog?.servers?.find(
+                        (item) => item.id === event.target.value,
+                      );
+                      setStage(name, {
+                        localServer: event.target.value,
+                        localEndpoint: server?.url ?? '',
+                        model: '',
+                        effort: '',
+                        nativeProvider: false,
+                      });
+                    }}
+                  >
+                    <option value="">Choose a server…</option>
+                    {stage.localServer &&
+                      !localCatalog?.servers?.some((server) => server.id === stage.localServer) && (
+                        <option value={stage.localServer}>
+                          {stage.localServer} (not registered)
+                        </option>
+                      )}
+                    {localCatalog?.servers?.map((server) => (
+                      <option key={server.id} value={server.id}>
+                        {server.name} ({server.id})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p data-testid={`stage-${name}-local-endpoint`}>
+                  {stage.localEndpoint || 'Select a server'} · advertised availability; loaded state
+                  unknown
+                </p>
+                <button
+                  type="button"
+                  disabled={!stage.model || registering !== null}
+                  data-testid={`stage-${name}-verify-local`}
+                  onClick={async () => {
+                    const entry = localCatalog?.models.find(
+                      (item) =>
+                        item.capabilities?.localRoute?.serverId === stage.localServer &&
+                        item.capabilities?.localRoute?.apiModel === stage.model &&
+                        homeLabEndpointsMatch(
+                          item.capabilities?.localRoute?.endpointUrl,
+                          stage.localEndpoint,
+                        ),
+                    );
+                    if (!entry) {
+                      setRegisterStatus((current) => ({
+                        ...current,
+                        [name]: 'Refresh discovery and select a current route',
+                      }));
+                      return;
+                    }
+                    setRegistering(name);
+                    try {
+                      const response = await fetch('/api/harnesses/models/verify', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ harness: 'homelab', model: entry.model }),
+                      });
+                      if (!response.ok) throw new Error(await errorText(response));
+                      const verified = ((await response.json()) as { data: EditorCatalogModel })
+                        .data;
+                      onCatalogEntry?.('homelab', verified);
+                      setRegisterStatus((current) => ({
+                        ...current,
+                        [name]:
+                          verified.verificationStatus === 'verified'
+                            ? 'Tool operation verified on this server/model'
+                            : `Tool verification failed: ${verified.verificationError ?? 'Unknown error'}`,
+                      }));
+                    } catch (error) {
+                      setRegisterStatus((current) => ({
+                        ...current,
+                        [name]: error instanceof Error ? error.message : 'Verification failed',
+                      }));
+                    } finally {
+                      setRegistering(null);
+                    }
+                  }}
+                >
+                  Verify local tools
+                </button>
+                {registerStatus[name] && <p role="status">{registerStatus[name]}</p>}
+              </>
+            )}
             {hosted && (
               <>
                 <label>
@@ -539,7 +687,13 @@ export function PipelineEditor({
                     value={provider}
                     onChange={(event) => {
                       setProviders((current) => ({ ...current, [name]: event.target.value }));
-                      setStage(name, { model: '', effort: '', nativeProvider: true });
+                      setStage(name, {
+                        model: '',
+                        effort: '',
+                        nativeProvider: true,
+                        localServer: '',
+                        localEndpoint: '',
+                      });
                     }}
                   >
                     <option value="">Choose a provider…</option>
@@ -584,14 +738,14 @@ export function PipelineEditor({
                       key={entry.model}
                       value={entry.model}
                       disabled={
-                        entry.verificationStatus === 'failed' ||
+                        (!homeLab && entry.verificationStatus === 'failed') ||
                         entry.capabilities?.toolCall === false ||
-                        (hosted && entry.stale === true)
+                        ((hosted || homeLab) && entry.stale === true)
                       }
                       title={entry.verificationError}
                     >
                       {entry.displayName ?? entry.model} ·{' '}
-                      {hosted && entry.stale
+                      {(hosted || homeLab) && entry.stale
                         ? 'retired — unavailable in the current provider listing'
                         : entry.verificationStatus === 'failed'
                           ? `failed: ${entry.verificationError ?? 'rejected'}`
@@ -668,35 +822,37 @@ export function PipelineEditor({
                 {warning}
               </p>
             ))}
-            <div className="pipeline-editor-add-model">
-              <input
-                aria-label={`Add a ${stage.harness} model for ${name}`}
-                placeholder="Add model…"
-                data-testid={`stage-${name}-add-model`}
-                value={newModel[name] ?? ''}
-                onChange={(event) =>
-                  setNewModel((current) => ({ ...current, [name]: event.target.value }))
-                }
-                onKeyDown={(event) => {
-                  // Enter tests the model; it must not submit the whole pipeline.
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    if (registering === null) void register(name);
+            {!homeLab && (
+              <div className="pipeline-editor-add-model">
+                <input
+                  aria-label={`Add a ${stage.harness} model for ${name}`}
+                  placeholder="Add model…"
+                  data-testid={`stage-${name}-add-model`}
+                  value={newModel[name] ?? ''}
+                  onChange={(event) =>
+                    setNewModel((current) => ({ ...current, [name]: event.target.value }))
                   }
-                }}
-              />
-              <button
-                type="button"
-                data-testid={`stage-${name}-add-model-submit`}
-                disabled={registering !== null || !(newModel[name] ?? '').trim()}
-                onClick={() => void register(name)}
-              >
-                Test &amp; add
-              </button>
-              {registerStatus[name] && (
-                <span data-testid={`stage-${name}-add-model-status`}>{registerStatus[name]}</span>
-              )}
-            </div>
+                  onKeyDown={(event) => {
+                    // Enter tests the model; it must not submit the whole pipeline.
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      if (registering === null) void register(name);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid={`stage-${name}-add-model-submit`}
+                  disabled={registering !== null || !(newModel[name] ?? '').trim()}
+                  onClick={() => void register(name)}
+                >
+                  Test &amp; add
+                </button>
+                {registerStatus[name] && (
+                  <span data-testid={`stage-${name}-add-model-status`}>{registerStatus[name]}</span>
+                )}
+              </div>
+            )}
           </fieldset>
         );
       })}

@@ -1,13 +1,12 @@
 import type { SkillRecord } from '../db/types.js';
 
 /** The agents Baymax can write a skill for: each has a known folder and a known file format. */
-export const ALIGN_AGENTS = ['claude', 'codex', 'agy'] as const;
+export const ALIGN_AGENTS = ['claude', 'codex', 'agy', 'opencode'] as const;
 export type AlignAgent = (typeof ALIGN_AGENTS)[number];
 
 /** Agents Baymax runs but writes no skill for, each with the reason it gives. */
 export const UNSUPPORTED_ALIGN_AGENTS: Record<string, string> = {
-  opencode: 'OpenCode has no verified skill folder: nothing is written for it',
-  homelab: 'A home-lab model has no skill folder: nothing is written for it',
+  homelab: 'Home-lab stages use the OpenCode skill folder; align the OpenCode agent',
 };
 
 /** The folder, under the home directory, that holds one folder for each of an agent's skills. */
@@ -15,10 +14,16 @@ export const AGENT_SKILLS_DIR: Record<AlignAgent, readonly string[]> = {
   claude: ['.claude', 'skills'],
   codex: ['.codex', 'skills'],
   agy: ['.gemini', 'antigravity-cli', 'skills'],
+  opencode: ['.config', 'opencode', 'skills'],
 };
 
 /** What an agent writes before the name of a skill to call it. */
-const SKILL_REFERENCE_PREFIX: Record<AlignAgent, string> = { claude: '/', codex: '$', agy: '/' };
+const SKILL_REFERENCE_PREFIX: Record<AlignAgent, string> = {
+  claude: '/',
+  codex: '$',
+  agy: '/',
+  opencode: '/',
+};
 
 export const SKILL_FILE = 'SKILL.md';
 export const OPENAI_YAML_FILE = 'agents/openai.yaml';

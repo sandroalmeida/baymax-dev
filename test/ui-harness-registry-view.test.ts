@@ -198,8 +198,8 @@ describe('HarnessRegistryView Component & Fleet Management (#M5.1·3)', () => {
       expect(html).toContain('qwen-3.8-27b');
 
       // Architectural Decision 10 static pinning text
-      expect(html).toContain('Architecture Decision 10');
-      expect(html).toContain('Dynamic balancing disabled');
+      expect(html).toContain('routing stays explicit');
+      expect(html).toContain('no pooling or automatic replacement');
 
       // Count badge
       expect(html).toContain('2 / 2 Online');

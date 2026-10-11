@@ -54,14 +54,14 @@ if (prompt === 'failing task') {
   });
 
   it('initializes with default metadata', () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
     expect(adapter.kind).toBe('claude');
     expect(adapter.name).toBe('Claude Code');
     expect(adapter.getSupervisor()).toBeInstanceOf(ProcessSupervisor);
   });
 
   it('formats claude -p invocation by default', () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
     const args = adapter.buildArgs('Implement user login');
     expect(args).toEqual([
       '--output-format',
@@ -74,6 +74,7 @@ if (prompt === 'failing task') {
 
   it('continues a session with --resume, and keeps every other flag (M8.4·1)', () => {
     const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
       model: 'claude-opus-5-5',
       reasoningEffort: 'high',
       sandbox: 'acceptEdits',
@@ -121,7 +122,10 @@ if (prompt === 'failing task') {
   });
 
   it('formats --model parameter when configured in constructor', () => {
-    const adapter = new ClaudeCodeAdapter({ model: 'claude-3-5-sonnet-20241022' });
+    const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
+      model: 'claude-3-5-sonnet-20241022',
+    });
     const args = adapter.buildArgs('Refactor database query');
     expect(args).toEqual([
       '--model',
@@ -135,7 +139,7 @@ if (prompt === 'failing task') {
   });
 
   it('allows model parameter override during execute', () => {
-    const adapter = new ClaudeCodeAdapter({ model: 'claude-3-haiku' });
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null, model: 'claude-3-haiku' });
     const args = adapter.buildArgs('Run quick analysis', { model: 'claude-3-opus' });
     expect(args).toEqual([
       '--model',
@@ -149,7 +153,11 @@ if (prompt === 'failing task') {
   });
 
   it('passes the stage effort as --effort, and an execute-time effort overrides it', () => {
-    const adapter = new ClaudeCodeAdapter({ model: 'opus', reasoningEffort: 'high' });
+    const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
+      model: 'opus',
+      reasoningEffort: 'high',
+    });
     expect(adapter.buildArgs('Plan it')).toEqual([
       '--model',
       'opus',
@@ -180,7 +188,10 @@ if (prompt === 'failing task') {
   });
 
   it('formats --dangerously-skip-permissions flag when enabled', () => {
-    const adapter = new ClaudeCodeAdapter({ dangerouslySkipPermissions: true });
+    const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
+      dangerouslySkipPermissions: true,
+    });
     const args = adapter.buildArgs('Run unattended refactor');
     expect(args).toEqual([
       '--dangerously-skip-permissions',
@@ -193,7 +204,10 @@ if (prompt === 'failing task') {
   });
 
   it('includes extra arguments when configured', () => {
-    const adapter = new ClaudeCodeAdapter({ extraArgs: ['--verbose', '--max-turns', '5'] });
+    const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: null,
+      extraArgs: ['--verbose', '--max-turns', '5'],
+    });
     const args = adapter.buildArgs('Inspect system');
     expect(args).toEqual([
       '--verbose',
@@ -208,7 +222,7 @@ if (prompt === 'failing task') {
   });
 
   it('throws an error when prompt or cwd is missing', async () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
     await expect(adapter.execute('', process.cwd())).rejects.toThrow(
       'Prompt must be a non-empty string',
     );
@@ -219,7 +233,7 @@ if (prompt === 'failing task') {
 
   it('executes command in target working directory and captures stdout/stderr', async () => {
     const supervisor = new ProcessSupervisor();
-    const adapter = new ClaudeCodeAdapter({ supervisor });
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null, supervisor });
 
     const result = await adapter.execute('test-task', tmpDir, {
       binaryPath: process.execPath,
@@ -234,7 +248,7 @@ if (prompt === 'failing task') {
   });
 
   it('runs headless with background tasks disabled and long Bash timeouts', async () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
 
     const result = await adapter.execute('env', tmpDir, {
       binaryPath: process.execPath,
@@ -248,7 +262,7 @@ if (prompt === 'failing task') {
   });
 
   it('lets execute-time env override the headless defaults', async () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
 
     const result = await adapter.execute('env', tmpDir, {
       binaryPath: process.execPath,
@@ -261,7 +275,7 @@ if (prompt === 'failing task') {
   });
 
   it('streams real-time stdout and stderr chunk events', async () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
     const stdoutEvents: string[] = [];
     const stderrEvents: string[] = [];
     const stdoutCallbacks: string[] = [];
@@ -285,7 +299,7 @@ if (prompt === 'failing task') {
   });
 
   it('captures non-zero exit code without throwing unhandled rejection', async () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
 
     const result = await adapter.execute('failing task', tmpDir, {
       binaryPath: process.execPath,
@@ -297,7 +311,7 @@ if (prompt === 'failing task') {
   });
 
   it('handles execution timeouts', async () => {
-    const adapter = new ClaudeCodeAdapter();
+    const adapter = new ClaudeCodeAdapter({ connectionRegistry: null });
 
     const result = await adapter.execute('infinite loop', tmpDir, {
       binaryPath: process.execPath,
@@ -309,7 +323,10 @@ if (prompt === 'failing task') {
   });
 
   it('supports factory function and supervisor registration', () => {
-    const adapter = createClaudeAdapter({ model: 'claude-3-5-sonnet-20241022' });
+    const adapter = createClaudeAdapter({
+      connectionRegistry: null,
+      model: 'claude-3-5-sonnet-20241022',
+    });
     expect(adapter).toBeInstanceOf(ClaudeCodeAdapter);
 
     const supervisor = new ProcessSupervisor();

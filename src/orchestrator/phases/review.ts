@@ -9,7 +9,7 @@ import {
 } from '../stageParameters.js';
 import {
   applyOutcomeReport,
-  parseOutcomeReport,
+  parseRequestedOutcomeReport,
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
@@ -95,11 +95,15 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
   };
 
   let report: OutcomeReport | null;
+  let invalidOutcome: boolean;
 
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
     // A run that was not asked gave no report, whatever its last message looks like.
-    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
+    ({ report, invalid: invalidOutcome } = parseRequestedOutcomeReport(
+      request.requested,
+      res.structuredOutput,
+    ));
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -139,6 +143,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
         error: phaseTimeoutMessage('review', executeOptions.timeoutMs),
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -159,6 +164,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
         error: `Review harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -194,6 +200,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
         error: postDecision.message,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -219,6 +226,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
           error: gate.message,
         },
         report,
+        invalidOutcome,
       );
     }
     return applyOutcomeReport<ReviewPhaseResult>(
@@ -235,6 +243,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
         durationMs,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -254,6 +263,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
         durationMs,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -275,6 +285,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
         error: `Task status remained 'In Review' after review process completed with exit code 0`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -295,5 +306,6 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
       error: `Unexpected task status '${postDecision.taskStatus}' after review phase`,
     },
     report,
+    invalidOutcome,
   );
 }

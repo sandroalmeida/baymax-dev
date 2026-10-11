@@ -1,3 +1,5 @@
+import { PipelineStore } from '../src/db/pipelines.js';
+import { ExecutionStore } from '../src/db/executions.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -95,6 +97,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         badge?: string;
         clarify?: string[];
         exitAfter?: number;
+        reportedCostUsd?: number;
       }
     >;
   }) {
@@ -281,6 +284,8 @@ describe('release gate: a disposable end-to-end drain', () => {
     const invoked = await calls(controlDir);
     expect(invoked[0]).toEqual([
       'claude',
+      '--setting-sources',
+      '',
       '--model',
       'claude-opus-5-5',
       '--effort',
@@ -781,6 +786,90 @@ describe('release gate: a disposable end-to-end drain', () => {
     const slashCalls = async (controlDir: string, command: string) =>
       (await calls(controlDir)).filter((call) => call.at(-1)!.startsWith(command)).length;
 
+    it('keeps API replies on their original billing connection and charges only the resumed cost delta', async () => {
+      const made = await world({
+        reviews: [95],
+        outcomes: { refine: { report: ASKS, keepBadge: true, reportedCostUsd: 0.01 } },
+        replies: [{ reportedCostUsd: 0.016, report: COMPLETED('API reply completed') }],
+      });
+      const credentialFile = path.join(directory, 'api-key');
+      const configPath = path.join(directory, 'connections.json');
+      await fs.writeFile(credentialFile, 'sk-ant-private-api-fixture', { mode: 0o600 });
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          connections: [
+            {
+              id: 'api',
+              name: 'API fixture',
+              billingMode: 'api',
+              credentialFile,
+              workspaceId: 'wrkspc_fixture',
+              maxBudgetUsd: 0.5,
+            },
+          ],
+        }),
+      );
+      const instance = await daemon(made.dbPath, {
+        modelDiscovery: {
+          claude: {
+            configPath,
+            dataDir: path.join(directory, 'data'),
+            homeDir: path.join(directory, 'agents-home'),
+          },
+        },
+      });
+      const db = instance.app.db!.getDatabase();
+      const pipelines = new PipelineStore(db);
+      const pipeline = pipelines.getDefaultPipeline()!;
+      pipelines.updatePipeline(pipeline.id, { refine: { parameters: { connection: 'api' } } });
+      const projectId = await stage(instance, made.root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance)).state === 'halted');
+      expect((await execution(instance)).haltReason).toBe('NEEDS_OWNER_DECISION');
+      const asked = new ExecutionStore(db).list({ projectId })[0]!;
+      expect(asked.connection).toMatchObject({
+        id: 'api',
+        billingMode: 'api',
+        workspaceId: 'wrkspc_fixture',
+      });
+      expect(asked.reportedCostUsd).toBe(0.01);
+      // An edited pipeline reaches later tasks; this session keeps its frozen API route.
+      pipelines.updatePipeline(pipeline.id, {
+        refine: { parameters: { connection: 'subscription' } },
+      });
+      expect((await reply(instance, 'Continue with the API fixture.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance)).state === 'completed');
+      const turn = new ExecutionStore(db)
+        .list({ projectId })
+        .find((record) => record.continuesExecutionId === asked.id)!;
+      expect(turn.connection).toEqual(asked.connection);
+      expect(turn.reportedCostUsd).toBe(0.016);
+      expect(new CostLedgerStore(db).getById(turn.id)).toMatchObject({
+        apiCostUsd: 0.006,
+        isEstimated: true,
+      });
+      expect(turn.env.ANTHROPIC_API_KEY).toBe('[redacted]');
+      expect(turn.args).toContain('--bare');
+      expect(turn.args).toContain('--max-budget-usd');
+      expect(JSON.stringify(new ExecutionStore(db).list({ projectId }))).not.toContain(
+        'sk-ant-private-api-fixture',
+      );
+    });
+
+    it('refuses to resume a Claude session after its native subscription account changes', async () => {
+      const { controlDir, instance } = await haltedAsking('refine');
+      const config = path.join(controlDir, 'control.json');
+      const control = JSON.parse(await fs.readFile(config, 'utf8'));
+      await fs.writeFile(config, JSON.stringify({ ...control, authEmail: 'other@example.test' }));
+      const before = await calls(controlDir);
+      const response = await reply(instance, 'Keep working.');
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.message).toContain('account/workspace changed');
+      expect(await calls(controlDir)).toEqual(before);
+      expect((await execution(instance)).state).toBe('halted');
+    });
+
     it('resumes a Claude session with the reply, and the task goes on to Done', async () => {
       const { root, remote, controlDir, instance, projectId, asked } = await haltedAsking('refine');
       const answered = await reply(instance, '  Use the executions table.  ');
@@ -792,6 +881,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       const invoked = await calls(controlDir);
       expect(invoked[1]).toEqual([
         'claude',
+        '--setting-sources',
+        '',
         '--model',
         'claude-opus-5-5',
         '--effort',
@@ -2321,6 +2412,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       const invoked = await calls(controlDir);
       expect(invoked[1]).toEqual([
         'claude',
+        '--setting-sources',
+        '',
         '--model',
         'claude-opus-5-5',
         '--effort',

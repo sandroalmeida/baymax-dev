@@ -206,7 +206,7 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
         ['claude', true],
         ['codex', true],
         ['agy', true],
-        ['opencode', false],
+        ['opencode', true],
         ['homelab', false],
       ]);
       expect(agents[0]!.skillsDir).toBe(claude());
@@ -280,20 +280,16 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
       expect(await exists(path.join(home, '.claude'))).toBe(false);
     });
 
-    it('says why nothing is written for OpenCode and for a home-lab model', async () => {
+    it('aligns OpenCode at its native path and directs home-lab users to that agent', async () => {
       const agents = await agentsOf();
+      expect(agents.find((agent) => agent.agent === 'opencode')?.skillsDir).toBe(
+        path.join(home, '.config', 'opencode', 'skills'),
+      );
       expect(agents.filter((agent) => !agent.supported)).toEqual([
-        {
-          agent: 'opencode',
-          supported: false,
-          reason: 'OpenCode has no verified skill folder: nothing is written for it',
-          files: [],
-          skills: [],
-        },
         {
           agent: 'homelab',
           supported: false,
-          reason: 'A home-lab model has no skill folder: nothing is written for it',
+          reason: 'Home-lab stages use the OpenCode skill folder; align the OpenCode agent',
           files: [],
           skills: [],
         },
@@ -308,9 +304,9 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
         ['review-report', 'SKILL.md'],
         ['review-report', 'agents/openai.yaml'],
       ]);
-      expect((await agentsOf('?agent=opencode')).map((entry) => entry.supported)).toEqual([false]);
+      expect((await agentsOf('?agent=opencode')).map((entry) => entry.supported)).toEqual([true]);
       expect((await agentsOf('?key=refine-report')).map((entry) => entry.files.length)).toEqual([
-        1, 2, 1, 0, 0,
+        1, 2, 1, 1, 0,
       ]);
     });
 
@@ -681,7 +677,7 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
       const [refused, carriedOut, refusedAgain] = await Promise.allSettled([
         applyAlignment([{ ...skill, key: '../outside' }], options),
         applyAlignment([skill], options),
-        applyAlignment([skill], { ...options, agents: ['opencode' as never] }),
+        applyAlignment([skill], { ...options, agents: ['homelab' as never] }),
       ]);
       expect(refused).toMatchObject({
         status: 'rejected',
@@ -689,7 +685,7 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
       });
       expect(refusedAgain).toMatchObject({
         status: 'rejected',
-        reason: { message: 'Skills cannot be written for "opencode"' },
+        reason: { message: 'Skills cannot be written for "homelab"' },
       });
       expect(carriedOut.status).toBe('fulfilled');
       const { files } = (carriedOut as PromiseFulfilledResult<{ files: AppliedFile[] }>).value;
@@ -765,9 +761,9 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
         'Unknown agent "gemini"',
       );
       await unchanged(
-        { agents: ['opencode'], keys: ['review-report'] },
+        { agents: ['homelab'], keys: ['review-report'] },
         400,
-        'OpenCode has no verified skill folder: nothing is written for it',
+        'Home-lab stages use the OpenCode skill folder; align the OpenCode agent',
       );
     });
 
@@ -780,7 +776,7 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
       await unchanged(
         { agents: ['claude', 'homelab'], keys: ['review-report'] },
         400,
-        'A home-lab model has no skill folder: nothing is written for it',
+        'Home-lab stages use the OpenCode skill folder; align the OpenCode agent',
       );
     });
 
@@ -1027,10 +1023,10 @@ describe('Align: skills rendered and installed for each agent (#M8.6·1)', () =>
       await expect(
         applyAlignment([skill], {
           homeDir: home,
-          agents: ['opencode' as never],
+          agents: ['homelab' as never],
           backupRoot: backups,
         }),
-      ).rejects.toThrow('Skills cannot be written for "opencode"');
+      ).rejects.toThrow('Skills cannot be written for "homelab"');
       expect(await changedSince(before)).toEqual([]);
       await expect(
         previewAlignment([skill], { homeDir: home, agents: ['gemini'] }),

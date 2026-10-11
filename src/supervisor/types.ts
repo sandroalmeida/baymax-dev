@@ -67,6 +67,8 @@ export interface ActiveProcess {
 }
 
 export interface HarnessExecutionResult {
+  /** Claude's estimated conversation total; resumed-turn accounting subtracts the prior total. */
+  reportedCostUsd?: number;
   exitCode: number;
   stdout: string;
   stderr: string;
@@ -104,6 +106,7 @@ export interface HarnessExecutionResult {
 
 /** The process an adapter is about to spawn. `env` holds only the variables Baymax added. */
 export interface HarnessInvocation {
+  connection?: import('../types/claudeConnection.js').ClaudeConnectionBinding;
   command: string;
   args: string[];
   cwd: string;
@@ -162,6 +165,10 @@ export interface HarnessAdapter {
 }
 
 export interface ClaudeAdapterOptions {
+  connection?: string;
+  connectionBinding?: import('../types/claudeConnection.js').ClaudeConnectionBinding;
+  /** Trusted runtime injection; null only for offline CLI protocol fixtures. */
+  connectionRegistry?: import('./claudeConnections.js').ClaudeConnectionRegistry | null;
   binaryPath?: string;
   model?: string;
   reasoningEffort?: 'low' | 'medium' | 'high' | string;

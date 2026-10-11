@@ -892,8 +892,8 @@ describe('Reply to the agent from the halt modal (#M8.4·2)', () => {
       ],
       [
         'the harness cannot continue a session',
-        [halted({ harness: 'opencode' })],
-        'opencode sessions cannot be continued',
+        [halted({ harness: 'unknown' })],
+        'unknown sessions cannot be continued',
       ],
     ];
     for (const [name, executions, why] of unavailable) {

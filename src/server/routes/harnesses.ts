@@ -118,9 +118,21 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
   /** POST /api/harnesses/models/refresh — asks every source again, then returns the catalog. */
   app.post(
     '/api/harnesses/models/refresh',
-    async (_request: FastifyRequest, reply: FastifyReply) => {
+    async (request: FastifyRequest, reply: FastifyReply) => {
       if (!app.db) return noDatabase(reply);
-      const catalog = await refreshModelCatalog(app.db.getDatabase(), app.modelDiscovery);
+      const input = z
+        .object({ automatic: z.boolean().optional() })
+        .strict()
+        .safeParse(request.body ?? {});
+      if (!input.success)
+        return reply
+          .status(400)
+          .send({ error: { message: 'Expected an optional automatic boolean' } });
+      const catalog = await refreshModelCatalog(
+        app.db.getDatabase(),
+        app.modelDiscovery,
+        input.data.automatic === true,
+      );
       return reply.status(200).send({ data: catalog });
     },
   );

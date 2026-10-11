@@ -4,7 +4,13 @@ import { probeAllHomeLabServers } from '../../supervisor/homelabProbe.js';
 import { z } from 'zod';
 import { HarnessModelStore } from '../../db/harnessModels.js';
 import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator/phases/refine.js';
-import { getModelCatalog, refreshModelCatalog } from '../../supervisor/modelDiscovery.js';
+import { HomeLabServerStore } from '../../db/homeLabServers.js';
+import {
+  getModelCatalog,
+  refreshModelCatalog,
+  refreshHomeLabServers,
+  affectedHomeLabPipelines,
+} from '../../supervisor/modelDiscovery.js';
 import { verifyCatalogModel } from '../../supervisor/modelVerification.js';
 import { agyEffortProblem } from '../../types/agy.js';
 import { openCodeModelProblem, openCodeSettingProblem } from '../../supervisor/opencodeModels.js';
@@ -22,7 +28,9 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
   };
 
   const homelabHealthHandler = async (_request: FastifyRequest, reply: FastifyReply) => {
-    const summary = await probeAllHomeLabServers();
+    const summary = app.db
+      ? await refreshHomeLabServers(app.db.getDatabase(), app.modelDiscovery?.homelab)
+      : await probeAllHomeLabServers();
     return reply.status(200).send(summary);
   };
 
@@ -38,6 +46,49 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         statusCode: 500,
       },
     });
+
+  app.get('/api/homelab/servers', async (_request, reply) => {
+    if (!app.db) return noDatabase(reply);
+    return { data: new HomeLabServerStore(app.db.getDatabase()).list() };
+  });
+  const serverSchema = z
+    .object({
+      id: z.string().optional(),
+      name: z.string().min(1),
+      url: z.string().url(),
+    })
+    .strict();
+  const saveServer =
+    (create: boolean) =>
+    async (request: FastifyRequest<{ Params: { id?: string } }>, reply: FastifyReply) => {
+      if (!app.db) return noDatabase(reply);
+      const parsed = serverSchema.safeParse(request.body);
+      if (!parsed.success || (!create && parsed.data.id !== undefined))
+        return reply.status(400).send({
+          error: { message: 'Expected a server name and HTTP(S) URL; IDs cannot be edited' },
+        });
+      try {
+        const store = new HomeLabServerStore(app.db.getDatabase());
+        const server = store.save(
+          create ? (parsed.data.id ?? '') : (request.params.id ?? ''),
+          parsed.data.name,
+          parsed.data.url,
+          create,
+        );
+        return reply.status(create ? 201 : 200).send({ data: server });
+      } catch (error) {
+        return reply
+          .status(400)
+          .send({ error: { message: error instanceof Error ? error.message : 'Invalid server' } });
+      }
+    };
+  app.post('/api/homelab/servers', saveServer(true));
+  app.put('/api/homelab/servers/:id', saveServer(false));
+  app.post('/api/homelab/refresh', async (_request, reply) => {
+    if (!app.db) return noDatabase(reply);
+    const summary = await refreshHomeLabServers(app.db.getDatabase(), app.modelDiscovery?.homelab);
+    return { data: summary, affectedPipelines: affectedHomeLabPipelines(app.db.getDatabase()) };
+  });
 
   /** GET /api/harnesses/models — the model catalog: per harness, its efforts and models. */
   app.get('/api/harnesses/models', async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -91,6 +142,16 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
         badRequest(reply, problem);
         return null;
       }
+    }
+    const entry = app.db
+      ? new HarnessModelStore(app.db.getDatabase()).get(parsed.data.harness, parsed.data.model)
+      : null;
+    if (entry?.capabilities?.localRoute && entry.stale) {
+      badRequest(
+        reply,
+        'This server/model route is unavailable; refresh discovery and choose a current route',
+      );
+      return null;
     }
     return parsed.data;
   };

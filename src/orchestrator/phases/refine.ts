@@ -17,7 +17,7 @@ import {
 } from '../stageParameters.js';
 import {
   applyOutcomeReport,
-  parseOutcomeReport,
+  parseRequestedOutcomeReport,
   requestOutcomeReport,
   type OutcomeReport,
 } from '../outcomeReport.js';
@@ -191,11 +191,15 @@ export async function runRefinementPhase(
   };
 
   let report: OutcomeReport | null;
+  let invalidOutcome: boolean;
 
   try {
     const res = await adapter.execute(prompt, workingDirectory, executeOptions);
     // A run that was not asked gave no report, whatever its last message looks like.
-    report = request.requested ? parseOutcomeReport(res.structuredOutput) : null;
+    ({ report, invalid: invalidOutcome } = parseRequestedOutcomeReport(
+      request.requested,
+      res.structuredOutput,
+    ));
     executionResult = {
       exitCode: res.exitCode,
       stdout: res.stdout,
@@ -235,6 +239,7 @@ export async function runRefinementPhase(
         error: phaseTimeoutMessage('refine', executeOptions.timeoutMs),
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -257,6 +262,7 @@ export async function runRefinementPhase(
         error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -276,6 +282,7 @@ export async function runRefinementPhase(
         error: postDecision.message,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -292,6 +299,7 @@ export async function runRefinementPhase(
         durationMs,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -310,6 +318,7 @@ export async function runRefinementPhase(
         error: `Task status remained '${postDecision.taskStatus}' after refinement process completed with exit code 0`,
       },
       report,
+      invalidOutcome,
     );
   }
 
@@ -327,5 +336,6 @@ export async function runRefinementPhase(
       error: `Unexpected task status '${postDecision.taskStatus}' after refinement phase`,
     },
     report,
+    invalidOutcome,
   );
 }

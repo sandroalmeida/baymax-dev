@@ -51,6 +51,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
           db: options.db,
           haltSupervisor,
           multiplexer,
+          homeLabProbe: options.modelDiscovery?.homelab,
           // The start check reads the folders align writes.
           ...(options.skillAlignment?.homeDir
             ? { skillAlignment: { homeDir: options.skillAlignment.homeDir } }

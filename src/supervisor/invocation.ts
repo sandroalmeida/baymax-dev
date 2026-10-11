@@ -20,7 +20,11 @@ export function describeInvocation(
     if (value === undefined) continue;
     // Native inline configuration can contain a user's literal credential as well as references.
     env[name] =
-      SECRET_ENV_NAME.test(name) || name === 'OPENCODE_CONFIG_CONTENT' ? REDACTED_ENV_VALUE : value;
+      SECRET_ENV_NAME.test(name) ||
+      name === 'OPENCODE_CONFIG_CONTENT' ||
+      name === 'ANTHROPIC_CUSTOM_HEADERS'
+        ? REDACTED_ENV_VALUE
+        : value;
   }
   return { command, args: [...args], cwd, env };
 }

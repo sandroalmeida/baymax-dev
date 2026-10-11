@@ -9,6 +9,7 @@ import type { PipelineStageConfig } from '../db/types.js';
 import { resolveHarnessAdapter } from '../orchestrator/phases/refine.js';
 import { harnessFailureText } from './invocation.js';
 import type { HarnessAdapter } from './types.js';
+import { ClaudeConnectionRegistry, type ClaudeConnectionOptions } from './claudeConnections.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -20,6 +21,7 @@ export const DEFAULT_VERIFY_TIMEOUT_MS = 120_000;
 export const VERIFY_ERROR_LIMIT = 2048;
 
 export interface ModelVerificationOptions {
+  claude?: ClaudeConnectionOptions;
   /** Builds the adapter for the stage; defaults to the drain's own `resolveHarnessAdapter`. */
   adapterFactory?: (stage: PipelineStageConfig) => HarnessAdapter;
   timeoutMs?: number;
@@ -51,7 +53,14 @@ export async function runVerificationCall(
     // (src/supervisor/smoke.ts) already accounts for; an empty repository is enough.
     await execFileAsync('git', ['init', '-q', directory]);
     // Throws UnsupportedHarnessError for a harness Baymax cannot run (callers check first).
-    adapter = options.adapterFactory?.(stage) ?? resolveHarnessAdapter(stage, directory);
+    adapter =
+      options.adapterFactory?.(stage) ??
+      resolveHarnessAdapter(
+        stage,
+        directory,
+        undefined,
+        new ClaudeConnectionRegistry(options.claude),
+      );
     const started = Date.now();
     const local = stage.harness === 'homelab';
     const prompt = local
@@ -118,8 +127,20 @@ export async function verifyCatalogModel(
   const store = new HarnessModelStore(db);
   const entry = store.get(stage.harness, stage.model);
   const route = entry?.capabilities?.localRoute;
+  const claudeRoute = entry?.capabilities?.claudeRoute;
+  const registry = new ClaudeConnectionRegistry(options?.claude);
+  if (
+    claudeRoute &&
+    (entry?.stale || registry.revision(claudeRoute.connectionId) !== claudeRoute.revision)
+  )
+    throw new Error('Claude API connection/model changed; refresh discovery first');
   if (route && entry?.stale)
     throw new Error('This route is unavailable; refresh server discovery first');
+  const binding = claudeRoute
+    ? (await registry.prepare(claudeRoute.connectionId)).binding
+    : undefined;
+  if (claudeRoute && binding?.revision !== claudeRoute.revision)
+    throw new Error('Claude API connection changed before verification; refresh discovery');
   const execution = route
     ? {
         ...stage,
@@ -127,14 +148,23 @@ export async function verifyCatalogModel(
         model: route.apiModel,
         parameters: { server: route.serverId, endpointUrl: route.endpointUrl },
       }
-    : stage;
+    : claudeRoute
+      ? {
+          ...stage,
+          model: claudeRoute.apiModel,
+          parameters: { connection: claudeRoute.connectionId },
+          claudeConnection: binding,
+        }
+      : stage;
   const outcome = await runVerificationCall(execution, options);
   const current = store.get(stage.harness, stage.model)!;
   // A verification of an old endpoint cannot attest to a newly discovered route.
   if (
-    route &&
+    (route || claudeRoute) &&
     (current.stale || JSON.stringify(current.capabilities) !== JSON.stringify(entry?.capabilities))
   )
+    return current;
+  if (claudeRoute && registry.revision(claudeRoute.connectionId) !== claudeRoute.revision)
     return current;
   store.recordVerification(stage.harness, stage.model, outcome.passed, outcome.error, stage.effort);
   return store.get(stage.harness, stage.model)!;

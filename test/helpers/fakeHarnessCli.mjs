@@ -33,6 +33,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const [cli, ...args] = process.argv.slice(2);
+// Read-only auth is part of the production Claude connection preflight.
+if (cli === 'claude' && args.includes('auth') && args.includes('status')) {
+  const authControl =
+    process.env.BAYMAX_E2E_CONTROL && fs.existsSync(process.env.BAYMAX_E2E_CONTROL)
+      ? JSON.parse(fs.readFileSync(process.env.BAYMAX_E2E_CONTROL, 'utf8'))
+      : {};
+  console.log(
+    JSON.stringify({
+      loggedIn: true,
+      authMethod: 'claude.ai',
+      apiProvider: 'firstParty',
+      subscriptionType: 'max',
+      email: authControl.authEmail ?? 'fixture@example.test',
+      orgId: 'org-fixture',
+    }),
+  );
+  process.exit(0);
+}
 
 const HELP = {
   claude: [
@@ -306,6 +324,9 @@ if (cli === 'codex') {
     subtype: 'success',
     is_error: false,
     result: 'done',
+    ...(typeof scripted.reportedCostUsd === 'number'
+      ? { total_cost_usd: scripted.reportedCostUsd }
+      : {}),
     ...(scripted.noSession ? {} : { session_id: SESSION }),
     ...(outcomeReport === null ? {} : { structured_output: outcomeReport }),
     usage: {

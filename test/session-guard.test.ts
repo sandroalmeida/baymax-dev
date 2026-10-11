@@ -112,7 +112,7 @@ setTimeout(() => {
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   const adapters = [
-    ['claude', () => new ClaudeCodeAdapter()],
+    ['claude', () => new ClaudeCodeAdapter({ connectionRegistry: null })],
     ['codex', () => new CodexAdapter()],
   ] as const;
 

@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Add subscription and API Claude connections</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Add subscription and API Claude connections</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-add-anthropic-api-connection-to-claude.html"><code>task-add-anthropic-api-connection-to-claude.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 44 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+2515</span> / <span style="color:var(--bad)">−104</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Claude stages now select either the native subscription login or a named Anthropic API connection. API access uses private local credential references, a fixed workspace, a separate bare-mode Claude configuration and explicit aligned skills. Model discovery and verification are scoped to that connection. Task and session snapshots refuse authentication changes, and cost records distinguish subscription consumption from estimated API spend.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The owner uses Claude Max and also needs separately selectable API billing through the same installed Claude CLI. Inherited API keys or provider settings could otherwise redirect a subscription invocation, and model availability from one connection could be mistaken for availability on another.</p>
+  <ul><li>Existing pipelines keep native subscription authentication by default.</li><li>New API profiles are configured locally; HTTP stages can reference only stable IDs.</li><li>The authenticated API source joins the shared model refresh used by ADHOC·2.</li></ul>
+  <p><b>Implements:</b> <a href="../tasks/task-add-anthropic-api-connection-to-claude.html"><code>task-add-anthropic-api-connection-to-claude.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Claude invocations inherited authentication selectors without a deliberate billing connection.</li><li>The catalog had subscription aliases but no authenticated workspace-scoped Anthropic model source.</li><li>Sessions and cost estimates lacked an immutable Claude connection identity.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>API and subscription connections use isolated environments and native CLI authentication mechanisms.</li><li>Complete pagination records exact API IDs, capabilities, lifecycle, efforts and freshness; failed refreshes retain last-good data.</li><li>Execution details identify billing/workspace/budget, and replies preserve their original account and cost evidence.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per file actually changed. Show the old code and the new code
+    side by side — old on the left, new on the right — and drop review notes
+    right under the lines they're about.</p>
+
+  <ol class="steps">
+<li><h3><span class="file">src/db/claudeConnections.ts</span></h3><p>Reconcile only complete API listings per profile; retain last-success timestamps, exact model metadata and failed-refresh observations.</p></li>
+<li><h3><span class="file">src/db/migrations/023_claude_connections.ts</span></h3><p>Add reversible discovery and execution connection/cumulative-cost persistence.</p></li>
+<li><h3><span class="file">src/supervisor/claudeConnections.ts</span></h3><p>Resolve trusted local profiles and private credentials; isolate native authentication, workspace headers and bare-mode skills; bind account/revision, enforce budgets and sanitize streams/discovery errors.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="com">— new file —</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">230</span> <span class="add">    const revision = this.revision(connection);</span>
+<span class="ln">231</span> <span class="add">    if (</span>
+<span class="ln">232</span> <span class="add">      expected &amp;&amp;</span>
+<span class="ln">233</span> <span class="add">      (expected.id !== connection ||</span>
+<span class="ln">234</span> <span class="add">        expected.revision !== revision ||</span>
+<span class="ln">235</span> <span class="add">        expected.billingMode !== profile.billingMode)</span>
+<span class="ln">236</span> <span class="add">    )</span>
+<span class="ln">237</span> <span class="add">      throw new Error(</span>
+<span class="ln">238</span> <span class="add">        &#x27;Claude connection changed since this task/session started; start a new task snapshot with the current connection&#x27;,</span>
+<span class="ln">239</span> <span class="add">      );</span>
+<span class="ln">240</span> <span class="add">    const env = isolatedClaudeEnv();</span>
+<span class="ln">241</span> <span class="add">    const configDirectory =</span></code></pre></div></div></li>
+<li><h3><span class="file">src/types/claudeConnection.ts</span></h3><p>Define the non-secret frozen connection identity and connection-scoped catalog keys.</p></li>
+<li><h3><span class="file">test/claude-connections.test.ts</span></h3><p>Cover default Max isolation, API headers/bare skills/budgets, private-file/path guards, native account/profile rotation, stream redaction, pagination/partial failures/metadata, scoped validation, cost persistence and rollback.</p></li>
+<li><h3><span class="file">test/ui-claude-connections.test.tsx</span></h3><p>Exercise all four connection selectors, scoped model verification, parameter preservation, incompatible effort clearing and failed discovery freshness.</p></li>
+<li><h3><span class="file">ui/src/components/ClaudeConnectionsView.tsx</span></h3><p>Display profile billing, discovery errors, workspace, budget and last-successful freshness without credential controls.</p></li>
+<li><h3><span class="file">src/cost/ledger.ts</span></h3><p>Keep subscription consumption separate from direct API charges and mark API cost estimates correctly.</p></li>
+<li><h3><span class="file">src/cost/types.ts</span></h3><p>Accept billing mode and the new turn’s native API cost estimate.</p></li>
+<li><h3><span class="file">src/db/executions.ts</span></h3><p>Store connection bindings and native cumulative cost alongside execution history.</p></li>
+<li><h3><span class="file">src/db/harnessModels.ts</span></h3><p>Keep API pipeline model registrations scoped to their connection and retain API route/lifecycle metadata.</p></li>
+<li><h3><span class="file">src/db/migrations/index.ts</span></h3><p>Register migration 023 in the normal forward/down migration sequence.</p></li>
+<li><h3><span class="file">src/db/pipelines.ts</span></h3><p>Validate stable connection selectors on effective inline and top-level stage parameters.</p></li>
+<li><h3><span class="file">src/db/types.ts</span></h3><p>Carry the internal resolved Claude connection with task pipeline snapshots.</p></li>
+<li><h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3><p>Freeze connection/account identity before snapshotting, recheck replies, retain originating execution bindings and attribute native API conversation cost deltas.</p></li>
+<li><h3><span class="file">src/orchestrator/phases/refine.ts</span></h3><p>Resolve Claude adapters with trusted registries and snapshot bindings; reject connection selectors on other harnesses.</p></li>
+<li><h3><span class="file">src/orchestrator/stageParameters.ts</span></h3><p>Allow only a stable connection ID through stage parameters; raw credentials/environments remain rejected.</p></li>
+<li><h3><span class="file">src/server/app.ts</span></h3><p>Use the same trusted connection configuration for discovery and queued execution.</p></li>
+<li><h3><span class="file">src/server/routes/harnesses.ts</span></h3><p>Expose safe connection metadata and validate scoped API verification against current profile revisions.</p></li>
+<li><h3><span class="file">src/server/routes/pipelines.ts</span></h3><p>Require current scoped API selections while preserving existing selections for unrelated edits; reject secret/authentication inputs.</p>
+<div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code>let entry = catalog.get(harness, model);</code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">158</span>         const profile = claudeConnections.profile(connection);
+<span class="ln">159</span>         if (profile.billingMode === &#x27;api&#x27;) {
+<span class="ln">160</span>           entry = catalog.get(&#x27;claude&#x27;, claudeModelKey(connection, model));
+<span class="ln">161</span>           const route = entry?.capabilities?.claudeRoute;
+<span class="ln">162</span>           if (
+<span class="ln">163</span>             !route ||
+<span class="ln">164</span>             entry?.stale ||</code></pre></div></div>
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">src/server/routes/pipelines.ts:177</span></div>
+  <p><b>Legacy subscription identity and canonical API routes verified</b></p>
+  <p>The subscription lookup preserves the saved <code>claude-code</code> row before applying a canonical fallback, so failed verification on that legacy row cannot be hidden by a successful canonical row. API registration, validation and UI capability selection use the canonical connection-scoped row. Reviewed and independently ran the regressions for all four legacy effort edits, both API harness spellings and authoritative empty API effort lists. The round-one alias blocker is resolved.</p>
+</div>
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review · round 1</span> <span class="rn-loc">src/server/routes/pipelines.ts:159</span></div>
+  <p><b>[SAME-CLASS] Preserve supported Claude aliases in catalog validation (P2)</b></p>
+  <p><code>registerPipelineModels()</code> still stores a supported <code>claude-code</code> stage under that harness key (<code>src/db/harnessModels.ts:194</code>), while this new lookup always selects <code>claude</code>. An in-memory migrated database with a legacy <code>claude-code / legacy-only</code> pipeline registers the alias entry but no canonical entry; <code>catalogModelProblem(models, { refine: { effort: 'low' } }, existing)</code> now returns “model is not in the claude-code model catalog; register it first.” Before this change, effort-only edits skipped this catalog recheck, and identity changes looked under the supplied supported harness. The new UI also reads Claude model choices from the canonical catalog, so registration and consumption need one consistent alias policy while retaining saved pipeline compatibility.</p>
+  <p>Use consistent Claude harness identity at registration, catalog lookup and verification, or deliberately preserve/fallback to supported legacy entries. Add regression coverage for a pre-existing alias pipeline and its effort-only edit. Same defect set: one demonstrated registration/lookup mismatch at two locations, applied to all four phase slots (three further instances beyond refine). Covering the shared alias boundary and all four consumers does not meaningfully grow this report's compatibility scope.</p>
+<div class="rn-reply"><div class="rn-head"><span class="rn-author">Author · rework 1</span></div><p>Fixed in src/server/routes/pipelines.ts: subscription validation retains the exact saved harness catalog entry, including its verification history, with a canonical fallback when needed. API validation and pipeline registration use the canonical connection-scoped identity. PipelineEditor displays legacy subscription entries and retains canonical API capabilities. All four legacy effort edits persist successfully; failed legacy verification remains blocking even when a canonical row passed. Added a canonical API alias registration regression and an authoritative API-effort regression.</p></div>
+</div></li>
+<li><h3><span class="file">src/supervisor/adapters/claude.ts</span></h3><p>Prepare the selected connection before launch, supervise native auth with deadlines/cancellation, redact outputs and retain reported conversation estimates.</p><div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code><span class="ln">109</span> <span class="del">    const binary = options?.binaryPath ?? this.options.binaryPath ?? &#x27;claude&#x27;;</span>
+<span class="ln">110</span> <span class="del">    const args = this.buildArgs(prompt, options);</span>
+<span class="ln">111</span> <span class="del">    const timeoutMs = options?.timeoutMs ?? this.options.timeoutMs;</span>
+<span class="ln">112</span> <span class="del">    const env = { ...CLAUDE_HEADLESS_ENV, ...options?.env };</span>
+<span class="ln">113</span> <span class="del">    options?.onInvocation?.(describeInvocation(binary, args, cwd, env));</span>
+<span class="ln">114</span> <span class="del"></span>
+<span class="ln">115</span> <span class="del">    const session = new ResumedSessionGuard(options?.resumeSessionId);</span>
+<span class="ln">116</span> <span class="del">    // Listeners get readable text rendered from the events, never the raw JSON lines.</span>
+<span class="ln">117</span> <span class="del">    const events = new HarnessEventStream(createClaudeEventParser(), {</span></code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">114</span> <span class="add">    const binary = options?.binaryPath ?? this.options.binaryPath ?? &#x27;claude&#x27;;</span>
+<span class="ln">115</span> <span class="add">    let args = this.buildArgs(prompt, options);</span>
+<span class="ln">116</span> <span class="add">    const timeoutMs = options?.timeoutMs ?? this.options.timeoutMs;</span>
+<span class="ln">117</span> <span class="add">    const started = Date.now();</span>
+<span class="ln">118</span> <span class="add">    const cancellationRevision = this.supervisor.getCancellationRevision();</span>
+<span class="ln">119</span> <span class="add">    const registry =</span>
+<span class="ln">120</span> <span class="add">      this.options.connectionRegistry === null</span>
+<span class="ln">121</span> <span class="add">        ? null</span>
+<span class="ln">122</span> <span class="add">        : (this.options.connectionRegistry ?? new ClaudeConnectionRegistry());</span>
+<span class="ln">123</span> <span class="add">    const connection = registry</span>
+<span class="ln">124</span> <span class="add">      ? await registry.prepare(</span>
+<span class="ln">125</span> <span class="add">          this.options.connection,</span>
+<span class="ln">126</span> <span class="add">          binary,</span>
+<span class="ln">127</span> <span class="add">          Math.min(timeoutMs ?? 10_000, 10_000),</span>
+<span class="ln">128</span> <span class="add">          this.options.connectionBinding,</span>
+<span class="ln">129</span> <span class="add">          supervisedClaudeAuth(this.supervisor, cwd),</span>
+<span class="ln">130</span> <span class="add">        )</span>
+<span class="ln">131</span> <span class="add">      : undefined;</span>
+<span class="ln">132</span> <span class="add">    if (this.supervisor.getCancellationRevision() !== cancellationRevision)</span>
+<span class="ln">133</span> <span class="add">      throw new Error(&#x27;Claude execution canceled during authentication&#x27;);</span>
+<span class="ln">134</span> <span class="add">    if (timeoutMs !== undefined &amp;&amp; Date.now() - started &gt;= timeoutMs)</span>
+<span class="ln">135</span> <span class="add">      throw new Error(&#x27;Claude phase timed out during authentication&#x27;);</span>
+<span class="ln">136</span> <span class="add">    if (connection)</span>
+<span class="ln">137</span> <span class="add">      args = [</span>
+<span class="ln">138</span> <span class="add">        ...connection.args,</span>
+<span class="ln">139</span> <span class="add">        ...(connection.binding.billingMode === &#x27;api&#x27; ? [&#x27;--add-dir&#x27;, cwd] : []),</span>
+<span class="ln">140</span> <span class="add">        ...args,</span>
+<span class="ln">141</span> <span class="add">      ];</span></code></pre></div></div></li>
+<li><h3><span class="file">src/supervisor/invocation.ts</span></h3><p>Redact custom authentication headers as well as key/token variables in invocation records.</p></li>
+<li><h3><span class="file">src/supervisor/modelDiscovery.ts</span></h3><p>Join authenticated API discovery to shared refresh and invalidate stale connection verification without disabling other catalog sources.</p></li>
+<li><h3><span class="file">src/supervisor/modelVerification.ts</span></h3><p>Verify exact API model IDs and efforts through the selected frozen connection; older revision results cannot attest to a changed connection.</p></li>
+<li><h3><span class="file">src/supervisor/types.ts</span></h3><p>Extend trusted adapter options and execution/invocation metadata with connection and cost evidence.</p></li>
+<li><h3><span class="file">test/claude-adapter.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/e2e-supervisor-smoke.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/execution-records-drain.test.ts</span></h3><p>Prove immutable API task snapshots, cost recording and refusal before phase launch after workspace edits; retain offline adapter fixtures.</p></li>
+<li><h3><span class="file">test/execution-store.test.ts</span></h3><p>Include the new connection and reported-cost columns in current execution schema expectations.</p></li>
+<li><h3><span class="file">test/harness-events-drain.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/harness-events.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/harness-failure-text.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/harness-invocation-record.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/helpers/fakeHarnessCli.mjs</span></h3><p>Teach the supervised CLI fixture read-only subscription auth identity and native cumulative API cost result fields.</p></li>
+<li><h3><span class="file">test/missing-cli-error-handling.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/model-verification.test.ts</span></h3><p>Have the real adapter’s offline Claude executable answer the new native authentication preflight.</p></li>
+<li><h3><span class="file">test/release-gate-e2e.test.ts</span></h3><p>Prove native account-change refusal and API session identity/cost deltas after pipeline edits through the real queue and adapters; update exact native argv assertions.</p></li>
+<li><h3><span class="file">test/session-guard.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/stage-sandbox-drain.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">test/stage-sandbox.test.ts</span></h3><p>Exercise current-store migration 023 and roll it back before checking the older sandbox migration.</p></li>
+<li><h3><span class="file">test/transcript-drain.test.ts</span></h3><p>Keep the existing offline Claude adapter fixture isolated from owner authentication while preserving its execution/event/session assertions.</p></li>
+<li><h3><span class="file">ui/src/components/HarnessRegistryView.tsx</span></h3><p>Show Claude connections alongside existing native CLI and home-lab registry entries.</p></li>
+<li><h3><span class="file">ui/src/components/PipelineEditor.tsx</span></h3><p>Select a connection before its models; preserve effective parameters, scope verification and effort choices, clear incompatible inherited efforts and display billing/budget/lifecycle status.</p>
+<div class="diff-split"><div class="ds-col ds-old"><div class="ds-h">Before</div><pre><code>// A model change carried no replacement parameter object.
+const stageBody = (stage: StageForm) =&gt; ({
+  harness: stage.harness,
+  model: stage.model.trim(),
+  ...(stage.effort ? { effort: stage.effort } : {}),
+  ...(stage.sandbox ? { sandbox: stage.sandbox } : {}),
+});</code></pre></div><div class="ds-col ds-new"><div class="ds-h">After</div><pre><code><span class="ln">291</span>       (now.connection ?? &#x27;subscription&#x27;) !== (was.connection ?? &#x27;subscription&#x27;) ||
+<span class="ln">292</span>       (now.harness !== was.harness &amp;&amp; Boolean(stageParameters(original, name).connection)) ||
+<span class="ln">293</span>       ((now.harness !== was.harness || now.model !== was.model) &amp;&amp;
+<span class="ln">294</span>         [&#x27;claude&#x27;, &#x27;claude-code&#x27;].includes(now.harness.toLowerCase()) &amp;&amp;
+<span class="ln">295</span>         (now.connection ?? &#x27;subscription&#x27;) !== &#x27;subscription&#x27;)
+<span class="ln">296</span>     ) {
+<span class="ln">297</span>       const parameters = Object.fromEntries(
+<span class="ln">298</span>         Object.entries(stageParameters(original, name)).filter(
+<span class="ln">299</span>           ([key]) =&gt;
+<span class="ln">300</span>             key !== &#x27;connection&#x27; &amp;&amp;
+<span class="ln">301</span>             (![&#x27;claude&#x27;, &#x27;claude-code&#x27;].includes(now.harness.toLowerCase()) ||</code></pre></div></div>
+<div class="review-note review-note--praise">
+  <div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:291</span></div>
+  <p><b>Saved API deadlines survive model changes</b></p>
+  <p>The serializer now merges the complete effective saved parameters when an API model changes, and the persisted-store regressions cover all four phases, both supported Claude harness names and inline/top-level parameter sources. The phase runners pass that saved deadline to the real adapter, which subtracts authentication time before spawning. An additional independent offline process probe with an active API registry stopped a hanging child at its 200ms deadline and left no active child. The round-one deadline blocker is resolved.</p>
+</div>
+<div class="review-note review-note--resolved">
+  <div class="rn-head"><span class="rn-author">Review · round 1</span> <span class="rn-loc">ui/src/components/PipelineEditor.tsx:203</span></div>
+  <p><b>[SAME-CLASS] Keep the saved API deadline when changing models (P2)</b></p>
+  <p>For an existing stage with <code>parameters: { connection: 'api', timeoutMs: 4000 }</code>, changing only <code>api-old</code> to <code>api-new</code> produces <code>{ refine: { harness: 'claude', model: 'api-new', parameters: { connection: 'api' } } }</code>. Because the connection did not change, the parameter-preserving branch at lines 275–296 does not run. <code>PipelineStore.updatePipeline()</code> replaces the parameter object, and the saved stage becomes <code>{ connection: 'api' }</code>; its four-second process limit consequently reverts to the one-hour phase default. The native spending budget remains a separate estimate and does not preserve this deadline.</p>
+  <p>For every existing API model edit, either omit unchanged parameters or merge the complete effective saved parameters before writing the connection selector. Add a regression that applies the resulting request through the store/HTTP update and asserts the saved timeout. Same defect set: the shared serializer serves refine, implement, review and rework (three further phase instances beyond the reproduced refine edit). Fixing it and covering all four does not meaningfully grow scope.</p>
+<div class="rn-reply"><div class="rn-head"><span class="rn-author">Author · rework 1</span></div><p>Fixed in ui/src/components/PipelineEditor.tsx: model/harness changes on an API connection run the same full effective-parameter merge as connection changes. The serializer preserves timeoutMs while updating the selector. Sixteen regressions apply model-edit requests through PipelineStore for both Claude harness names, all four phases, and inline/top-level parameter sources, retaining the saved 4000ms deadline.</p></div>
+</div></li>
+<li><h3><span class="file">ui/src/components/RunDetailsView.tsx</span></h3><p>Display connection/workspace/budget and native cumulative conversation estimates in run details.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Authentication and immutable identity</h3>
+      <p>Check environment precedence, native Keychain namespace, explicit API skill access, account/profile changes and cancellation before another child can launch. No native OAuth material is read or copied.</p>
+    </div>
+    <div class="card">
+      <h3>② Discovery and cost attribution</h3>
+      <p>Only complete, current-revision listings retire models. API verification must use its exact workspace/model/effort. Native reported costs are cumulative conversation estimates; replies attribute only the new turn, and subscription consumption never becomes an API charge.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+<tr><td>AC1: explicit API and subscription execution</td><td>Connection UI/queue fixtures pass. Native Claude 2.1.296 live API and Max probes each moved a disposable report Open→Ready using native Read/Edit and returned a completed structured outcome.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+<tr><td>AC2: scoped API discovery</td><td>Authenticated 14-model Default-workspace list; pagination, late-page failures, revisions, lifecycle/capabilities/efforts, private-key guards and scoped verification tested. Shared refresh includes this API source.</td><td><span class="badge badge--good">Pass</span></td></tr>
+<tr><td>AC3: sessions, transcripts, costs and limits</td><td>Live API phase and reply shared one session: cumulative $0.000632795→$0.000879510, delta $0.000246715. Deadline120s and estimated budget$0.50 per invocation. Queue fixture0.016−0.010=$0.006; pipeline edits preserved original API binding.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+<tr><td>AC4: regression and error boundaries</td><td>32 connection fixtures, five UI fixtures, native account-change HTTP409 refusal, queue profile-change refusal, exact native protocol/schema updates and credential leak scan passed. No real credential occurrence across changed files and live evidence/transcripts.</td><td><span class="badge badge--good">Pass</span></td></tr>
+<tr><td>Full local CI</td><td>Test Files  141 passed (141); Tests  2317 passed (2317). Typecheck, lint, format, production build and tests all pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+<tr><td>Rework round1</td><td>60 focused tests; full CI141 files /2340 tests, including persisted deadlines in all phase slots, legacy alias verification and canonical API capabilities.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+  <p>Committed to <code>main</code> 2026-10-11 after independent review; manual QA waived by the authorized catalog loop.</p>
+  <div class="callout callout--good">
+    <b>Review 2026-10-11 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings remain. Both round-one regressions are resolved and the complete acceptance scope has supporting implementation, automated checks and bounded native receipts. Report promoted to QA; this review changed only the report and writeup, and committed nothing.</p>
+  </div>
+  <div class="callout callout--good"><b>Review feedback addressed 2026-10-11</b><p>Two blocker notes fixed and the general validation note answered. All four phase consumers are covered; full local CI passes 141 files / 2340 tests. Fixes remain uncommitted; ready for independent re-review.</p></div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-10 — confidence 85 — Changes requested</b>
+    <p>Two blocking compatibility/control regressions are reproduced inline. Full CI is green, but those cases are absent from its coverage. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review · round 2</span> <span class="rn-loc">general</span></div>
+    <p><b>Acceptance coverage, independent validation and assumptions</b></p>
+    <p>Reviewed the full tracked implementation/test diff and all seven new implementation/test files against all four checked acceptance criteria. AC1 has deliberate API/subscription selection, isolated authentication and no billing fallback; AC2 has authenticated complete pagination, shared refresh, current-revision metadata and connection-scoped verification; AC3 has structured events/transcripts, immutable task/session bindings, native estimated budgets, persisted process deadlines and cumulative conversation-cost deltas; AC4 has credential/profile/workspace/account-change refusals, redaction and regression/error coverage. No checked criterion lacks supporting code or evidence.</p>
+    <p>Independent <code>npm run ci</code> passed typecheck, lint, formatting, production build and 141 test files / 2340 tests (Vitest 201.54s; whole command 226.47s). The launcher used dedicated temporary <code>BAYMAX_HOME</code>, <code>BAYMAX_AGENTS_HOME</code> and <code>BAYMAX_DB_PATH</code>; the repository's Vitest configuration also uses its own temporary Baymax defaults. No owner live data was used. Runtime: Node 25.2.1 / npm 11.17.0, allowed by the package's Node &gt;=22 engine. The README's pinned Node 22 was not independently exercised. Log: <code>/tmp/baymax-claude-api-review-round2-ci.log</code>. <code>git diff --check</code> passed.</p>
+    <p>Additional offline probes used the freshly compiled real adapter and supervisor with disposable credentials and executables. A hanging API child timed out at a 200ms bound (204ms measured including cleanup), with zero active children afterwards. Killing the supervised native-auth process prevented any phase invocation. Receipt: <code>/tmp/baymax-claude-api-review-round2-probes.json</code>. The persisted deadline and alias regressions ran in full CI; previous inline notes and author replies remain intact.</p>
+    <p>Re-inspected the authorized private API and subscription live receipts without reading any key value, native OAuth file or Keychain material. Both Claude Code 2.1.296 phases reached Ready with completed structured results and Read/Edit tools; their replies completed in the same session with unchanged connection bindings. API auth was reported as <code>ANTHROPIC_API_KEY</code>; invocation keys and workspace headers were redacted. API native totals were $0.000632795 → $0.000879510, with $0.000246715 new-turn spend, at a 120s deadline and $0.50 estimated invocation budget. Subscription init reported no API key source. These existing receipts satisfy the live requirement; no further paid calls were made.</p>
+    <p>Assumptions remain the refined owner's contract: local connection profiles are trusted configuration; HTTP callers select stable IDs; native authentication stays with the CLI; an API budget is an invocation estimate that may overshoot, rather than an account-wide cap. Rechecked primary <a href="https://code.claude.com/docs/en/authentication">authentication</a>, <a href="https://code.claude.com/docs/en/cli-reference">bare-mode and budget</a>, and <a href="https://platform.claude.com/docs/en/api/models/list">pagination and model-capability</a> documentation. Confidence 93 reflects verified scope and resolved blockers while retaining the native-version, budget-estimate and Node-version validation limits. No new follow-up defect or human-input ambiguity was identified.</p>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review · round 1</span> <span class="rn-loc">general</span></div>
+    <p><b>[SAME-CLASS] Validation, acceptance coverage and assumptions</b></p>
+    <p>The checked criteria have supporting code and receipts: explicit API/subscription selection and scoped model discovery; immutable credential/profile/workspace/account bindings; redacted invocation/event/error handling; native structured phases, sessions, spending flags and cumulative cost deltas. The two reproduced regressions above prevent approving the deadline/compatibility portion of AC3–AC4. Their fixes require no product decision or scope expansion.</p>
+    <p>Independent <code>npm run ci</code> passed all typechecks, lint, formatting and production build checks, then 141 test files / 2317 tests in 211.08s. It ran with dedicated temporary <code>BAYMAX_HOME</code> and <code>BAYMAX_AGENTS_HOME</code> on the installed Node 25.2.1 / npm 11.17.0; the package permits Node &gt;=22, but this review did not claim a run on the README's pinned Node 22. Log: <code>/tmp/baymax-claude-api-review-ci-1.log</code>. <code>git diff --check</code> passed. Additional offline probes used the freshly built editor and an in-memory migrated database to reproduce both blockers without modifying implementation files.</p>
+    <p>Reviewed the authorized private live receipts without reading credentials or native OAuth/Keychain material. Claude Code 2.1.296's API phase reached Ready with completed structured output and Read/Edit tools; the reply completed on its saved connection with reported totals $0.000632795 → $0.000879510 and new-turn delta $0.000246715, at a 120s deadline and $0.50 estimated invocation budget. The separate subscription receipt also reached Ready and completed its reply with no API key source. These existing bounded receipts satisfy the live requirement; no further paid calls were made.</p>
+    <p>Assumptions follow the refined contract: local profile files are owner-trusted; the HTTP interface selects stable IDs; the API budget is the CLI's estimate and can overshoot. Rechecked primary <a href="https://code.claude.com/docs/en/authentication">authentication documentation</a>, <a href="https://code.claude.com/docs/en/cli-reference">CLI limits</a> and <a href="https://platform.claude.com/docs/en/api/models/list">model pagination documentation</a> against the implementation and supplied native evidence. Confidence is 85 because green broad checks do not cover these two demonstrated regressions.</p>
+  <div class="rn-reply"><div class="rn-head"><span class="rn-author">Author · rework 1</span></div><p>Both reproduced blockers are resolved with the inline replies and regression coverage above. The existing bounded native API and Max receipts still apply; no additional paid calls were needed. Focused connection/UI checks pass 60 tests. Fresh full npm run ci passes 141 files / 2340 tests with dedicated temporary BAYMAX_HOME and BAYMAX_AGENTS_HOME on the installed Node25.2.1 runtime. Log: /tmp/baymax-claude-api-rework-1-ci-2.log. No review note remains unanswered.</p></div>
+</div>
+  <h2>Rollout</h2>
+  <ul class="timeline"><li><span class="ts">Publish</span> Commit on main only after an independent review passes. Subscription remains the default and API connections require owner-local configuration.</li><li><span class="ts">Observe</span> Check profile/discovery status and selected billing/workspace in run details. Native budget is an estimate that may overshoot, not an account-wide cap.</li><li class="fix"><span class="ts">Rollback</span> Remove API choices from new tasks and roll back migration023 with the code rollback. Its down migration removes only the new connection table/columns; legacy execution and pipeline data remain.</li></ul>
+  <p>Owner-local API profile references are outside Git. Live receipts/transcripts are retained privately under <code>/tmp/baymax-claude-api-live-evidence.json</code>, <code>/tmp/baymax-claude-api-transcripts</code> and the corresponding subscription paths. The native Max configuration was not modified. Older sessions without a saved connection identity require a fresh retry; changed profiles/accounts require a new task snapshot.</p>
+
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-10</span>
+  </footer>
+</main>
+</body>
+</html>

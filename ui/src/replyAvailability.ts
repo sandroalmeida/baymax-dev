@@ -21,7 +21,7 @@ export function isReplyHalt(reason?: string): boolean {
 
 /** Whether a harness's CLI can continue a session; mirrors the server's `replyCommand`. */
 export function harnessContinuesSessions(harness: string): boolean {
-  return ['claude', 'claude-code', 'codex'].includes(harness.toLowerCase());
+  return ['claude', 'claude-code', 'codex', 'opencode', 'homelab'].includes(harness.toLowerCase());
 }
 
 /** What the check reads from a halt. */

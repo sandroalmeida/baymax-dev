@@ -357,7 +357,7 @@ export function createClaudeEventParser(): HarnessEventParser {
               outputTokens: count(usage.output_tokens),
             }
           : undefined,
-        ...(event.structured_output === undefined || event.structured_output === null
+        ...(event.structured_output === undefined
           ? {}
           : { structuredOutput: event.structured_output }),
         raw: event,

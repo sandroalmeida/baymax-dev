@@ -13,6 +13,11 @@ import { defaultHelpRunner, type HelpRunner } from './compatibility.js';
 import { UNSANDBOXED_MODES, sandboxModes } from '../types/sandbox.js';
 import { probeAllHomeLabServers } from './homelabProbe.js';
 import type { HomeLabProbeOptions } from './types.js';
+import {
+  defaultOpenCodeModelRunner,
+  parseOpenCodeModels,
+  type OpenCodeModelRunner,
+} from './opencodeModels.js';
 
 const execFileAsync = promisify(execFile);
 const defaultAgyRunner: HelpRunner = async (binary, args) => {
@@ -35,6 +40,7 @@ export interface ModelDiscoveryOptions {
   helpRunner?: HelpRunner;
   /** Runs the installed Antigravity CLI's read-only listing/help; injectable for fixtures. */
   agyRunner?: HelpRunner;
+  opencodeRunner?: OpenCodeModelRunner;
   /** Home-lab probe options (servers, fetch, timeout). */
   homelab?: HomeLabProbeOptions;
 }
@@ -160,6 +166,23 @@ export async function readAgyModels(run: HelpRunner): Promise<SourceReport> {
   }
 }
 
+export async function readOpenCodeModels(run: OpenCodeModelRunner): Promise<SourceReport> {
+  try {
+    return {
+      harness: 'opencode',
+      complete: true,
+      models: parseOpenCodeModels(await run('opencode', ['models', '--refresh', '--verbose'])),
+    };
+  } catch (error) {
+    return {
+      harness: 'opencode',
+      complete: false,
+      models: [],
+      error: `OpenCode discovery: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
 /** Models loaded on the home-lab servers; complete only when every server answered. */
 export async function readHomeLabModels(options?: HomeLabProbeOptions): Promise<SourceReport> {
   const summary = await probeAllHomeLabServers(options);
@@ -218,6 +241,7 @@ export async function refreshModelCatalog(
     ),
     readHomeLabModels(options.homelab),
     readAgyModels(options.agyRunner ?? options.helpRunner ?? defaultAgyRunner),
+    readOpenCodeModels(options.opencodeRunner ?? options.helpRunner ?? defaultOpenCodeModelRunner),
   ]);
   const store = new HarnessModelStore(db);
   for (const report of reports) {

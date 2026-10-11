@@ -79,6 +79,14 @@ API execution uses the installed Claude CLI with `--bare`, a separate private co
 
 Run details show connection, billing mode, workspace and estimated budget. The CLI's `total_cost_usd` is a conversation estimate including earlier resumed turns. Baymax retains that total, charges only the new turn's delta when previous evidence exists, and marks estimates accordingly. A missing prior total uses the existing token/rate-card estimate rather than attributing the entire conversation to the reply.
 
+### Model updates
+
+Baymax checks model availability in the background at startup and when the Pipelines tab or editor opens. Automatic checks are due 15 minutes after the last attempt, including failed attempts. Set `BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH=1` for offline deployments; an explicit daemon `modelDiscovery.automaticRefresh: false` also disables automatic checks. **Check for model updates** retries immediately, and concurrent requests share the same work.
+
+Native Claude discovery uses a metadata-only initialization with isolated subscription authentication, tools and session persistence disabled. Codex discovery uses the installed CLI's paginated `model/list`, retaining hidden model history and explicit upgrade targets. Codex freshness requires a recent upstream cache timestamp, not just the time Baymax checked. API connections, OpenCode providers and home-lab servers retain separate freshness, failure and new-model summaries; failed or partial listings preserve the last successful catalog.
+
+Suggestions use known model-family releases or source-supplied upgrade targets within the saved connection/provider/server. Local replacements are choices when a saved model disappears. Check and refresh leave pipeline selections intact. Open the editor, **Verify candidate** for the displayed model and effort, then **Apply** and **Save**. Verification runs a real harness call and may consume subscription or API usage. Refresh preserves unsaved edits; Apply changes only the selected phase's model and disclosed effort. Running tasks keep their saved snapshots.
+
 ## Quickstart
 
 Get up and running in under 5 minutes:

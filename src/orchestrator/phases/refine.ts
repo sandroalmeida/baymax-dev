@@ -5,6 +5,7 @@ import { ClaudeCodeAdapter } from '../../supervisor/adapters/claude.js';
 import { CodexAdapter } from '../../supervisor/adapters/codex.js';
 import { OpenCodeAdapter } from '../../supervisor/adapters/opencode.js';
 import { HomeLabAdapter } from '../../supervisor/adapters/homelab.js';
+import { effectiveHomeLabEndpoint } from '../../types/homeLabRoute.js';
 import { AgyAdapter } from '../../supervisor/adapters/agy.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { requireRepositoryDirectory } from '../repository.js';
@@ -72,7 +73,7 @@ export function resolveHarnessAdapter(
   }
 
   if (harness === 'opencode' || harness === 'homelab') {
-    const endpoint = params.endpoint ?? params.endpointUrl ?? params.baseUrl;
+    const endpoint = effectiveHomeLabEndpoint(params);
     const isHomeLab = harness === 'homelab' || Boolean(params.server) || Boolean(endpoint);
 
     if (isHomeLab) {

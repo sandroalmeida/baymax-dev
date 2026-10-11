@@ -11,6 +11,8 @@ export interface EditorCatalogModel {
   model: string;
   displayName?: string;
   efforts?: string[];
+  capabilities?: { provider: string; toolCall?: boolean; family?: string; releaseDate?: string };
+  verifiedEffort?: string | null;
   verificationStatus?: string;
   verificationError?: string;
   stale?: boolean;
@@ -37,6 +39,8 @@ export interface StageForm {
   sandbox?: string;
   /** The key of the skill the stage runs; absent means the phase's built-in. */
   skill?: string;
+  /** A deliberate native-provider choice replaces any previously saved local selectors. */
+  nativeProvider?: boolean;
 }
 
 /** The built-in skill of each phase; mirrors the server's list (`src/types/phaseSkills.ts`). */
@@ -149,6 +153,13 @@ const stageBody = (stage: StageForm) => ({
   ...(stage.sandbox ? { sandbox: stage.sandbox } : {}),
 });
 
+const LOCAL_SELECTORS = ['endpoint', 'endpointUrl', 'baseUrl', 'server'];
+const isNativeModel = (model: string) => /^[a-z0-9][a-z0-9._-]*\/[^\s]+$/i.test(model);
+const stageParameters = (pipeline: PipelineView | undefined, name: PipelineStageName) =>
+  pipeline?.[name]?.parameters ?? pipeline?.stageOverrides?.[name] ?? {};
+const hasLocalRoute = (parameters: Record<string, unknown>) =>
+  LOCAL_SELECTORS.some((key) => Boolean(parameters[key]));
+
 /**
  * The request body: everything for a new pipeline; for an edit, only what changed, so the
  * server's model rule never re-checks a stage the user left alone (#M7.2·2).
@@ -188,6 +199,9 @@ export function buildPipelineRequest(
       body[name] = {
         ...stageBody(now),
         ...(was.sandbox && !now.sandbox ? { sandbox: null } : {}),
+        ...(was.effort && !now.effort && ['opencode', 'homelab'].includes(now.harness.toLowerCase())
+          ? { effort: null }
+          : {}),
         ...skill,
       };
     } else {
@@ -195,9 +209,28 @@ export function buildPipelineRequest(
       // re-check a stage whose model is retired (it checks only stages that set harness or model).
       const patch: Record<string, unknown> = {};
       if (now.effort !== was.effort && now.effort) patch.effort = now.effort;
+      if (!now.effort && was.effort && ['opencode', 'homelab'].includes(now.harness.toLowerCase()))
+        patch.effort = null;
       if ((now.sandbox ?? '') !== (was.sandbox ?? '')) patch.sandbox = now.sandbox || null;
       Object.assign(patch, skill);
       if (Object.keys(patch).length > 0) body[name] = patch;
+    }
+    if (
+      now.harness.toLowerCase() === 'opencode' &&
+      isNativeModel(now.model) &&
+      (now.nativeProvider || now.harness !== was.harness || now.model !== was.model)
+    ) {
+      const parameters = stageParameters(original, name);
+      if (hasLocalRoute(parameters)) {
+        // Inline parameters replace the complete saved override for this phase. Keep its
+        // timeout while removing all aliases that would defeat a native provider choice.
+        body[name] = {
+          ...(body[name] as Record<string, unknown> | undefined),
+          parameters: Object.fromEntries(
+            Object.entries(parameters).filter(([key]) => !LOCAL_SELECTORS.includes(key)),
+          ),
+        };
+      }
     }
   }
   return body;
@@ -226,7 +259,7 @@ export const EFFORT_HARNESSES = ['claude', 'claude-code', 'codex', 'agy'];
 /**
  * One stage's version of `staleEffortProblem`. It is decided by harness, not by whether the
  * form shows effort choices: a codex model with no listed efforts (one registered in the editor)
- * would still have the saved effort passed to the CLI. OpenCode and home-lab adapters ignore it.
+ * would still have the saved effort passed to the CLI. OpenCode and home-lab edits can clear it.
  */
 export function stageStaleEffort(
   name: PipelineStageName,
@@ -300,6 +333,7 @@ export function PipelineEditor({
   const [newModel, setNewModel] = useState<Record<string, string>>({});
   const [registering, setRegistering] = useState<string | null>(null);
   const [registerStatus, setRegisterStatus] = useState<Record<string, string>>({});
+  const [providers, setProviders] = useState<Record<string, string>>({});
   const original = formFromPipeline(pipeline);
 
   const setStage = (name: PipelineStageName, patch: Partial<StageForm>) =>
@@ -310,12 +344,18 @@ export function PipelineEditor({
 
   const changeHarness = (name: PipelineStageName, harness: string) =>
     // The sandbox modes belong to the harness, so a saved one cannot carry over.
-    setStage(name, { harness, model: '', effort: '', sandbox: '' });
+    {
+      setProviders((current) => ({ ...current, [name]: '' }));
+      setStage(name, { harness, model: '', effort: '', sandbox: '', nativeProvider: false });
+    };
 
   const changeModel = (name: PipelineStageName, model: string) => {
     const allowed = effortOptions(catalog, form.stages[name].harness, model);
     const effort = allowed.includes(form.stages[name].effort) ? form.stages[name].effort : '';
-    setStage(name, { model, effort });
+    const nativeProvider =
+      form.stages[name].harness.toLowerCase() === 'opencode' && isNativeModel(model);
+    if (nativeProvider) setProviders((current) => ({ ...current, [name]: model.split('/')[0]! }));
+    setStage(name, { model, effort, nativeProvider });
   };
 
   const register = async (name: PipelineStageName) => {
@@ -344,6 +384,8 @@ export function PipelineEditor({
           [name]: `${model} failed: ${entry.verificationError ?? 'the harness rejected it'}`,
         }));
       } else {
+        if (harness === 'opencode')
+          setProviders((current) => ({ ...current, [name]: entry.model.split('/')[0]! }));
         // Select it only if the stage still has the harness the test ran on.
         setForm((current) =>
           current.stages[name].harness === harness
@@ -351,7 +393,12 @@ export function PipelineEditor({
                 ...current,
                 stages: {
                   ...current.stages,
-                  [name]: { ...current.stages[name], model: entry.model, effort: '' },
+                  [name]: {
+                    ...current.stages[name],
+                    model: entry.model,
+                    effort: '',
+                    nativeProvider: harness.toLowerCase() === 'opencode',
+                  },
                 },
               }
             : current,
@@ -433,7 +480,31 @@ export function PipelineEditor({
       )}
       {PIPELINE_STAGES.map((name) => {
         const stage = form.stages[name];
-        const models = modelOptions(catalog, stage.harness);
+        const hosted = stage.harness.toLowerCase() === 'opencode';
+        const local =
+          hosted &&
+          !stage.nativeProvider &&
+          stage.model === original.stages[name].model &&
+          stage.harness === original.stages[name].harness &&
+          hasLocalRoute(stageParameters(pipeline, name));
+        const allModels = modelOptions(catalog, stage.harness).filter(
+          (entry) => !hosted || isNativeModel(entry.model),
+        );
+        const provider = local
+          ? ''
+          : (providers[name] ?? (stage.model.includes('/') ? stage.model.split('/')[0]! : ''));
+        const providerIds = [
+          ...new Set(
+            allModels
+              .map((entry) => entry.capabilities?.provider ?? entry.model.split('/')[0]!)
+              .filter(Boolean),
+          ),
+        ];
+        if (provider && !providerIds.includes(provider)) providerIds.push(provider);
+        const models =
+          hosted && provider
+            ? allModels.filter((entry) => entry.model.startsWith(`${provider}/`))
+            : allModels;
         const efforts = effortOptions(catalog, stage.harness, stage.model);
         const sandboxes = sandboxOptions(catalog, stage.harness);
         const known = models.some((entry) => entry.model === stage.model);
@@ -459,6 +530,40 @@ export function PipelineEditor({
                 ))}
               </select>
             </label>
+            {hosted && (
+              <>
+                <label>
+                  Provider{' '}
+                  <select
+                    data-testid={`stage-${name}-provider`}
+                    value={provider}
+                    onChange={(event) => {
+                      setProviders((current) => ({ ...current, [name]: event.target.value }));
+                      setStage(name, { model: '', effort: '', nativeProvider: true });
+                    }}
+                  >
+                    <option value="">Choose a provider…</option>
+                    {providerIds.map((id) => (
+                      <option key={id} value={id}>
+                        {id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {local && (
+                  <p data-testid={`stage-${name}-local-route`}>
+                    This stage uses an explicit local route. Choosing a provider replaces its local
+                    routing settings.
+                  </p>
+                )}
+                <p data-testid={`stage-${name}-opencode-capabilities`}>
+                  OpenCode uses its native provider login or environment key. Configure a provider
+                  with opencode auth login, then refresh the model catalog. Structured outcome
+                  reports are unavailable in this CLI; phases use report badges. Session replies are
+                  supported.
+                </p>
+              </>
+            )}
             <label>
               Model{' '}
               <select
@@ -467,20 +572,39 @@ export function PipelineEditor({
                 onChange={(event) => changeModel(name, event.target.value)}
               >
                 <option value="">Choose a model…</option>
-                {keptRetired && <option value={stage.model}>{stage.model} (not in catalog)</option>}
-                {models.map((entry) => (
-                  <option
-                    key={entry.model}
-                    value={entry.model}
-                    disabled={entry.verificationStatus === 'failed'}
-                    title={entry.verificationError}
-                  >
-                    {entry.displayName ?? entry.model} ·{' '}
-                    {entry.verificationStatus === 'failed'
-                      ? `failed: ${entry.verificationError ?? 'rejected'}`
-                      : (entry.verificationStatus ?? 'unverified')}
+                {(local || keptRetired) && (
+                  <option value={stage.model}>
+                    {stage.model} ({local ? 'explicit local route' : 'not in catalog'})
                   </option>
-                ))}
+                )}
+                {models
+                  .filter((entry) => !local || entry.model !== stage.model)
+                  .map((entry) => (
+                    <option
+                      key={entry.model}
+                      value={entry.model}
+                      disabled={
+                        entry.verificationStatus === 'failed' ||
+                        entry.capabilities?.toolCall === false ||
+                        (hosted && entry.stale === true)
+                      }
+                      title={entry.verificationError}
+                    >
+                      {entry.displayName ?? entry.model} ·{' '}
+                      {hosted && entry.stale
+                        ? 'retired — unavailable in the current provider listing'
+                        : entry.verificationStatus === 'failed'
+                          ? `failed: ${entry.verificationError ?? 'rejected'}`
+                          : hosted &&
+                              entry.verificationStatus === 'verified' &&
+                              (entry.verifiedEffort ?? '') !== stage.effort
+                            ? 'unverified for this variant'
+                            : (entry.verificationStatus ?? 'unverified')}
+                      {hosted && entry.verificationStatus === 'verified'
+                        ? ` · ${entry.stale ? 'historically tested' : 'tested'} ${entry.verifiedEffort ?? 'CLI default'}`
+                        : ''}
+                    </option>
+                  ))}
               </select>
             </label>
             {efforts.length > 0 && (

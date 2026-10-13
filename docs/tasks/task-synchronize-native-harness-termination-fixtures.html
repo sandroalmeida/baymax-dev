@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Verify native termination after the fixture is ready to handle signals.</p>
     <div class="meta-row">
       <span><b>ID</b> — #ADHOC·12</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -23,8 +23,57 @@
     </div>
   </header>
 
+  <div class="callout callout--good"><b>Shipped 2026-10-13 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b></div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../pr-writeups/synchronize-native-harness-termination-fixtures-pr-writeup.html"><code>pr-writeups/synchronize-native-harness-termination-fixtures-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-13 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Second review, of the four-file bundle as it is on disk; every check was made again. All
+       seven criteria hold. <code>npm run ci</code> is green on this tree (145 files, 2431 tests,
+       Node 25.2.1). The five mutations of the test plan were made again in a copy of the tree: the
+       four that should fail do, where the writeup says, and with the allowance cut short all
+       eleven cases fail on their readiness line. Twelve copies of the four files at once, three
+       rounds: 0 failed of 36 in each file, where the files at <code>HEAD</code> failed in 1, 7 and
+       5 of 36 (<code>harness-invocation-record</code>, <code>phase-timeout</code>,
+       <code>supervisor</code>). Started together with the <code>HEAD</code> files, twenty-four
+       copies in all, those failed in 17, 21 and 13 of 24 runs and the changed files in none. The
+       twelve cases ran 1,584 times over all runs and none failed. The slowest stand-in start seen
+       at the report's stress is 0.63 s, a fifth of the 3000 ms allowance. The writeup has two
+       findings, and neither blocks: one more case of the same shape,
+       <code>test/halt-recovery-integration.test.ts</code> line 701 (a fixed 200 ms before an
+       abort), which holds at this report's stress (0 of 36) and is no reason to widen the report
+       again; and two other waits that give way only under heavier load. Not run: the suite on
+       Node 22.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Scope widened 2026-10-13 after the review below</b>
+    <p>The review passed the eleven cases and found a twelfth with the same race, in <code>test/supervisor.test.ts</code>, recommending it be fixed here before this ships. That case is now fixed in the working tree and the report is back in review, so that no code is committed unreviewed. See the reply under the finding in the PR writeup.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-13 — confidence 94 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>All six criteria hold. <code>npm run ci</code> is green on this tree (145 files, 2431 tests,
+       Node 25.2.1). The three mutations the writeup records were made again in a copy of the tree
+       and fail where it says, and with the allowance cut short all eleven cases fail on their
+       readiness line, so a late start names itself. Twelve copies at once, three rounds: 0 failed
+       of 36 in each file, twice. Run together with the files at <code>HEAD</code>, twenty-four
+       copies in all, <code>harness-invocation-record</code> and <code>phase-timeout</code> failed
+       in 19 and 21 of 24 runs on the <code>HEAD</code> files, and none of the eleven cases failed
+       on the changed ones. The slowest stand-in start seen under the report's stress is 0.77 s, a
+       quarter of the 3000 ms allowance. The writeup has one finding outside the eleven: the same race in
+       one more case, <code>test/supervisor.test.ts</code> lines 146&ndash;171 (a fixed 150 ms
+       before <code>SIGTERM</code>; 4 of 36 runs failed beside these files), which is worth adding
+       to this report before it ships. Not run: the suite on Node 22.</p>
+  </div>
+
   <h2>Summary</h2>
-<p>Synchronize the six native graceful-exit and forced-kill cases in the harness invocation-record fixture, or give them a defensible startup allowance. They must prove termination metadata after the stand-in CLI has installed its handlers rather than rely on an unsynchronized 400ms deadline. Refined 2026-10-13: the same unsynchronized 400ms deadline is in five more cases in two other test files, so the outcome covers all eleven &mdash; each case gets a startup allowance of seconds, and each asserts readiness evidence the stand-in writes only after its <code>SIGTERM</code> handler is installed.</p>
+<p>Synchronize the six native graceful-exit and forced-kill cases in the harness invocation-record fixture, or give them a defensible startup allowance. They must prove termination metadata after the stand-in CLI has installed its handlers rather than rely on an unsynchronized 400ms deadline. Refined 2026-10-13: the same unsynchronized 400ms deadline is in five more cases in two other test files, so the outcome covers all eleven &mdash; each case gets a startup allowance of seconds, and each asserts readiness evidence the stand-in writes only after its <code>SIGTERM</code> handler is installed. Widened again on 2026-10-13 after the first review: a twelfth case, in <code>test/supervisor.test.ts</code>, has the same race behind a fixed 150 ms sleep, and now waits for the child's readiness line.</p>
 
 
   <h2>Details</h2>
@@ -40,9 +89,10 @@ grep -rlE "process\.on\('SIGTERM'|SIGTERM" test</code></pre>
 <li><code>test/execution-records-drain.test.ts</code> lines 421&ndash;445 &mdash; one case (the stage limit of 400 ms set at line 195; the stand-in's handler at line 71). It asserts <code>exitCode: 0</code>, <code>signal: null</code> and the advanced badge.</li>
 </ul>
 <p>The other short limits are not this defect, because what they assert is true whether or not the stand-in had started: <code>codex-adapter.test.ts:236</code>, <code>claude-adapter.test.ts:319</code>, <code>opencode-adapter.test.ts:260</code>, <code>agy-adapter.test.ts:315</code>, <code>supervisor.test.ts:108</code>, <code>harness-invocation.test.ts:62</code> and <code>process-lifecycle-traps.test.ts:170</code> assert only <code>timedOut</code>, a non-zero exit or &ldquo;<code>SIGTERM</code> or <code>SIGKILL</code>&rdquo;; <code>opencode-execution-lifecycle.test.ts:102</code> asserts that nothing advanced. The rest are not process deadlines at all. They stay as they are. The report was filed for six cases; it is widened to eleven because the other five are the same race with the same 400 ms number, and fixing six would leave the one with a measured failure rate in place.</p>
+<p><b>A twelfth case, found by the first review (2026-10-13).</b> &ldquo;allows signal escalation and multiple signals to active process&rdquo; (<code>test/supervisor.test.ts</code>, lines 146&ndash;171 at <code>HEAD</code>) starts a child that ignores <code>SIGTERM</code>, sleeps a fixed 150 ms, sends <code>SIGTERM</code> and then <code>SIGKILL</code> itself, and expects <code>signal</code> to be <code>SIGKILL</code>. That holds only if Node reached the <code>process.on</code> line within 150 ms of the spawn. The scope check above missed it because it searched for <code>timeoutMs</code>, and this wait is a <code>setTimeout</code> before a <code>killProcess</code>. The reviewer counted every stand-in under <code>test/</code> that installs a signal handler (<code>grep -rnE "process\.on\(['\"]SIG|trap ['\"]" test</code>: 16 lines in 10 files) and read how each test times its signal; this is the only further instance. Here the test sends the signal itself, so it can be truly synchronized: the child prints a line after installing its handler and the test waits for that line on the supervisor's <code>stdout</code> event, as <code>test/process-lifecycle-traps.test.ts</code> lines 189&ndash;217 already do. No allowance is needed.</p>
 <p><b>Decision: a startup allowance plus asserted readiness evidence.</b> The filed text allows either; this uses both, so that a late start is both far less likely and, if it happens, named as such. ADHOC&middot;10 settled on 3000 ms for the same reason in <code>test/opencode-execution-lifecycle.test.ts:141</code> (&ldquo;the two-second startup margin avoids coupling this proof to subsecond scheduling&rdquo;).</p>
 <ul>
-<li><b>Area touched</b> — <code>test/harness-invocation-record.test.ts</code>, graceful-exit and forced-kill cases parameterized over Claude, Codex and OpenCode (six cases, and the <code>MOCK_CLI</code> stand-in at lines 33&ndash;48); <code>test/phase-timeout.test.ts</code>, the four time-limit cases and the <code>MOCK_CODEX</code> stand-in (lines 22&ndash;40); <code>test/execution-records-drain.test.ts</code>, the timed-out-phase case, the <code>hang</code> branch of <code>FAKE_CLI</code> (lines 70&ndash;73) and the stage limit at line 195. Test files only; nothing under <code>src/</code>.</li>
+<li><b>Area touched</b> — <code>test/harness-invocation-record.test.ts</code>, graceful-exit and forced-kill cases parameterized over Claude, Codex and OpenCode (six cases, and the <code>MOCK_CLI</code> stand-in at lines 33&ndash;48); <code>test/phase-timeout.test.ts</code>, the four time-limit cases and the <code>MOCK_CODEX</code> stand-in (lines 22&ndash;40); <code>test/execution-records-drain.test.ts</code>, the timed-out-phase case, the <code>hang</code> branch of <code>FAKE_CLI</code> (lines 70&ndash;73) and the stage limit at line 195. Also <code>test/supervisor.test.ts</code>, the signal-escalation case (the twelfth). Test files only; nothing under <code>src/</code>.</li>
 <li><b>Approach</b> — native handler-readiness evidence or a defensible startup allowance across all six cases. Refined, for all eleven: (1) In each stand-in, write a readiness mark only after the <code>process.on('SIGTERM', &hellip;)</code> line has run: a line on stdout where the test already reads stdout, a marker file beside the stand-in where a stdout line would get in the way of the adapter's event stream (<code>FAKE_CLI</code>). (2) Replace each 400 ms limit with one named allowance of 3000 ms per file, with a comment saying what it is for. (3) In each case assert the readiness mark as well as the existing termination assertions. (4) Give the cases in <code>harness-invocation-record.test.ts</code> and <code>phase-timeout.test.ts</code> an explicit test timeout (15 s): Vitest's default is 5 s, and a forced kill now ends about 3.5 s after spawn. The drain case already has 20 s. (5) Update the two asserted messages to the new limit: <code>phaseTimeoutMessage</code> (<code>src/orchestrator/stageParameters.ts:36</code>) writes a limit of one second or more as seconds, so <code>after its 400ms time limit</code> becomes <code>after its 3s time limit</code> at <code>phase-timeout.test.ts:90</code> and <code>execution-records-drain.test.ts:433</code>. (6) Run the mutation checks and the stress run in the acceptance criteria. If the stress run fails at 3000 ms, raise the allowance and say why in the writeup.</li>
 <li><b>Constraint</b> — preserve the <code>timedOut</code>, native exit and signal assertions that distinguish graceful termination from forced kill: the two <code>toMatchObject</code> blocks in <code>harness-invocation-record.test.ts</code> (<code>exitCode: 0, processExitCode: 0, signal: null, timedOut: true</code> and <code>exitCode: 124, processExitCode: null, signal: 'SIGKILL', timedOut: true</code>) stay as they are, and so does every assertion in the other two files except the limit's text in the message. The first line each stand-in prints, which the other cases in <code>harness-invocation-record.test.ts</code> parse, stays first. The millisecond form of the message stays covered by <code>opencode-execution-lifecycle.test.ts:106&ndash;108</code> (<code>100ms</code>), which this task does not touch. No product code changes.</li>
 <li><b>Cost</b> — each of the eleven cases now waits about 2.6 s longer, about 29 s of test time over three files that run in separate workers. The suite's wall time is set by <code>test/release-gate-e2e.test.ts</code> (about 150 s), so <code>npm run ci</code> should take about as long as before; the writeup records the before and after durations.</li>
@@ -51,12 +101,13 @@ grep -rlE "process\.on\('SIGTERM'|SIGTERM" test</code></pre>
 
   <h2>Acceptance criteria</h2>
 <ul class="checklist">
-<li><label><input type="checkbox" /> <span class="label-text">All six graceful-exit and forced-kill cases use native handler-readiness evidence or a defensible startup allowance before asserting termination behavior. Observable, for all eleven cases in the three files: no case passes a 400 ms limit any more (<code>grep -n "timeoutMs: 400" test/harness-invocation-record.test.ts test/phase-timeout.test.ts test/execution-records-drain.test.ts</code> prints nothing); each uses its file's named allowance; and each asserts a readiness mark that its stand-in writes only after the <code>SIGTERM</code> handler is installed.</span></label></li>
-<li><label><input type="checkbox" /> <span class="label-text">The readiness assertion bites: with the readiness write temporarily removed from each of the three stand-ins, the affected cases fail on that assertion; restored, they pass. The writeup records both runs for each file.</span></label></li>
-<li><label><input type="checkbox" /> <span class="label-text">Claude, Codex and OpenCode retain their timedOut, native exit and signal assertions for graceful exit and forced kill. Observable: <code>git diff</code> shows the two <code>toMatchObject</code> blocks unchanged, and they still tell the two endings apart &mdash; with the <code>hang-exit-0</code> handler temporarily changed to exit 3 the three graceful cases fail, and with the <code>hang-ignore</code> handler temporarily changed to exit 0 the three forced-kill cases fail; restored, all six pass. The writeup records the runs.</span></label></li>
-<li><label><input type="checkbox" /> <span class="label-text">In <code>test/phase-timeout.test.ts</code> and <code>test/execution-records-drain.test.ts</code> every existing assertion is kept; the only changed expectation is the limit's text in the timeout message (<code>3s</code>, or the text for the allowance finally chosen).</span></label></li>
-<li><label><input type="checkbox" /> <span class="label-text">The allowance holds under load: the three files run as twelve copies at once, three rounds (36 runs of each file), with no failed case. The writeup gives the command and the counts, and the counts of the same run on the files as they are at <code>HEAD</code>, whatever those are.</span></label></li>
-<li><label><input type="checkbox" /> <span class="label-text">The affected invocation-record suite and the complete default-worker npm run ci pipeline pass, with no worker override or test selection. Only the three test files change; if lint or format requires an edit elsewhere, that edit is named in the writeup and changes no behavior.</span></label></li>
+<li><label><input type="checkbox" checked /> <span class="label-text">All six graceful-exit and forced-kill cases use native handler-readiness evidence or a defensible startup allowance before asserting termination behavior. Observable, for all eleven cases in the three files: no case passes a 400 ms limit any more (<code>grep -n "timeoutMs: 400" test/harness-invocation-record.test.ts test/phase-timeout.test.ts test/execution-records-drain.test.ts</code> prints nothing); each uses its file's named allowance; and each asserts a readiness mark that its stand-in writes only after the <code>SIGTERM</code> handler is installed.</span></label></li>
+<li><label><input type="checkbox" checked /> <span class="label-text">The readiness assertion bites: with the readiness write temporarily removed from each of the three stand-ins, the affected cases fail on that assertion; restored, they pass. The writeup records both runs for each file.</span></label></li>
+<li><label><input type="checkbox" checked /> <span class="label-text">Claude, Codex and OpenCode retain their timedOut, native exit and signal assertions for graceful exit and forced kill. Observable: <code>git diff</code> shows the two <code>toMatchObject</code> blocks unchanged, and they still tell the two endings apart &mdash; with the <code>hang-exit-0</code> handler temporarily changed to exit 3 the three graceful cases fail, and with the <code>hang-ignore</code> handler temporarily changed to exit 0 the three forced-kill cases fail; restored, all six pass. The writeup records the runs.</span></label></li>
+<li><label><input type="checkbox" checked /> <span class="label-text">In <code>test/phase-timeout.test.ts</code> and <code>test/execution-records-drain.test.ts</code> every existing assertion is kept; the only changed expectation is the limit's text in the timeout message (<code>3s</code>, or the text for the allowance finally chosen).</span></label></li>
+<li><label><input type="checkbox" checked /> <span class="label-text">The allowance holds under load: the three files run as twelve copies at once, three rounds (36 runs of each file), with no failed case. The writeup gives the command and the counts, and the counts of the same run on the files as they are at <code>HEAD</code>, whatever those are.</span></label></li>
+<li><label><input type="checkbox" checked /> <span class="label-text">Added 2026-10-13 with the twelfth case: in <code>test/supervisor.test.ts</code> the signal-escalation case no longer sleeps a fixed time before its <code>SIGTERM</code>; it waits for a readiness line the child prints after installing its handler, and still expects <code>SIGKILL</code>. With that line temporarily removed from the child the case fails (it never sends the signal); restored, it passes. Under the stress above with this file added, it does not fail.</span></label></li>
+<li><label><input type="checkbox" checked /> <span class="label-text">The affected invocation-record suite and the complete default-worker npm run ci pipeline pass, with no worker override or test selection. Only the three test files change (four with <code>test/supervisor.test.ts</code>, since 2026-10-13); if lint or format requires an edit elsewhere, that edit is named in the writeup and changes no behavior.</span></label></li>
 </ul>
 
 

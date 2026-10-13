@@ -496,9 +496,14 @@ export function RunDetailsView({
                           >
                             <div className="run-reply-entry" data-testid={`run-reply-${turn.id}`}>
                               <h4>Reply sent to the agent</h4>
-                              <p className="run-reply-entry-note">
-                                The message as Baymax sent it: the owner&rsquo;s reply, then the
-                                outcome instruction Baymax adds to every prompt.
+                              <p
+                                className="run-reply-entry-note"
+                                data-testid={`run-reply-note-${turn.id}`}
+                              >
+                                The message as Baymax sent it: the owner&rsquo;s reply, followed by
+                                the outcome instruction only when the harness was asked for an
+                                outcome report. OpenCode and home-lab turns are sent the reply
+                                alone.
                               </p>
                               <pre data-testid={`run-reply-text-${turn.id}`}>
                                 {turn.args[turn.args.length - 1] ??

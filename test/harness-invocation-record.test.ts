@@ -26,9 +26,19 @@ const localModels = async (
 };
 
 /**
+ * The time limit of a run that is meant to hang. The supervisor counts it from the spawn, and the
+ * stand-in installs its SIGTERM handler only once Node has started, so the limit leaves seconds
+ * for that start: a signal that arrives first ends the process by its default action.
+ */
+const STARTUP_ALLOWANCE_MS = 3000;
+/** Printed by a hanging stand-in after its SIGTERM handler is installed, and never before. */
+const HANDLER_READY = 'sigterm-handler-ready';
+
+/**
  * A stand-in CLI. It prints what it was really spawned with, so a test can compare that with the
  * invocation the adapter reported. A prompt of `hang-exit-0` waits and exits 0 on SIGTERM, as
- * codex does; `hang-ignore` ignores SIGTERM, so only the supervisor's SIGKILL ends it.
+ * codex does; `hang-ignore` ignores SIGTERM, so only the supervisor's SIGKILL ends it. Both say
+ * when their handler is in place.
  */
 const MOCK_CLI = `#!/usr/bin/env node
 const args = process.argv.slice(2);
@@ -38,9 +48,11 @@ const env = Object.fromEntries(names.map((name) => [name, process.env[name] ?? n
 process.stdout.write(JSON.stringify({ args, cwd: process.cwd(), env }) + '\\n');
 if (prompt === 'hang-exit-0') {
   process.on('SIGTERM', () => process.exit(0));
+  process.stdout.write('${HANDLER_READY}\\n');
   setInterval(() => {}, 1000);
 } else if (prompt === 'hang-ignore') {
   process.on('SIGTERM', () => {});
+  process.stdout.write('${HANDLER_READY}\\n');
   setInterval(() => {}, 1000);
 } else if (prompt === 'fail') {
   process.exit(7);
@@ -276,28 +288,36 @@ describe('Harness adapters report their invocation and how the process ended (M8
 
     it('carries timedOut when the CLI exits 0 on SIGTERM', async () => {
       const adapter = create();
-      const result = await adapter.execute('hang-exit-0', tmpDir, { timeoutMs: 400 });
+      const result = await adapter.execute('hang-exit-0', tmpDir, {
+        timeoutMs: STARTUP_ALLOWANCE_MS,
+      });
       adapter.dispose();
 
+      // The handler was in place when the signal came: the exit below is the handler's own.
+      expect(result.stdout).toContain(HANDLER_READY);
       expect(result).toMatchObject({
         exitCode: 0,
         processExitCode: 0,
         signal: null,
         timedOut: true,
       });
-    });
+    }, 15_000);
 
     it('carries the signal and no process exit code when the kill ends it', async () => {
       const adapter = create();
-      const result = await adapter.execute('hang-ignore', tmpDir, { timeoutMs: 400 });
+      const result = await adapter.execute('hang-ignore', tmpDir, {
+        timeoutMs: STARTUP_ALLOWANCE_MS,
+      });
       adapter.dispose();
 
+      // The handler was in place when SIGTERM came, so the process ignored it and was killed.
+      expect(result.stdout).toContain(HANDLER_READY);
       expect(result).toMatchObject({
         exitCode: 124,
         processExitCode: null,
         signal: 'SIGKILL',
         timedOut: true,
       });
-    });
+    }, 15_000);
   });
 });

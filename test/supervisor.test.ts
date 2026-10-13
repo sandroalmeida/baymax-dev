@@ -149,12 +149,29 @@ describe('ProcessSupervisor Lifecycle & Execution', () => {
       spawnedId = info.id;
     });
 
-    const promise = supervisor.spawnProcess({
-      command: process.execPath,
-      args: ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)'],
+    // The child says when its SIGTERM handler is installed: a signal sent before that would end
+    // the process by its default action, and the SIGKILL below would find nothing to kill.
+    let output = '';
+    const handlerReady = new Promise<void>((resolve) => {
+      const onStdout = (chunk: string) => {
+        output += chunk;
+        if (output.includes('sigterm-handler-ready')) {
+          supervisor.off('stdout', onStdout);
+          resolve();
+        }
+      };
+      supervisor.on('stdout', onStdout);
     });
 
-    await new Promise((r) => setTimeout(r, 150));
+    const promise = supervisor.spawnProcess({
+      command: process.execPath,
+      args: [
+        '-e',
+        'process.on("SIGTERM", () => {}); console.log("sigterm-handler-ready"); setInterval(() => {}, 1000)',
+      ],
+    });
+
+    await handlerReady;
     expect(spawnedId).not.toBeNull();
 
     // Send SIGTERM (ignored by child)
@@ -168,7 +185,7 @@ describe('ProcessSupervisor Lifecycle & Execution', () => {
     const result = await promise;
     expect(result.signal).toBe('SIGKILL');
     expect(supervisor.getActiveProcesses().length).toBe(0);
-  });
+  }, 15_000);
 
   it('manages harness adapter registration and retrieval', () => {
     const dummyAdapter: HarnessAdapter = {

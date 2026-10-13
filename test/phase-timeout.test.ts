@@ -15,6 +15,16 @@ const PASSING_REVIEW =
   '<div class="callout callout--good"><b>Review 2026-09-29 — confidence 95 — promoted to QA</b></div>';
 
 /**
+ * The time limit of a run that is meant to hang. The supervisor counts it from the spawn, and the
+ * stand-in does its work and installs its SIGTERM handler only once Node has started, so the
+ * limit leaves seconds for that start: a signal that arrives first ends the process by its
+ * default action, whatever it had done by then.
+ */
+const STARTUP_ALLOWANCE_MS = 3000;
+/** Printed by the stand-in after its SIGTERM handler is installed, and never before. */
+const HANDLER_READY = 'sigterm-handler-ready';
+
+/**
  * A stand-in codex. It first does the phase's whole job on disk (the report reaches the status
  * the phase is meant to produce), then hangs, and exits 0 when the supervisor's SIGTERM arrives,
  * as codex-cli does. Only the time limit distinguishes this run from a clean one.
@@ -36,6 +46,7 @@ fs.writeFileSync(reportPath, report);
 process.stdout.write('work done\\n');
 if (process.env.MOCK_CODEX_EXIT_NOW) process.exit(0);
 process.on('SIGTERM', () => process.exit(0));
+process.stdout.write('${HANDLER_READY}\\n');
 setInterval(() => {}, 1000);
 `;
 
@@ -75,22 +86,22 @@ describe('A phase that reaches its time limit halts whatever the CLI exits with 
         taskFilePath: taskFile,
         workingDirectory: tmpDir,
         adapter,
-        timeoutMs: 400,
+        timeoutMs: STARTUP_ALLOWANCE_MS,
         skipGitCheck: true,
       });
       adapter.dispose();
 
+      // The handler was in place when the signal came: the exit 0 below is the handler's own.
+      expect(result.stdout).toContain(HANDLER_READY);
       // The fake did the phase's work, so nothing but the time limit can explain the halt.
       expect(fs.readFileSync(taskFile, 'utf8')).toContain(`<span class="badge">${produced}`);
       expect(result.exitCode).toBe(0);
       expect(result.success).toBe(false);
       expect(result.shouldHalt).toBe(true);
       expect(result.haltReason).toBe('HARNESS_EXECUTION_FAILED');
-      expect(result.error).toBe(
-        `Phase ${phase} timed out after its 400ms time limit and was stopped`,
-      );
+      expect(result.error).toBe(`Phase ${phase} timed out after its 3s time limit and was stopped`);
       expect(result.stdout).toContain('work done');
-    });
+    }, 15_000);
 
     it('passes the same run when it ends inside its time limit', async () => {
       process.env.MOCK_CODEX_EXIT_NOW = '1';

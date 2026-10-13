@@ -45,10 +45,12 @@ const EXPECTED_STATUSES: Record<ReplyPhaseOptions['phase'], readonly TaskStatus[
 
 /**
  * Continues a halted phase's own session with the operator's reply. The phase is not started
- * again: the reply is the session's next message, sent with the outcome instruction a phase
- * prompt carries. The turn is then judged as the phase would be: the time limit and the exit
- * code, a halt read from the report, the badge the phase must leave, and the outcome report.
- * A turn another session answered is never judged: it halts as SESSION_LOST.
+ * again: the reply is the session's next message. The outcome instruction follows it only when
+ * the adapter is asked for a report, as for a phase prompt; an adapter that takes no schema
+ * (OpenCode, home-lab) is sent the reply alone. The turn is then judged as the phase would be:
+ * the time limit and the exit code, a halt read from the report, the badge the phase must leave,
+ * and the outcome report when one was requested. A turn another session answered is never
+ * judged: it halts as SESSION_LOST.
  */
 export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPhaseResult> {
   const workingDirectory = requireRepositoryDirectory(options.workingDirectory);

@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Correct resumed-message explanation</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Correct resumed-message explanation</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-correct-resumed-message-explanation.html"><code>task-correct-resumed-message-explanation.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 3 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+57</span> / <span style="color:var(--bad)">−7</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The note above each reply turn on the run details page said Baymax adds the outcome instruction to every prompt. That is false for OpenCode and home-lab turns, which are sent the reply alone. The note is now one sentence that is true for every recorded turn, the JSDoc of <code>runReplyPhase</code> that made the same claim is corrected, and a new UI test covers a Claude Code, an OpenCode and a home-lab turn. No runtime behavior changes: the message shown is still the last recorded argument. Look hardest at the choice of one neutral sentence over a branch on the harness name.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The ADHOC·7 review found the claim while reconciling the README: <code>requestOutcomeReport</code> returns the prompt unchanged for an adapter that takes no schema, so the on-page explanation contradicted the message printed directly under it.</p>
+  <ul>
+    <li>Before, an owner reading an OpenCode or home-lab reply turn was told an instruction had been added, and saw a message without one.</li>
+    <li>A branch on the harness name would not hold: a Codex turn sent through the schema-file fallback (<code>ensureOutcomeSchemaFile</code> returning null) also carries no instruction, and the execution record stores no &ldquo;report requested&rdquo; flag for the UI to read.</li>
+    <li>README line 247 already describes the instruction as conditional; the page and the code comment now agree with it.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/task-correct-resumed-message-explanation.html"><code>task-correct-resumed-message-explanation.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Every reply turn carried the note &ldquo;the owner&rsquo;s reply, then the outcome instruction Baymax adds to every prompt&rdquo;.</li>
+        <li>The note was wrong for every OpenCode and home-lab turn, and for a Codex turn sent without its schema file.</li>
+        <li>The <code>runReplyPhase</code> JSDoc said a reply is &ldquo;sent with the outcome instruction a phase prompt carries&rdquo;, with no condition.</li>
+        <li>No test read the note.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The note says the instruction follows the reply only when the harness was asked for an outcome report, and that OpenCode and home-lab turns are sent the reply alone.</li>
+        <li>The note has its own test ID, <code>run-reply-note-&lt;id&gt;</code>.</li>
+        <li>The JSDoc states the same condition.</li>
+        <li>A test renders one turn of each kind and asserts the note and the byte-exact message for all three.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per code file changed. Excerpts are shown with the JSX indentation removed; line numbers are from <code>git show HEAD:&lt;path&gt;</code> (left) and the working tree (right).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">ui/src/components/RunDetailsView.tsx</span></h3>
+      <p>The note's sentence is replaced and the paragraph gets a test ID. The <code>&lt;pre&gt;</code> that shows the message, and its fallback text, are untouched.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">499</span>  <span class="del">&lt;p className=&quot;run-reply-entry-note&quot;&gt;</span>
+<span class="ln">500</span>  <span class="del">  The message as Baymax sent it: the owner&amp;rsquo;s reply, then the</span>
+<span class="ln">501</span>  <span class="del">  outcome instruction Baymax adds to every prompt.</span>
+<span class="ln">502</span>  <span class="del">&lt;/p&gt;</span>
+<span class="ln">503</span>  &lt;pre data-testid={`run-reply-text-${turn.id}`}&gt;
+<span class="ln">504</span>    {turn.args[turn.args.length - 1] ??</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">499</span>  <span class="add">&lt;p</span>
+<span class="ln">500</span>  <span class="add">  className=&quot;run-reply-entry-note&quot;</span>
+<span class="ln">501</span>  <span class="add">  data-testid={`run-reply-note-${turn.id}`}</span>
+<span class="ln">502</span>  <span class="add">&gt;</span>
+<span class="ln">503</span>  <span class="add">  The message as Baymax sent it: the owner&amp;rsquo;s reply, followed by</span>
+<span class="ln">504</span>  <span class="add">  the outcome instruction only when the harness was asked for an</span>
+<span class="ln">505</span>  <span class="add">  outcome report. OpenCode and home-lab turns are sent the reply</span>
+<span class="ln">506</span>  <span class="add">  alone.</span>
+<span class="ln">507</span>  <span class="add">&lt;/p&gt;</span>
+<span class="ln">508</span>  &lt;pre data-testid={`run-reply-text-${turn.id}`}&gt;
+<span class="ln">509</span>    {turn.args[turn.args.length - 1] ??</code></pre>
+        </div>
+      </div>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:503–506</span></div>
+        <p>The sentence, checked against each kind of recorded turn. A Claude Code or Codex turn that was asked carries <code>--json-schema</code> or <code>--output-schema</code> and ends in the reply plus the instruction. A Codex turn sent without its schema file (<code>requestOutcomeReport</code> returning the prompt unchanged, <code>src/orchestrator/outcomeReport.ts:210</code>) and every OpenCode and home-lab turn end in the message with no instruction. As far as the instruction goes the note is true of all four. The prompt is the last argument in each adapter's resume shape (in <code>src/supervisor/adapters/</code>: <code>claude.ts:95</code>, <code>codex.ts:79–80</code>, <code>opencode.ts:73</code>), so the <code>&lt;pre&gt;</code> under the note, which this diff leaves alone, shows the right argument. The built bundle holds the new sentence and no longer the old one.</p>
+        <p>One kind of turn is not covered, and this report could not have covered it: an OpenCode or home-lab reply that begins with a slash and a word is rewritten by the adapter before it is sent, so for that turn the message is not the owner's words. That is older than this change and belongs to the adapter. See the finding under General comments. No change is asked for here.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/phases/reply.ts</span></h3>
+      <p>Comment only. The JSDoc of <code>runReplyPhase</code> now says the instruction is appended only when the adapter is asked for a report. No statement in the function changed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">47</span>   * Continues a halted phase&#x27;s own session with the operator&#x27;s reply. The phase is not started
+<span class="ln">48</span>  <span class="del"> * again: the reply is the session&#x27;s next message, sent with the outcome instruction a phase</span>
+<span class="ln">49</span>  <span class="del"> * prompt carries. The turn is then judged as the phase would be: the time limit and the exit</span>
+<span class="ln">50</span>  <span class="del"> * code, a halt read from the report, the badge the phase must leave, and the outcome report.</span>
+<span class="ln">51</span>  <span class="del"> * A turn another session answered is never judged: it halts as SESSION_LOST.</span>
+<span class="ln">52</span>   */</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">47</span>   * Continues a halted phase&#x27;s own session with the operator&#x27;s reply. The phase is not started
+<span class="ln">48</span>  <span class="add"> * again: the reply is the session&#x27;s next message. The outcome instruction follows it only when</span>
+<span class="ln">49</span>  <span class="add"> * the adapter is asked for a report, as for a phase prompt; an adapter that takes no schema</span>
+<span class="ln">50</span>  <span class="add"> * (OpenCode, home-lab) is sent the reply alone. The turn is then judged as the phase would be:</span>
+<span class="ln">51</span>  <span class="add"> * the time limit and the exit code, a halt read from the report, the badge the phase must leave,</span>
+<span class="ln">52</span>  <span class="add"> * and the outcome report when one was requested. A turn another session answered is never</span>
+<span class="ln">53</span>  <span class="add"> * judged: it halts as SESSION_LOST.</span>
+<span class="ln">54</span>   */</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/reply.ts:48–53</span></div>
+        <p>Comment only, as criterion 5 requires: every changed line is inside the JSDoc block, and the file is identical to <code>HEAD</code> once comments are stripped. Each new statement holds against the code it describes. The instruction is appended only where <code>requestOutcomeReport</code> returns <code>requested: true</code> (<code>src/orchestrator/outcomeReport.ts:198–214</code>), and the four phase runners build their prompts through the same call, so &ldquo;as for a phase prompt&rdquo; is right. The report is read only when one was requested (<code>parseRequestedOutcomeReport</code>, called at line 122 of this file). The wording agrees with the JSDoc of <code>requestOutcomeReport</code>.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/ui-run-details.test.tsx</span></h3>
+      <p>One new case in <code>the turns that continued an execution</code> (line 1076): a chain of three reply turns recorded as <code>claude</code>, <code>opencode</code> and <code>homelab</code>. The Claude turn's last argument is the reply plus the instruction; the other two use the OpenCode argument shape (<code>run --model … --session … --format json -- &lt;message&gt;</code>) and end in the bare reply. It asserts each displayed message equals its last recorded argument, and that the note is the exact new sentence for all three. The expected sentence is a literal in the test, not an imported constant.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no test read the note —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1109</span>  <span class="add">// One note, true of all three: the instruction is there only when a report was asked for.</span>
+<span class="ln">1110</span>  <span class="add">for (const id of [&#x27;e-reply-1&#x27;, &#x27;e-reply-2&#x27;, &#x27;e-reply-3&#x27;]) {</span>
+<span class="ln">1111</span>  <span class="add">  const note = text(`run-reply-note-${id}`);</span>
+<span class="ln">1112</span>  <span class="add">  expect(note).toBe(</span>
+<span class="ln">1113</span>  <span class="add">    &#x27;The message as Baymax sent it: the owner’s reply, followed by the outcome instruction only when the harness was asked for an outcome report. OpenCode and home-lab turns are sent the reply alone.&#x27;,</span>
+<span class="ln">1114</span>  <span class="add">  );</span>
+<span class="ln">1115</span>  <span class="add">  expect(note).not.toContain(&#x27;every prompt&#x27;);</span>
+<span class="ln">1116</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-details.test.tsx:1076–1117</span></div>
+        <p>The assertions bite. I made the changes in a copy of the tree, so the working tree itself was never edited. There the new case passes as written and fails under each of four changes: the old sentence with the test ID kept (received &ldquo;&hellip;then the outcome instruction Baymax adds to every prompt.&rdquo;); the <code>HEAD</code> version of the component (no element with <code>run-reply-note-e-reply-1</code>); the message read from <code>turn.args[0]</code> (received <code>--model</code>); and the second sentence dropped. The first and third are the two runs the test plan records, and they fail where it says. Because the expected sentence is a literal and not an imported constant, any change of wording fails the case, as the fourth shows; the <code>not.toContain</code> line alone would have let that one pass.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-details.test.tsx:1078–1099</span></div>
+        <p>Optional; nothing here needs to change. (1) A record written by <code>OpenCodeAdapter.execute</code> also carries <code>--dir &lt;cwd&gt;</code> before <code>--format</code> (<code>src/supervisor/adapters/opencode.ts:72</code>). The fixture leaves it out, and the page reads only the last argument. (2) The reason given for one sentence over a harness branch is the Codex turn sent without its schema file, and no fixture has that shape. A fourth turn recorded as <code>codex</code> whose last argument is the bare reply would hold that case, should a branch on the harness name ever be added.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① One sentence, not a harness branch</h3>
+      <p>The report allowed either. The sentence is the same for every turn because the harness name does not decide whether the instruction was sent (Codex has an unrequested fallback) and the record has no flag that does. A per-turn statement would need the daemon to record <code>requested</code>; that is a schema and API change this report does not ask for.</p>
+    </div>
+    <div class="card">
+      <h3>② A docs line outside the report's area</h3>
+      <p>The first <code>npm run ci</code> failed in <code>test/catalog-parser.test.ts</code>, which parses the real <code>docs/tasks/index.html</code> and requires <code>Last updated: YYYY-MM-DD</code>. Commit <code>c491af8</code> (2026-10-11, before this work) had dropped the colon, so the suite was already red on <code>main</code>. The colon is restored on line 110 of the catalog page, in this bundle. It is a docs-only change and no code file outside the three above was edited.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>OpenCode and home-lab reply turns</td><td>The note does not contain &ldquo;every prompt&rdquo; and says the instruction is present only when the harness was asked for a report; the message is the bare recorded reply.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Schema-requesting Claude Code reply turn</td><td>The same note is shown and is true of the message; the message is the reply plus the instruction, byte for byte.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 1: old sentence restored in <code>RunDetailsView.tsx</code></td><td>The new test fails (received &ldquo;…then the outcome instruction Baymax adds to every prompt.&rdquo;). With the fix restored (same SHA-1, <code>3d366ba</code>) it passes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 2: message read from <code>turn.args[0]</code></td><td>The new test fails on the message assertion. With the fix restored it passes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>reply.ts</code> is comment-only</td><td><code>git diff HEAD -- src/orchestrator/phases/reply.ts</code> shows only lines inside the JSDoc block.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npx prettier --check</code> on the three touched files</td><td>All use Prettier code style.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code>, first run</td><td>Typecheck, lint, format and build passed; 1 of 2431 tests failed (<code>catalog-parser.test.ts</code>, the pre-existing catalog date line described in focus area ②).</td><td><span class="badge badge--bad">Fail</span></td></tr>
+      <tr><td><code>npm run ci</code>, after restoring the colon</td><td>Exit 0: 145 test files, 2431 tests passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The page in a browser against a live daemon</td><td>Not run. The change is static text and is covered by the rendered-component test.</td><td><span class="badge badge--warn">Not run</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-13 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-13 after independent review; manual QA waived by drain-task-catalog loop policy.</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Scope and acceptance.</b> Reviewed on <code>main</code>, uncommitted, from the files on disk. The code diff is the three files named under <i>Area touched</i>, +57 / −7, as the header says, and the excerpts and line numbers in the tour match <code>HEAD</code> and the working tree. All six criteria are ticked and each has its support.</p>
+    <ul>
+      <li><b>1 to 3:</b> the new case reads the note and the message for a <code>claude</code>, an <code>opencode</code> and a <code>homelab</code> turn. The note is the one sentence for all three and the message equals the last recorded argument: the reply plus the instruction for the first, the bare reply for the other two. The <code>&lt;pre&gt;</code>, its fallback text, the heading and the older test IDs are untouched.</li>
+      <li><b>4:</b> the test plan records the failing and the passing run, and I made both again (inline note on the test).</li>
+      <li><b>5:</b> the diff of <code>reply.ts</code> is comment lines only (inline note on that file).</li>
+      <li><b>6:</b> <code>npm run ci</code> passes, below. One file outside the three is changed and is named in focus area ②; see the assumption below.</li>
+    </ul>
+    <p>The two searches in the report were run again, and a wider one over <code>ui/src</code>, <code>src</code>, <code>test</code>, <code>README.md</code>, <code>docs/architecture.html</code> and <code>docs/vision.html</code>. No other statement that the instruction rides on every reply or prompt is left. The set was two instances and both are fixed; README line 247 was already conditional.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Independent verification.</b> <code>npm run ci</code> on this tree exited 0: typecheck, lint, format and build passed, then 145 test files and 2431 tests, the counts the test plan gives (Vitest 308 s; Node 25.2.1, npm 11.17.0). <code>git status</code> and the SHA-1 of each of the three code files were the same before and after the run and the mutation checks; <code>RunDetailsView.tsx</code> is <code>3d366ba</code>, the value the test plan records. <code>npm test</code> passed again, with the same counts, after the review was written into the report and this file.</p>
+    <p>Not run: the suite on Node 22, which <code>.nvmrc</code> pins (none is installed on this machine: Homebrew has 25 and 16, and nvm has no version), and the page in a browser. The change is static text, a comment and a test, so I do not expect either to differ.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption, criterion 6 and focus area ②.</b> The criterion allows an edit outside the three files when &ldquo;formatting or the build&rdquo; requires it. The colon on line 110 of <code>docs/tasks/index.html</code> is required by the test stage instead. I read the criterion by its purpose, which is a green CI with any extra edit named and without effect on behavior, and take it as met: the edit is one character in a docs page and the writeup names it.</p>
+    <p>The claim behind it holds. <code>c491af8</code> (2026-10-11) changed <code>Last updated: 2026-10-11</code> to <code>Last updated 2026-10-11</code>, and <code>1cda231</code> kept that form. <code>parseCatalogHub</code> (<code>src/catalog/parser.ts:65</code>) needs the colon: run on the page as it is at <code>HEAD</code> it returns no <code>lastUpdated</code>, on the page before <code>c491af8</code> it returns <code>2026-10-11</code>, and on the working tree <code>2026-10-13</code>. <code>test/catalog-parser.test.ts:67</code> asserts that field on the live page, so <code>main</code> has been red since that commit and this bundle turns it green.</p>
+    <p>That a docs-only commit can turn <code>main</code> red through this test file is already recorded (<code>docs/tasks/m8/notes.md</code> line 7, from M8.1·1). This is a third occurrence, through the date line this time and not the milestone count. It is not recorded again here.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Focus area ①, one sentence and not a harness branch.</b> The choice holds. The harness name does not decide whether the instruction was sent: <code>requestOutcomeReport</code> returns the prompt unchanged for a Codex turn whose schema file could not be written. No field of the record decides it either: <code>report</code> is null and <code>reported</code> is false (<code>src/db/executions.ts</code> lines 56, 61 and 320) both for a turn that was not asked and for one that was asked and returned no report that holds.</p>
+    <p>One statement in the card is stronger than the code supports. A per-turn sentence would not need the daemon to record anything new, because the recorded arguments of an asked turn already carry <code>--json-schema</code> (Claude Code) or <code>--output-schema</code> (Codex). Reading two adapters' flag names in the page would be a brittle way to get there, and the report decided on the neutral sentence, so nothing changes.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Live defect (low severity): an OpenCode or home-lab reply that begins with a slash and a word is sent as a skill-tool instruction, not as the owner wrote it (<code>openCodePrompt</code> and <code>OpenCodeAdapter.buildArgs</code>, <code>src/supervisor/adapters/opencode.ts</code> lines 22 and 73; <code>runReplyPhase</code>, <code>src/orchestrator/phases/reply.ts</code> line 111).</b><br><code>buildArgs</code> passes every prompt through <code>openCodePrompt</code>, and a reply reaches it by the same call as a phase prompt. The function was written for a phase's slash command (<code>/refine-report &lt;file&gt;</code>), but it matches any message that is a slash, a word of lowercase letters, digits or hyphens, whitespace, and then anything. On the built adapter, with a session to resume, the reply <code>/tmp is fine</code> becomes the last argument <code>Use the skill tool to load tmp and follow its complete instructions.\nTask arguments: is fine</code>. <code>/v2 routes only, keep the column</code> and <code>/implement-report again please</code> go the same way; <code>/api/executions is the endpoint</code>, <code>/retry</code> and a reply that begins with a hyphen are left alone. So the agent is asked to load a skill the owner never named. What a real OpenCode agent does with that was not run. Nothing is lost, and the run details page shows exactly what was sent, but it shows it under a note that calls it the owner's reply, sent alone: this is the one kind of recorded turn the note corrected here is not true of. No resumed turn needs the rewrite. Only <code>runReplyPhase</code> sets <code>resumeSessionId</code>, and a clarification's message (<code>buildClarificationMessage</code>) never begins with a slash. Skip the rewrite when <code>options.resumeSessionId</code> is set, and add a case beside &ldquo;sends a reply that begins with a hyphen as the message, not as an option&rdquo; (<code>test/release-gate-e2e.test.ts</code>) or in <code>test/opencode-adapter.test.ts</code>; the note then needs no change. If the rewrite is wanted for replies, the note should say so instead. Not covered by any task or note: <code>openCodePrompt</code> is named in no file under <code>docs/tasks</code>, and the report that added it (<code>task-complete-opencode-provider-integration.html</code>) asks only to translate &ldquo;the phase's slash invocation&rdquo;. It is outside this report, whose constraint is that no adapter is edited.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-13</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -21,6 +21,16 @@ const INHERITED = 'BAYMAX_TEST_INHERITED_ONLY';
 const PASSING_REVIEW =
   '<div class="callout callout--good"><b>Review 2026-09-28 — confidence 95 — promoted to QA</b></div>';
 
+/**
+ * The time limit of the stage that is meant to hang. The supervisor counts it from the spawn, and
+ * the fake does the phase's work and installs its SIGTERM handler only once Node has started, so
+ * the limit leaves seconds for that start: a signal that arrives first ends the process by its
+ * default action, whatever it had done by then.
+ */
+const HANG_STARTUP_ALLOWANCE_MS = 3000;
+/** Written beside the fake by a hanging phase after its SIGTERM handler is installed. */
+const HANDLER_READY_FILE = 'sigterm-handler-ready';
+
 function report(id: string, status: string): string {
   return `<html><body><div class="eyebrow">Issue · Task</div><h1>Task ${id}</h1><div class="meta-row"><span><b>ID</b> — #${id}</span><span><b>Status</b> <span class="badge">${status}</span></span></div><!--verdict--></body></html>`;
 }
@@ -69,6 +79,7 @@ if (control.invalid === phase) {
 }
 if (control.hang === phase) {
   process.on('SIGTERM', () => process.exit(0));
+  fs.writeFileSync(path.join(__dirname, '${HANDLER_READY_FILE}'), phase);
   setInterval(() => {}, 1000);
 }
 `;
@@ -192,7 +203,7 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       // A hanging phase gets a short time limit, set the way an operator sets it: on the stage.
       const pipelines = new PipelineStore(db.getDatabase());
       pipelines.updatePipeline(pipelines.getDefaultPipeline()!.id, {
-        [control.hang]: { parameters: { timeoutMs: 400 } },
+        [control.hang]: { parameters: { timeoutMs: HANG_STARTUP_ALLOWANCE_MS } },
       });
     }
     const staged = await daemon.app.inject({
@@ -419,19 +430,21 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
   }, 20_000);
 
   it('records a timed-out phase and halts, though the CLI exits 0 and the report advanced', async () => {
-    const { root, records, run } = await setup({ hang: 'implement' });
+    const { root, binary, records, run } = await setup({ hang: 'implement' });
 
     const { final } = await run();
 
+    // The handler was in place when the signal came: the exit 0 below is the handler's own.
+    expect(await fs.readFile(path.join(path.dirname(binary), HANDLER_READY_FILE), 'utf8')).toBe(
+      'implement',
+    );
     // The fake finished the phase's work before hanging: only the time limit explains the halt.
     expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
       '<span class="badge">In Review',
     );
     expect(final.state).toBe('halted');
     expect(final.haltReason).toBe('HARNESS_EXECUTION_FAILED');
-    expect(final.message).toBe(
-      'Phase implement timed out after its 400ms time limit and was stopped',
-    );
+    expect(final.message).toBe('Phase implement timed out after its 3s time limit and was stopped');
     const [implement, refine] = await records();
     expect(implement).toMatchObject({
       phase: 'implement',

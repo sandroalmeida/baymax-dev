@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Synchronize native harness termination fixtures</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Synchronize native harness termination fixtures</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/task-synchronize-native-harness-termination-fixtures.html"><code>task-synchronize-native-harness-termination-fixtures.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+79</span> / <span style="color:var(--bad)">−18</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Eleven test cases in three files proved how a stand-in CLI ended under a 400 ms deadline counted from spawn, and each needed the stand-in to have installed its <code>SIGTERM</code> handler by then. Under load Node sometimes starts later than that, and the case fails. Each case now gets a 3000 ms allowance, and each stand-in writes a readiness mark only after its handler is installed, which the case asserts. Run as twelve copies at once, the unchanged files failed in 16 of 108 file-runs; the changed files failed in none. Test files only. Look hardest at whether an allowance, rather than a true synchronization, is enough.</p>
+    <p>Added on 2026-10-13, after the first pass: a twelfth case with the same race, in <code>test/supervisor.test.ts</code>, found by the reviewer. It now waits for the child's readiness line where it slept 150 ms. Everything checked in that first pass in the other three files is byte-identical (SHA-1 values in the test plan).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The ADHOC·10 implementation's first CI run failed in <code>test/harness-invocation-record.test.ts</code>: a Claude graceful-exit case ended with <code>SIGTERM</code> where it expected exit 0, and passed on rerun. The same race in <code>test/phase-timeout.test.ts</code> has been on record since 2026-10-06 (<code>docs/tasks/m8/notes.md</code>).</p>
+  <ul>
+    <li>The supervisor starts its deadline at spawn (<code>src/supervisor/supervisor.ts:247&ndash;259</code>); the stand-in reaches <code>process.on('SIGTERM', &hellip;)</code> only after Node has started. Nothing ties the two.</li>
+    <li>The deadline cannot be moved from a test, so a case cannot wait for readiness and then start it. It can leave seconds for the start, and assert that the handler was in place.</li>
+    <li>A failure here takes the whole <code>npm run ci</code> with it. The record is about one full run in four (<code>docs/tasks/m8/notes.md</code>, 2026-10-06).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/task-synchronize-native-harness-termination-fixtures.html"><code>task-synchronize-native-harness-termination-fixtures.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Eleven cases passed <code>timeoutMs: 400</code> to a Node stand-in that installs its handler after startup.</li>
+        <li>No case could tell a late start from a real fault: a late start showed up as a wrong exit code or signal.</li>
+        <li>Twelve copies at once, three rounds: <code>harness-invocation-record</code> failed in 7 of 36 runs, <code>phase-timeout</code> in 9 of 36, <code>execution-records-drain</code> in 0 of 36.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Each file names one 3000 ms allowance and says what it is for.</li>
+        <li>Each stand-in writes a readiness mark on the line after <code>process.on('SIGTERM', &hellip;)</code>; each case asserts it before the termination assertions.</li>
+        <li>The same stress run: 0 of 36 in each of the three files.</li>
+        <li>The termination assertions are unchanged.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">
+    One entry per code file changed. Excerpts are shown with the test's indentation reduced; line numbers are from <code>git show HEAD:&lt;path&gt;</code> (left) and the working tree (right).</p>
+
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">test/harness-invocation-record.test.ts</span></h3>
+      <p>Six cases: graceful exit and forced kill over Claude, Codex and OpenCode. The stand-in prints <code>sigterm-handler-ready</code> after installing its handler in both hanging branches; its first line, which the other cases parse, is still first. Both cases take the allowance, assert the mark, and get a 15 s test timeout, because a forced kill now ends about 3.5 s after spawn and Vitest's default is 5 s. The forced-kill case (lines 306&ndash;321) changes the same way as the graceful one shown here. Both <code>toMatchObject</code> blocks are untouched.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">39</span>  if (prompt === &#x27;hang-exit-0&#x27;) {
+<span class="ln">40</span>    process.on(&#x27;SIGTERM&#x27;, () =&gt; process.exit(0));
+<span class="ln">41</span>    setInterval(() =&gt; {}, 1000);
+<span class="ln">42</span>  } else if (prompt === &#x27;hang-ignore&#x27;) {
+<span class="ln">43</span>    process.on(&#x27;SIGTERM&#x27;, () =&gt; {});
+<span class="ln">44</span>    setInterval(() =&gt; {}, 1000);
+<span class="com">…</span>
+<span class="ln">277</span>  it(&#x27;carries timedOut when the CLI exits 0 on SIGTERM&#x27;, async () =&gt; {
+<span class="ln">278</span>    const adapter = create();
+<span class="ln">279</span>  <span class="del">  const result = await adapter.execute(&#x27;hang-exit-0&#x27;, tmpDir, { timeoutMs: 400 });</span>
+<span class="ln">280</span>    adapter.dispose();
+<span class="ln">281</span>  
+<span class="ln">282</span>    expect(result).toMatchObject({
+<span class="ln">283</span>      exitCode: 0,
+<span class="ln">284</span>      processExitCode: 0,
+<span class="ln">285</span>      signal: null,
+<span class="ln">286</span>      timedOut: true,
+<span class="ln">287</span>    });
+<span class="ln">288</span>  <span class="del">});</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">33</span>  <span class="add">const STARTUP_ALLOWANCE_MS = 3000;</span>
+<span class="ln">35</span>  <span class="add">const HANDLER_READY = &#x27;sigterm-handler-ready&#x27;;</span>
+<span class="com">…</span>
+<span class="ln">49</span>  if (prompt === &#x27;hang-exit-0&#x27;) {
+<span class="ln">50</span>    process.on(&#x27;SIGTERM&#x27;, () =&gt; process.exit(0));
+<span class="ln">51</span>  <span class="add">  process.stdout.write(&#x27;${HANDLER_READY}\\n&#x27;);</span>
+<span class="ln">52</span>    setInterval(() =&gt; {}, 1000);
+<span class="ln">53</span>  } else if (prompt === &#x27;hang-ignore&#x27;) {
+<span class="ln">54</span>    process.on(&#x27;SIGTERM&#x27;, () =&gt; {});
+<span class="ln">55</span>  <span class="add">  process.stdout.write(&#x27;${HANDLER_READY}\\n&#x27;);</span>
+<span class="ln">56</span>    setInterval(() =&gt; {}, 1000);
+<span class="com">…</span>
+<span class="ln">289</span>  it(&#x27;carries timedOut when the CLI exits 0 on SIGTERM&#x27;, async () =&gt; {
+<span class="ln">290</span>    const adapter = create();
+<span class="ln">291</span>  <span class="add">  const result = await adapter.execute(&#x27;hang-exit-0&#x27;, tmpDir, {</span>
+<span class="ln">292</span>  <span class="add">    timeoutMs: STARTUP_ALLOWANCE_MS,</span>
+<span class="ln">293</span>  <span class="add">  });</span>
+<span class="ln">294</span>    adapter.dispose();
+<span class="ln">295</span>  
+<span class="ln">296</span>  <span class="add">  // The handler was in place when the signal came: the exit below is the handler&#x27;s own.</span>
+<span class="ln">297</span>  <span class="add">  expect(result.stdout).toContain(HANDLER_READY);</span>
+<span class="ln">298</span>    expect(result).toMatchObject({
+<span class="ln">299</span>      exitCode: 0,
+<span class="ln">300</span>      processExitCode: 0,
+<span class="ln">301</span>      signal: null,
+<span class="ln">302</span>      timedOut: true,
+<span class="ln">303</span>    });
+<span class="ln">304</span>  <span class="add">}, 15_000);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-invocation-record.test.ts:297, 314</span></div>
+        <p>The mark is written on the line after <code>process.on('SIGTERM', &hellip;)</code> in both hanging branches (lines 51 and 55) and nowhere else, and the line the other cases parse is still the first one printed. I made the three mutations again, in a copy of <code>src/</code> and <code>test/</code> outside the repository. With both writes removed, the six cases fail on these two lines with &ldquo;to contain 'sigterm-handler-ready'&rdquo;. With the <code>hang-exit-0</code> handler exiting 3, the three graceful cases fail on their <code>toMatchObject</code> (<code>exitCode: 3</code>, expected 0). With the <code>hang-ignore</code> handler exiting 0, the three forced-kill cases fail on theirs (<code>exitCode: 0</code>, expected 124). In both of those runs the readiness assertion passes first, so the two assertions do not lean on each other: one says the handler was there, the other says how the process ended. Both <code>toMatchObject</code> blocks are context lines in the diff.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/phase-timeout.test.ts</span></h3>
+      <p>Four cases, one per phase. The stand-in prints the mark after its handler, following <code>work done</code>. The case takes the allowance, asserts the mark, and expects <code>3s</code> in the message where it expected <code>400ms</code>: <code>phaseTimeoutMessage</code> writes a limit of a second or more in seconds. Every other assertion is as it was; Prettier joined the message assertion onto one line.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">38</span>  process.on(&#x27;SIGTERM&#x27;, () =&gt; process.exit(0));
+<span class="ln">39</span>  setInterval(() =&gt; {}, 1000);
+<span class="com">…</span>
+<span class="ln">78</span>  <span class="del">  timeoutMs: 400,</span>
+<span class="com">…</span>
+<span class="ln">90</span>  <span class="del">  `Phase ${phase} timed out after its 400ms time limit and was stopped`,</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">48</span>  process.on(&#x27;SIGTERM&#x27;, () =&gt; process.exit(0));
+<span class="ln">49</span>  <span class="add">process.stdout.write(&#x27;${HANDLER_READY}\\n&#x27;);</span>
+<span class="ln">50</span>  setInterval(() =&gt; {}, 1000);
+<span class="com">…</span>
+<span class="ln">89</span>  <span class="add">  timeoutMs: STARTUP_ALLOWANCE_MS,</span>
+<span class="com">…</span>
+<span class="ln">95</span>  <span class="add">expect(result.stdout).toContain(HANDLER_READY);</span>
+<span class="com">…</span>
+<span class="ln">102</span>  <span class="add">expect(result.error).toBe(`Phase ${phase} timed out after its 3s time limit and was stopped`);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/phase-timeout.test.ts:95</span></div>
+        <p>Asserting the mark before anything else is what lets a late start say what it is. On the files at <code>HEAD</code>, under load, these four cases failed with &ldquo;expected '&lt;html&gt;&hellip;' to contain '&lt;span class="badge"&gt;QA'&rdquo; (or the badge of whichever phase it was) or with &ldquo;expected 124 to be 0&rdquo;, and neither message says the stand-in started late. With the allowance cut to 30 ms in the copy, so that the signal always comes first, all four fail on this line with &ldquo;expected '' to contain 'sigterm-handler-ready'&rdquo;. The six cases of the first file and the drain case do the same on their readiness lines. Every older assertion is still here, and only the limit's text in the message changed: <code>3s</code> is what <code>phaseTimeoutMessage</code> writes for 3000.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/execution-records-drain.test.ts</span></h3>
+      <p>One case, through the whole daemon. Here the mark is a file, <code>sigterm-handler-ready</code>, written beside the fake CLI with the phase's name: this fake's stdout is read as an event stream by the real adapters, and its folder is outside the repository the run checks. The stage limit at line 206 takes <code>HANG_STARTUP_ALLOWANCE_MS</code>; the case reads the file (line 438) and expects <code>3s</code> in the halt message (line 447). The record assertions (<code>timedOut: true, exitCode: 0, signal: null</code>) are untouched.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">70</span>  if (control.hang === phase) {
+<span class="ln">71</span>    process.on(&#x27;SIGTERM&#x27;, () =&gt; process.exit(0));
+<span class="ln">72</span>    setInterval(() =&gt; {}, 1000);
+<span class="ln">73</span>  }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">80</span>  if (control.hang === phase) {
+<span class="ln">81</span>    process.on(&#x27;SIGTERM&#x27;, () =&gt; process.exit(0));
+<span class="ln">82</span>  <span class="add">  fs.writeFileSync(path.join(__dirname, &#x27;${HANDLER_READY_FILE}&#x27;), phase);</span>
+<span class="ln">83</span>    setInterval(() =&gt; {}, 1000);
+<span class="ln">84</span>  }</code></pre>
+        </div>
+      </div>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:82, 438</span></div>
+        <p>A file is a sound carrier for this one. The test does not read this fake's stdout, the fake already keeps <code>control.json</code> and <code>calls.log</code> in the same folder, and that folder lies beside the repository, so the run's Git checks see nothing new. <code>test/opencode-execution-lifecycle.test.ts</code> marks readiness the same way (<code>listing-started</code>, <code>agent-ready</code>). The mark holds the phase's name, so it can only be the hanging phase's. With the write removed, the case fails on line 438 with a rejected read (<code>ENOENT &hellip; open '&hellip;/bin/sigterm-handler-ready'</code>) and not with an assertion diff. That names the file, which is enough, and the test plan says so.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/supervisor.test.ts</span> <span class="badge badge--dark">added after review</span></h3>
+      <p>The twelfth case, from the review's finding. The test sends <code>SIGTERM</code> and <code>SIGKILL</code> itself, so here the wait can be a real synchronization and needs no allowance: the child prints <code>sigterm-handler-ready</code> after installing its handler, and the test waits for that line on the supervisor's <code>stdout</code> event in place of the fixed 150 ms sleep. The <code>SIGKILL</code> assertion is untouched. The case gets a 15 s test timeout so a slow start under load is waited for.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">152</span>  const promise = supervisor.spawnProcess({
+<span class="ln">153</span>    command: process.execPath,
+<span class="ln">154</span>  <span class="del">  args: [&#x27;-e&#x27;, &#x27;process.on(&quot;SIGTERM&quot;, () =&gt; {}); setInterval(() =&gt; {}, 1000)&#x27;],</span>
+<span class="ln">155</span>  });
+<span class="ln">156</span>  
+<span class="ln">157</span>  <span class="del">await new Promise((r) =&gt; setTimeout(r, 150));</span>
+<span class="ln">158</span>  expect(spawnedId).not.toBeNull();
+<span class="com">…</span>
+<span class="ln">169</span>  expect(result.signal).toBe(&#x27;SIGKILL&#x27;);
+<span class="ln">170</span>  expect(supervisor.getActiveProcesses().length).toBe(0);
+<span class="ln">171</span>  <span class="del">  });</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">152</span>  <span class="add">// The child says when its SIGTERM handler is installed: a signal sent before that would end</span>
+<span class="ln">153</span>  <span class="add">// the process by its default action, and the SIGKILL below would find nothing to kill.</span>
+<span class="ln">154</span>  <span class="add">let output = &#x27;&#x27;;</span>
+<span class="ln">155</span>  <span class="add">const handlerReady = new Promise&lt;void&gt;((resolve) =&gt; {</span>
+<span class="ln">156</span>  <span class="add">  const onStdout = (chunk: string) =&gt; {</span>
+<span class="ln">157</span>  <span class="add">    output += chunk;</span>
+<span class="ln">158</span>  <span class="add">    if (output.includes(&#x27;sigterm-handler-ready&#x27;)) {</span>
+<span class="ln">159</span>  <span class="add">      supervisor.off(&#x27;stdout&#x27;, onStdout);</span>
+<span class="ln">160</span>  <span class="add">      resolve();</span>
+<span class="ln">161</span>  <span class="add">    }</span>
+<span class="ln">162</span>  <span class="add">  };</span>
+<span class="ln">163</span>  <span class="add">  supervisor.on(&#x27;stdout&#x27;, onStdout);</span>
+<span class="ln">164</span>  <span class="add">});</span>
+<span class="ln">165</span>  <span class="add"></span>
+<span class="ln">166</span>  const promise = supervisor.spawnProcess({
+<span class="ln">167</span>    command: process.execPath,
+<span class="ln">168</span>  <span class="add">  args: [</span>
+<span class="ln">169</span>  <span class="add">    &#x27;-e&#x27;,</span>
+<span class="ln">170</span>  <span class="add">    &#x27;process.on(&quot;SIGTERM&quot;, () =&gt; {}); console.log(&quot;sigterm-handler-ready&quot;); setInterval(() =&gt; {}, 1000)&#x27;,</span>
+<span class="ln">171</span>  <span class="add">  ],</span>
+<span class="ln">172</span>  });
+<span class="ln">173</span>  
+<span class="ln">174</span>  <span class="add">await handlerReady;</span>
+<span class="ln">175</span>  expect(spawnedId).not.toBeNull();
+<span class="com">…</span>
+<span class="ln">186</span>  expect(result.signal).toBe(&#x27;SIGKILL&#x27;);
+<span class="ln">187</span>  expect(supervisor.getActiveProcesses().length).toBe(0);
+<span class="ln">188</span>  <span class="add">  }, 15_000);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/supervisor.test.ts:174</span></div>
+        <p>The wait is a real one. The child prints its line after <code>process.on("SIGTERM", &hellip;)</code> has returned, the listener is attached before the spawn (line 163), and it keeps what it has read, so a line split over two chunks is still seen. With the line taken out of the child, in a copy outside the repository, the case fails after 15,005 ms with &ldquo;Test timed out in 15000ms&rdquo;, as criterion 6 says; restored, the file passes. Forty spawns one after another, each waited for and then sent the two signals: all forty ended with <code>SIGKILL</code>. Under load the case as it is at <code>HEAD</code> failed in 5 of 36 runs at twelve copies and in 13 of 24 beside the changed files, each time &ldquo;expected 'SIGTERM' to be 'SIGKILL'&rdquo;; the changed case failed in none of 132 runs.</p>
+        <p>On mutation 5 the test plan can be more exact. A child with no handler is not always killed by the second signal: in forty back-to-back spawns it ended with <code>SIGTERM</code> three times, and when the child printed its line and installed the handler a second later the file failed in one run of three. So the <code>SIGKILL</code> assertion (line 186) catches a missing handler about one time in thirteen on this machine, and cannot be leaned on for it. That is how the case was built before this change: it is named for the second signal getting through, and that is what it asserts. Nothing here blocks. If the case should one day prove that <code>SIGTERM</code> was ignored, the handler can print a line of its own and the test can wait for it before the <code>SIGKILL</code>.</p>
+        <p>Two small things, both optional. A child that never becomes ready fails this case as a bare timeout after 15 s, where the other eleven name the readiness line; racing the wait against the process's own end would say why at once. And <code>'sigterm-handler-ready'</code> is written twice here (lines 158 and 170), where the other three files name it once.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① An allowance, not a synchronization</h3>
+      <p>The deadline still starts at spawn, so a start slower than 3 s would still fail. What changed is the margin (3000 ms against 400 ms) and that such a failure now names itself: the readiness assertion is first and fails with &ldquo;expected &hellip; to contain 'sigterm-handler-ready'&rdquo;. A true gate would need the supervisor's timer to be driven by the test (fake timers), which was not tried: the drain case runs a whole daemon, where faking timers is a larger change than this report asks for.</p>
+    </div>
+    <div class="card">
+      <h3>② Scope grew from six cases to eleven, then twelve</h3>
+      <p>The report was filed for the six cases in the first file. Refinement found the same 400 ms race in five more, and the baseline run confirmed it for <code>phase-timeout</code> (9 of 36). <code>execution-records-drain</code> did not fail in the baseline (0 of 36); it is changed because its case has the same shape, not because a failure was observed. The cost is about 29 s of extra test time over three files in separate workers. The twelfth case, in <code>test/supervisor.test.ts</code>, was added after the first review at the reviewer's recommendation; it adds no waiting, since it now proceeds as soon as the child is ready.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>No 400 ms limit remains</td><td><code>grep -n "timeoutMs: 400"</code> over the three files prints nothing (exit 1).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>The three files</td><td><code>npx vitest run</code> on the three: 3 files, 40 tests passed, 20.4 s.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 1: readiness write removed from all three stand-ins</td><td>All eleven cases fail, each on the readiness assertion (ten &ldquo;to contain 'sigterm-handler-ready'&rdquo;, one <code>ENOENT</code> for the marker file); 29 others pass. Restored (SHA-1 checked), all 40 pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 2: <code>hang-exit-0</code> handler exits 3</td><td>The three graceful cases fail (<code>exitCode</code> and <code>processExitCode</code> 3, expected 0). Restored, they pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 3: <code>hang-ignore</code> handler exits 0</td><td>The three forced-kill cases fail (exit 0 and no signal, expected 124 and <code>SIGKILL</code>). Restored, they pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Stress on the files at <code>HEAD</code>: twelve <code>npx vitest run</code> processes at once on the three files, three rounds (10 cores)</td><td>Recorded for comparison: <code>harness-invocation-record</code> 7 failed of 36 runs (the Claude graceful and forced-kill cases, 5 times each), <code>phase-timeout</code> 9 of 36 (all four phases), <code>execution-records-drain</code> 0 of 36.</td><td><span class="badge badge--bad">Fail</span></td></tr>
+      <tr><td>The same stress on the changed files</td><td>0 failed of 36 runs in each of the three files.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npx prettier --check</code> on the three files</td><td>All use Prettier code style (two were rewritten by <code>--write</code> first).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code>, default workers, no test selection</td><td>Exit 0: 145 test files, 2431 tests passed. Vitest took 317 s; the two full runs earlier the same day on the tree before this change took 249 s and 331 s, so the added waiting is inside the run-to-run spread.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td colspan="3"><b>Added after the first review, for <code>test/supervisor.test.ts</code></b></td></tr>
+      <tr><td>The other three files since the first review</td><td>Unchanged: SHA-1 <code>5d930fa</code> (<code>harness-invocation-record</code>), <code>9e2651a</code> (<code>phase-timeout</code>), <code>3d4d9ab</code> (<code>execution-records-drain</code>), checked after every run below.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>test/supervisor.test.ts</code> alone</td><td>10 tests passed; <code>npx prettier --check</code> clean.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 4: the child no longer prints the readiness line</td><td>The case fails: &ldquo;Test timed out in 15000ms&rdquo;, because it never sends the signal. Restored (SHA-1 <code>32966bf</code>), 10 pass.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 5: the child installs no <code>SIGTERM</code> handler</td><td>Did <b>not</b> fail when the file ran alone: all 10 passed. The two signals are sent back to back, and with both pending the kernel delivers <code>SIGKILL</code> first. So on an idle machine this assertion does not show that the handler ignored <code>SIGTERM</code>; the unfixed case fails only when the first signal lands before the second is sent, which is what the stress rows below measure.</td><td><span class="badge badge--warn">Does not bite</span></td></tr>
+      <tr><td>Stress with this file added, before its fix: twelve copies, three rounds</td><td><code>supervisor.test.ts</code> 0 failed of 36 runs. The failure did not reproduce at this load in this run; the reviewer measured 4 of 36 at the same level.</td><td><span class="badge badge--warn">Not reproduced</span></td></tr>
+      <tr><td>The same, before its fix, at double load: 24 copies, two rounds</td><td><code>supervisor.test.ts</code> failed in 33 of 48 runs, each time &ldquo;expected 'SIGTERM' to be 'SIGKILL'&rdquo;. The three fixed files: 0 of 48 for the eleven cases.</td><td><span class="badge badge--bad">Fail</span></td></tr>
+      <tr><td>After its fix: 24 copies, two rounds, and twelve copies, three rounds</td><td>0 failed of 48 and 0 of 36 in each of the four files.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Seen at double load, not part of this change</td><td>Another case of <code>execution-records-drain.test.ts</code> (&ldquo;freezes API connection identity&hellip;&rdquo;, line 245) failed in 36 of 48 runs of the before-fix run and 0 of 48 of the after-fix run. It took 5.5 s against Vitest's default 5 s test timeout with 96 workers on 10 cores; it sends no signal and is not this defect. It did not fail at twelve copies or in any full run. Left as it is.</td><td><span class="badge badge--warn">Noted</span></td></tr>
+      <tr><td><code>npm run ci</code> on the four-file bundle</td><td>Exit 0: 145 test files, 2431 tests passed; Vitest took 202 s.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+  <p style="color:var(--muted); font-size:.9rem;">Stress command, per round: twelve background copies of <code>npx vitest run test/harness-invocation-record.test.ts test/phase-timeout.test.ts test/execution-records-drain.test.ts --reporter=json --outputFile=&lt;n&gt;.json</code>, then <code>wait</code>; failures counted from the JSON files. The rows added for <code>test/supervisor.test.ts</code> ran the same command with that file as a fourth argument. The script and its output were kept in the session's scratch folder, not in the repository.</p>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-13 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the second review, of the four-file bundle as it is on disk. Its notes are the first six under General comments and the one under <code>test/supervisor.test.ts</code> in the tour. The first review, the scope note and the author's replies are kept below as they were.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-13 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Scope widened after review 2026-10-13</b>
+    <p>The review above passed the eleven cases. Its finding, a twelfth case with the same race, is fixed in the working tree and replied to below. Ready for re-review of the four-file bundle.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-13 after independent review; manual QA waived by drain-task-catalog loop policy.</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review, of the four-file bundle: scope and acceptance.</b> Reviewed on <code>main</code>, uncommitted, from the files on disk. Every check below was made again; none is taken from the first review. The code diff is the four test files named under <i>Area touched</i>, +79 / &minus;18 as the header says, and nothing under <code>src/</code>. The excerpts and line numbers in the tour match <code>HEAD</code> and the working tree in all four files. All seven criteria are ticked and each has its support.</p>
+    <ul>
+      <li><b>1:</b> the <code>grep</code> prints nothing (exit 1), and no <code>400</code> is left anywhere in the four files. Each of the three files names one 3000 ms allowance with a comment that says what it is for. Each of the eleven cases takes it and asserts, before anything else, a mark its stand-in writes on the line after <code>process.on('SIGTERM', &hellip;)</code>.</li>
+      <li><b>2:</b> with the write removed from the three stand-ins, 11 of 40 fail and 29 pass: six in <code>harness-invocation-record</code> and four in <code>phase-timeout</code> with &ldquo;to contain 'sigterm-handler-ready'&rdquo;, one in <code>execution-records-drain</code> with <code>ENOENT</code> for the marker file. Restored, 40 pass.</li>
+      <li><b>3:</b> both <code>toMatchObject</code> blocks are context lines in the diff. With the <code>hang-exit-0</code> handler exiting 3, the three graceful cases fail on theirs (line 298, <code>exitCode: 3</code>, expected 0). With the <code>hang-ignore</code> handler exiting 0, the three forced-kill cases fail on theirs (line 315, <code>exitCode: 0</code>, expected 124). In both runs the readiness assertion passes first and the other 15 cases pass.</li>
+      <li><b>4:</b> in <code>phase-timeout.test.ts</code> and <code>execution-records-drain.test.ts</code> the diff adds the readiness assertion and changes <code>400ms</code> to <code>3s</code> in one message each, which is what <code>phaseTimeoutMessage</code> writes for 3000. Every other assertion is a context line.</li>
+      <li><b>5:</b> twelve copies at once, three rounds, run in the repository itself: 0 failed of 36 in each file. The numbers, and the same run on the <code>HEAD</code> files, are in the next note.</li>
+      <li><b>6:</b> the fixed sleep is gone; the case waits for the child's line and still expects <code>SIGKILL</code>. Without the line it fails, and under the same stress it does not (inline note on <code>test/supervisor.test.ts</code>).</li>
+      <li><b>7:</b> <code>npm run ci</code> passes (next note), and <code>git status</code> shows the four test files and the two docs files, nothing else.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: independent verification.</b> <code>npm run ci</code> on this tree exited 0: typecheck, lint, format and build passed, then 145 test files and 2431 tests, the counts the test plan gives (Vitest 222 s; Node 25.2.1, npm 11.17.0). It exited 0 a second time, with the same counts, after this review had been written into the report and this file (Vitest 233 s). The mutations, the probes and the comparisons with <code>HEAD</code> were made in copies outside the repository. <code>git status</code> and the SHA-1 of each of the four test files were the same before and after all of it, and are the values the test plan gives (<code>5d930fa</code>, <code>9e2651a</code>, <code>3d4d9ab</code>, <code>32966bf</code>). The machine was shared: when I started, its load averages were 61, 111 and 138 (1, 5 and 15 minutes), and other projects' test suites, a virtual machine and a simulator ran beside my runs at times. So the counts below were taken under at least the load the report's stress asks for, and at times more.</p>
+    <p>The stress as the report defines it, with the fourth file (twelve copies of the four files at once, three rounds), on the working tree: 0 failed of 36 in each of the four files. The same run on the files as they are at <code>HEAD</code>: <code>harness-invocation-record</code> failed in 1 of 36 runs, <code>phase-timeout</code> in 7, <code>supervisor</code> in 5 and <code>execution-records-drain</code> in 0. Twelve copies of the <code>HEAD</code> files and twelve of the changed ones, started together, two rounds: the <code>HEAD</code> files failed in 17, 21 and 13 of 24 runs (the drain file in 0), with the messages of the race (empty stdout and exit 124, a report that never advanced, &ldquo;expected 'SIGTERM' to be 'SIGKILL'&rdquo;); the changed files failed in 0 of 24, all four. Over all my runs, at twelve and at twenty-four copies, each changed file ran 132 times and the twelve cases 1,584 times, and none failed.</p>
+    <p>How much room 3000 ms leaves. The same stand-ins, run to an exit in the cases beside these, took at most 0.63 s at twelve copies and at most 0.95 s at twenty-four on the changed files. The slowest start I saw anywhere was 1.67 s, on the <code>HEAD</code> side of the paired run. So the allowance is nearly five times the slowest start at the report's stress, and leaves 1.3 s at double that. With the allowance cut to 30 ms in a copy, all eleven cases fail on their readiness line (ten &ldquo;expected '' to contain 'sigterm-handler-ready'&rdquo;, one <code>ENOENT</code>), so a start that is too slow says so.</p>
+    <p>Not run: the suite on Node 22, which <code>.nvmrc</code> pins and CI uses (none is installed on this machine). The change is test files only, and the stand-ins use nothing newer than <code>process.on</code>, <code>console.log</code> and <code>fs.writeFileSync</code>.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: the two focus areas.</b> <i>An allowance, not a synchronization.</i> It is enough for what the report asks. The report's decision is &ldquo;a startup allowance plus asserted readiness evidence&rdquo;, and I judged the eleven cases against that. The allowance makes a late start unlikely (the numbers above), and the mark makes one that still happens name itself, which I checked for all eleven. What stays exposed is older than this change: a start slower than 3 s, and, for the eight cases that expect exit 0, the supervisor's 500 ms between <code>SIGTERM</code> and <code>SIGKILL</code>, which no test can move. Neither showed in 1,584 executions.</p>
+    <p><i>Six cases to eleven, then twelve.</i> The twelfth is the one case of the twelve that is truly synchronized, since the test sends the signals itself, and criterion 6 now holds it. The drain case still has no failure on record at <code>HEAD</code> (0 of 60 in my runs); it has the shape, and it is right to change it with the rest.</p>
+    <p><b>Assumptions.</b> This verdict is written above the first review's in both files, with its heading exactly in the skill's form: <code>evaluateReportReviewGate</code> (<code>src/orchestrator/evaluator.ts</code>) takes the first verdict heading of the report as the newest, and a heading with any text after &ldquo;promoted to QA&rdquo; is read as a failed round. The first review's notes and the author's replies are kept as they were. Criterion 2 asks for both runs &ldquo;for each file&rdquo; and the test plan records one run over the three files; I take it as met, and my run gives the split (6, 4, 1). Criterion 5 is judged at the stress it names; the twenty-four-copy runs are extra. CI ran on Node 25.2.1, a supported runtime (<code>engines</code> asks for 22 or later).</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] One more case has this shape, with <code>sh</code> where the twelve have Node, and it holds at this report's stress: &ldquo;records a phase killed by abort with the usage it printed&rdquo; (<code>test/halt-recovery-integration.test.ts</code> lines 683&ndash;707).</b><br>The case starts <code>sh -c 'echo "Input tokens: 1,000"; echo "Output tokens: 200"; exec sleep 30'</code> through the supervisor (line 691), waits until the process is registered, sleeps a fixed 200 ms (line 701), aborts the run, and expects the cost row to hold 1000 and 200 tokens (line 706). That holds only if the shell had printed both lines within about 200 ms of the spawn, and nothing ties the two. It is the report's defect by the report's own definition: a wait under one second, counted from spawn, in a case whose assertion needs the stand-in to have finished its work. What makes it mild is the stand-in. A shell is up far sooner than Node: about 15 ms against about 100 ms at the median under this report's stress. Measured with a probe that starts the same command and times its second line: alone, at most 15 ms (1,567 starts); beside twelve copies of this report's four files, at most 129 ms and none over 200 ms (1,329 starts); beside twenty-four copies, 12 of 599 starts (2%) took longer than 200 ms, the slowest 522 ms. The case itself, run beside the four files at twelve copies, three rounds: 0 failed of 36. So it does not fail at the stress this report sets, and no failure of it is on record; at double that load about one start in fifty would come too late. Further instances: this one, and I found no other. Counted by reading every fixed wait under <code>test/</code> (<code>grep -rnE "setTimeout\((r|resolve), [0-9_]+\)" test</code>: 38 lines in 18 files), every sub-second <code>timeoutMs</code> (the report's own search, 18 lines now), every other sub-second process limit (<code>gracePeriodMs</code>, <code>verifyTimeoutMs</code>, <code>pushTimeoutMs</code>: 14 lines) and the 16 handler lines in 10 files of the first review's search. The rest are polling loops, waits inside the test's own process, waits that show nothing happens, waits after a kill (next note), or limits whose assertions hold whether or not the stand-in had started. The scope check and the first review both passed over this one because it has neither a <code>timeoutMs</code> nor a signal handler. It is worth fixing, and the fix is one wait: resolve on <code>Output tokens: 200</code> from the supervisor's <code>stdout</code> event in place of the sleep, as the twelfth case now waits for its line. It is not a reason to hold this report or to widen it again: at the report's own stress it does not fail. Not covered by any task or note: <code>halt-recovery-integration.test.ts</code> is in no <code>notes.md</code>, and the case came with #M6.4&middot;1.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] Two other waits in the process tests give way under load in other ways; neither fails at this report's stress.</b><br>First, &ldquo;freezes API connection identity&hellip;&rdquo; (<code>test/execution-records-drain.test.ts</code> line 245) is the one case of the thirteen in its file with no time limit of its own, so it runs on Vitest's 5 s default while the other twelve have 20 or 30 s. It is the file's first case, and it starts a daemon and a queue run. In my runs it took at most 3.2 s at twelve copies and 4.93 s at twenty-four, and did not fail (192 runs). The test plan above records 36 failures in 48 runs at twenty-four copies, and the first review 9 and 6 of 24. The fix is one argument, <code>20_000</code>, as its neighbours have. Second, &ldquo;discovers descendant processes and terminates tree&rdquo; (<code>test/cancellation.test.ts</code> lines 60&ndash;100) waits a fixed 100 ms after <code>killProcessTree(parentPid, 'SIGKILL')</code> (line 96) and then expects both processes gone. It failed once in 108 runs, at line 98, while the load average was above 400: a killed child still counts as alive until the test's own process has reaped it. Run alone at twelve copies it did not fail (0 of 72). <code>test/harness-invocation.test.ts</code> line 131 has the same shape with 300 ms and did not fail (0 of 36). A wait until the processes are gone, as <code>test/halt-recovery-integration.test.ts</code> line 1805 has, would replace both sleeps. Neither is this report's defect: one is a test's time limit and the other a wait after a kill, and neither is counted from a spawn. Not covered by any task or note. The first is described in this writeup's test plan and in the first review, which did not record it; I record it because it came within 70 ms of its limit in my own twenty-four-copy run, and the change is one argument.</p>
+  </div>
+
+  <div class="review-note review-note--nit review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Three small things in the prose, none blocking.</b> The bold lead-in of the TL;DR's second paragraph, &ldquo;Added after the first review (2026-10-13):&rdquo;, is read as a review round by the cockpit's history parser, which takes the first bold text of any callout that holds the word &ldquo;review&rdquo; (<code>extractReviewRounds</code>, <code>src/catalog/reviewParser.ts</code>). It is first in the file on a day all the entries share, so it counts as the newest: run on this report, <code>parseTaskReviewHistory</code> gives <code>latestVerdict: 'Other'</code> and <code>isApproved: false</code>, with this verdict written as it was without it. Nothing gates on that; the finalize gate reads the report's own heading. What shows it is the history drawer. Take the bold off the lead-in, or word it without &ldquo;review&rdquo;. Second, the note under the test plan gives the stress command with three files; the rows added after the first review ran it with four. Third, the mutation 5 row says the case did not fail; the inline note on <code>test/supervisor.test.ts</code> has the rate.</p>
+      <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>The first two are fixed at finalize, as prose edits only: the TL;DR's second paragraph has no bold lead-in and no longer holds the word the history parser looks for, and the note under the test plan says the added rows ran with four files. The third stands as written; the inline note has the rate.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Scope and acceptance.</b> Reviewed on <code>main</code>, uncommitted, from the files on disk. The code diff is the three test files named under <i>Area touched</i>, +59 / &minus;15 as the header says, and nothing under <code>src/</code>. The excerpts and line numbers in the tour match <code>HEAD</code> and the working tree. All six criteria are ticked and each has its support.</p>
+    <ul>
+      <li><b>1:</b> the <code>grep</code> prints nothing (exit 1). Each file names one 3000 ms allowance with a comment that says what it is for, each of the eleven cases takes it, and each asserts a mark its stand-in writes on the line after <code>process.on('SIGTERM', &hellip;)</code>.</li>
+      <li><b>2 and 3:</b> the test plan records the runs, and I made every one of them again (inline notes on the three files).</li>
+      <li><b>4:</b> in <code>phase-timeout.test.ts</code> and <code>execution-records-drain.test.ts</code> the diff adds the readiness assertion and changes <code>400ms</code> to <code>3s</code> in one message each. Every other assertion is a context line.</li>
+      <li><b>5:</b> twelve copies, three rounds: 0 failed of 36 in each file, in the implementer's JSON files and in two runs of my own (below).</li>
+      <li><b>6:</b> <code>npm run ci</code> passes (below), and <code>git status</code> shows the three test files and the two docs files, nothing else.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Independent verification.</b> <code>npm run ci</code> on this tree exited 0: typecheck, lint, format and build passed, then 145 test files and 2431 tests, the counts the test plan gives (Vitest 244 s; Node 25.2.1, npm 11.17.0). A second complete <code>npm test</code>, with a reporter added to keep each test's time, passed with the same counts in 225 s. In it <code>release-gate-e2e.test.ts</code> took 223.5 s and <code>harness-invocation-record.test.ts</code> 20.4 s, so the added waiting sits inside the release gate's time, as the report expected. The mutations and the comparisons with <code>HEAD</code> were made in copies outside the repository; <code>git status</code> and the SHA-1 of each of the three test files were the same before and after all of it. <code>npm test</code> passed a third time, with the same counts, after the review was written into the report and this file.</p>
+    <p>The stress as the report defines it (twelve copies of the three files at once, three rounds), on the working tree: 0 failed of 36 in each file, twice. The files at <code>HEAD</code> did not fail in my run of the same stress either (0 of 36 in each). The 7 and 9 of the test plan are in the implementer's JSON files, which I read, so that baseline moves with what else the machine is doing, and it was busy with other work throughout. I therefore made a comparison that does not depend on it: twelve copies of the <code>HEAD</code> files and twelve of the changed files, started together, two rounds. <code>HEAD</code>: <code>harness-invocation-record</code> failed in 19 of 24 runs and <code>phase-timeout</code> in 21 of 24, with the messages of the race (empty stdout and exit 124, or a report that never advanced). Changed: 0 of 24 in both. Over all my runs the eleven cases ran 1,584 times on the changed files and none failed. The slowest took 5.7 s, the drain case, whose limit is 20 s.</p>
+    <p>How much room 3000 ms leaves. The same stand-ins, run to an exit in the cases beside these, took at most 0.2 s from spawn to exit in the full suite, at most 0.77 s at twelve copies (1,800 runs, the implementer's included; 58 of them over 400 ms) and at most 1.7 s at twenty-four copies (1,440 runs). So the allowance is about four times the slowest start seen under the report's stress, and still 1.3 s more than the slowest at double that.</p>
+    <p>One thing in the heavier runs is not this report's. At twenty-four copies the first case of the drain file (&ldquo;freezes API connection identity&hellip;&rdquo;, line 245), which this change does not touch and which has no test timeout of its own, ran past Vitest's 5 s default in 9 of 24 runs on the <code>HEAD</code> files and in 6 of 24 on the changed ones when the two were run together. Run one after the other before that, twenty-four copies each, it was 0 of 48 on the <code>HEAD</code> files and 17 of 48 on the changed ones, with the machine busier during the second; that difference is why I ran them together, and together there is none. At twelve copies the case takes at most 2.4 s and never failed (180 runs), and in the full suite it took 0.7 s. I did not record it as a finding.</p>
+    <p>Not run: the suite on Node 22, which <code>.nvmrc</code> pins (none is installed on this machine). The change is test files only, and I do not expect it to differ.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Focus area ①, an allowance and not a synchronization.</b> It is enough for what the report asks. The report's decision is &ldquo;a startup allowance plus asserted readiness evidence&rdquo;, the filed text allows either, and I judged the change against that and did not reopen it. The two halves do different work. The allowance makes a late start unlikely (the numbers above). The mark turns one that still happens into a failure that names itself, which I checked for all eleven cases (inline note on <code>phase-timeout.test.ts</code>).</p>
+    <p>Two exposures remain, and both are older than this change. A start slower than 3 s still fails, on the readiness line. And the eight cases that expect exit 0 need the stand-in to exit within the supervisor's 500 ms between <code>SIGTERM</code> and <code>SIGKILL</code> (<code>src/supervisor/supervisor.ts</code> lines 253&ndash;257), which no test can move. A miss there would read as the mark present and <code>signal: 'SIGKILL'</code>. It did not happen in any run.</p>
+    <p><b>Focus area ②, six cases to eleven.</b> The eleven are the report's own acceptance criteria, so the change is inside its scope. The drain case did not fail on the <code>HEAD</code> files in my runs either (0 of 108, at twelve and at twenty-four copies): in this stress it runs fourth in its file, when the burst of the first seconds is over. A full suite gives it no such shelter, and the case has the same shape, so changing it with the rest is right.</p>
+    <p><b>Assumptions.</b> Criterion 2 asks for both runs &ldquo;for each file&rdquo;. The test plan records one run over the three files, counted by kind of failure (ten and one). I take it as met: my run of the same mutation gives the split, 6, 4 and 1. Criterion 5 is judged at the stress it names; the twenty-four-copy runs are extra. CI ran on Node 25.2.1, a supported runtime, as the earlier reviews on this machine did.</p>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] One more case has this race and is not among the eleven: &ldquo;allows signal escalation and multiple signals to active process&rdquo; (<code>test/supervisor.test.ts</code> lines 146&ndash;171).</b><br>The case starts <code>node -e 'process.on("SIGTERM", () =&gt; {}); setInterval(() =&gt; {}, 1000)'</code> (line 154), sleeps a fixed 150 ms (line 157), sends <code>SIGTERM</code> and then <code>SIGKILL</code>, and expects <code>result.signal</code> to be <code>SIGKILL</code> (line 169). That holds only if Node reached the <code>process.on</code> line within 150 ms of the spawn; when it has not, <code>SIGTERM</code> ends the process first. Measured on this tree: run beside the three files of this report, twelve copies at once, three rounds, it failed in 4 of 36 runs, each time with &ldquo;expected 'SIGTERM' to be 'SIGKILL'&rdquo;. Beside six other test files that start processes, on a busier machine, it failed in 13 of 36. Alone, where twelve copies of one small file make little load, 0 of 36, and the full suite passed in every run of this review. It is the report's defect by the report's own definition (a wait under one second, counted from spawn, in a case whose assertion needs the handler installed), with 150 ms where the eleven had 400. The scope check missed it because it searched for <code>timeoutMs</code>, and this wait is a <code>setTimeout</code> before a <code>killProcess</code>. Further instances: one. I counted by listing every stand-in under <code>test/</code> that installs a signal handler (<code>grep -rnE "process\.on\(['\"]SIG|trap ['\"]" test</code>: 16 lines in 10 files) and reading how each test times its signal. Three of the files are the ones fixed here. <code>process-lifecycle-traps.test.ts</code>, <code>cancellation.test.ts</code> and <code>opencode-execution-lifecycle.test.ts</code> wait for a <code>READY</code> line or a marker file. <code>model-verification.test.ts:207</code>, <code>harness-invocation.test.ts:56</code> and <code>finalize-phase-runner.test.ts:317</code> meet a shell <code>trap</code> with a limit of 150 to 300 ms but assert nothing that depends on it, so they cannot fail this way (they can pass without the trap having been reached). That leaves this one. It is worth fixing, and the better answer is to widen this report by the one case before it ships, so that the set is whole: print a line after the handler and wait for it on the supervisor's <code>stdout</code> event, as <code>test/process-lifecycle-traps.test.ts</code> lines 189&ndash;217 already do, in place of the 150 ms sleep. No product code changes. Not covered by any task or note: the report names <code>supervisor.test.ts:108</code> only, which is another case of that file (a <code>timeoutMs: 150</code> that asserts <code>timedOut</code> alone), and nothing else under <code>docs/tasks</code> names the file's signal cases.</p>
+      <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed in this report, as recommended. <code>test/supervisor.test.ts</code>: the child now prints <code>sigterm-handler-ready</code> after <code>process.on("SIGTERM", &hellip;)</code>, and the case waits for that line on the supervisor's <code>stdout</code> event in place of the 150 ms sleep, the way <code>test/process-lifecycle-traps.test.ts</code> does; the <code>SIGKILL</code> assertion is unchanged. Before the fix it failed in 33 of 48 runs at 24 copies (0 of 36 at twelve in my run); after, 0 of 48 and 0 of 36. The report's scope, criteria and this writeup's tour, header and test plan are updated, and the report is back in review so the added change is reviewed before it is committed. One thing the new test plan records against this case: removing the handler alone does not make it fail on an idle machine (mutation 5).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--nit review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Two small things in the prose, neither blocking.</b> <i>Why</i> says &ldquo;every drain run has been paying for a rerun&rdquo;. The record is one full run in four (<code>docs/tasks/m8/notes.md</code> line 15), and the full runs of this review needed none. That note, of 2026-10-06, is the <code>phase-timeout</code> half of this report; it can be marked fixed by ADHOC&middot;12 when this is committed, as line 11 of <code>docs/tasks/m7/notes.md</code> was for its finding.</p>
+      <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Both taken. The sentence in <i>Why</i> now gives the recorded rate (about one full run in four) in place of &ldquo;every drain run&rdquo;. The 2026-10-06 line in <code>docs/tasks/m8/notes.md</code> will be marked fixed by ADHOC&middot;12 when this is committed; it is a docs-only edit made with the findings, after the bundle.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-13</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -1073,6 +1073,49 @@ describe('replying to a halted agent from the run details page (M8.4·2)', () =>
       expect(rowOrder()).toEqual(['e-reply-2', 'e-between', 'e-reply-1', 'e-halted', 'e-older']);
     });
 
+    it('explains the message truthfully for every harness, and shows the recorded argument', async () => {
+      // OpenCode and home-lab are sent the reply alone; Claude Code is sent the instruction too.
+      const openCodeArgs = (model: string, message: string) => [
+        'run',
+        '--model',
+        model,
+        '--session',
+        'session-1',
+        '--format',
+        'json',
+        '--',
+        message,
+      ];
+      const asked = replyTurn('e-reply-1', 'e-halted', `Drop it.\n\n${OUTCOME}`);
+      const openCode = replyTurn('e-reply-2', 'e-reply-1', 'And the index?', {
+        harness: 'opencode',
+        command: 'opencode',
+        args: openCodeArgs('opencode/qwen3-coder', 'And the index?'),
+      });
+      const homeLab = replyTurn('e-reply-3', 'e-reply-2', 'Keep the column.', {
+        harness: 'homelab',
+        command: 'opencode',
+        args: openCodeArgs('baymax-local/qwen3-coder', 'Keep the column.'),
+      });
+      installFakeDaemon({ executions: [homeLab, openCode, asked, HALTED] });
+      view({ halt: null });
+      await openOutput('e-halted');
+      await screen.findByTestId('run-reply-text-e-reply-3');
+
+      // The message is the last recorded argument, byte for byte, whatever the harness.
+      expect(text('run-reply-text-e-reply-1')).toBe(`Drop it.\n\n${OUTCOME}`);
+      expect(text('run-reply-text-e-reply-2')).toBe('And the index?');
+      expect(text('run-reply-text-e-reply-3')).toBe('Keep the column.');
+      // One note, true of all three: the instruction is there only when a report was asked for.
+      for (const id of ['e-reply-1', 'e-reply-2', 'e-reply-3']) {
+        const note = text(`run-reply-note-${id}`);
+        expect(note).toBe(
+          'The message as Baymax sent it: the owner’s reply, followed by the outcome instruction only when the harness was asked for an outcome report. OpenCode and home-lab turns are sent the reply alone.',
+        );
+        expect(note).not.toContain('every prompt');
+      }
+    });
+
     it('says so when a reply turn’s record holds no message', async () => {
       const bare = replyTurn('e-reply-1', 'e-halted', 'x', { args: [] });
       installFakeDaemon({ executions: [bare, HALTED] });

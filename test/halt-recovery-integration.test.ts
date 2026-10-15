@@ -1597,6 +1597,8 @@ describe('durable halt resolution and recovery', () => {
         multiplexer,
         haltSupervisor,
         skillAlignment: { homeDir: agentsHome() },
+        // The stages' modes are not this test's subject (test/write-mode-check.test.ts).
+        writeModeCheck: false,
       });
       const daemon = createDaemonServer({
         db,
@@ -1652,6 +1654,8 @@ describe('durable halt resolution and recovery', () => {
         multiplexer,
         haltSupervisor,
         skillAlignment: { homeDir: agentsHome() },
+        // The stages' modes are not this test's subject (test/write-mode-check.test.ts).
+        writeModeCheck: false,
       });
       const daemon = createDaemonServer({
         db,

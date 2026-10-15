@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { displayTaskId } from '../taskId.js';
 import type {
   TerminalFrame,
   WebSocketConnectionStatus,
@@ -366,9 +367,9 @@ export function TerminalConsole({
               <span
                 className="terminal-context-pill terminal-context-pill--task"
                 data-testid="terminal-task-pill"
-                title={`Active Task: ${activeTaskId}`}
+                title={`Active Task: ${displayTaskId(activeTaskId)}`}
               >
-                Task: <strong>{activeTaskId}</strong>
+                Task: <strong>{displayTaskId(activeTaskId)}</strong>
               </span>
             )}
 

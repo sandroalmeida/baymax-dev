@@ -281,6 +281,19 @@ describe('HaltModal Component & Resolution Controls (#M4.3·4)', () => {
       expect(html).toContain('Abort Run');
     });
 
+    it('labels an undeclared-changes halt and its retry as the approval it is', () => {
+      const haltData: HaltModalData = {
+        taskId: 'M11.1·1',
+        reason: 'UNDECLARED_TASK_CHANGES',
+        message:
+          'The implement phase of this task changed files its PR writeup does not declare: docs/tasks/m11/index.html.',
+      };
+      expect(formatHaltReasonLabel('UNDECLARED_TASK_CHANGES')).toBe('Undeclared Task Changes');
+      const html = renderToString(React.createElement(HaltModal, { isOpen: true, haltData }));
+      expect(html).toContain('Approve files and retry');
+      expect(html).not.toContain('>Retry Task<');
+    });
+
     it('renders optional resolution note input with placeholder', () => {
       const html = renderToString(React.createElement(HaltModal, { isOpen: true }));
       expect(html).toContain('data-testid="halt-modal-note-input"');

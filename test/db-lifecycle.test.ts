@@ -97,6 +97,7 @@ describe('Database Lifecycle, Schema Integrity, & Constraints', () => {
       'path',
       'is_active',
       'created_at',
+      'reference_repositories_json',
     ]);
     expect(projectsCols.map((c) => ({ name: c.name, type: c.type, pk: c.pk }))).toEqual([
       { name: 'id', type: 'TEXT', pk: 1 },
@@ -104,6 +105,7 @@ describe('Database Lifecycle, Schema Integrity, & Constraints', () => {
       { name: 'path', type: 'TEXT', pk: 0 },
       { name: 'is_active', type: 'INTEGER', pk: 0 },
       { name: 'created_at', type: 'DATETIME', pk: 0 },
+      { name: 'reference_repositories_json', type: 'TEXT', pk: 0 },
     ]);
 
     // Verify harness_registry table schema

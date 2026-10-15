@@ -13,6 +13,7 @@ import {
 } from '../outcomeReport.js';
 import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
+import { withReferenceRepositories } from './referenceRepositories.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -77,7 +78,10 @@ export async function runImplementationPhase(
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildImplementationPrompt(options.taskFilePath, options.operatorNote, options.skill),
+    withReferenceRepositories(
+      buildImplementationPrompt(options.taskFilePath, options.operatorNote, options.skill),
+      options.referenceRepositories,
+    ),
     workingDirectory,
     options.outcomeSchemaDir,
   );
@@ -92,6 +96,7 @@ export async function runImplementationPhase(
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    referenceRepositories: options.referenceRepositories,
     ...request.options,
   };
 

@@ -13,6 +13,7 @@ import {
 } from '../outcomeReport.js';
 import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
+import { withReferenceRepositories } from './referenceRepositories.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
@@ -79,7 +80,10 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildReworkPrompt(options.taskFilePath, options.operatorNote, options.skill),
+    withReferenceRepositories(
+      buildReworkPrompt(options.taskFilePath, options.operatorNote, options.skill),
+      options.referenceRepositories,
+    ),
     workingDirectory,
     options.outcomeSchemaDir,
   );
@@ -94,6 +98,7 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    referenceRepositories: options.referenceRepositories,
     ...request.options,
   };
 

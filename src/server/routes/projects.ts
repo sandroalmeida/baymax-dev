@@ -1,13 +1,15 @@
 import fs from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { ProjectStore, validateGitRepository } from '../../db/projects.js';
+import { ProjectStore, validateGitRepository, validateGitRoot } from '../../db/projects.js';
 
 interface ProjectBody {
   path?: unknown;
   name?: unknown;
+}
+
+interface ReferenceRepositoriesBody {
+  paths?: unknown;
 }
 
 function sendError(reply: FastifyReply, statusCode: number, code: string, message: string) {
@@ -23,20 +25,6 @@ async function validateCatalog(projectPath: string): Promise<void> {
     // Report the same validation error for missing and unreadable catalog files.
   }
   throw new Error(`Task catalog not found at "${catalogPath}"`);
-}
-
-function validateGitRoot(projectPath: string): void {
-  try {
-    const root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: projectPath,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (realpathSync(root) === realpathSync(projectPath)) return;
-  } catch {
-    // Surface a single useful validation error for malformed .git directories.
-  }
-  throw new Error(`Project path is not a valid Git repository root: "${projectPath}"`);
 }
 
 export const projectsRoutes: FastifyPluginAsync = async (app) => {
@@ -112,6 +100,37 @@ export const projectsRoutes: FastifyPluginAsync = async (app) => {
           reply,
           409,
           'PROJECT_UNAVAILABLE',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    },
+  );
+
+  // Read at each phase's dispatch, so a change applies from the next phase on, also to a retry or
+  // a reply of a halted task in a running queue.
+  app.put(
+    '/api/projects/:id/reference-repositories',
+    async (
+      request: FastifyRequest<{ Params: { id: string }; Body: ReferenceRepositoriesBody }>,
+      reply,
+    ) => {
+      const projects = store();
+      if (!projects)
+        return sendError(reply, 503, 'DATABASE_UNAVAILABLE', 'Database is unavailable');
+      if (!projects.getProject(request.params.id))
+        return sendError(reply, 404, 'NOT_FOUND', `Project "${request.params.id}" not found`);
+      if (!request.body || !Array.isArray(request.body.paths)) {
+        return sendError(reply, 400, 'BAD_REQUEST', 'Body must be { "paths": [ ... ] }');
+      }
+      try {
+        return reply.send({
+          data: projects.setReferenceRepositories(request.params.id, request.body.paths),
+        });
+      } catch (error) {
+        return sendError(
+          reply,
+          400,
+          'INVALID_REFERENCE_REPOSITORY',
           error instanceof Error ? error.message : String(error),
         );
       }

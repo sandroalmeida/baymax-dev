@@ -102,6 +102,8 @@ export function formatHaltReasonLabel(reason?: string): string {
       return 'Clarification Required';
     case 'SESSION_LOST':
       return 'Agent Session Lost';
+    case 'UNDECLARED_TASK_CHANGES':
+      return 'Undeclared Task Changes';
     default:
       return reason.replace(/_/g, ' ');
   }
@@ -155,6 +157,8 @@ export function HaltModal({
   // the way on, and it starts a new one.
   const [replyText, setReplyText] = useState<string>('');
   const sessionLost = haltData?.reason === 'SESSION_LOST';
+  // A retry of this halt is the owner's approval of the files it lists.
+  const approvesUndeclared = haltData?.reason === 'UNDECLARED_TASK_CHANGES';
   const canReply = reply?.available === true;
   const replyUnavailable = reply && !reply.available ? reply : null;
   const retryStartsNewSession = sessionLost || replyUnavailable !== null;
@@ -621,12 +625,18 @@ export function HaltModal({
               onClick={() => handleAction('retry')}
               disabled={effectiveResolving}
               title={
-                retryStartsNewSession
-                  ? 'Start the phase again in a new session, without this conversation'
-                  : 'Retry the halted task execution'
+                approvesUndeclared
+                  ? 'Count the listed files as part of this task, then continue it'
+                  : retryStartsNewSession
+                    ? 'Start the phase again in a new session, without this conversation'
+                    : 'Retry the halted task execution'
               }
             >
-              {retryStartsNewSession ? NEW_SESSION_RETRY_LABEL : 'Retry Task'}
+              {approvesUndeclared
+                ? 'Approve files and retry'
+                : retryStartsNewSession
+                  ? NEW_SESSION_RETRY_LABEL
+                  : 'Retry Task'}
             </button>
           </div>
         </div>

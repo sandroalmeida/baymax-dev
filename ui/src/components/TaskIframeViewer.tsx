@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { displayTaskId } from '../taskId.js';
 import type { CatalogDrawerTask } from './CatalogStagingDrawer.js';
 import type { QueuedTaskItem } from './QueueTable.js';
 
@@ -160,7 +161,7 @@ export function TaskIframeViewer({
         <div className="task-iframe-toolbar-info">
           {effectiveId ? (
             <span className="task-iframe-id-pill" data-testid="task-iframe-id">
-              {effectiveId}
+              {displayTaskId(effectiveId)}
             </span>
           ) : (
             <span className="task-iframe-id-pill task-iframe-id-pill--empty">Task Document</span>
@@ -263,7 +264,7 @@ export function TaskIframeViewer({
               src={computedSrc}
               sandbox="allow-scripts allow-forms"
               className="task-iframe-element"
-              title={`Task Document Preview - ${effectiveId || 'Window Tide'}`}
+              title={`Task Document Preview - ${displayTaskId(effectiveId) || 'Window Tide'}`}
               aria-label="Task document preview iframe"
               data-testid="task-iframe-element"
               onLoad={handleIframeLoad}

@@ -73,3 +73,61 @@ export function sandboxArgs(harness: string, mode: string | undefined | null): s
   }
   return [sandboxFlag(harness)!, mode];
 }
+
+/**
+ * The modes in which a headless run can write the working directory. Every phase writes: refine
+ * the report, implement the code and the writeup, review its verdict into both, rework its fixes
+ * and replies. A stage on one of these harnesses with any other mode, or with none, cannot finish
+ * its phase, so a queue run refuses to start or resume on it and the pipeline editor warns.
+ *
+ * - Claude: a phase never sees the owner's settings, so their `permissions.defaultMode` does not
+ *   apply: subscription phases run with `--setting-sources ''`, API phases with `--bare` and a
+ *   configuration directory of their own. With no mode, and in `manual` and `dontAsk`, every edit
+ *   and most shell commands wait for an approval a headless run refuses; `plan` writes nothing.
+ * - Codex: `codex exec` with no `--sandbox` runs read-only unless `sandbox_mode` is set in the
+ *   Codex configuration. Baymax does not read that file (nor its profiles, nor `CODEX_HOME`) to
+ *   guess: the stage names its mode, and the execution records it.
+ * - Antigravity: a print-mode run with no `--mode` waits for an approval before an edit and is
+ *   refused (a queue probe on CLI 1.3.3 halted this way); `--sandbox` restricts the terminal and
+ *   leaves that as it is.
+ * - OpenCode and home-lab stages take no mode, and need none: the default build agent of
+ *   `opencode run` allows every tool in the project (`opencode debug agent build`, 1.18.35) and
+ *   asks only outside it.
+ */
+export const WRITING_MODES: Record<SandboxHarness, readonly string[]> = {
+  claude: ['auto', 'acceptEdits', 'bypassPermissions'],
+  codex: ['workspace-write', 'danger-full-access'],
+  agy: ['accept-edits'],
+};
+
+/**
+ * The writing modes a stage is told to pick: only sandboxed ones. Baymax never picks a mode for a
+ * stage itself, and never suggests one of `UNSANDBOXED_MODES`. Claude's `acceptEdits` lets edits
+ * through but still refuses most shell commands (tests, git), so `auto` comes first.
+ */
+export const SUGGESTED_WRITING_MODES: Record<SandboxHarness, readonly string[]> = {
+  claude: ['auto', 'acceptEdits'],
+  codex: ['workspace-write'],
+  agy: ['accept-edits'],
+};
+
+/**
+ * Whether a stage on this harness, with this mode, can write in a headless run. A harness that
+ * takes no mode is not checked (see `WRITING_MODES`), so it can. Neither is a mode the harness
+ * does not list: `sandboxArgs` refuses that one before any process starts.
+ */
+export function stageCanWrite(harness: string, mode: string | undefined | null): boolean {
+  const key = sandboxHarness(harness);
+  if (!key) return true;
+  if (mode === undefined || mode === null || mode === '') return false;
+  return (
+    !(SANDBOX_SETTINGS[key].modes as readonly string[]).includes(mode) ||
+    WRITING_MODES[key].includes(mode)
+  );
+}
+
+/** The modes to suggest for a stage on this harness, as `a or b`; empty when it takes none. */
+export function suggestedWritingModes(harness: string): string {
+  const key = sandboxHarness(harness);
+  return key ? SUGGESTED_WRITING_MODES[key].join(' or ') : '';
+}

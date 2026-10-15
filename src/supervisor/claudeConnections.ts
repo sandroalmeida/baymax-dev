@@ -67,6 +67,8 @@ export interface PreparedClaudeConnection {
   streamRedactor: () => { push: (text: string) => string; flush: () => string };
 }
 class ClaudeDiscoveryError extends Error {}
+/** The plugin subscription phases load the native skills through. */
+export const PHASE_PLUGIN = 'baymax-phase';
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 /** Prevent inherited provider/credential/header choices from overriding a deliberate connection. */
@@ -219,6 +221,40 @@ export class ClaudeConnectionRegistry {
       JSON.stringify(profile) + (profile.billingMode === 'api' ? hash(this.apiKey(profile)) : ''),
     );
   }
+  /**
+   * A link to the native skills folder the alignment gate checks, created or verified in place.
+   * With `repoint`, a link Baymax left naming another home is swapped for this one in one rename.
+   */
+  private nativeSkillLink(link: string, label: string, repoint = false): void {
+    const source = path.join(this.homeDir, '.claude', 'skills');
+    const existing = fs.lstatSync(link, { throwIfNoEntry: false });
+    if (!existing) fs.symlinkSync(source, link, 'dir');
+    else if (!existing.isSymbolicLink())
+      throw new Error(`${label} location is not the expected native skill link`);
+    else if (fs.readlinkSync(link) !== source) {
+      if (!repoint) throw new Error(`${label} location is not the expected native skill link`);
+      const next = `${link}.${process.pid}.${Date.now()}`;
+      fs.symlinkSync(source, next, 'dir');
+      fs.renameSync(next, link);
+    }
+  }
+  /** The plugin a subscription phase loads its skills from: only a manifest and the skill link. */
+  private phasePlugin(): string {
+    const root = path.join(this.dataDir, 'claude-phase-plugin');
+    const manifestFolder = path.join(root, '.claude-plugin');
+    const manifest = path.join(manifestFolder, 'plugin.json');
+    const content = JSON.stringify({ name: PHASE_PLUGIN }) + '\n';
+    privateDirectory(root);
+    privateDirectory(manifestFolder);
+    const stat = fs.lstatSync(manifest, { throwIfNoEntry: false });
+    if (stat && !stat.isFile())
+      throw new Error('Subscription phase-plugin manifest is not a regular file');
+    if (!stat || fs.readFileSync(manifest, 'utf8') !== content)
+      fs.writeFileSync(manifest, content, { mode: 0o600 });
+    // One plugin serves every agents home this data directory is used with.
+    this.nativeSkillLink(path.join(root, 'skills'), 'Subscription phase-skill', true);
+    return root;
+  }
   async prepare(
     connection = 'subscription',
     binary = 'claude',
@@ -283,41 +319,33 @@ export class ClaudeConnectionRegistry {
       // Explicit bare-mode skills have the same source that Baymax's alignment gate checked.
       const root = path.join(configDirectory, 'phase-skills');
       const folder = path.join(root, '.claude');
-      const link = path.join(folder, 'skills');
-      const source = path.join(this.homeDir, '.claude', 'skills');
       privateDirectory(root);
       privateDirectory(folder);
-      if (
-        fs.existsSync(link) ||
-        (() => {
-          try {
-            fs.lstatSync(link);
-            return true;
-          } catch {
-            return false;
-          }
-        })()
-      ) {
-        if (!fs.lstatSync(link).isSymbolicLink() || fs.readlinkSync(link) !== source)
-          throw new Error('API phase-skill location is not the expected native skill link');
-      } else fs.symlinkSync(source, link, 'dir');
+      this.nativeSkillLink(path.join(folder, 'skills'), 'API phase-skill');
       args = ['--bare', '--add-dir', root, '--max-budget-usd', String(profile.maxBudgetUsd)];
       accountFingerprint = hash(secret + ':' + (profile.workspaceId ?? 'workspace-scoped'));
     } else {
-      args = ['--setting-sources', ''];
+      // No user, project or local settings: their hooks, permissions and plugins stay out.
+      const isolated = ['--setting-sources', ''];
+      // That also drops the native skills, so a Baymax-owned plugin brings back the same folder
+      // the alignment gate checked. A plugin's skills are named `baymax-phase:<skill>`; with no
+      // other source of the name, `/<skill>` still resolves to it.
+      // No MCP servers either: without --mcp-config this drops the account's claude.ai connectors
+      // (mail, documents) as well as any project or plugin server.
+      args = [...isolated, '--strict-mcp-config', '--plugin-dir', this.phasePlugin()];
       let status: Record<string, unknown>;
       try {
         const runner = this.options.authRunner ?? authRunner;
         status = runner
           ? await runner(
               binary,
-              [...args, 'auth', 'status', '--json'],
+              [...isolated, 'auth', 'status', '--json'],
               { ...process.env, ...env },
               timeoutMs,
             )
           : (JSON.parse(
               (
-                await execFileAsync(binary, [...args, 'auth', 'status', '--json'], {
+                await execFileAsync(binary, [...isolated, 'auth', 'status', '--json'], {
                   env: { ...process.env, ...env },
                   timeout: timeoutMs,
                   maxBuffer: 128 * 1024,

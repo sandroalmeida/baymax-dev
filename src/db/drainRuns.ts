@@ -13,6 +13,11 @@ export interface DrainRunResolution {
   /** The halt this action answered: its reason and when it was raised. */
   haltReason?: string;
   haltTimestamp?: string;
+  /**
+   * For a retry of an `UNDECLARED_TASK_CHANGES` halt: the files the task's own phases changed
+   * without declaring them, which the retry approves as part of the task's bundle.
+   */
+  approvedFiles?: string[];
   timestamp: string;
 }
 

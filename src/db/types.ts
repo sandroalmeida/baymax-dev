@@ -4,6 +4,8 @@ export interface ProjectRecord {
   path: string;
   isActive: boolean;
   createdAt: string;
+  /** Other local repositories this project's phases may read but never write. */
+  referenceRepositories: string[];
 }
 
 export interface CreateProjectInput {
@@ -18,6 +20,7 @@ export interface ProjectRow {
   path: string;
   is_active: number;
   created_at: string;
+  reference_repositories_json: string;
 }
 
 export interface PipelineStageConfig {

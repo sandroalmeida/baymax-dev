@@ -338,6 +338,52 @@ export class ExecutionStore {
       .run(verdict, confidence, id);
   }
 
+  /**
+   * Written when a phase ends, whether or not its adapter wrote an execution row: the paths it
+   * left dirty that were clean when it started. One record per execution; a repeat keeps the first.
+   */
+  recordChangedFiles(input: {
+    executionId: string;
+    runId: string;
+    queueId: string;
+    phase: string;
+    files: string[];
+  }): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO task_changed_files
+           (execution_id, run_id, queue_id, phase, files_json, recorded_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.executionId,
+        input.runId,
+        input.queueId,
+        input.phase,
+        JSON.stringify(input.files),
+        new Date().toISOString(),
+      );
+  }
+
+  /** Each path one queue item's executions in one run changed, with the phases that changed it. */
+  changedFilesOfQueueItem(runId: string, queueId: string): Map<string, string[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT phase, files_json FROM task_changed_files
+         WHERE run_id = ? AND queue_id = ? ORDER BY recorded_at, rowid`,
+      )
+      .all(runId, queueId) as Array<{ phase: string; files_json: string }>;
+    const changed = new Map<string, string[]>();
+    for (const row of rows) {
+      for (const file of JSON.parse(row.files_json) as string[]) {
+        const phases = changed.get(file) ?? [];
+        if (!phases.includes(row.phase)) phases.push(row.phase);
+        changed.set(file, phases);
+      }
+    }
+    return changed;
+  }
+
   /** The review executions of a queue item that left its report at In progress. */
   countFailedReviews(queueId: string): number {
     const row = this.db

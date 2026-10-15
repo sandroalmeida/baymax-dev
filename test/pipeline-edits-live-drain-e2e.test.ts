@@ -1,3 +1,4 @@
+import { setWritingModes } from './helpers/writingModes.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -129,6 +130,8 @@ describe('pipeline edits during a live drain', () => {
     });
     await instance.start();
     const api = instance.app;
+    // As the owner does before a first run: every stage gets a mode it can write in.
+    setWritingModes(api.db!.getDatabase());
     // The owner aligns before a start: a run starts only on skills installed as they are stored.
     const stored = (await api.inject({ method: 'GET', url: '/api/skills' })).json().data;
     const aligned = await api.inject({

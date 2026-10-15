@@ -175,6 +175,9 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
               ...(error instanceof DrainResolveError && error.skills
                 ? { skills: error.skills }
                 : {}),
+              ...(error instanceof DrainResolveError && error.stages
+                ? { stages: error.stages }
+                : {}),
             },
           });
         }

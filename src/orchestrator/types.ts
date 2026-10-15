@@ -79,6 +79,11 @@ export interface RefinementPhaseOptions {
   skill?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
+  /**
+   * Other local repositories the phase may read but never write: named in the prompt, and given to
+   * the adapter, which grants read access where its harness can deny writes.
+   */
+  referenceRepositories?: readonly string[];
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
@@ -113,6 +118,11 @@ export interface ReplyPhaseOptions {
   /** The model, effort and sandbox the continued execution ran with, and its stage's parameters. */
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
+  /**
+   * Other local repositories the phase may read but never write: named in the prompt, and given to
+   * the adapter, which grants read access where its harness can deny writes.
+   */
+  referenceRepositories?: readonly string[];
   adapter: import('../supervisor/types.js').HarnessAdapter;
   /** The operator's reply: the session's next message. */
   message: string;
@@ -135,6 +145,11 @@ export interface ImplementationPhaseOptions {
   skill?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
+  /**
+   * Other local repositories the phase may read but never write: named in the prompt, and given to
+   * the adapter, which grants read access where its harness can deny writes.
+   */
+  referenceRepositories?: readonly string[];
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
@@ -176,6 +191,11 @@ export interface ReviewPhaseOptions {
   writeupFilePath?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
+  /**
+   * Other local repositories the phase may read but never write: named in the prompt, and given to
+   * the adapter, which grants read access where its harness can deny writes.
+   */
+  referenceRepositories?: readonly string[];
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;
@@ -215,6 +235,11 @@ export interface ReworkPhaseOptions {
   skill?: string;
   stageConfig?: PipelineStageConfig;
   workingDirectory: string;
+  /**
+   * Other local repositories the phase may read but never write: named in the prompt, and given to
+   * the adapter, which grants read access where its harness can deny writes.
+   */
+  referenceRepositories?: readonly string[];
   adapter?: import('../supervisor/types.js').HarnessAdapter;
   timeoutMs?: number;
   onStdoutChunk?: (chunk: string) => void;

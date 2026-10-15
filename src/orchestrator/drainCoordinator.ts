@@ -4,7 +4,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseManager } from '../db/connection.js';
-import { ProjectStore } from '../db/projects.js';
+import { ProjectStore, currentReferenceRepositories } from '../db/projects.js';
+import type { ProjectRecord } from '../db/types.js';
 import { PipelineStore } from '../db/pipelines.js';
 import { QueueStore, type QueueItemRecord } from '../db/queue.js';
 import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
@@ -1610,7 +1611,7 @@ export class DrainCoordinator {
     this.persist();
   }
 
-  private async assertProjectStillRegistered(repositoryPath: string): Promise<void> {
+  private async assertProjectStillRegistered(repositoryPath: string): Promise<ProjectRecord> {
     const projectId = this.status.projectId;
     const project = projectId
       ? new ProjectStore(this.options.db.getDatabase()).getProject(projectId)
@@ -1627,6 +1628,7 @@ export class DrainCoordinator {
         `Selected project registration changed during the queue run: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+    return project;
   }
 
   private async assertTaskFileStillContained(
@@ -1661,7 +1663,10 @@ export class DrainCoordinator {
     operatorNote?: string,
   ) {
     if (!stageConfig) throw new Error(`No pipeline stage configured for ${phase}`);
-    await this.assertProjectStillRegistered(repositoryPath);
+    const project = await this.assertProjectStillRegistered(repositoryPath);
+    // Read and checked again for every phase, so an edit applies from the next phase on and a
+    // reference that moved or vanished stops the phase instead of reaching a command line.
+    const referenceRepositories = currentReferenceRepositories(project);
     // The usage the CLI reported, if its adapter reads events; the runners do not carry it.
     const reported: ReportedUsage = {};
     const harnessAdapter =
@@ -1699,6 +1704,7 @@ export class DrainCoordinator {
       onStdoutChunk: output.stdout,
       onStderrChunk: output.stderr,
       outcomeSchemaDir: this.dataDir,
+      referenceRepositories,
     };
     const runPhase = () => {
       if (reply) {

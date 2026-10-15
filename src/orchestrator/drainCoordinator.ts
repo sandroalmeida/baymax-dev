@@ -27,6 +27,12 @@ import {
 import type { HarnessKind } from '../types/index.js';
 import { stageSkill } from '../types/phaseSkills.js';
 import { unalignedMessage, unalignedStages, type UnalignedStage } from '../skills/startCheck.js';
+import {
+  readOnlyMessage,
+  readOnlyStages,
+  type CheckedPipeline,
+  type ReadOnlyStage,
+} from './writeModeCheck.js';
 import { recordExecutionCost } from '../cost/ledger.js';
 import { estimateTokenUsage, parseTokenUsage, tokenUsageFromEvents } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
@@ -139,6 +145,12 @@ export interface DrainCoordinatorOptions {
    */
   skillAlignment?: { homeDir?: string } | null;
   /**
+   * Checks, before a start and before a halted run goes on, that each stage can write in a
+   * headless run (`readOnlyStages`). Defaults to on, and to off when `adapterFactory` supplies
+   * the harnesses (tests), whose stand-ins have no CLI default to refuse a write.
+   */
+  writeModeCheck?: boolean;
+  /**
    * Where execution transcripts are written. Defaults to `transcripts/` beside the database
    * file; with an in-memory database nothing is written unless a directory is given here.
    */
@@ -151,6 +163,8 @@ export class DrainStartError extends Error {
     readonly statusCode: number,
     /** For a start refused over skills: the stages whose skill is not aligned. */
     readonly skills?: UnalignedStage[],
+    /** For a start refused over modes: the stages that cannot write headless. */
+    readonly stages?: ReadOnlyStage[],
   ) {
     super(message);
   }
@@ -163,6 +177,8 @@ export class DrainResolveError extends Error {
     readonly statusCode: number,
     /** For a resolution refused over skills: the stages whose skill is not aligned. */
     readonly skills?: UnalignedStage[],
+    /** For a resolution refused over modes: the stages that cannot write headless. */
+    readonly stages?: ReadOnlyStage[],
   ) {
     super(message);
   }
@@ -230,6 +246,12 @@ export interface DrainResolveOutcome {
 
 class UnsafeBundleError extends Error {}
 
+/**
+ * The task's own phases left changes its PR writeup does not declare. Not foreign: Baymax saw
+ * them appear during the task's harness executions. A retry of the halt approves them.
+ */
+class UndeclaredChangesError extends UnsafeBundleError {}
+
 /** An abort or daemon stop arrived; finalize stops before its next Git step. */
 class InterruptedError extends Error {}
 
@@ -240,6 +262,7 @@ class UnauthorizedCommitError extends Error {}
 class RemoteDivergedError extends Error {}
 
 function gitSafetyReason(error: unknown, fallback: string): string {
+  if (error instanceof UndeclaredChangesError) return 'UNDECLARED_TASK_CHANGES';
   if (error instanceof UnauthorizedCommitError) return 'UNAUTHORIZED_COMMITS_DETECTED';
   if (error instanceof RemoteDivergedError) return 'REMOTE_DIVERGED';
   if (error instanceof FinalizeStepError) return error.reason;
@@ -474,6 +497,11 @@ export class DrainCoordinator {
 
   /** The pipelines these tasks run on, each once. */
   private pipelinesOf(items: QueueItemRecord[]) {
+    return this.checkedPipelinesOf(items).map(({ pipeline }) => pipeline);
+  }
+
+  /** The pipelines these tasks run on, each started task's copy named with the task. */
+  private checkedPipelinesOf(items: QueueItemRecord[]): CheckedPipeline[] {
     const store = new PipelineStore(this.options.db.getDatabase());
     // A started task runs on its snapshot, so that is what gets checked; others on the live pipeline.
     const live = [
@@ -482,11 +510,25 @@ export class DrainCoordinator {
       ),
     ]
       .map((id) => store.getPipeline(id))
-      .filter((pipeline): pipeline is NonNullable<typeof pipeline> => Boolean(pipeline));
+      .filter((pipeline): pipeline is NonNullable<typeof pipeline> => Boolean(pipeline))
+      .map((pipeline) => ({ pipeline }));
     const snapshots = items.flatMap((item) =>
-      item.pipelineSnapshot ? [item.pipelineSnapshot] : [],
+      item.pipelineSnapshot ? [{ pipeline: item.pipelineSnapshot, task: item.id }] : [],
     );
     return [...live, ...snapshots];
+  }
+
+  /**
+   * The stages of these tasks' pipelines that cannot write headless. None when the check is off.
+   * A stage with no mode is never given one here: picking a permission is the owner's choice.
+   */
+  private readOnlyStages(items: QueueItemRecord[]): ReadOnlyStage[] {
+    return this.writeCheck() ? readOnlyStages(this.checkedPipelinesOf(items)) : [];
+  }
+
+  /** Whether the write-mode check is on: told nothing, the daemon checks; test adapters do not. */
+  private writeCheck(): boolean {
+    return this.options.writeModeCheck ?? !this.options.adapterFactory;
   }
 
   /**
@@ -516,18 +558,20 @@ export class DrainCoordinator {
   }
 
   /**
-   * Refuses to set a halted run going again on a skill that is not aligned. The tasks checked are
-   * the ones the run will still take: not a finished one, and not a skipped one. A task whose
-   * report cannot be read is left to the run, which halts on it as it always did.
+   * Refuses to set a halted run going again on a skill that is not aligned, or on a stage that
+   * cannot write headless. The tasks checked are the ones the run will still take: not a finished
+   * one, and not a skipped one. A task whose report cannot be read is left to the run, which halts
+   * on it as it always did.
    */
-  private async assertSkillsAlignedToResume(
+  private async assertStagesReadyToResume(
     items: QueueItemRecord[],
     repositoryPath: string,
     skipped: string[],
   ): Promise<void> {
-    // Off: the queue is not walked, and a resume answers as it did before there was a check.
-    if (!this.skillCheck()) return;
+    // Off: the queue is not walked, and a resume answers as it did before there were checks.
+    if (!this.skillCheck() && !this.writeCheck()) return;
     let unaligned: UnalignedStage[];
+    let readOnly: ReadOnlyStage[];
     try {
       const remaining: QueueItemRecord[] = [];
       for (const item of items) {
@@ -542,6 +586,7 @@ export class DrainCoordinator {
         if (!finished) remaining.push(item);
       }
       unaligned = await this.unalignedSkills(remaining);
+      readOnly = this.readOnlyStages(remaining);
     } catch (error) {
       throw new DrainResolveError(
         `Resume preflight failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -553,6 +598,14 @@ export class DrainCoordinator {
         `Resume preflight failed: ${unalignedMessage(unaligned)}`,
         409,
         unaligned,
+      );
+    }
+    if (readOnly.length > 0) {
+      throw new DrainResolveError(
+        `Resume preflight failed: ${readOnlyMessage(readOnly)}`,
+        409,
+        undefined,
+        readOnly,
       );
     }
   }
@@ -779,9 +832,15 @@ export class DrainCoordinator {
           : null;
 
       // Skip leaves the halted task behind, so its bundle cannot ride along into the next task.
-      await this.assertResumable(repositoryPath, input.action === 'skip' ? null : taskFilePath);
+      // A retry of an undeclared-changes halt is the owner's approval of exactly those files.
+      const approvedFiles = await this.assertResumable(
+        repositoryPath,
+        input.action === 'skip' ? null : taskFilePath,
+        item ?? null,
+        input.action === 'retry' && this.haltEvent?.reason === 'UNDECLARED_TASK_CHANGES',
+      );
       // Before anything is written: a resume that is refused leaves the halt and the report alone.
-      await this.assertSkillsAlignedToResume(items, repositoryPath, [
+      await this.assertStagesReadyToResume(items, repositoryPath, [
         ...this.status.skippedTaskIds,
         ...(input.action === 'skip' ? [haltedTaskId!] : []),
       ]);
@@ -795,6 +854,7 @@ export class DrainCoordinator {
         reply: reply?.text,
         haltReason: previousHalt ? String(previousHalt.reason) : undefined,
         haltTimestamp: previousHalt?.timestamp,
+        ...(approvedFiles.length > 0 ? { approvedFiles } : {}),
         timestamp: new Date().toISOString(),
       });
       // The audit entry stays even if the stop fence below refuses; run state changes only after it.
@@ -1133,16 +1193,29 @@ export class DrainCoordinator {
     return { continued: { ...continued, sessionId }, phase, stageConfig };
   }
 
-  /** Retry and clarify keep the halted task's bundle; anything else must leave a clean tree. */
+  /**
+   * Retry and clarify keep the halted task's bundle; anything else must leave a clean tree. A
+   * retry of an `UNDECLARED_TASK_CHANGES` halt returns the undeclared files the task's own phases
+   * changed, which it approves; every other resume returns none.
+   */
   private async assertResumable(
     repositoryPath: string,
     taskFilePath: string | null,
-  ): Promise<void> {
+    item: QueueItemRecord | null,
+    approveOwn: boolean,
+  ): Promise<string[]> {
     try {
       await this.assertProjectStillRegistered(repositoryPath);
       await assertSafeGit(repositoryPath, taskFilePath === null);
-      if (taskFilePath) await this.validateDirtyBundle(taskFilePath, repositoryPath);
+      const approved =
+        taskFilePath && approveOwn
+          ? await this.validateDirtyBundle(taskFilePath, repositoryPath, item ?? undefined, true)
+          : [];
+      if (taskFilePath && !approveOwn) {
+        await this.validateDirtyBundle(taskFilePath, repositoryPath, item ?? undefined);
+      }
       await this.assertRemoteState(repositoryPath, true);
+      return approved;
     } catch (error) {
       // A preflight cut short by a stop (a killed fetch) answers as the stop, not a conflict.
       if (this.stopped) throw new DrainResolveError('The daemon is stopping', 503);
@@ -1257,6 +1330,15 @@ export class DrainCoordinator {
             `Skill preflight failed: ${unalignedMessage(unaligned)}`,
             409,
             unaligned,
+          );
+        }
+        const readOnly = this.readOnlyStages(pending);
+        if (readOnly.length > 0) {
+          throw new DrainStartError(
+            `Permission preflight failed: ${readOnlyMessage(readOnly)}`,
+            409,
+            undefined,
+            readOnly,
           );
         }
         if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
@@ -1408,7 +1490,7 @@ export class DrainCoordinator {
           await this.assertProjectStillRegistered(repositoryPath);
           await this.assertTaskFileStillContained(repositoryPath, item.href, taskFilePath);
           await assertSafeGit(repositoryPath, false);
-          await this.validateDirtyBundle(taskFilePath, repositoryPath);
+          await this.validateDirtyBundle(taskFilePath, repositoryPath, item);
           await this.assertHeadUnchanged(repositoryPath, expectedHead);
         } catch (error) {
           this.halt(
@@ -1490,7 +1572,7 @@ export class DrainCoordinator {
           if (phase === 'finalize') {
             // The default finalize returns the HEAD it published; the injected hook is trusted.
             expectedHead =
-              (await this.finalize(taskFilePath, repositoryPath, item.href)) ??
+              (await this.finalize(taskFilePath, repositoryPath, item.href, item)) ??
               (await readHead(repositoryPath));
             if (this.shouldStop()) return;
           } else {
@@ -1587,9 +1669,11 @@ export class DrainCoordinator {
           });
         } catch (error) {
           const reason =
-            error instanceof UnsafeBundleError
-              ? 'FOREIGN_GIT_CONFLICT'
-              : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED');
+            error instanceof UndeclaredChangesError
+              ? 'UNDECLARED_TASK_CHANGES'
+              : error instanceof UnsafeBundleError
+                ? 'FOREIGN_GIT_CONFLICT'
+                : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED');
           this.recordExecutionHalt(executionId, reason);
           this.halt(
             error instanceof Error ? error.message : String(error),
@@ -1727,6 +1811,10 @@ export class DrainCoordinator {
           return runReworkPhase(started);
       }
     };
+    // What was dirty before the phase. The bundle check that ran just before it passed, so every
+    // path dirty after the phase that was clean here appeared while the phase ran. Unreadable means
+    // nothing is recorded, and an undeclared change then halts as foreign, as it always did.
+    const before = await this.dirtyPaths(repositoryPath).catch(() => null);
     this.harnessesRunning += 1;
     try {
       return { ...(await runPhase()), ...reported };
@@ -1734,6 +1822,18 @@ export class DrainCoordinator {
       this.harnessesRunning -= 1;
       // Whatever the runner did, including returning before it reached the adapter.
       output.close();
+      if (before) {
+        const after = await this.dirtyPaths(repositoryPath).catch(() => null);
+        if (after) {
+          const files = [...after].filter((file) => !before.has(file)).sort();
+          const runId = this.status.runId;
+          if (runId) {
+            this.writeExecution(executionId, (store) =>
+              store.recordChangedFiles({ executionId, runId, queueId: item.queueId, phase, files }),
+            );
+          }
+        }
+      }
     }
   }
 
@@ -2316,6 +2416,7 @@ export class DrainCoordinator {
     taskFilePath: string,
     repositoryPath: string,
     href: string,
+    item?: QueueItemRecord,
   ): Promise<string | undefined> {
     await this.assertProjectStillRegistered(repositoryPath);
     if (this.options.finalize) {
@@ -2342,7 +2443,7 @@ export class DrainCoordinator {
         );
       }
       await this.assertProjectStillRegistered(repositoryPath);
-      const files = await this.validateDirtyBundle(taskFilePath, repositoryPath);
+      const files = await this.validateDirtyBundle(taskFilePath, repositoryPath, item);
       if (files.length === 0) {
         throw new FinalizeStepError(
           'QA report has no uncommitted bundle to commit; if its task commit was already' +
@@ -2404,9 +2505,35 @@ export class DrainCoordinator {
     return readHead(repositoryPath);
   }
 
+  /** Every path Git reports as changed in the working tree or the index, untracked included. */
+  private async dirtyPaths(repositoryPath: string): Promise<Set<string>> {
+    const dirty = new Set(
+      (await getWorkingTreeStatus(repositoryPath)).dirtyFiles.map((file) => file.path),
+    );
+    for (const args of [
+      ['diff', '--cached', '--name-only', '--no-renames', '-z'],
+      ['diff', '--name-only', '--no-renames', '-z'],
+    ]) {
+      const { stdout } = await execGit(args, { cwd: repositoryPath });
+      for (const file of stdout.split('\0')) {
+        if (file) dirty.add(file);
+      }
+    }
+    return dirty;
+  }
+
+  /**
+   * The task's bundle: the report, its writeup, the files the writeup declares, and the files a
+   * retry approved. Any other change halts. One the task's own phases made is
+   * `UNDECLARED_TASK_CHANGES`, which names the phases and is approved by a retry (`approveOwn`
+   * returns those files instead of throwing); any other is `FOREIGN_GIT_CONFLICT`. Without the
+   * queue item, nothing is known to be the task's own.
+   */
   private async validateDirtyBundle(
     taskFilePath: string,
     repositoryPath: string,
+    item?: QueueItemRecord,
+    approveOwn = false,
   ): Promise<string[]> {
     const taskRelative = path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/');
     const writeupPath = resolveCompanionWriteupPath(taskFilePath, repositoryPath);
@@ -2427,25 +2554,51 @@ export class DrainCoordinator {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    const dirty = new Set(
-      (await getWorkingTreeStatus(repositoryPath)).dirtyFiles.map((file) => file.path),
-    );
-    for (const args of [
-      ['diff', '--cached', '--name-only', '--no-renames', '-z'],
-      ['diff', '--name-only', '--no-renames', '-z'],
-    ]) {
-      const { stdout } = await execGit(args, { cwd: repositoryPath });
-      for (const file of stdout.split('\0')) {
-        if (file) dirty.add(file);
+    if (item) {
+      for (const resolution of this.resolutions) {
+        if (resolution.taskId !== item.id) continue;
+        for (const file of resolution.approvedFiles ?? []) allowed.add(file);
       }
     }
-    const foreign = [...dirty].filter((file) => !allowed.has(file));
+    const dirty = await this.dirtyPaths(repositoryPath);
+    const undeclared = [...dirty].filter((file) => !allowed.has(file));
+    if (undeclared.length === 0) return [...dirty];
+
+    const changedBy = this.changedFilesOfTask(item);
+    const own = undeclared.filter((file) => changedBy.has(file));
+    const foreign = undeclared.filter((file) => !changedBy.has(file));
     if (foreign.length > 0) {
       throw new UnsafeBundleError(
-        `Foreign working-tree changes outside the active task bundle: ${foreign.join(', ')}`,
+        `Foreign working-tree changes outside the active task bundle: ${foreign.join(', ')}` +
+          (own.length > 0
+            ? `. This task's own phases also changed files its PR writeup does not declare: ${own.join(', ')}`
+            : ''),
       );
     }
-    return [...dirty];
+    if (approveOwn) return own;
+    const phases = [...new Set(own.flatMap((file) => changedBy.get(file)!))];
+    throw new UndeclaredChangesError(
+      `The ${phases.join(' and ')} phase${phases.length > 1 ? 's' : ''} of this task changed ` +
+        `files its PR writeup does not declare: ${own.join(', ')}. Declare each in the writeup's ` +
+        `file list as <span class="file">path</span>, or retry the task to approve them as part ` +
+        `of its bundle.`,
+    );
+  }
+
+  /** The paths this run's executions of the item changed, each with the phases that did. */
+  private changedFilesOfTask(item?: QueueItemRecord): Map<string, string[]> {
+    const runId = this.status.runId;
+    if (!item || !runId) return new Map();
+    try {
+      return new ExecutionStore(this.options.db.getDatabase()).changedFilesOfQueueItem(
+        runId,
+        item.queueId,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[baymax] changed files could not be read (${item.id}): ${message}`);
+      return new Map();
+    }
   }
 
   /** The writeup and catalog hub are read and rewritten at finalize; neither may escape the repository. */

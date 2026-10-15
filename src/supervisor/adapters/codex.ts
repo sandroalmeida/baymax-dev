@@ -55,6 +55,10 @@ export class CodexAdapter extends EventEmitter implements HarnessAdapter {
     }
 
     // Only a listed mode is ever passed; anything else throws before a process is started.
+    // Reference repositories need nothing here, and nothing that grants writes may be added: the
+    // read-only and workspace-write sandboxes read the whole disk and write only to the working
+    // directory and temp folders (checked with `codex sandbox`, codex-cli 0.159.3).
+    // danger-full-access has no sandbox at all.
     const sandbox = sandboxArgs(this.kind, options?.sandbox ?? this.options.sandbox);
     if (resume && sandbox.length > 0) {
       // `exec resume` has no --sandbox flag; the same mode is a config override there.

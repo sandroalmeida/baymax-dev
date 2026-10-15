@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { displayTaskId } from '../taskId.js';
 import type { QueuedTaskItem } from './QueueTable.js';
 
 export type QueueExecutionState = 'idle' | 'running' | 'paused' | 'completed' | 'halted';
@@ -445,7 +446,9 @@ export function QueueControls(props: QueueControlsProps) {
             <div className="queue-telemetry-active" data-testid="queue-progress-info">
               <span className="queue-telemetry-label">
                 {`Task ${currentTaskNum} of ${totalTasks}: `}
-                <strong>{activeTask?.title || activeTask?.id || 'Processing...'}</strong>
+                <strong>
+                  {activeTask?.title || displayTaskId(activeTask?.id ?? '') || 'Processing...'}
+                </strong>
               </span>
               <div
                 className="queue-progress-track"

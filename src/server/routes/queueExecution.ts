@@ -53,6 +53,8 @@ export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
           statusCode,
           // A start refused over skills lists them, so the UI need not read the sentence.
           ...(error instanceof DrainStartError && error.skills ? { skills: error.skills } : {}),
+          // A start refused over modes lists the stages that cannot write, the same way.
+          ...(error instanceof DrainStartError && error.stages ? { stages: error.stages } : {}),
         },
       });
     }

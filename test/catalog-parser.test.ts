@@ -38,6 +38,12 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(stripHtml('Dash &mdash; En &ndash; Space&nbsp;Here')).toBe('Dash — En – Space Here');
     });
 
+    it('decodes task-ID separators and numeric entities once, leaving unknown ones', () => {
+      expect(stripHtml('<span class="tid">M11.1&middot;1</span>')).toBe('M11.1·1');
+      expect(stripHtml('M2&#183;3 M2&#xB7;4')).toBe('M2·3 M2·4');
+      expect(stripHtml('&amp;lt;b&amp;gt; &unknown;')).toBe('&lt;b&gt; &unknown;');
+    });
+
     it('handles empty, null, or whitespace-only strings gracefully', () => {
       expect(stripHtml('')).toBe('');
       // @ts-expect-error test invalid runtime inputs

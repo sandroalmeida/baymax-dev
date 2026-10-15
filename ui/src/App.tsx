@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { displayTaskId } from './taskId.js';
 import { Layout } from './components/Layout.js';
 import { NavigationTab, ProjectOption } from './components/Header.js';
 import {
@@ -915,8 +916,8 @@ export function App({
       action === 'abort'
         ? '[RESOLVE] Queue execution aborted by operator.'
         : action === 'skip'
-          ? `[RESOLVE] Task ${activeTaskId || 'active'} skipped.`
-          : `[RESOLVE] ${done} for task ${activeTaskId || 'active'}.`;
+          ? `[RESOLVE] Task ${displayTaskId(activeTaskId || 'active')} skipped.`
+          : `[RESOLVE] ${done} for task ${displayTaskId(activeTaskId || 'active')}.`;
     setTerminalFrames((prev) => [
       ...prev,
       { type: 'system', data: frameText, timestamp: new Date().toISOString() },

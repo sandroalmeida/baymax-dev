@@ -14,6 +14,7 @@ import {
   type OutcomeReport,
 } from '../outcomeReport.js';
 import type { ReplyPhaseOptions, ReplyPhaseResult, TaskStatus } from '../types.js';
+import { withReferenceRepositories } from './referenceRepositories.js';
 
 /**
  * The halts an operator may answer in the agent's own session. The git and finalize halts and the
@@ -64,7 +65,8 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
 
   const request = requestOutcomeReport(
     options.adapter,
-    options.message,
+    // Named again: a reference added since the session started is news to it.
+    withReferenceRepositories(options.message, options.referenceRepositories),
     workingDirectory,
     options.outcomeSchemaDir,
   );
@@ -76,6 +78,7 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    referenceRepositories: options.referenceRepositories,
     sandbox: options.stageConfig?.sandbox,
     ...request.options,
     resumeSessionId: options.sessionId,

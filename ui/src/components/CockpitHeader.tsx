@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { displayTaskId } from '../taskId.js';
 
 export type CockpitLifecyclePhase =
   'refine' | 'implement' | 'review' | 'qa' | 'rework' | 'finalize';
@@ -259,7 +260,7 @@ export function CockpitHeader({
             )}
 
             <span className="cockpit-task-id" data-testid="cockpit-task-id">
-              {activeTask.id}
+              {displayTaskId(activeTask.id)}
             </span>
 
             {onOpenRunDetails && (
@@ -268,7 +269,7 @@ export function CockpitHeader({
                 className="baymax-btn baymax-btn--sm"
                 onClick={onOpenRunDetails}
                 data-testid="cockpit-open-runs-btn"
-                aria-label={`Show runs of ${activeTask.id}`}
+                aria-label={`Show runs of ${displayTaskId(activeTask.id)}`}
               >
                 Runs
               </button>

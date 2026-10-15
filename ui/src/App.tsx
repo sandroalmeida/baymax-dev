@@ -708,6 +708,33 @@ export function App({
     }
   };
 
+  // Allowed during a queue run: each phase reads the list when it starts.
+  const setReferenceRepositories = async (projectId: string, paths: string[]): Promise<boolean> => {
+    setProjectBusy(true);
+    setProjectError(null);
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(projectId)}/reference-repositories`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths }),
+        },
+      );
+      if (!response.ok) throw new Error(await responseError(response));
+      const body = (await response.json()) as { data: RegisteredProject };
+      setRegisteredProjects((current) =>
+        current.map((project) => (project.id === projectId ? body.data : project)),
+      );
+      return true;
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
   const addProject = async (repositoryPath: string, name?: string): Promise<boolean> => {
     if (queueState === 'running' || queueState === 'paused') {
       setProjectError('Stop the current queue before adding and selecting a repository.');
@@ -1314,6 +1341,7 @@ export function App({
             error={projectError}
             onAdd={addProject}
             onActivate={activateProject}
+            onSetReferenceRepositories={setReferenceRepositories}
           />
 
           <HarnessRegistryView

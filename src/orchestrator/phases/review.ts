@@ -15,6 +15,7 @@ import {
 } from '../outcomeReport.js';
 import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
+import { withReferenceRepositories } from './referenceRepositories.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
@@ -66,7 +67,10 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
     adapter,
-    buildReviewPrompt(options.taskFilePath, options.operatorNote, options.skill),
+    withReferenceRepositories(
+      buildReviewPrompt(options.taskFilePath, options.operatorNote, options.skill),
+      options.referenceRepositories,
+    ),
     workingDirectory,
     options.outcomeSchemaDir,
   );
@@ -81,6 +85,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     onStderrChunk: options.onStderrChunk,
     model: options.stageConfig?.model,
     reasoningEffort: options.stageConfig?.effort,
+    referenceRepositories: options.referenceRepositories,
     ...request.options,
   };
 

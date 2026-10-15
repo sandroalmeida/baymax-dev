@@ -13,21 +13,43 @@ import type {
   TaskStatus,
 } from './types.js';
 
+const ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  mdash: '—',
+  ndash: '–',
+  nbsp: ' ',
+  middot: '·',
+  hellip: '…',
+  rarr: '→',
+  larr: '←',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+};
+
 /**
- * Strips HTML tags and unescapes basic HTML entities.
+ * Strips HTML tags and unescapes named and numeric HTML entities in one pass, so `&amp;lt;`
+ * reads as `&lt;`. An entity it does not know is left as written.
  */
 export function stripHtml(input: string): string {
   if (!input) return '';
   return input
     .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&mdash;/g, '—')
-    .replace(/&ndash;/g, '–')
-    .replace(/&nbsp;/g, ' ')
+    .replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (entity, body: string) => {
+      if (body[0] === '#') {
+        const code =
+          body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : Number(body.slice(1));
+        return Number.isInteger(code) && code >= 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : entity;
+      }
+      return ENTITIES[body] ?? entity;
+    })
     .trim();
 }
 

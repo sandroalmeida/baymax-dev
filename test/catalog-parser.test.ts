@@ -71,7 +71,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(hub.companions).toEqual(['../implementation-plan.html', '../index.html']);
     });
 
-    it('extracts the eight implementation milestones and the ad-hoc reports section', () => {
+    it('extracts the nine implementation milestones and the ad-hoc reports section', () => {
       const hub = parseCatalogHub(catalogHtml, catalogPath);
 
       expect(hub.milestones.map((milestone) => milestone.id)).toEqual([
@@ -83,10 +83,11 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
         'm6',
         'm7',
         'm8',
+        'm9',
         'ad-hoc',
       ]);
 
-      const [m1, m2, m3, m4, m5, m6, m7, m8] = hub.milestones;
+      const [m1, m2, m3, m4, m5, m6, m7, m8, m9] = hub.milestones;
 
       expect(m1.id).toBe('m1');
       expect(m1.title).toContain('M1 — Foundation & Process Supervisor');
@@ -139,6 +140,14 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       const declaredM8 = Number(/M8: (\d+)/.exec(hub.reportCountSummary ?? '')?.[1]);
       expect(declaredM8).toBeGreaterThan(0);
       expect(m8.groups.flatMap((group) => group.tasks)).toHaveLength(declaredM8);
+
+      expect(m9.id).toBe('m9');
+      expect(m9.title).toContain('M9 — Review Integrity');
+      expect(m9.weeks).toBe('after M8');
+      expect(m9.groups).toHaveLength(4);
+      const declaredM9 = Number(/M9: (\d+)/.exec(hub.reportCountSummary ?? '')?.[1]);
+      expect(declaredM9).toBeGreaterThan(0);
+      expect(m9.groups.flatMap((group) => group.tasks)).toHaveLength(declaredM9);
     });
 
     it('extracts all task groups and task rows with accurate properties', () => {

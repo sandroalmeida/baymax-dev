@@ -129,6 +129,7 @@ export const ADDRESS_REPORT_REVIEW_BODY = [
   '  </div>',
   '  ```',
   '- Update the header Status badge → `Ready for review`.',
+  '- Every file this rework changed that the file-by-file tour does not list yet gets its own `<li>` naming it as `<h3><span class="file">path</span></h3>`, docs included: Baymax commits only the report, the writeup and the paths declared that way, and halts the run on any other change.',
   '- If totals changed, refresh **Files** / **Diff** in the header.',
   '',
   '### 5) Update the report file',

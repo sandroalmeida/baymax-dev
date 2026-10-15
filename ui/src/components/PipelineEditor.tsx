@@ -4,6 +4,7 @@ import {
   effectiveHomeLabEndpoint,
   homeLabEndpointsMatch,
 } from '../../../src/types/homeLabRoute.js';
+import { stageCanWrite, suggestedWritingModes } from '../../../src/types/sandbox.js';
 import {
   PIPELINE_STAGES,
   type PipelineStageName,
@@ -157,23 +158,19 @@ export function sandboxWarnings(
   stage: StageForm,
   catalog: EditorCatalogHarness[],
 ): string[] {
-  if (!stage.sandbox) return [];
   const warnings: string[] = [];
   const entry = catalog.find((candidate) => candidate.harness === stage.harness);
-  if (entry?.unsandboxedModes?.includes(stage.sandbox)) {
+  if (stage.sandbox && entry?.unsandboxedModes?.includes(stage.sandbox)) {
     warnings.push(
       `${stage.sandbox}: the ${name} agent runs without a sandbox on the daemon host, with your account's full access`,
     );
   }
-  // Review and rework write the report and the writeup; a read-only Codex sandbox refuses both.
-  if (
-    // A harness name can be saved in another letter case; it is still Codex.
-    stage.harness.toLowerCase() === 'codex' &&
-    stage.sandbox === 'read-only' &&
-    (name === 'review' || name === 'rework')
-  ) {
+  // Every phase writes to the repository; a queue run refuses to start on a stage that cannot.
+  if (!stageCanWrite(stage.harness, stage.sandbox)) {
     warnings.push(
-      `read-only: the ${name} phase must write the report and the writeup, which a read-only sandbox refuses`,
+      `${stage.sandbox || 'CLI default'}: the ${name} phase must write to the repository, which ` +
+        `${stage.harness} refuses headless ${stage.sandbox ? 'in this mode' : 'with no mode'}; ` +
+        `a queue run will not start until you choose ${suggestedWritingModes(stage.harness)}`,
     );
   }
   return warnings;

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { displayTaskId } from '../taskId.js';
 import { readAlignment, stageStanding, type AgentAlignmentView } from './SkillAlignment.js';
 import { PipelineEditor, type EditorCatalogHarness } from './PipelineEditor.js';
 import { ModelUpdatesPanel, type ModelUpdatesCatalog } from './ModelUpdatesPanel.js';
@@ -487,7 +488,7 @@ export function PipelineListView({
                             key={task.queueId}
                             data-testid={`archive-dialog-task-${task.queueId}`}
                           >
-                            {task.id} — {task.title}
+                            {displayTaskId(task.id)} — {task.title}
                           </li>
                         ))}
                       </ul>

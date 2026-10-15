@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ClaudeConnectionRegistry,
+  PHASE_PLUGIN,
   isolatedClaudeEnv,
 } from '../src/supervisor/claudeConnections.js';
 import { ClaudeCodeAdapter } from '../src/supervisor/adapters/claude.js';
@@ -171,6 +172,101 @@ describe('Claude connection boundary', () => {
     await expect(other.prepare('subscription', 'claude', 1000, binding)).rejects.toThrow(
       'account/workspace changed',
     );
+  });
+  it('keeps subscription phases isolated while loading the aligned native skills through a Baymax plugin', async () => {
+    const authArgs: string[][] = [];
+    const recording = new ClaudeConnectionRegistry({
+      ...registry.options,
+      authRunner: async (_binary, args) => {
+        authArgs.push(args);
+        return native;
+      },
+    });
+    const plugin = path.join(directory, 'claude-phase-plugin');
+    const prepared = await recording.prepare();
+    expect(prepared.args).toEqual([
+      '--setting-sources',
+      '',
+      '--strict-mcp-config',
+      '--plugin-dir',
+      plugin,
+    ]);
+    expect(authArgs).toEqual([['--setting-sources', '', 'auth', 'status', '--json']]);
+    expect(
+      JSON.parse(fs.readFileSync(path.join(plugin, '.claude-plugin/plugin.json'), 'utf8')),
+    ).toEqual({ name: PHASE_PLUGIN });
+    expect(fs.readlinkSync(path.join(plugin, 'skills'))).toBe(
+      path.join(directory, '.claude/skills'),
+    );
+    expect(fs.statSync(plugin).mode & 0o077).toBe(0);
+    // A second phase reuses the plugin as it stands.
+    expect((await recording.prepare()).args).toEqual(prepared.args);
+  });
+  it('re-points a subscription phase plugin left naming another home, and refuses anything but a link', async () => {
+    await registry.prepare();
+    const link = path.join(directory, 'claude-phase-plugin/skills');
+    fs.unlinkSync(link);
+    fs.symlinkSync(path.join(directory, 'other-home/.claude/skills'), link, 'dir');
+    await registry.prepare();
+    expect(fs.readlinkSync(link)).toBe(path.join(directory, '.claude/skills'));
+    expect(fs.readdirSync(path.join(directory, 'claude-phase-plugin'))).toEqual([
+      '.claude-plugin',
+      'skills',
+    ]);
+    fs.unlinkSync(link);
+    fs.mkdirSync(link);
+    await expect(registry.prepare()).rejects.toThrow('not the expected native skill link');
+  });
+  it('launches a subscription phase with the plugin before its own flags, reading the aligned skill', async () => {
+    const skill = path.join(directory, '.claude/skills/implement-report');
+    fs.mkdirSync(skill, { recursive: true });
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: implement-report\n---\n');
+    const binary = path.join(directory, 'fixture-cli');
+    // Lists the plugin's skills in its init event the way Claude names them.
+    fs.writeFileSync(
+      binary,
+      `#!/usr/bin/env node
+const fs=require('fs'),path=require('path');
+const i=process.argv.indexOf('--plugin-dir');
+if (process.argv[2] !== '--setting-sources' || process.argv[3] !== '' || i < 0) process.exit(8);
+const root=process.argv[i+1];
+const name=JSON.parse(fs.readFileSync(path.join(root,'.claude-plugin/plugin.json'),'utf8')).name;
+const skills=fs.readdirSync(path.join(root,'skills')).filter((s)=>fs.existsSync(path.join(root,'skills',s,'SKILL.md'))).map((s)=>name+':'+s);
+process.stdout.write(JSON.stringify({type:'system',subtype:'init',session_id:'fixture-session',skills})+'\\n');
+process.stdout.write(JSON.stringify({type:'result',subtype:'success',result:'done'})+'\\n');
+`,
+      { mode: 0o755 },
+    );
+    const supervisor = new ProcessSupervisor();
+    const adapter = new ClaudeCodeAdapter({
+      connectionRegistry: registry,
+      binaryPath: binary,
+      supervisor,
+    });
+    let init: unknown;
+    let args: string[] = [];
+    const result = await adapter.execute('/implement-report report.html', directory, {
+      timeoutMs: 2000,
+      onInvocation: (value) => {
+        args = value.args;
+      },
+      // Claude's init event is the session event: it lists the skills the phase loaded.
+      onEvent: (event) => {
+        if (event.kind === 'session') init = event.raw;
+      },
+    });
+    supervisor.destroy();
+    expect(result.exitCode).toBe(0);
+    expect(args.slice(0, 5)).toEqual([
+      '--setting-sources',
+      '',
+      '--strict-mcp-config',
+      '--plugin-dir',
+      path.join(directory, 'claude-phase-plugin'),
+    ]);
+    expect(args).not.toContain('--add-dir');
+    expect(args.slice(-2)).toEqual(['-p', '/implement-report report.html']);
+    expect((init as { skills: string[] }).skills).toEqual([`${PHASE_PLUGIN}:implement-report`]);
   });
   it.each(['timeout', 'cancel'])(
     'does not launch a phase after authentication %s',

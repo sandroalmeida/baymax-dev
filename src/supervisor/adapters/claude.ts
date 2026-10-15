@@ -30,6 +30,29 @@ export const CLAUDE_HEADLESS_ENV: Readonly<Record<string, string>> = {
   BASH_MAX_TIMEOUT_MS: String(60 * 60 * 1000),
 };
 
+/**
+ * The `--settings` permissions that let a run read the reference repositories and deny it writes
+ * there. Verified on Claude Code 2.1.300 with `--setting-sources ''` (subscription) and `--bare`
+ * (API): flag settings still apply, the read rule also admits read-only shell commands (cat, grep,
+ * find, ls), and the denials hold in every permission mode, `bypassPermissions` and
+ * `--dangerously-skip-permissions` included, for Edit/Write and for shell writes Claude Code
+ * recognizes (redirects, touch, cp, mkdir, sed -i, tee). In those two unsandboxed modes a command
+ * that writes by other means (an interpreter, `git -C <ref> add`) is not stopped; every other mode
+ * asks for approval there, which a headless run refuses. The repositories are not added as working
+ * directories (`--add-dir`), which would let edits and file commands in under acceptEdits.
+ */
+export function claudeReferenceSettings(referenceRepositories: readonly string[]): string {
+  // A leading `//` makes a rule path absolute; validation keeps pattern characters out of paths.
+  const rules = (tool: string) =>
+    referenceRepositories.map((reference) => `${tool}(/${reference}/**)`);
+  return JSON.stringify({
+    permissions: {
+      allow: rules('Read'),
+      deny: [...rules('Edit'), ...rules('Write'), ...rules('NotebookEdit')],
+    },
+  });
+}
+
 export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'claude';
   readonly name = 'Claude Code';
@@ -75,6 +98,10 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
       options?.dangerouslySkipPermissions ?? this.options.dangerouslySkipPermissions;
     if (dangerouslySkipPermissions) {
       args.push('--dangerously-skip-permissions');
+    }
+
+    if (options?.referenceRepositories && options.referenceRepositories.length > 0) {
+      args.push('--settings', claudeReferenceSettings(options.referenceRepositories));
     }
 
     const extraArgs = options?.extraArgs ?? this.options.extraArgs;

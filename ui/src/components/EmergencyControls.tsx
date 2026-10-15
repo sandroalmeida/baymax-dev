@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { displayTaskId } from '../taskId.js';
 
 export type EmergencyToastType = 'info' | 'warning' | 'danger' | 'success';
 
@@ -251,7 +252,7 @@ export function EmergencyControls({
 
             {activeTaskId && (
               <span className="emergency-task-pill" data-testid="emergency-active-task-pill">
-                Task: <strong>{activeTaskId}</strong>
+                Task: <strong>{displayTaskId(activeTaskId)}</strong>
               </span>
             )}
           </div>
@@ -334,7 +335,7 @@ export function EmergencyControls({
 
           {activeTaskId && (
             <div className="emergency-dialog-task-info" data-testid="emergency-dialog-task-info">
-              <span>Target Task:</span> <strong>{activeTaskId}</strong>
+              <span>Target Task:</span> <strong>{displayTaskId(activeTaskId)}</strong>
               {activeTaskTitle && <span> — {activeTaskTitle}</span>}
             </div>
           )}

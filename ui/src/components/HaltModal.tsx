@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { displayTaskId } from '../taskId.js';
 import {
   NEW_SESSION_RETRY_LABEL,
   SESSION_LOST_TEXT,
@@ -371,7 +372,7 @@ export function HaltModal({
             {haltData?.taskId && (
               <div className="halt-modal-meta-item" data-testid="halt-modal-task-meta">
                 <span className="halt-modal-meta-label">Task</span>
-                <strong className="halt-modal-meta-val">{haltData.taskId}</strong>
+                <strong className="halt-modal-meta-val">{displayTaskId(haltData.taskId)}</strong>
               </div>
             )}
             {haltData?.reason && (
@@ -517,8 +518,8 @@ export function HaltModal({
             data-testid="halt-modal-approval-confirm"
           >
             <span>
-              Approve {haltData?.taskId} as is? It will be committed and pushed without a passing
-              review.
+              Approve {displayTaskId(haltData?.taskId ?? '')} as is? It will be committed and pushed
+              without a passing review.
             </span>
             <div className="halt-modal-approval-confirm-actions">
               <button

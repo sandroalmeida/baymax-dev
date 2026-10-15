@@ -69,6 +69,8 @@ export class OpenCodeAdapter extends EventEmitter implements HarnessAdapter {
       args.push(...extraArgs);
     }
 
+    // Reference repositories are only named in the prompt: no OpenCode permission setting that
+    // reads outside the project while denying writes there has been verified, so none is granted.
     if (cwd) args.push('--dir', cwd);
     args.push('--format', 'json', '--', openCodePrompt(prompt));
     return args;

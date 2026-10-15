@@ -30,6 +30,8 @@ import { defaultFingerprint } from '../src/supervisor/compatibility.js';
 
 const REPORT = 'task-e2e-gate.html';
 const FAKE_CLI = path.resolve(import.meta.dirname, 'helpers', 'fakeHarnessCli.mjs');
+// Where subscription phases load the aligned skills from: the suite's own Baymax data directory.
+const PHASE_PLUGIN_DIR = path.join(process.env.BAYMAX_HOME!, 'claude-phase-plugin');
 // The home this process was started with, read before any test moves HOME.
 const REAL_HOME = os.homedir();
 const TEMPORARY = [os.tmpdir(), await fs.realpath(os.tmpdir())];
@@ -286,6 +288,9 @@ describe('release gate: a disposable end-to-end drain', () => {
       'claude',
       '--setting-sources',
       '',
+      '--strict-mcp-config',
+      '--plugin-dir',
+      PHASE_PLUGIN_DIR,
       '--model',
       'claude-opus-5-5',
       '--effort',
@@ -892,6 +897,9 @@ describe('release gate: a disposable end-to-end drain', () => {
         'claude',
         '--setting-sources',
         '',
+        '--strict-mcp-config',
+        '--plugin-dir',
+        PHASE_PLUGIN_DIR,
         '--model',
         'claude-opus-5-5',
         '--effort',
@@ -2423,6 +2431,9 @@ describe('release gate: a disposable end-to-end drain', () => {
         'claude',
         '--setting-sources',
         '',
+        '--strict-mcp-config',
+        '--plugin-dir',
+        PHASE_PLUGIN_DIR,
         '--model',
         'claude-opus-5-5',
         '--effort',

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { displayTaskId } from '../taskId.js';
 import type { CatalogDrawerTask } from './CatalogStagingDrawer.js';
 import { resolveTaskDocUrl } from './TaskIframeViewer.js';
 
@@ -326,6 +327,7 @@ export function QueueTable({
           </thead>
           <tbody>
             {queueItems.map((task, index) => {
+              const taskLabel = displayTaskId(task.id);
               const isFirst = index === 0;
               const isLast = index === queueItems.length - 1;
               const isDragging = draggedIndex === index;
@@ -363,7 +365,7 @@ export function QueueTable({
 
                   <td className="queue-cell-task">
                     <div className="queue-task-title-group">
-                      <span className="queue-task-id">{task.id}</span>
+                      <span className="queue-task-id">{taskLabel}</span>
                       {task.href ? (
                         <a
                           href={resolveTaskDocUrl(task.href)}
@@ -401,7 +403,7 @@ export function QueueTable({
                       value={task.assignedPipeline ?? ''}
                       onChange={(e) => activeManager.setPipeline(task.id, e.target.value)}
                       disabled={task.locked}
-                      aria-label={`Assigned pipeline for ${task.id}`}
+                      aria-label={`Assigned pipeline for ${taskLabel}`}
                     >
                       {/* An assignment with no saved preset stays visible instead of silently changing. */}
                       {!pipelineOptions.some((opt) => opt.id === task.assignedPipeline) && (
@@ -426,7 +428,7 @@ export function QueueTable({
                           data-testid={`open-runs-btn-${task.id}`}
                           onClick={() => onOpenRunDetails(task)}
                           title="Show this task's runs"
-                          aria-label={`Show runs of ${task.id}`}
+                          aria-label={`Show runs of ${taskLabel}`}
                         >
                           Runs
                         </button>
@@ -438,7 +440,7 @@ export function QueueTable({
                         disabled={isFirst || task.locked}
                         onClick={() => activeManager.moveUp(index)}
                         title="Move Up"
-                        aria-label={`Move ${task.id} up`}
+                        aria-label={`Move ${taskLabel} up`}
                       >
                         ▲
                       </button>
@@ -449,7 +451,7 @@ export function QueueTable({
                         disabled={isLast || task.locked}
                         onClick={() => activeManager.moveDown(index)}
                         title="Move Down"
-                        aria-label={`Move ${task.id} down`}
+                        aria-label={`Move ${taskLabel} down`}
                       >
                         ▼
                       </button>
@@ -460,7 +462,7 @@ export function QueueTable({
                         disabled={task.locked}
                         onClick={() => activeManager.removeTask(task.id)}
                         title="Remove from queue"
-                        aria-label={`Remove ${task.id} from queue`}
+                        aria-label={`Remove ${taskLabel} from queue`}
                       >
                         ✕
                       </button>

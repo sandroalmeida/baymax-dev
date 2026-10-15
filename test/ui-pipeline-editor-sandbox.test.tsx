@@ -124,27 +124,58 @@ describe('pipeline editor: stage sandbox (M8.1·4)', () => {
       expect(sandboxWarnings('refine', stage('claude', 'bypassPermissions'), CATALOG)).toHaveLength(
         1,
       );
-      for (const mode of ['workspace-write', 'read-only']) {
-        expect(sandboxWarnings('implement', stage('codex', mode), CATALOG)).toEqual([]);
+      for (const mode of ['workspace-write', 'auto', 'acceptEdits']) {
+        const harness = mode === 'workspace-write' ? 'codex' : 'claude';
+        expect(sandboxWarnings('implement', stage(harness, mode), CATALOG)).toEqual([]);
       }
-      for (const mode of CLAUDE_MODES.filter((value) => value !== 'bypassPermissions')) {
-        expect(sandboxWarnings('refine', stage('claude', mode), CATALOG)).toEqual([]);
+      for (const [harness, modes] of [
+        ['codex', CODEX_MODES],
+        ['claude', CLAUDE_MODES],
+      ] as const) {
+        for (const mode of modes.filter(
+          (value) => !['danger-full-access', 'bypassPermissions'].includes(value),
+        )) {
+          expect(
+            sandboxWarnings('refine', stage(harness, mode), CATALOG).some((warning) =>
+              warning.includes('without a sandbox'),
+            ),
+          ).toBe(false);
+        }
       }
-      expect(sandboxWarnings('implement', stage('codex', ''), CATALOG)).toEqual([]);
     });
 
-    it('warns when a Codex review or rework stage is read-only, and not for refine or implement', () => {
-      const readOnly = { harness: 'codex', model: 'm', effort: '', sandbox: 'read-only' };
-      for (const name of ['review', 'rework'] as const) {
-        expect(sandboxWarnings(name, readOnly, CATALOG)).toEqual([
-          `read-only: the ${name} phase must write the report and the writeup, which a read-only sandbox refuses`,
+    it('warns on every stage that cannot write headless, naming the modes to choose', () => {
+      const stage = (harness: string, sandbox: string) => ({
+        harness,
+        model: 'm',
+        effort: '',
+        sandbox,
+      });
+      // Every phase writes the report: refine and implement as much as review and rework.
+      for (const name of ['refine', 'implement', 'review', 'rework'] as const) {
+        expect(sandboxWarnings(name, stage('codex', 'read-only'), CATALOG)).toEqual([
+          `read-only: the ${name} phase must write to the repository, which codex refuses headless in this mode; a queue run will not start until you choose workspace-write`,
+        ]);
+        expect(sandboxWarnings(name, stage('codex', ''), CATALOG)).toEqual([
+          `CLI default: the ${name} phase must write to the repository, which codex refuses headless with no mode; a queue run will not start until you choose workspace-write`,
+        ]);
+        expect(sandboxWarnings(name, stage('claude', ''), CATALOG)).toEqual([
+          `CLI default: the ${name} phase must write to the repository, which claude refuses headless with no mode; a queue run will not start until you choose auto or acceptEdits`,
         ]);
       }
-      expect(sandboxWarnings('refine', readOnly, CATALOG)).toEqual([]);
-      expect(sandboxWarnings('implement', readOnly, CATALOG)).toEqual([]);
+      for (const mode of ['manual', 'dontAsk', 'plan']) {
+        expect(sandboxWarnings('implement', stage('claude', mode), CATALOG)).toEqual([
+          `${mode}: the implement phase must write to the repository, which claude refuses headless in this mode; a queue run will not start until you choose auto or acceptEdits`,
+        ]);
+      }
+      expect(sandboxWarnings('implement', stage('agy', ''), CATALOG)[0]).toContain(
+        'until you choose accept-edits',
+      );
       // A harness saved in another letter case is still Codex.
-      expect(sandboxWarnings('review', { ...readOnly, harness: 'Codex' }, CATALOG)).toHaveLength(1);
-      expect(sandboxWarnings('review', { ...readOnly, harness: 'claude' }, CATALOG)).toEqual([]);
+      expect(sandboxWarnings('review', stage('Codex', 'read-only'), CATALOG)).toHaveLength(1);
+      // OpenCode and home-lab take no mode, and write without one.
+      expect(sandboxWarnings('implement', stage('opencode', ''), CATALOG)).toEqual([]);
+      expect(sandboxWarnings('implement', stage('homelab', ''), CATALOG)).toEqual([]);
     });
 
     it('sends a new pipeline’s modes, and only the stages that set one', () => {
@@ -218,7 +249,6 @@ describe('pipeline editor: stage sandbox (M8.1·4)', () => {
       expect(warnings('review')).toEqual([
         "danger-full-access: the review agent runs without a sandbox on the daemon host, with your account's full access",
       ]);
-      expect(warnings('refine')).toEqual([]);
       choose('stage-review-sandbox', 'workspace-write');
       expect(warnings('review')).toEqual([]);
       choose('stage-refine-sandbox', 'bypassPermissions');
@@ -228,15 +258,35 @@ describe('pipeline editor: stage sandbox (M8.1·4)', () => {
       expect(warnings('refine')).toEqual([]);
     });
 
-    it('warns on read-only for a Codex review stage and still lets it be saved', async () => {
+    it('warns on each stage with no mode, as Strong Tier had, until a writing mode is chosen', () => {
+      open({ ...PIPELINE, review: { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high' } });
+
+      for (const name of ['refine', 'implement', 'review', 'rework']) {
+        expect(warnings(name)).toHaveLength(1);
+        expect(warnings(name)[0]).toMatch(
+          /^CLI default: the \w+ phase must write to the repository/,
+        );
+      }
+      expect(warnings('refine')[0]).toContain('until you choose auto or acceptEdits');
+      expect(warnings('review')[0]).toContain('until you choose workspace-write');
+      choose('stage-refine-sandbox', 'auto');
+      choose('stage-implement-sandbox', 'workspace-write');
+      choose('stage-review-sandbox', 'workspace-write');
+      choose('stage-rework-sandbox', 'acceptEdits');
+      for (const name of ['refine', 'implement', 'review', 'rework']) {
+        expect(warnings(name)).toEqual([]);
+      }
+    });
+
+    it('warns on read-only for a Codex stage and still lets it be saved', async () => {
       const { save } = open(PIPELINE);
 
       choose('stage-review-sandbox', 'read-only');
       expect(warnings('review')).toEqual([
-        'read-only: the review phase must write the report and the writeup, which a read-only sandbox refuses',
+        'read-only: the review phase must write to the repository, which codex refuses headless in this mode; a queue run will not start until you choose workspace-write',
       ]);
       choose('stage-implement-sandbox', 'read-only');
-      expect(warnings('implement')).toEqual([]);
+      expect(warnings('implement')).toHaveLength(1);
 
       const request = await save();
       expect(request).toMatchObject({ url: '/api/pipelines/p1', method: 'PUT' });
@@ -252,7 +302,9 @@ describe('pipeline editor: stage sandbox (M8.1·4)', () => {
       choose('stage-review-harness', 'claude');
       expect(select('stage-review-sandbox').value).toBe('');
       expect(optionValues('stage-review-sandbox')).toEqual(['', ...CLAUDE_MODES]);
-      expect(warnings('review')).toEqual([]);
+      expect(warnings('review')).toEqual([
+        'CLI default: the review phase must write to the repository, which claude refuses headless with no mode; a queue run will not start until you choose auto or acceptEdits',
+      ]);
       choose('stage-review-model', 'claude-opus-5-5');
       choose('stage-review-effort', 'high');
 
@@ -278,7 +330,8 @@ describe('pipeline editor: stage sandbox (M8.1·4)', () => {
       const { save } = open(PIPELINE);
 
       choose('stage-review-sandbox', '');
-      expect(warnings('review')).toEqual([]);
+      // A warning, never a block: the stage is saved with no mode.
+      expect(warnings('review')).toHaveLength(1);
       expect((await save()).body).toEqual({ review: { sandbox: null } });
     });
 

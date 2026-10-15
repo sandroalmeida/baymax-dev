@@ -1,3 +1,4 @@
+import { setWritingModes } from './helpers/writingModes.js';
 import { PipelineStore } from '../src/db/pipelines.js';
 import { ExecutionStore } from '../src/db/executions.js';
 import { execFileSync } from 'node:child_process';
@@ -175,6 +176,8 @@ describe('release gate: a disposable end-to-end drain', () => {
     });
     daemons.push(instance);
     await instance.start();
+    // As the owner does before a first run: every stage gets a mode it can write in.
+    setWritingModes(instance.app.db!.getDatabase());
     return instance;
   }
 
@@ -295,6 +298,9 @@ describe('release gate: a disposable end-to-end drain', () => {
       'claude-opus-5-5',
       '--effort',
       'high',
+      // The mode the owner set on the stage: with none, Claude could not write the report.
+      '--permission-mode',
+      'auto',
       '--json-schema',
       JSON.stringify(OUTCOME_REPORT_SCHEMA),
       '--output-format',
@@ -904,6 +910,8 @@ describe('release gate: a disposable end-to-end drain', () => {
         'claude-opus-5-5',
         '--effort',
         'high',
+        '--permission-mode',
+        'auto',
         '--json-schema',
         JSON.stringify(OUTCOME_REPORT_SCHEMA),
         '--output-format',
@@ -2438,6 +2446,8 @@ describe('release gate: a disposable end-to-end drain', () => {
         'claude-opus-5-5',
         '--effort',
         'high',
+        '--permission-mode',
+        'auto',
         '--json-schema',
         JSON.stringify(OUTCOME_REPORT_SCHEMA),
         '--output-format',

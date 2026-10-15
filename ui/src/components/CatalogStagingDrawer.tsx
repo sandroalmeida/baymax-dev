@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { displayTaskId } from '../taskId.js';
 
 export interface CatalogDrawerTask {
   id: string;
@@ -144,14 +145,14 @@ export class CatalogStagingManager {
   }
 
   getFilteredMilestones(): CatalogDrawerMilestone[] {
-    const q = this.searchQuery.trim().toLowerCase();
+    const q = displayTaskId(this.searchQuery).trim().toLowerCase();
     const stageable = this.getStageableMilestones();
     if (!q) return stageable;
     return stageable
       .map((m) => {
         const matching = m.tasks.filter(
           (t) =>
-            t.id.toLowerCase().includes(q) ||
+            displayTaskId(t.id).toLowerCase().includes(q) ||
             t.title.toLowerCase().includes(q) ||
             m.title.toLowerCase().includes(q) ||
             (t.type && t.type.toLowerCase().includes(q)) ||
@@ -496,6 +497,7 @@ export function CatalogStagingDrawer({
 
                   <ul className="drawer-task-list">
                     {milestone.tasks.map((task) => {
+                      const taskLabel = displayTaskId(task.id);
                       const isStaged = stagedSet.has(task.id);
                       const isSelected = selectedTaskIds.has(task.id);
 
@@ -515,11 +517,11 @@ export function CatalogStagingDrawer({
                               checked={isSelected}
                               disabled={isStaged}
                               onChange={() => handleToggleTask(task.id)}
-                              aria-label={`Select ${task.id} ${task.title}`}
+                              aria-label={`Select ${taskLabel} ${task.title}`}
                             />
                             <div className="drawer-task-content">
                               <div className="drawer-task-row-top">
-                                <span className="drawer-task-id">{task.id}</span>
+                                <span className="drawer-task-id">{taskLabel}</span>
                                 <span className="drawer-task-title">{task.title}</span>
                               </div>
                               <div className="drawer-task-meta">

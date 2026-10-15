@@ -59,6 +59,7 @@ const HELP = {
     '  --json-schema <schema>',
     '  --output-format <format>',
     '  --verbose',
+    '  --permission-mode <mode>',
     '  -r, --resume [value]',
     '  -p, --print',
   ],
@@ -67,10 +68,11 @@ const HELP = {
     '  -c, --config <key=value>',
     '      --output-schema <FILE>',
     '      --json',
+    '  -s, --sandbox <SANDBOX_MODE>',
   ],
 };
 // `codex exec resume --help`: the same flags; it has no --sandbox.
-HELP.codexResume = [...HELP.codex];
+HELP.codexResume = HELP.codex.filter((line) => !line.includes('--sandbox'));
 
 if (args.includes('--version')) {
   console.log(cli === 'claude' ? '9.9.9 (Claude Code)' : 'codex-cli 9.9.9');

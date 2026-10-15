@@ -1,6 +1,7 @@
 import type { ClaudeConnectionBinding } from '../../../src/types/claudeConnection.js';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { daemonAnswer, describeReadFailure } from '../daemonAnswer.js';
+import { displayTaskId } from '../taskId.js';
 import {
   SESSION_LOST_TEXT,
   replyAvailability,
@@ -146,7 +147,9 @@ function ReplyBox({ taskId, onReply }: ReplyBoxProps): React.JSX.Element {
 
   return (
     <div className="run-reply-box" data-testid="run-reply-box">
-      <label htmlFor="run-reply-input">Reply to the agent that halted on {taskId}</label>
+      <label htmlFor="run-reply-input">
+        Reply to the agent that halted on {displayTaskId(taskId)}
+      </label>
       <textarea
         id="run-reply-input"
         className="baymax-input"
@@ -313,7 +316,7 @@ export function RunDetailsView({
           &larr; Back
         </button>
         <h2 data-testid="run-details-title">
-          Runs of {task.id}
+          Runs of {displayTaskId(task.id)}
           {task.title ? ` — ${task.title}` : ''}
         </h2>
       </div>

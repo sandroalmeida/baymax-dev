@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createDatabaseManager } from '../src/db/connection.js';
 import { PipelineStore } from '../src/db/pipelines.js';
 import { QueueStore } from '../src/db/queue.js';
+import { DrainRunStore } from '../src/db/drainRuns.js';
 import type { HomeLabProbeOptions } from '../src/supervisor/types.js';
 import { ProjectStore } from '../src/db/projects.js';
 import { DrainCoordinator } from '../src/orchestrator/drainCoordinator.js';
@@ -102,7 +103,10 @@ describe('serial drain coordinator API', () => {
             await fs.writeFile(path.join(first.root, 'foreign.txt'), 'outside active task bundle');
           }
           if (phase === sharedDocPhase) {
-            await fs.writeFile(path.join(first.tasks, 'index.html'), '<html>Unclaimed edit</html>');
+            await fs.writeFile(
+              path.join(first.tasks, 'index.html'),
+              `<html>Unclaimed edit by ${id}</html>`,
+            );
           }
           if (phase === failPhase) {
             return { exitCode: 1, stdout: '', stderr: 'harness failed', durationMs: 15 };
@@ -396,7 +400,7 @@ describe('serial drain coordinator API', () => {
     expect(events).toEqual([]);
   }, 15_000);
 
-  it('halts before the next phase when a foreign file appears during a harness phase', async () => {
+  it('halts before the next phase when a harness phase writes a file its writeup does not declare', async () => {
     const { firstId, events } = await setup(undefined, 'refine');
     const start = await daemon!.app.inject({
       method: 'POST',
@@ -406,9 +410,12 @@ describe('serial drain coordinator API', () => {
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
     expect(final.state).toBe('halted');
-    expect(final.message).toContain('foreign.txt');
+    expect(final.message).toContain(
+      'The refine phase of this task changed files its PR writeup does not declare: foreign.txt',
+    );
+    expect(final.message).not.toContain('Foreign working-tree changes');
     expect(events).toEqual(['A1:refine']);
-    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('UNDECLARED_TASK_CHANGES');
   }, 15_000);
 
   it('halts when a phase edits an unclaimed shared document', async () => {
@@ -423,7 +430,59 @@ describe('serial drain coordinator API', () => {
     expect(final.state).toBe('halted');
     expect(final.message).toContain('docs/tasks/index.html');
     expect(events).toEqual(['A1:refine']);
-    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('UNDECLARED_TASK_CHANGES');
+  }, 15_000);
+
+  it("lets a retry approve the files the task's own phase left undeclared, and only for that task", async () => {
+    const { db, first, firstId, events } = await setup(undefined, undefined, 'refine');
+    await coordinator!.start(firstId);
+    expect((await coordinator!.waitForCompletion()).state).toBe('halted');
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('UNDECLARED_TASK_CHANGES');
+
+    const retried = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/resolve',
+      payload: { action: 'retry' },
+    });
+    expect(retried.statusCode).toBe(200);
+    const final = await coordinator!.waitForCompletion();
+    // A1 went on to finalize with the approved edit in its bundle; A2's refine edits the shared
+    // document again, which A1's approval does not cover.
+    expect(events).toEqual(['A1:refine', 'A1:implement', 'A1:review', 'A1:finalize', 'A2:refine']);
+    expect(git(first.root, ['show', '--name-only', '--format=%s', 'HEAD']).toString()).toBe(
+      'finalize A1\n\ndocs/tasks/A1.html\ndocs/tasks/index.html\n',
+    );
+    expect(final.state).toBe('halted');
+    expect(final.taskId).toBe('A2');
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('UNDECLARED_TASK_CHANGES');
+    const run = new DrainRunStore(db.getDatabase()).latest()!;
+    expect(run.resolutions.at(-1)).toMatchObject({
+      action: 'retry',
+      taskId: 'A1',
+      haltReason: 'UNDECLARED_TASK_CHANGES',
+      approvedFiles: ['docs/tasks/index.html'],
+    });
+  }, 15_000);
+
+  it("refuses a retry when a file changed outside the task's phases, even beside its own", async () => {
+    const { first, firstId } = await setup(undefined, undefined, 'refine');
+    await coordinator!.start(firstId);
+    expect((await coordinator!.waitForCompletion()).state).toBe('halted');
+    // Written while the run is halted: no phase of the task made it.
+    await fs.writeFile(path.join(first.root, 'outside.txt'), 'written by hand');
+
+    const retried = await daemon!.app.inject({
+      method: 'POST',
+      url: '/api/queue/resolve',
+      payload: { action: 'retry' },
+    });
+    expect(retried.statusCode).toBe(409);
+    const message = retried.json().error.message as string;
+    expect(message).toContain(
+      'Foreign working-tree changes outside the active task bundle: outside.txt',
+    );
+    expect(message).toContain('does not declare: docs/tasks/index.html');
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('UNDECLARED_TASK_CHANGES');
   }, 15_000);
 
   it('halts before another phase when the task directory changes to an external symlink', async () => {
@@ -476,9 +535,10 @@ describe('serial drain coordinator API', () => {
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
     expect(final.state).toBe('halted');
-    expect(final.message).toContain('foreign.txt');
+    // The phase's own rename: undeclared, so it halts, but it is not called foreign.
+    expect(final.message).toContain('does not declare: foreign.txt');
     expect(events).toEqual(['A1:refine']);
-    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+    expect(daemon!.haltSupervisor!.currentHalt?.reason).toBe('UNDECLARED_TASK_CHANGES');
   }, 15_000);
 
   it('halts before finalization when the companion writeup is a symlink outside the repository', async () => {

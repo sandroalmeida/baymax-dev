@@ -17,6 +17,8 @@ import { ClaudeCodeAdapter } from '../src/supervisor/adapters/claude.js';
 import { CodexAdapter } from '../src/supervisor/adapters/codex.js';
 import { HarnessCompatibilityChecker, type HelpRunner } from '../src/supervisor/compatibility.js';
 import type { HarnessAdapter } from '../src/supervisor/types.js';
+import { REFERENCE_REPOSITORIES_LABEL } from '../src/orchestrator/phases/referenceRepositories.js';
+import { claudeReferenceSettings } from '../src/supervisor/adapters/claude.js';
 
 const FIXTURES = path.join(import.meta.dirname, 'fixtures', 'harness-events');
 const PASSING_REVIEW =
@@ -119,6 +121,8 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
       block?: StageName;
       /** The installed CLIs' help, for a run that keeps the start preflight. */
       helpRunner?: HelpRunner;
+      /** Names of sibling repositories to create and save as the project's references. */
+      references?: string[];
     } = {},
   ) {
     directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-sandbox-run-')));
@@ -206,6 +210,19 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
       payload: { path: root },
     });
     const projectId = registered.json().data.id as string;
+    const references = (options.references ?? []).map((name) => path.join(directory!, name));
+    for (const reference of references) {
+      await fs.mkdir(reference);
+      git(reference, ['init', '-q']);
+    }
+    if (references.length > 0) {
+      const saved = await daemon.app.inject({
+        method: 'PUT',
+        url: `/api/projects/${projectId}/reference-repositories`,
+        payload: { paths: references },
+      });
+      expect(saved.statusCode).toBe(200);
+    }
     const staged = await daemon.app.inject({
       method: 'POST',
       url: '/api/queue/stage',
@@ -228,7 +245,7 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
       (
         await daemon!.app.inject({ method: 'GET', url: `/api/executions?projectId=${projectId}` })
       ).json().data as ExecutionRecord[];
-    return { bin, db, pipelineId, setSandboxes, start, calls, records };
+    return { bin, db, pipelineId, setSandboxes, start, calls, records, references };
   }
 
   const waitFor = async (condition: () => boolean) => {
@@ -275,6 +292,43 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
     // The record's command is the one that ran, mode included.
     expect(recorded.review!.args).toEqual(byPhase.review);
     expect(recorded.refine!.args).toEqual(byPhase.refine);
+  }, 30_000);
+
+  it('names the project’s reference repositories to every phase and lets only Claude read them', async () => {
+    const { start, calls, records, references } = await setup({
+      sandboxes: { refine: 'bypassPermissions', implement: 'workspace-write' },
+      references: ['backend'],
+    });
+    const [backend] = references;
+
+    expect((await start()).statusCode).toBe(202);
+    expect((await coordinator!.waitForCompletion()).state).toBe('completed');
+
+    const byPhase = Object.fromEntries(calls().map((call) => [call.phase, call.args]));
+    for (const args of Object.values(byPhase)) {
+      const prompt = args[args.length - 1]!;
+      expect(prompt).toContain(`${REFERENCE_REPOSITORIES_LABEL}\n- ${backend}\n`);
+    }
+    // Claude (refine) reads them under denials that hold even in bypassPermissions.
+    expect(valueOf(byPhase.refine!, '--settings')).toBe(claudeReferenceSettings([backend!]));
+    expect(byPhase.refine).not.toContain('--add-dir');
+    // Codex (implement, review) needs nothing: its sandboxes already read outside the project.
+    expect(byPhase.implement!.join(' ')).not.toContain(`--settings`);
+    expect(valueOf(byPhase.implement!, '--sandbox')).toBe('workspace-write');
+    const recorded = Object.fromEntries((await records()).map((record) => [record.phase, record]));
+    expect(recorded.refine!.args).toEqual(byPhase.refine);
+  }, 30_000);
+
+  it('stops a phase before its CLI starts when a reference no longer holds', async () => {
+    const { start, calls, references } = await setup({ references: ['backend'] });
+    await fs.rm(references[0]!, { recursive: true });
+
+    expect((await start()).statusCode).toBe(202);
+    const status = await coordinator!.waitForCompletion();
+    expect(status.state).toBe('halted');
+    expect(status.haltReason).toBe('HARNESS_EXECUTION_FAILED');
+    expect(status.message).toMatch(/Reference repository of project .* is no longer valid/);
+    expect(calls()).toEqual([]);
   }, 30_000);
 
   it('keeps a started task on the mode its pipeline had when it started', async () => {

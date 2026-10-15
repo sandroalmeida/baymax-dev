@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { displayTaskId } from '../taskId.js';
 import type { CatalogDrawerTask } from './CatalogStagingDrawer.js';
 import type { QueuedTaskItem } from './QueueTable.js';
 import type { TaskIframeViewerTarget } from './TaskIframeViewer.js';
@@ -264,7 +265,9 @@ export function ReviewHistoryDrawer({
         <header className="review-history-header" data-testid="review-history-header">
           <div className="review-history-header-info">
             <div className="review-history-eyebrow">
-              <span className="review-history-pill">{effectiveTaskId || 'Task'}</span>
+              <span className="review-history-pill">
+                {displayTaskId(effectiveTaskId) || 'Task'}
+              </span>
               <span>Review Audit Trail</span>
             </div>
             <h2

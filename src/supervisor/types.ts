@@ -138,6 +138,11 @@ export interface HarnessExecuteOptions {
    * can (`resumesSessions`) takes it, and it stops the process when another session answers.
    */
   resumeSessionId?: string;
+  /**
+   * Real paths of repositories outside the working directory the run may read but never write.
+   * Only an adapter whose harness can deny the writes grants access (Claude); others ignore it.
+   */
+  referenceRepositories?: readonly string[];
   [key: string]: unknown;
 }
 

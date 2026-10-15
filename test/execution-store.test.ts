@@ -49,6 +49,51 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     dbManager.close();
   });
 
+  it('records what each execution changed, per run and queue item, with the phases that did', () => {
+    store.recordChangedFiles({
+      executionId: 'e1',
+      runId: 'run-1',
+      queueId: 'q1',
+      phase: 'refine',
+      files: ['docs/tasks/index.html'],
+    });
+    store.recordChangedFiles({
+      executionId: 'e2',
+      runId: 'run-1',
+      queueId: 'q1',
+      phase: 'implement',
+      files: ['docs/tasks/index.html', 'src/a.ts'],
+    });
+    // A repeat keeps the first record; other runs and items stay apart.
+    store.recordChangedFiles({
+      executionId: 'e2',
+      runId: 'run-1',
+      queueId: 'q1',
+      phase: 'review',
+      files: ['src/late.ts'],
+    });
+    store.recordChangedFiles({
+      executionId: 'e3',
+      runId: 'run-2',
+      queueId: 'q1',
+      phase: 'refine',
+      files: ['src/other-run.ts'],
+    });
+    store.recordChangedFiles({
+      executionId: 'e4',
+      runId: 'run-1',
+      queueId: 'q2',
+      phase: 'refine',
+      files: ['src/other-item.ts'],
+    });
+
+    expect(Object.fromEntries(store.changedFilesOfQueueItem('run-1', 'q1'))).toEqual({
+      'docs/tasks/index.html': ['refine', 'implement'],
+      'src/a.ts': ['implement'],
+    });
+    expect(store.changedFilesOfQueueItem('run-9', 'q1').size).toBe(0);
+  });
+
   it('creates the executions table on up and drops only it on down', () => {
     const db = dbManager.getDatabase();
     const before = tableNames(db);

@@ -23,6 +23,41 @@ describe('project registry settings', () => {
     expect(html).toContain('Make active');
   });
 
+  it('lists each project’s read-only reference repositories, editable only with a save handler', () => {
+    const projects = [
+      {
+        id: 'mobile',
+        name: 'Mobile',
+        path: '/projects/mobile',
+        isActive: true,
+        referenceRepositories: ['/projects/backend'],
+      },
+      { id: 'web', name: 'Web', path: '/projects/web', isActive: false },
+    ];
+    const props = {
+      projects,
+      activeProjectId: 'mobile',
+      onAdd: vi.fn(async () => true),
+      onActivate: vi.fn(async () => undefined),
+    };
+    const editable = renderToString(
+      React.createElement(ProjectRegistryView, {
+        ...props,
+        onSetReferenceRepositories: vi.fn(async () => true),
+      }),
+    );
+    expect(editable).toContain('Read-only reference repositories');
+    expect(editable).toContain('/projects/backend');
+    expect(editable).toContain('Remove reference /projects/backend');
+    expect(editable).toContain('Reference repository path for Web');
+    expect(editable.match(/Add reference/g)).toHaveLength(2);
+
+    const readOnly = renderToString(React.createElement(ProjectRegistryView, props));
+    expect(readOnly).toContain('/projects/backend');
+    expect(readOnly).not.toContain('Add reference');
+    expect(readOnly).not.toContain('Remove reference');
+  });
+
   it('shows an empty project selector and settings form without sample repositories', () => {
     const html = renderToString(React.createElement(App, { initialTab: 'settings' }));
     expect(html).toContain('No repositories configured');

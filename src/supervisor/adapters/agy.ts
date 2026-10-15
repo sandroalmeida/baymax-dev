@@ -69,6 +69,8 @@ export class AgyAdapter extends EventEmitter implements HarnessAdapter {
       ...sandboxArgs(this.kind, (options.sandbox ?? this.options.sandbox) as string | undefined),
     );
     if (options.outputSchema) args.push('--json-schema', JSON.stringify(options.outputSchema));
+    // Reference repositories are only named in the prompt: `--add-dir` (CLI 1.3.5) adds a
+    // workspace folder the agent may also write, and the CLI has no rule that denies the writes.
     // Keep skill expansion enabled. A single prompt is a flag value, including a reply starting '-'.
     args.push('-p', prompt);
     return args;

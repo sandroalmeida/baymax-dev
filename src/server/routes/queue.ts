@@ -39,6 +39,20 @@ function error(reply: FastifyReply, statusCode: number, message: string) {
   });
 }
 
+/**
+ * The project a queue write names, read where its handler reads it: the query for a DELETE, the
+ * body for the others. Undefined when it names none (the handler then uses the active project).
+ */
+function requestedProjectId(method: string, body: unknown, query: unknown): string | undefined {
+  const source = method === 'DELETE' ? query : body;
+  if (source && typeof source === 'object' && 'projectId' in source) {
+    const id = (source as { projectId?: unknown }).projectId;
+    // Trimmed as the route schemas trim it, so the guard and the handler see the same project.
+    if (typeof id === 'string' && id.trim()) return id.trim();
+  }
+  return undefined;
+}
+
 function projectFor(app: Parameters<FastifyPluginAsync>[0], id?: string) {
   if (!app.db) return null;
   const projects = new ProjectStore(app.db.getDatabase());
@@ -84,8 +98,14 @@ async function withDiskStatus(projectPath: string, items: QueueItemRecord[]) {
 }
 
 export const queueRoutes: FastifyPluginAsync = async (app) => {
+  // Only the running project's queue is locked during a run; any other project's may change.
   app.addHook('preHandler', async (request, reply) => {
-    if (request.method !== 'GET' && app.drainCoordinator?.isRunning) {
+    if (request.method === 'GET' || !app.drainCoordinator?.isRunning) return;
+    const running = app.drainCoordinator.runningProjectId;
+    const target = projectFor(app, requestedProjectId(request.method, request.body, request.query));
+    // A write whose project is unknown reaches its handler, which answers 404.
+    if (!target && running) return;
+    if (!running || target?.id === running) {
       return error(reply, 409, 'Cannot edit the queue during an active run');
     }
   });

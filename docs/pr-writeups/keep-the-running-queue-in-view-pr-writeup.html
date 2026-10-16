@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Keep the running queue in view</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Keep the running queue in view while another project is selected</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-keep-the-running-queue-in-view.html"><code>task-keep-the-running-queue-in-view.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed (2 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+418</span> / <span style="color:var(--bad)">−17</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The cockpit no longer refuses a project switch during a run. A new <code>RunChip</code> sits above every tab and the run details page while the daemon's run is running, paused or halted. It shows the running project, its task and phase (or the halt message), offers Pause/Resume and a two-click Abort, and opens that project's cockpit when clicked. <code>App</code> keeps the daemon's run and halt as reported (<code>serverRun</code>, <code>serverHalt</code>), whatever the project. It polls while that run is running, so a halt elsewhere reaches the chip. The cockpit's own state keeps its per-project behaviour. On another project's queue, Start (and Re-run) is disabled with a note naming the running project. Look hardest at how the chip's state is kept apart from the cockpit's.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The server now allows the switch (M10.2·3), and run events name their project (M10.2·2). The UI was the last place that tied what the owner sees to what runs.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-keep-the-running-queue-in-view.html"><code>task-keep-the-running-queue-in-view.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Picking another project during a run opened Settings with “Stop the current queue before switching repositories.”</li>
+        <li>A run of a project that is not selected was treated as idle: no sign of it, no polling, no halt shown.</li>
+        <li>Start on another project's queue was enabled, and the daemon refused it after the click.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The switch goes through. The run goes on and stays visible in the chip.</li>
+        <li>The chip shows the run on every tab. It can pause, resume and abort it, it turns red with the halt message when the run halts, and it opens the running project's cockpit.</li>
+        <li>Start is disabled and says “Project One is running. Start waits until that run ends.”</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p><code>applySnapshot</code> stores <code>serverRun</code> and <code>serverHalt</code> first (line 521), before its existing per-project logic, which is unchanged. The poll effect also runs while <code>serverRun.state === 'running'</code>. <code>runUnderWay</code>, <code>runningProjectName</code>, <code>runIsElsewhere</code> and <code>openRunningCockpit</code> (from line 673) feed the chip, which is rendered first inside <code>Layout</code> (line 1033). Its controls are the existing <code>handlePause</code>, <code>handleResume</code> and <code>handleHalt</code>, which call project-free endpoints. <code>QueueControls</code> gets <code>startBlockedBy</code> (line 1253). The refusal at the top of <code>activateProject</code> is removed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">677</span>  if (!projectId || projectId === activeProjectId) return;
+<span class="ln">678</span>  <span class="del">if (queueState === 'running' || queueState === 'paused') {</span>
+<span class="ln">679</span>  <span class="del">  setProjectError('Stop the current queue before switching repositories.');</span>
+<span class="ln">…</span>  <span class="del">  leavingSkills(() =&gt; setActiveTab('settings'));</span>
+<span class="ln">…</span>  <span class="del">  return;</span>
+<span class="ln">…</span>  <span class="del">}</span>
+<span class="ln">685</span>  setProjectBusy(true);</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">707</span>  if (!projectId || projectId === activeProjectId) return;
+<span class="ln">708</span>  <span class="add">// A run goes on in its own project while another is selected; the run chip keeps it in view.</span>
+<span class="ln">709</span>  setProjectBusy(true);</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:521, 687</span></div>
+        <p>Keeping the daemon's run next to the cockpit's own state, rather than reworking <code>ours</code>, is the right cut. The cockpit, its halt modal and the queue's progress behave exactly as before, so the existing per-project tests still describe them. The chip has a single source (<code>serverRun</code>/<code>serverHalt</code>). The <code>activeProjectIdRef</code> check after <code>await activateProject</code> in <code>openRunningCockpit</code> (line 687) matters too. When the daemon refuses the switch, the owner stays on Settings with its message instead of landing in the wrong project's cockpit.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:1042–1044</span></div>
+        <p><b>Optional, but worth doing.</b> The chip's controls report a refusal only through <code>runStateError</code>. That message is rendered on the Cockpit tab (line 1091) and the Queue tab (line 1291) only. On Settings, Costs, Pipelines and Skills, a refused Pause, Resume or Abort shows nothing. I checked this in a scratch copy, with <code>/api/queue/resolve</code> answering 409. A confirmed Abort on Settings left the chip at “Running”, with its Abort button back and no message anywhere on the page. The message appeared only after switching to the Queue tab. After a refused Pause or Resume the handlers refresh the run, so the chip at least shows the daemon's state. But when a Resume fails its preflight (HEAD, working tree, review gate), the chip stays at “Paused” and gives no reason. A <code>role="alert"</code> line under the chip whenever <code>runStateError</code> is set would fix this.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/RunChip.tsx</span> <span class="badge badge--dark">new</span></h3>
+      <p>A presentational component. The main button shows the state label, project name and detail (<code>task · phase</code>, or the halt message), and calls <code>onOpen</code>. Pause shows while running and Resume while paused. Abort shows unless halted, and asks for a second click (“Confirm abort”/“Cancel”) before it calls <code>onAbort</code>. A halted run is resolved from its cockpit, where the halt dialog is.</p>
+    </li>
+    <li><h3><span class="file">ui/src/components/QueueControls.tsx</span></h3><p>Optional <code>startBlockedBy</code>: disables Start and Re-run, sets their title, and shows a <code>queue-start-blocked</code> note.</p></li>
+    <li><h3><span class="file">ui/src/theme.css</span></h3><p>Styles for the chip (paused in warn colours, halted in bad colours) and the blocked-start note, using the existing tokens.</p></li>
+    <li><h3><span class="file">test/ui-run-chip.test.tsx</span> <span class="badge badge--dark">new</span></h3><p>happy-dom on the fake daemon, with a run of Project One while Project Two is selected. Six tests: the chip on the queue, cockpit, settings and costs tabs, and no chip when idle; Start disabled with the note, and a click sends no start; Pause, Resume and a confirmed Abort reach the daemon, with the selection unchanged; a halt raised while Project Two is selected reaches the chip through the poll; the chip opens Project One's cockpit.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-run-chip.test.tsx:95–117</span></div>
+        <p><b>Optional.</b> The halt test waits for the real 2 s poll within Vitest's default 5 s test limit, and its <code>waitFor</code> also allows 5 s. Under full-suite load it took 2.09 s in my second run. The wait depends on the timer, not on CPU, so the margin is real. The other tests here that wait on the poll give themselves more room, though. <code>test/ui-run-details.test.tsx</code> uses an 8 s <code>waitFor</code> and a 15–20 s test limit (lines 639/642 and 1198/1225). The M10 notes already record two timeouts in this suite caused by load. Following that convention (<code>}, 15_000);</code>) costs nothing.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">test/ui-run-details.test.tsx</span></h3><p>The test that pinned the old refusal (“shows the refusal on Settings when the queue is running”) now asserts the new behaviour, as the report says. The switch is requested, the run details page of the project being left closes, the refusal text is gone, and the chip shows Project One. The sibling test, where the daemon itself refuses the switch, is unchanged.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Chip state vs cockpit state</h3>
+      <p>The cockpit's <code>queueState</code>, current task, phase and halt modal still follow only the selected project's run (<code>ours</code> in <code>applySnapshot</code>). The chip reads <code>serverRun</code>/<code>serverHalt</code>. So selecting another project clears the cockpit as before, while the chip keeps the run. Opening the chip selects the running project, and the cockpit then follows it through the existing snapshot path, halt modal included.</p>
+    </div>
+    <div class="card">
+      <h3>② Abort from anywhere</h3>
+      <p>Abort is reachable from every tab now, so it takes two clicks. It sends the same <code>{ action: 'abort', note }</code> resolve that the cockpit's emergency halt sends, with the note “Aborted from the run chip”.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1: switch during a run</td><td>Activation requested, the run details page closes, no refusal text, chip shows the run.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2: chip on every tab, opens the cockpit</td><td>Queue, cockpit, settings and costs tabs; click → <code>POST /api/projects/p1/activate</code>, cockpit view.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3: controls and halts elsewhere</td><td>Pause → Paused, Resume → Running, confirmed Abort → resolve <code>abort</code> and chip gone; halt → chip “Halted” with the message; selection stays on p2 throughout.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4: Start blocked</td><td>Start disabled, titled and noted with “Project One”; a click sends no start.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (AC 5)</td><td>Each change was run against the chip and run-details suites, then <code>App.tsx</code> was restored (<code>cmp</code> identical). C1, chip names the selected project instead of the run's → 3 red. C2, switch refusal put back → 2 red. C3, <code>startBlockedBy</code> not passed → 1 red. C4, polling only the selected project's run → 1 red (the halt test). After restoring: 54 passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 6)</td><td>typecheck, lint, format, build, tests: 151 files passed, 1 skipped; 2506 tests passed, 4 skipped.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Look of the chip</td><td>Not checked in a browser in this unattended run. Styles use only existing tokens and button classes.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>What holds.</b></p>
+    <ul>
+      <li><b>The criteria.</b> All six acceptance criteria hold in the code and in the tests.
+        <ul>
+          <li>AC 1: the switch is no longer refused.</li>
+          <li>AC 2: the chip reads the daemon's run, not the selection, on every tab, and it opens that project's cockpit.</li>
+          <li>AC 3: the chip's controls call the project-free endpoints. The poll follows a run in another project, so that run's halt reaches the chip.</li>
+          <li>AC 4: Start and Re-run are disabled and name the running project.</li>
+        </ul>
+      </li>
+      <li><b>Mutations.</b> C1, the mutation AC 5 asks for, reproduces as recorded: 3 red. C3 and C4 reproduce as recorded. C2 gives 1 red, not 2 (see General comments). The switch is covered by a test either way.</li>
+      <li><b>CI.</b> <code>npm run ci</code> was green. A second full test run was also green, with the same counts: 151 files passed, 1 skipped; 2506 tests passed, 4 skipped.</li>
+    </ul>
+    <p><b>What I add.</b></p>
+    <ul>
+      <li>Inline on <code>ui/src/App.tsx</code>: praise for keeping the chip's state apart from the cockpit's. Also an optional nit: a refused chip control is shown only on the Cockpit and Queue tabs.</li>
+      <li>Inline on <code>test/ui-run-chip.test.tsx</code>: an optional nit on the halt test's time limit.</li>
+      <li>Under General comments: what I ran, two assumptions, and an optional README nit. Also one out-of-scope finding, tagged [SAME-CLASS]: the add-repository refusal and the Pipelines tab's running note still read the selected project's run.</li>
+    </ul>
+    <p><b>For your QA.</b> No one has seen the chip in a browser yet. Start a run on one project and select another. Then check:</p>
+    <ul>
+      <li>the chip on each tab;</li>
+      <li>Pause and Resume;</li>
+      <li>Abort, which takes two clicks;</li>
+      <li>a halt, which turns the chip red;</li>
+      <li>Start, disabled, with its note.</li>
+    </ul>
+    <p>No review has run the gate on Node 22, the version <code>.nvmrc</code> pins.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> I ran everything below with the repository's own commands, or in a scratch copy outside the repository. The changed source files had the same hashes before and after, and <code>git status</code> was identical.</p>
+    <ul>
+      <li><b>Gate, run 1.</b> Exactly <code>npm run ci</code>, green in 252 s. Typecheck, lint, format and build passed. 151 files passed, 1 skipped; 2506 tests passed, 4 skipped. These are the counts in this writeup.</li>
+      <li><b>Gate, run 2.</b> <code>vitest run</code> again, with a JSON reporter writing to the scratchpad so that each test's time shows. Green, with the same counts. Five of the six chip tests took 0.09–0.38 s each. The halt test took 2.09 s, because it waits for the 2 s poll. The changed run-details test took 0.07 s.</li>
+      <li><b>Mutations.</b> I ran each one in the scratch copy against both suites. After each, I restored <code>App.tsx</code> and compared it byte for byte with the repository.
+        <ul>
+          <li>C1: 3 red, as recorded. They are the chip-on-every-tab test, the Start note test and the run-details switch test.</li>
+          <li>C3: 1 red, as recorded.</li>
+          <li>C4: 1 red, the halt test, as recorded.</li>
+          <li>C2, with HEAD's refusal restored word for word: 1 red (the run-details switch test), not 2. The chip's own open test switches away from a project with no run, so the old guard never fires there. The writeup's 2 probably came from a variant keyed on the daemon's run.</li>
+        </ul>
+      </li>
+      <li><b>Probe.</b> The refused-abort check under the inline nit on <code>ui/src/App.tsx</code>. It ran in the scratch copy only.</li>
+      <li><b>Static checks.</b>
+        <ul>
+          <li>The daemon refuses a start while a run is running, paused or halted (<code>DrainCoordinator.start()</code>, <code>src/orchestrator/drainCoordinator.ts</code> lines 1313–1328). So disabling Start in all three chip states matches the daemon.</li>
+          <li>Pause, resume and the abort resolution take no project on the server. With one run at a time, they can only reach that run.</li>
+          <li><code>QueueControlManager.syncFromServer</code> does nothing when nothing changed, and it never touches the clear-confirm state. So the new poll for another project's run does not disturb the selected project's queue controls.</li>
+          <li>Every CSS token the chip uses exists in <code>ui/src/theme.css</code>.</li>
+          <li>The writeup's line references (521, 673, 707–709, 1033, 1253) and its diff totals (+418/−17) match the tree.</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Two assumptions, both resolved from the repository.</b></p>
+    <ul>
+      <li><b>Node 25.2.1 as the gate's runtime.</b> <code>.nvmrc</code> pins 22, but this host has no Node 22. It has Homebrew <code>node@25</code> and <code>node@16</code>, and 24.11.1 in <code>/usr/local</code>. <code>engines</code> asks for <code>&gt;=22.0.0</code>. As the M10.2·3 reviews did, I took the README's documented command on 25.2.1 as the check. This change is browser code tested under happy-dom, and nothing in it depends on the Node version.</li>
+      <li><b>“Halt resolution act[s] on the run, whichever project is selected” (Details).</b> The chip has no way to resolve a halt. Its main button selects the running project and opens its cockpit. The halt dialog then opens there through the existing snapshot path. If the owner already dismissed that halt in this session, they open it again with the cockpit's “Resolve Halt” button. Plan (3) lists the chip's controls and does not include resolution. Plan (1) keeps the halt modal per project. So I read this criterion as met. AC 3 only asks that the halt is shown. #M10.3·6 later adds a notice for a halt in a project that is not selected. The chip shows the halt's message as its “halt reason”.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general (README.md)</span></div>
+    <p><b>Optional.</b> The README's cockpit section (“Exploring the Web Cockpit”, <code>README.md</code> lines 237–249) does not mention the run chip or the disabled Start. Nothing in it became untrue. #M10.4·2 exists to align the README after M10.2 and M10.3, but its list of README areas does not include this section, so the chip could be missed. Either add one sentence here next to “Global emergency actions”, or add this section to #M10.4·2's list.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] Two more places in <code>ui/src/App.tsx</code> still read the selected project's run where the daemon's run is meant. They are the add-repository refusal (<code>addProject</code>, line 763) and the Pipelines tab's running note (<code>queueRunning</code>, line 1309).</b><br>How I counted: I searched <code>ui/src</code> for the guard this report removes, <code>queueState === 'running' || queueState === 'paused'</code>. HEAD has three hits: <code>activateProject</code>, removed here, and these two. The other readers of <code>queueState</code> belong to the cockpit, which the plan keeps per project. (1) <code>addProject</code> still refuses with “Stop the current queue before adding and selecting a repository.” It now fires only when the running project is the selected one. From any other project the same add-and-select goes through. The server allows both steps during a run: <code>POST /api/projects</code> never had a run guard, and activation has been allowed since #M10.2·3. No test covers that refusal. (2) Pipelines are shared by every project, but <code>PipelineListView</code> takes <code>queueRunning</code> from the selected project's state. Planning another project while a run goes on is now the usual case. In that case the editor drops its note “A queue is running: saved changes apply to the next task that starts”, even though a save does reach that run's next task. Both are worth fixing, and both are small. Remove the <code>addProject</code> guard, with a test as for the switch. Derive <code>queueRunning</code> from <code>runUnderWay</code> (running or paused). Widening this report to take both is better than leaving the set half done. Not covered elsewhere: I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>addProject</code>, “adding and selecting”, <code>queueRunning</code> and <code>PipelineListView</code>. The only hits are the M1 store task (the server's <code>ProjectStore.addProject</code>) and an unrelated M8 note about where the pipeline editor opens.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review. The chip's look in a browser is still unchecked; see the Test plan.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

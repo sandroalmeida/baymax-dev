@@ -45,8 +45,11 @@ import {
   requestServerStart,
   toCockpitPhase,
   toQueueState,
+  type ServerHalt,
   type ServerRunSnapshot,
+  type ServerRunStatus,
 } from './serverRunState.js';
+import { RunChip } from './components/RunChip.js';
 
 export interface AppProps {
   /** WebSocket implementation for the terminal socket; `null` keeps the socket closed. */
@@ -507,10 +510,16 @@ export function App({
   // first snapshot (props-only renders keep their initial task).
   const [serverTaskId, setServerTaskId] = useState<string | null | undefined>(undefined);
   const [runStateError, setRunStateError] = useState<string | null>(null);
+  // The daemon's run and halt as reported, whichever project they are for: the run chip shows
+  // them on every tab, while the cockpit below keeps to the selected project's run.
+  const [serverRun, setServerRun] = useState<ServerRunStatus | null>(null);
+  const [serverHalt, setServerHalt] = useState<ServerHalt | null>(null);
 
   /** Applies a server snapshot: run state, active task, phase and halt all come from the daemon. */
   const applySnapshot = React.useCallback(
     ({ run, halt }: ServerRunSnapshot) => {
+      setServerRun(run);
+      setServerHalt(halt);
       // A run for another project is not this cockpit's run.
       const ours = run.projectId === null || run.projectId === activeProjectIdRef.current;
       const state = ours ? toQueueState(run.state) : 'idle';
@@ -569,15 +578,17 @@ export function App({
   }, [refreshRunState, activeProjectId]);
 
   // While the server run is active, keep refreshing it; the phase moves only with the server.
+  // A run of another project is followed too, for the run chip.
+  const serverRunning = serverRun?.state === 'running';
   React.useEffect(() => {
-    if (queueState !== 'running') return;
+    if (queueState !== 'running' && !serverRunning) return;
     const controller = new AbortController();
     const timer = setInterval(() => void refreshRunState(controller.signal), RUN_POLL_INTERVAL_MS);
     return () => {
       clearInterval(timer);
       controller.abort();
     };
-  }, [queueState, refreshRunState]);
+  }, [queueState, serverRunning, refreshRunState]);
 
   /** Posts pause or resume, then shows the run as the daemon reports it. */
   const sendRunControl = async (action: 'pause' | 'resume'): Promise<boolean> => {
@@ -658,6 +669,25 @@ export function App({
   };
 
   const isExecuting = queueState === 'running';
+  // The run under way, from the daemon, whichever project is selected.
+  const runUnderWay =
+    serverRun?.projectId &&
+    (serverRun.state === 'running' || serverRun.state === 'paused' || serverRun.state === 'halted')
+      ? { ...serverRun, projectId: serverRun.projectId, state: serverRun.state }
+      : null;
+  const runningProjectName = runUnderWay
+    ? (registeredProjects.find((project) => project.id === runUnderWay.projectId)?.name ??
+      runUnderWay.projectId)
+    : null;
+  const runIsElsewhere = Boolean(runUnderWay && runUnderWay.projectId !== activeProjectId);
+  /** Opens the running project's cockpit, selecting that project first when another is shown. */
+  const openRunningCockpit = async () => {
+    if (!runUnderWay) return;
+    if (runIsElsewhere) await activateProject(runUnderWay.projectId);
+    if (activeProjectIdRef.current !== runUnderWay.projectId) return;
+    setRunDetailsTask(null);
+    leavingSkills(() => setActiveTab('cockpit'));
+  };
   // While a run is active, only the task the server names is shown; before its first dispatch
   // (or before the queue loads) the header stays on standby instead of guessing the first row.
   const activeExecutingTask =
@@ -675,13 +705,7 @@ export function App({
 
   const activateProject = async (projectId: string): Promise<void> => {
     if (!projectId || projectId === activeProjectId) return;
-    if (queueState === 'running' || queueState === 'paused') {
-      setProjectError('Stop the current queue before switching repositories.');
-      // The refusal is shown on Settings; a run details page must not stay in front of it.
-      setRunDetailsTask(null);
-      leavingSkills(() => setActiveTab('settings'));
-      return;
-    }
+    // A run goes on in its own project while another is selected; the run chip keeps it in view.
     setProjectBusy(true);
     setProjectError(null);
     try {
@@ -1005,6 +1029,21 @@ export function App({
       }}
       isExecuting={isExecuting}
     >
+      {runUnderWay && runningProjectName && (
+        <RunChip
+          state={runUnderWay.state}
+          projectName={runningProjectName}
+          isElsewhere={runIsElsewhere}
+          taskId={runUnderWay.taskId}
+          phase={runUnderWay.phase}
+          haltMessage={runUnderWay.state === 'halted' ? (serverHalt?.message ?? null) : null}
+          busy={projectBusy}
+          onOpen={() => void openRunningCockpit()}
+          onPause={() => void handlePause()}
+          onResume={() => void handleResume()}
+          onAbort={() => void handleHalt('Aborted from the run chip')}
+        />
+      )}
       {runDetailsTask && (
         <RunDetailsView
           projectId={activeProjectId}
@@ -1211,6 +1250,7 @@ export function App({
               manager={queueControlManager}
               activeTaskId={activeExecutingTask?.id}
               onStageTasks={openCatalogDrawer}
+              startBlockedBy={runIsElsewhere ? runningProjectName : null}
             />
           </div>
 

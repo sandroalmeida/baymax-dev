@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a URL keeps pointing at the same project when the selection changes.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.2·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -34,7 +34,9 @@
   <h2>Details</h2>
   <ul>
     <li><b>Area touched</b> — <code>src/server/routes/staticDocs.ts</code>, <code>catalogs.ts</code>, <code>tasks.ts</code>, and the UI code that builds these URLs, starting with <code>ui/src/components/TaskIframeViewer.tsx</code> (line 48).</li>
-    <li><b>Approach</b> — the project ID becomes part of the document URL (for example <code>/projects/:id/docs/*</code>; refinement fixes the shape), and the UI always sends the ID of the project a page belongs to. Refinement decides whether the <code>active</code> alias stays for callers outside the UI.</li>
+    <li><b>The set (grep 2026-10-16)</b> — every place the UI builds a document, catalog or task URL: <code>grep -rn "href={\|/docs/\|/api/tasks\|/catalogs" ui/src</code> (non-test) finds <code>resolveTaskDocUrl</code> in <code>ui/src/components/TaskIframeViewer.tsx</code> (used by the viewer's iframe and “open” link, line 200, and by <code>ui/src/components/QueueTable.tsx</code> line 371), the review-history fetch in <code>ui/src/components/ReviewHistoryDrawer.tsx</code> line 175 (sends <code>projectId</code> only when it has one), and the catalog fetch in <code>ui/src/App.tsx</code> line 324 (already sends the real project ID). On the server, <code>active</code> is accepted in <code>catalogs.ts</code> line 40 and <code>tasks.ts</code> line 93, and a missing <code>projectId</code> on <code>/api/tasks/:id</code> and <code>/api/tasks/:id/history</code> falls back to the active project (line 101).</li>
+    <li><b>Approach</b> — (1) Add <code>GET /projects/:projectId/docs</code> and <code>/projects/:projectId/docs/*</code> in <code>staticDocs.ts</code>, serving that project's <code>docs/</code> through the same handler (same decoding, lexical and realpath containment, headers); an unknown project ID answers <code>404</code>. A task document's relative links keep working because the depth below <code>docs/</code> is unchanged. (2) Give <code>resolveTaskDocUrl</code> a project ID argument that produces <code>/projects/&lt;id&gt;/docs/…</code>, and pass the project from <code>App.tsx</code> into <code>TaskIframeViewer</code> and <code>QueueTable</code> as a new <code>projectId</code> prop (today the page's project is <code>activeProjectId</code>; M10.2·3 decides which project a running task's page belongs to). (3) <code>ReviewHistoryDrawer</code> skips the history fetch when it has no project ID instead of falling back to the active project.</li>
+    <li><b>Decision: the aliases stay for callers outside the UI</b> — <code>/docs/*</code> keeps serving the active project, and <code>active</code> stays accepted by the catalog and task routes, for bookmarks, scripts and the existing route tests. The UI stops using them.</li>
     <li><b>Constraint</b> — the containment checks stay as strict as today: a path that leaves the project's <code>docs/</code> folder is refused. Links inside the task documents themselves (relative hrefs) keep working.</li>
   </ul>
 
@@ -43,7 +45,8 @@
     <li><label><input type="checkbox" /> <span class="label-text">A document URL that names a project serves that project's file, whichever project is active.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Every document, catalog and task request the UI makes names the project; none relies on <code>active</code>.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">An unknown project ID answers <code>404</code>, and a path that escapes the project's <code>docs/</code> folder is refused as it is today.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover two registered projects holding a document at the same relative path, with each URL serving its own project's file.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover two registered projects holding a document at the same relative path, with each URL serving its own project's file, and the test goes red when the route is mutated to serve the active project (mutation check recorded in the writeup).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>/docs/*</code> and the <code>active</code> alias still behave as today, and <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

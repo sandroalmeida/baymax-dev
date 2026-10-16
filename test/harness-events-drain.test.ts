@@ -40,7 +40,8 @@ function report(id: string, status: string): string {
  * (chosen by whether it was given `--json`), line by line, and plays the phase's disk effect.
  * `control.json` scripts one phase: `block` prints everything but the final usage event, touches
  * `blocked` and waits for `release`; `noUsage` never prints the usage event; `lookalike` has a
- * command print a line that looks like a usage report.
+ * command print a line that looks like a usage report; `fail` has the phase print to stderr and
+ * exit 1 without touching the report.
  */
 const FAKE_CLI = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -55,6 +56,10 @@ const phase = {
   '/review-report': 'review',
   '/address-report-review': 'rework',
 }[command];
+if (control.fail === phase) {
+  process.stderr.write('harness failed\\n');
+  process.exit(1);
+}
 const recording = args.includes('--json') ? control.codex : control.claude;
 const lines = fs.readFileSync(recording, 'utf8').trimEnd().split('\\n');
 const last = lines.pop();
@@ -128,7 +133,9 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
       },
     });
 
-  async function setup(control: { block?: string; noUsage?: string; lookalike?: string } = {}) {
+  async function setup(
+    control: { block?: string; noUsage?: string; lookalike?: string; fail?: string } = {},
+  ) {
     directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-events-run-')));
     const bin = path.join(directory, 'bin');
     await fs.mkdir(bin);
@@ -368,4 +375,120 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
     expect(implement.isEstimated).toBe(true);
     expect([implement.inputTokens, implement.outputTokens]).not.toEqual([1000, 200]);
   }, 20_000);
+
+  describe('the run named on its status, halts and frames (M10.2·2)', () => {
+    type RunFields = { projectId?: string; runId?: string };
+    const get = async (url: string) =>
+      (await daemon!.app.inject({ method: 'GET', url })).json().data as RunFields &
+        Record<string, unknown>;
+
+    it('names the project and run while running and paused, and on every frame of the run', async () => {
+      const { bin, projectId, frames, start } = await setup({ block: 'refine' });
+
+      await start();
+      await waitFor(() => existsSync(path.join(bin, 'blocked')));
+      const running = await get('/api/queue/execution');
+      expect(running).toMatchObject({ state: 'running', projectId });
+      const runId = running.runId!;
+      expect(runId).toEqual(expect.any(String));
+
+      await daemon!.app.inject({ method: 'POST', url: '/api/queue/pause' });
+      expect(await get('/api/queue/execution')).toMatchObject({
+        state: 'paused',
+        projectId,
+        runId,
+      });
+      await daemon!.app.inject({ method: 'POST', url: '/api/queue/resume' });
+      await fs.writeFile(path.join(bin, 'release'), '');
+      expect((await coordinator!.waitForCompletion()).state).toBe('completed');
+
+      // One frame from each source: the coordinator, its output sink and the cost ledger it calls.
+      // The agent's processes run under the coordinator's own supervisor, which the terminal does
+      // not listen to, so no frame of the run names only a process.
+      const sample = (predicate: (frame: TerminalFrame) => boolean) => {
+        const frame = frames.find(predicate);
+        expect(frame).toBeDefined();
+        return frame!;
+      };
+      for (const frame of [
+        sample((frame) => frame.type === 'task:stage_start'),
+        sample((frame) => frame.type === 'task:event'),
+        sample((frame) => frame.type === 'task:stdout'),
+        sample((frame) => frame.type === 'task:stage_complete'),
+        sample((frame) => frame.type === 'task:cost_updated'),
+      ]) {
+        expect([frame.type, frame.projectId, frame.runId]).toEqual([frame.type, projectId, runId]);
+      }
+      // Every frame broadcast during the run carries both.
+      expect(
+        frames.filter((frame) => frame.projectId !== projectId || frame.runId !== runId),
+      ).toEqual([]);
+    }, 20_000);
+
+    it.each(['running', 'paused'] as const)(
+      'names the project and run when a %s run is aborted, on every frame of the run',
+      async (state) => {
+        const { bin, projectId, frames, start } = await setup({ block: 'refine' });
+
+        await start();
+        await waitFor(() => existsSync(path.join(bin, 'blocked')));
+        if (state === 'paused') {
+          await daemon!.app.inject({ method: 'POST', url: '/api/queue/pause' });
+        }
+        const live = await get('/api/queue/execution');
+        expect(live).toMatchObject({ state, projectId });
+        const runId = live.runId!;
+
+        // No halt holds the run: the abort itself has to name it.
+        expect((await get('/api/queue/halt-status')).isHalted).toBe(false);
+        const aborted = await daemon!.app.inject({
+          method: 'POST',
+          url: '/api/queue/resolve',
+          payload: { action: 'abort' },
+        });
+        expect(aborted.statusCode).toBe(200);
+        expect((await coordinator!.waitForCompletion()).state).toBe('aborted');
+        expect(frames.find((frame) => frame.type === 'queue:aborted')).toMatchObject({
+          projectId,
+          runId,
+        });
+        expect(
+          frames.filter((frame) => frame.projectId !== projectId || frame.runId !== runId),
+        ).toEqual([]);
+      },
+      20_000,
+    );
+
+    it('names the project and run on a halt, its frames, the halt status and the resolution', async () => {
+      const { projectId, frames, start } = await setup({ fail: 'refine' });
+
+      await start();
+      const halted = await coordinator!.waitForCompletion();
+      expect(halted.state).toBe('halted');
+      const runId = halted.runId!;
+      expect(await get('/api/queue/execution')).toMatchObject({
+        state: 'halted',
+        projectId,
+        runId,
+      });
+
+      const status = await get('/api/queue/halt-status');
+      expect(status).toMatchObject({ isHalted: true, projectId, runId });
+      expect(status.currentHalt).toMatchObject({ projectId, runId });
+      for (const type of ['task:halt', 'task:halted']) {
+        expect(frames.find((frame) => frame.type === type)).toMatchObject({ projectId, runId });
+      }
+
+      const resolved = await daemon!.app.inject({
+        method: 'POST',
+        url: '/api/queue/resolve',
+        payload: { action: 'abort' },
+      });
+      expect(resolved.statusCode).toBe(200);
+      expect(frames.find((frame) => frame.type === 'queue:aborted')).toMatchObject({
+        projectId,
+        runId,
+      });
+    }, 20_000);
+  });
 });

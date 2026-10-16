@@ -504,6 +504,8 @@ export interface PostPushDoneOptions {
   commitTimeoutMs?: number;
   pushTimeoutMs?: number;
   onTaskCompleted?: (payload: TaskCompletedEventPayload) => void;
+  /** When the Done step runs; the catalog's Last updated dates take its local date. */
+  now?: Date;
   multiplexer?: {
     broadcast: <T = unknown>(frame: import('../server/types.js').TerminalFrame<T>) => number;
   };

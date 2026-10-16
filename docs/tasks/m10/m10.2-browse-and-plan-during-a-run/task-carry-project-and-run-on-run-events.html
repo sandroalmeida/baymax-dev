@@ -15,13 +15,58 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: everything a run reports says which project and run it belongs to.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.2·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-16 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b>
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/carry-project-and-run-on-run-events-pr-writeup.html"><code>pr-writeups/carry-project-and-run-on-run-events-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 94 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>This is the second review. Both blockers of the first are closed:</p>
+    <ul>
+      <li>Aborting a running or a paused run now sends <code>queue:aborted</code> with the run's <code>projectId</code> and <code>runId</code> (<code>src/orchestrator/drainCoordinator.ts:1273</code>, <code>src/orchestrator/haltSupervisor.ts:312</code>).</li>
+      <li>Two new tests in <code>test/harness-events-drain.test.ts</code> hold it.</li>
+    </ul>
+    <p>What I checked:</p>
+    <ul>
+      <li><b>Criteria.</b> All five acceptance criteria hold in the code and in the tests.</li>
+      <li><b>Frames.</b> I listed every <code>broadcast</code> in <code>src/</code> again, and each frame a run sends is stamped.</li>
+      <li><b>CI.</b> <code>npm run ci</code> is green: 149 files and 2,498 tests, on Node 25.2.1.</li>
+      <li><b>Mutations and probes.</b> Six mutations of the stamping each turn tests red. Temporary probes found every frame of a halted run named, through an abort and through a skip.</li>
+    </ul>
+    <p>Recorded in the writeup, none of it blocking:</p>
+    <ul>
+      <li>Optional: the resolution frame lets the coordinator's run override the halt's. It has no effect today.</li>
+      <li>Optional: an every-frame check for the halted-run test.</li>
+      <li>Small corrections to the writeup's Test plan counts and tour.</li>
+    </ul>
+    <p>No out-of-scope finding. Left for your QA: the suite on Node 22, which this host does not have. See the PR writeup for detail.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 82</b>
+    <ul>
+      <li>AC 3 is not met for <code>queue:aborted</code> when a run is aborted while running or paused. With no halt to copy from, the frame carries neither <code>projectId</code> nor <code>runId</code> (<code>src/orchestrator/haltSupervisor.ts:311</code>, called from <code>DrainCoordinator.abort()</code> at <code>src/orchestrator/drainCoordinator.ts:1262</code>). A probe reproduced it in both states.</li>
+      <li>No test aborts a running or paused run, so the frame tests miss this gap. Add the case to <code>test/harness-events-drain.test.ts</code> and record its mutation check, as AC 4 asks.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>A terminal frame carries <code>taskId</code> and <code>executionId</code> but no project or run
@@ -35,19 +80,19 @@
     <li><b>Area touched</b> — <code>TerminalFrame</code> in <code>src/server/types.ts</code>, the run status <code>DrainCoordinator.getStatus()</code> returns, the halt status of <code>GET /api/queue/halt-status</code> (<code>src/server/routes/haltResolution.ts</code>), and the places in <code>src/orchestrator/</code> that broadcast frames during a run.</li>
     <li><b>Approach</b> — add <code>projectId</code> and <code>runId</code> to the run status, the halt status and every frame a run emits.</li>
     <li><b>What exists (2026-10-16)</b> — <code>DrainRunStatus</code> (<code>src/orchestrator/drainCoordinator.ts</code> line 105) already has <code>runId</code> and <code>projectId</code>, and <code>GET /api/queue/execution</code> returns <code>getStatus()</code> as it is (<code>src/server/routes/queueExecution.ts</code> line 18). For that endpoint the work is a test that pins both fields in the running, paused and halted states, and a fix only if one is missing in one of them.</li>
-    <li><b>The set of frames a run broadcasts (grep <code>broadcast(</code> over <code>src/</code>, 2026-10-16)</b> — (1) the coordinator's own frames: <code>task:stage_start</code>, <code>task:stage_complete</code>, <code>task:stdout</code>/<code>task:stderr</code>/<code>task:event</code> from the output sink (lines ~2000–2030), and <code>task:cost_error</code> (line ~2225), plus every other <code>this.options.multiplexer?.broadcast</code> in that file; (2) the halt supervisor's <code>task:halt</code>/<code>task:halted</code> (<code>src/orchestrator/haltSupervisor.ts</code> lines 108, 118) and its resolution frame (<code>task:resumed</code>/<code>task:skipped</code>/<code>queue:aborted</code>, line 303); (3) <code>task:completed</code> from <code>src/orchestrator/doneMutator.ts</code> line 357 and <code>task:cost_updated</code> from <code>src/cost/ledger.ts</code> line 154, both given the multiplexer by the coordinator; (4) the process-level <code>task:stdout</code>/<code>task:stderr</code>/<code>task:stage_complete</code>/<code>task:error</code> frames <code>TerminalMultiplexer.attachSupervisor</code> broadcasts for every non-quiet supervised process (<code>src/server/ws/terminal.ts</code> lines 56–94), which carry only a <code>processId</code>.</li>
-    <li><b>How each is stamped</b> — (1) through one private broadcast helper in the coordinator that adds the run's <code>projectId</code> and <code>runId</code>; (2) <code>HaltEventPayload</code> gains optional <code>projectId</code> and <code>runId</code>, the coordinator passes them on every <code>triggerHalt</code> (including the halt restored after a restart, filled from the run status when the persisted event predates the fields), and the halt supervisor copies them onto its halt and resolution frames; (3) the coordinator hands <code>doneMutator</code> and the cost ledger a broadcaster that stamps the run; (4) the coordinator registers its run with the multiplexer while it is not idle (<code>projectId</code>, <code>runId</code>), and the multiplexer stamps process-level frames from that registration. (4) is correct while one run exists at a time; M10.3·7 (“separate terminal and costs by run”) keys output per run when there are several.</li>
+    <li><b>The set of frames a run broadcasts (grep <code>broadcast(</code> over <code>src/</code>, 2026-10-16)</b> — (1) the coordinator's own frames: <code>task:stage_start</code>, <code>task:stage_complete</code>, <code>task:stdout</code>/<code>task:stderr</code>/<code>task:event</code> from the output sink (lines ~2000–2030), and <code>task:cost_error</code> (line ~2225), plus every other <code>this.options.multiplexer?.broadcast</code> in that file; (2) the halt supervisor's <code>task:halt</code>/<code>task:halted</code> (<code>src/orchestrator/haltSupervisor.ts</code> lines 108, 118) and its resolution frame (<code>task:resumed</code>/<code>task:skipped</code>/<code>queue:aborted</code>, line 303); (3) <code>task:completed</code> from <code>src/orchestrator/doneMutator.ts</code> line 357 and <code>task:cost_updated</code> from <code>src/cost/ledger.ts</code> line 154, both given the multiplexer by the coordinator. <i>Corrected during implementation:</i> the process-level frames <code>TerminalMultiplexer.attachSupervisor</code> broadcasts (<code>src/server/ws/terminal.ts</code> lines 56–94) are not frames of a run. A run's agents spawn under the coordinator's own <code>processSupervisor</code> (<code>src/orchestrator/drainCoordinator.ts</code> line 381), which nothing attaches to the multiplexer. The daemon itself attaches no supervisor to the multiplexer at all (<code>src/start.ts</code> starts the server without one), so these frames are sent only for tests and embedders that pass one. They are not run frames and stay as they are.</li>
+    <li><b>How each is stamped</b> — (1) through one private broadcast helper in the coordinator that adds the run's <code>projectId</code> and <code>runId</code>; (2) <code>HaltEventPayload</code> gains optional <code>projectId</code> and <code>runId</code>, the coordinator passes them on every <code>triggerHalt</code> (including the halt restored after a restart, filled from the run status when the persisted event predates the fields), and the halt supervisor copies them onto its halt and resolution frames; (3) the coordinator hands <code>doneMutator</code> and the cost ledger a broadcaster that stamps the run.</li>
     <li><b>Halt status</b> — <code>GET /api/queue/halt-status</code> returns top-level <code>projectId</code> and <code>runId</code> taken from the halted run, and <code>currentHalt</code> carries them as well.</li>
     <li><b>Constraint</b> — additive only: no field is renamed or removed, and a client that ignores the new fields behaves as today.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text"><code>GET /api/queue/execution</code> returns <code>projectId</code> and <code>runId</code> while a run is running, paused or halted.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>GET /api/queue/halt-status</code> returns the same two fields for a halted run.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Every frame broadcast during a run carries the run's <code>projectId</code> and <code>runId</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the status, the halt status and a sample of each frame type a run emits (one per source (1)–(4) above at least), and the frame test goes red when the stamping is removed (mutation check recorded in the writeup).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Additive only: existing frame, status and halt-status tests pass unchanged, and <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>GET /api/queue/execution</code> returns <code>projectId</code> and <code>runId</code> while a run is running, paused or halted.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>GET /api/queue/halt-status</code> returns the same two fields for a halted run.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Every frame broadcast during a run carries the run's <code>projectId</code> and <code>runId</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Tests cover the status, the halt status and a sample of each frame type a run emits (one per source (1)–(3) above at least), and the frame test goes red when the stamping is removed (mutation check recorded in the writeup).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Additive only: existing frame, status and halt-status tests pass unchanged, and <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

@@ -157,9 +157,10 @@ export function ReviewHistoryDrawer({
   const [filterTab, setFilterTab] = useState<'all' | 'rounds' | 'inline' | 'general'>('all');
   const [expandedComments, setExpandedComments] = useState<Set<number>>(new Set());
 
-  // Fetch telemetry from server when explicit history is not provided
+  // Fetch telemetry from server when explicit history is not provided. The request always names
+  // the task's project: without one there is nothing to ask, rather than whichever is active.
   useEffect(() => {
-    if (!isOpen || explicitHistory !== undefined || !effectiveTaskId) {
+    if (!isOpen || explicitHistory !== undefined || !effectiveTaskId || !projectId) {
       return;
     }
 
@@ -168,13 +169,8 @@ export function ReviewHistoryDrawer({
     setFetchError(null);
 
     const controller = new AbortController();
-    const queryParams = new URLSearchParams();
-    if (projectId) {
-      queryParams.set('projectId', projectId);
-    }
-    const url = `/api/tasks/${encodeURIComponent(effectiveTaskId)}/history${
-      queryParams.toString() ? `?${queryParams.toString()}` : ''
-    }`;
+    const queryParams = new URLSearchParams({ projectId });
+    const url = `/api/tasks/${encodeURIComponent(effectiveTaskId)}/history?${queryParams.toString()}`;
 
     fetch(url, { signal: controller.signal })
       .then(async (res) => {

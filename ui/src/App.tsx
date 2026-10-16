@@ -1107,6 +1107,7 @@ export function App({
 
           <TaskIframeViewer
             task={activeOrSelectedTask}
+            projectId={activeProjectId}
             reloadKey={`${activeProjectId}-${currentPhase}-${reworkRound}-${activeOrSelectedTask?.id || ''}-${activeOrSelectedTask?.status || ''}`}
             initialExpanded={initialTaskViewerExpanded}
             onOpenReviewHistory={() => setIsReviewHistoryOpen(true)}
@@ -1222,6 +1223,7 @@ export function App({
             onRemoveTask={handleRemoveQueueTask}
             onOpenCatalogDrawer={openCatalogDrawer}
             onOpenRunDetails={(task) => setRunDetailsTask({ id: task.id, title: task.title })}
+            projectId={activeProjectId}
           />
           {catalogError && <p role="alert">Catalog: {catalogError}</p>}
           {queueError && (

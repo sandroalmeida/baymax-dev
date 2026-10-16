@@ -1145,6 +1145,52 @@ describe('durable halt resolution and recovery', () => {
     expect(git(remote, ['rev-parse', 'main~1']).trim()).toBe(taskCommit);
   }, 30_000);
 
+  it('names the run on a halt restored from before halts named it, and on the Done frame (M10.2·2)', async () => {
+    const { root, flag, build } = await publishing();
+    await fs.writeFile(flag, '');
+    const first = await build();
+    const projectId = await registerAndStage(first.daemon, root, ['A1']);
+    expect((await startQueue(first.daemon, projectId)).statusCode).toBe(202);
+    const halted = await first.coordinator.waitForCompletion();
+    expect(halted.state).toBe('halted');
+    const runId = halted.runId!;
+    // A halt recorded by an earlier version carries neither field.
+    first.daemon.db
+      .getDatabase()
+      .prepare("UPDATE drain_runs SET halt_json = json_remove(halt_json, '$.projectId', '$.runId')")
+      .run();
+    expect(new DrainRunStore(first.daemon.db.getDatabase()).latest()!.halt).not.toHaveProperty(
+      'runId',
+    );
+    await first.daemon.stop();
+
+    await fs.rm(flag);
+    const second = await build();
+    const status = (
+      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+    ).json().data;
+    expect(status).toMatchObject({ isHalted: true, projectId, runId });
+    expect(status.currentHalt).toMatchObject({ projectId, runId });
+
+    const frames: Array<{ type: string; projectId?: string; runId?: string }> = [];
+    const multiplexer = second.daemon.app.multiplexer!;
+    const broadcast = multiplexer.broadcast.bind(multiplexer);
+    vi.spyOn(multiplexer, 'broadcast').mockImplementation(((frame: { type: string }) => {
+      frames.push(frame);
+      return broadcast(frame as Parameters<typeof broadcast>[0]);
+    }) as typeof multiplexer.broadcast);
+    expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
+    expect(frames.find((frame) => frame.type === 'task:resumed')).toMatchObject({
+      projectId,
+      runId,
+    });
+    expect(frames.find((frame) => frame.type === 'task:completed')).toMatchObject({
+      projectId,
+      runId,
+    });
+  }, 30_000);
+
   const doneCommits = (repo: string) =>
     git(repo, ['log', '--format=%s', 'main'])
       .trim()

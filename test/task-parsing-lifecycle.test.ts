@@ -219,7 +219,13 @@ describe('Task Document Parsing & Badge Mutation Lifecycle Integration', () => {
 
   describe('Real Catalog Hub Parsing & Task Row Mutation', () => {
     it('mutates specific task row in real catalog hub while preserving all other milestones and tasks', async () => {
-      const realCatalogPath = path.resolve('docs/tasks/index.html');
+      // Frozen single-page hub from before the per-milestone split (see test/fixtures/catalog-hub).
+      const realCatalogPath = path.join(
+        import.meta.dirname,
+        'fixtures',
+        'catalog-hub',
+        'pre-split-index.html',
+      );
       const catalogContent = await fs.readFile(realCatalogPath, 'utf-8');
 
       const sandboxCatalogPath = path.join(tempDir, 'catalog-hub.html');

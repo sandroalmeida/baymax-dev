@@ -54,14 +54,18 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
     });
   });
 
-  describe('Real Catalog Hub Parsing (docs/tasks/index.html)', () => {
-    let repoRoot: string;
+  // A frozen copy of this repository's single-page hub from before the per-milestone split, so
+  // these tests pin a large real catalog without breaking whenever the live docs change.
+  describe('Real Catalog Hub Parsing (frozen pre-split docs/tasks/index.html)', () => {
+    const catalogPath = path.join(
+      import.meta.dirname,
+      'fixtures',
+      'catalog-hub',
+      'pre-split-index.html',
+    );
     let catalogHtml: string;
-    let catalogPath: string;
 
     beforeEach(async () => {
-      repoRoot = await findGitRoot(process.cwd());
-      catalogPath = path.join(repoRoot, 'docs', 'tasks', 'index.html');
       catalogHtml = await fs.readFile(catalogPath, 'utf-8');
     });
 
@@ -312,6 +316,7 @@ describe('Window Tide Catalog Parser & Milestone Discovery (M2.2·1)', () => {
       expect(hub.milestones.map((milestone) => milestone.id)).toContain('ad-hoc');
       expect(hub.title).toBe('Implementation tasks — Baymax');
       expect(hub.filePath).toContain(path.join('docs', 'tasks', 'index.html'));
+      expect(hub.childCatalogs).toContain('m1/index.html');
     });
 
     it('discovers catalog at an explicit custom file path', async () => {

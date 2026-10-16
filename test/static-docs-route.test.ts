@@ -57,7 +57,7 @@ describe('Fastify Static Docs Route Handler', () => {
       expect(res.statusCode).toBe(200);
       expect(res.headers['content-type']).toBe('text/html; charset=utf-8');
       expect(res.payload).toContain('<title>Implementation tasks — Baymax</title>');
-      expect(res.payload).toContain('href="m1/m1.0-project-skeleton-toolchain/');
+      expect(res.payload).toContain('href="m1/index.html"');
     });
 
     it('resolves directory path with trailing slash to index.html', async () => {

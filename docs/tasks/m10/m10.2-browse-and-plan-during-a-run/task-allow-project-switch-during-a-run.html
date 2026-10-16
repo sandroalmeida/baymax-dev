@@ -15,13 +15,51 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: selecting a project changes what the owner sees, not what runs.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.2·3</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-16 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b>
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/allow-project-switch-during-a-run-pr-writeup.html"><code>pr-writeups/allow-project-switch-during-a-run-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 93 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>The round-2 blocker is fixed, and all six acceptance criteria hold. <code>npm run ci</code> was green twice, on Node 25.2.1, because this host has no Node 22. Two optional nits concern only the writeup (its TL;DR and the test file's tour paragraph). See the PR writeup.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 82</b>
+    <ul>
+      <li>The new test can fail <code>npm run ci</code> under load (<code>test/project-switch-during-run.test.ts</code>, line 26). Test (b) never waits for its run, so the <code>afterEach</code> hook must let the run go and drain two tasks within Vitest's default 10 s hook limit. In the first of my two full runs, the hook timed out (<code>Hook timed out in 10000ms</code>) after the test's assertions had passed, and the gate went red. The second run was green. So AC 6 does not hold reliably. Wait for the run inside test (b), as test (a) and the serial suite do.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 72</b>
+    <ul>
+      <li>The queue guard (<code>src/server/routes/queue.ts</code>, line 103) reads <code>projectId</code> from the body first, on every route. <code>DELETE /api/queue</code> and <code>DELETE /api/queue/:queueId</code> read only the query, then the active project. A DELETE whose JSON body names another or an unknown project passes the guard. It then removes an item from, or clears, the running project's queue with 200 (checked with a probe), so AC 3 does not hold. The guard must take each route's project from where its handler takes it. Add tests for those requests.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Three guards stop the owner from working on another project during a run.
@@ -46,17 +84,23 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Activating another project during a run answers <code>200</code>, and the run goes on in its own repository with the same task and phase.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Stage, reorder, remove and clear on another project's queue succeed during a run.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The same writes on the running project's queue still answer <code>409</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Starting another project's queue during a run answers <code>409</code> and names the running project.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover each of the above, including a write that names no project while the running project is active (refused) and while another is active (allowed); the guard test goes red when the guard compares with the wrong project (mutation check recorded in the writeup).</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Activating another project during a run answers <code>200</code>, and the run goes on in its own repository with the same task and phase.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Stage, reorder, remove and clear on another project's queue succeed during a run.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The same writes on the running project's queue still answer <code>409</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Starting another project's queue during a run answers <code>409</code> and names the running project.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Tests cover each of the above, including a write that names no project while the running project is active (refused) and while another is active (allowed); the guard test goes red when the guard compares with the wrong project (mutation check recorded in the writeup).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>#M10.2·1 — document URLs must not follow the switch.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the review of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/allow-project-switch-during-a-run-pr-writeup.html">PR writeup</a>.</p>
+  <ul>
+    <li><b>2026-10-16 · [ADJACENT] A two-task case in the serial drain suite can pass its 15 s limit under full-suite load.</b> <code>test/serial-drain-coordinator-integration.test.ts</code> (“keeps a file a harness phase writes in its task's bundle, declared or not”) takes two tasks through four phases each, with real Git commits, on the file's usual <code>15_000</code> limit. In one of two full <code>npm run ci</code> runs during the first review it timed out, and the gate went red. That run was slow: the file took 193 s against 49 s alone, and the suite took 433 s against 290 s. The case does not touch this report's code. To decide: a longer limit for that case, or a lighter fixture.</li>
   </ul>
 
   <h2>Definition of done</h2>

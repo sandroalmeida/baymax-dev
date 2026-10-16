@@ -111,6 +111,10 @@ export interface TerminalFrame<T = unknown> {
   taskId?: string;
   /** The harness execution an output frame belongs to. */
   executionId?: string;
+  /** The project of the run that broadcast the frame; unset outside a run. */
+  projectId?: string;
+  /** The run that broadcast the frame; unset outside a run. */
+  runId?: string;
   /**
    * The frame's line number in that execution's transcript. A frame without one is not a
    * transcript line (the readable text of an event-mode run repeats its event).

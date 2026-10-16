@@ -104,12 +104,15 @@ export class HaltSupervisor extends EventEmitter {
         metadata: haltEvent.metadata,
       };
 
+      const run = runFields(haltEvent);
+
       // Broadcast canonical task:halt frame
       this._multiplexer.broadcast<TerminalHaltPayload>({
         type: 'task:halt',
         timestamp: haltEvent.timestamp,
         processId: haltEvent.processId,
         taskId: haltEvent.taskId,
+        ...run,
         chunk: haltEvent.message,
         data: dataPayload,
       });
@@ -120,6 +123,7 @@ export class HaltSupervisor extends EventEmitter {
         timestamp: haltEvent.timestamp,
         processId: haltEvent.processId,
         taskId: haltEvent.taskId,
+        ...run,
         chunk: haltEvent.message,
         data: dataPayload,
       });
@@ -304,6 +308,8 @@ export class HaltSupervisor extends EventEmitter {
         type: frameType,
         timestamp,
         taskId,
+        ...runFields(previousHalt),
+        ...runFields(options),
         chunk: message,
         data: {
           action: options.action,
@@ -357,4 +363,15 @@ export class HaltSupervisor extends EventEmitter {
     this._haltHistory = [];
     this.emit('reset');
   }
+}
+
+/** The run a halt or resolution belongs to, for the frames about it; nothing when it names none. */
+function runFields(halt: { projectId?: string; runId?: string } | undefined): {
+  projectId?: string;
+  runId?: string;
+} {
+  return {
+    ...(halt?.projectId ? { projectId: halt.projectId } : {}),
+    ...(halt?.runId ? { runId: halt.runId } : {}),
+  };
 }

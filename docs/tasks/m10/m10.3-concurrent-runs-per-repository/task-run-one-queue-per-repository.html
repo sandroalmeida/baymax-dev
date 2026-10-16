@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Run one queue per repository through a run manager</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Run one queue per repository through a run manager</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the daemon holds one coordinator per running project, within a limit.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M10.3·3</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">refactor</span></span>
+      <span><b>Effort</b> — L</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>The daemon has a single <code>DrainCoordinator</code> (<code>src/server/app.ts</code>, line 51), and
+     its <code>start()</code> answers <code>409</code> while any run is active
+     (<code>src/orchestrator/drainCoordinator.ts</code>, line 1277). This task replaces it with a run manager that
+     holds one coordinator per project, so independent projects can run at the same time, one task at a time in
+     each repository.</p>
+
+  <h2>Details</h2>
+  <ul>
+    <li><b>Area touched</b> — a run manager beside <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/server/app.ts</code>, the server decorations the routes use, and the daemon's start-up and stop.</li>
+    <li><b>Repository lock</b> — a start is refused when another run owns the same repository, by the real path of its git root. A paused or halted run keeps its lock.</li>
+    <li><b>Limit</b> — a daemon-wide limit on running projects, stored in SQLite, 1 by default. A start over the limit answers <code>409</code> and names the running projects.</li>
+    <li><b>Recovery</b> — on start-up the manager restores every unfinished run (M10.3·1). On stop it stops them all.</li>
+    <li><b>Skills</b> — Align is refused while an agent of any run is working (<code>src/server/routes/skills.ts</code>, line 250, today checks the one coordinator).</li>
+    <li><b>Constraint</b> — with the limit at 1, behavior is that of M10.2.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">With the limit at 1, every M10.2 test passes unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With the limit at 2, two projects start and run at the same time.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A start for a repository another run owns, even paused or halted, answers <code>409</code>; so does a start over the limit.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After a restart, both unfinished runs are restored.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Align is refused while any run's agent is working.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover each of the above.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>#M10.3·1 and #M10.3·2.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

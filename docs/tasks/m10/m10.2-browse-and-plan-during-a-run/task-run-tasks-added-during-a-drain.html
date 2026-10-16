@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Task — Run tasks added to a queue while it drains</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Issue · Task</div>
+    <h1>Run tasks added to a queue while it drains</h1>
+    <p style="color:var(--muted); margin: 8px 0 0;">Chore: the run takes its next task from the queue, not from the list it loaded.</p>
+    <div class="meta-row">
+      <span><b>ID</b> — #M10.2·5</span>
+      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Type</b> <span class="badge">chore</span></span>
+      <span><b>Effort</b> — M</span>
+      <span><b>Assignees</b> — &lt;@handle&gt;</span>
+      <span><b>Labels</b> — <code>task</code></span>
+    </div>
+  </header>
+
+  <h2>Summary</h2>
+  <p>A run loads the queue when it starts and goes through that list
+     (<code>src/orchestrator/drainCoordinator.ts</code>, line 1374). A task removed since then is skipped
+     (<code>queue.isQueued</code>), but a task added is never reached. The queue routes also refuse every write to
+     the running queue. The owner wants to add tasks to a queue that is draining and have the same run do
+     them.</p>
+
+  <h2>Details</h2>
+  <ul>
+    <li><b>Area touched</b> — <code>run()</code> and <code>start()</code> in <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/db/queue.ts</code>, and the guard in <code>src/server/routes/queue.ts</code>.</li>
+    <li><b>Next task</b> — after each task, the run reads the next waiting task from the queue in its current order, skipping tasks that are complete or skipped. The run ends when no task is waiting.</li>
+    <li><b>Active task</b> — cannot be removed or moved, and keeps its pipeline snapshot. Waiting tasks can be added, reordered, removed and given another pipeline.</li>
+    <li><b>Checks</b> — <code>start()</code> checks every queued task before the run begins (the skill check, the unfinished count, the home-lab probe). Refinement lists which of these are per task and applies them to a task added mid-run before it is dispatched.</li>
+    <li><b>Constraint</b> — a task's cycle runs on its pipeline as it was when the task first started (M7.1·2), unchanged.</li>
+  </ul>
+
+  <h2>Acceptance criteria</h2>
+  <ul class="checklist">
+    <li><label><input type="checkbox" /> <span class="label-text">A task added during a run is run by that same run, in queue order.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Reordering waiting tasks during a run changes the order they run in; removing one means it does not run.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Removing or moving the active task answers <code>409</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After a daemon restart, a resumed run continues with the queue as it is then.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover adding, reordering and removing during a run, and the restart.</span></label></li>
+  </ul>
+
+  <h2>Dependencies</h2>
+  <ul>
+    <li>#M10.2·3.</li>
+    <li>M7.1·2 (pipeline snapshot when a task starts). Done.</li>
+  </ul>
+
+  <h2>Definition of done</h2>
+  <div class="callout callout--good">
+    <ul style="margin:0; padding-left: 20px;">
+      <li>Acceptance criteria checked.</li>
+      <li>Tests added or updated where applicable.</li>
+      <li>Docs / runbook updated if behavior changed.</li>
+      <li>No regression in the signals we care about.</li>
+    </ul>
+  </div>
+
+  <footer class="doc-footer">
+    <span>Task template · Window Tide</span>
+    <span>Filed 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

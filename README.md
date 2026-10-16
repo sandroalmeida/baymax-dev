@@ -230,7 +230,7 @@ If you are developing or modifying UI React components in `ui/src/` with Vite Ho
    ```bash
    npm run --prefix ui dev
    ```
-3. Open **[http://localhost:5173](http://localhost:5173)**. The Vite dev server proxies `/api`, `/docs`, and `/ws` requests to `http://127.0.0.1:$BAYMAX_PORT` (default `4000`) and presents them to the daemon as same-origin.
+3. Open **[http://localhost:5173](http://localhost:5173)**. The Vite dev server proxies `/api`, `/docs`, `/projects/<id>/docs`, and `/ws` requests to `http://127.0.0.1:$BAYMAX_PORT` (default `4000`) and presents them to the daemon as same-origin.
 
 ---
 

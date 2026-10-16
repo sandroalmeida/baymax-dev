@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: selecting a project changes what the owner sees, not what runs.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.2·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -37,7 +37,11 @@
     <li><b>Switch</b> — activate succeeds during a run. The run keeps the repository and project it started with; refinement checks that nothing in the coordinator reads the active project after <code>start()</code>.</li>
     <li><b>Queue writes</b> — staging, reordering, removing and clearing are allowed on any project's queue except the running one. The running queue stays locked as today; M10.2·5 opens it.</li>
     <li><b>Start</b> — one run at a time still holds in this increment. Starting another project's queue answers <code>409</code> with a message that names the running project.</li>
-    <li><b>Constraint</b> — no change to how a run executes.</li>
+    <li><b>Checked (2026-10-16): nothing in a run reads the active project</b> — <code>grep -rn getActiveProject src</code> finds it only in routes (<code>projects.ts</code>, <code>staticDocs.ts</code>, <code>catalogs.ts</code>, <code>queue.ts</code>'s <code>projectFor</code> fallback, <code>tasks.ts</code>). The coordinator takes the project from <code>start(projectId)</code> and re-reads it only by <code>status.projectId</code> (<code>assertProjectStillRegistered</code>, <code>src/orchestrator/drainCoordinator.ts</code> line ~1706). So the switch itself needs no coordinator change.</li>
+    <li><b>Which project a queue write is for</b> — the queue routes name it as <code>projectId</code> in the body (stage, reorder, <code>PUT /api/queue/:queueId/pipeline</code>) or the query (<code>DELETE /api/queue</code>, <code>DELETE /api/queue/:queueId</code>), and fall back to the active project when it is missing (<code>projectFor</code>, <code>queue.ts</code> line 42). The <code>preHandler</code> at line 88 resolves the target the same way and refuses only when it is the running project. The coordinator exposes the running project (a read-only getter: the run's <code>projectId</code> while running or paused, and the project being started while <code>start()</code> is still checking). A write whose project cannot be resolved still falls through to the handler's own 404.</li>
+    <li><b>Start message</b> — <code>DrainCoordinator.start()</code>'s <code>A queue run is already active</code> (line ~1307) names the running project (its registered name and ID), whichever project the start is for. The refusal while a halted run holds the repository stays as it is in this increment.</li>
+    <li><b>Existing test changed on purpose</b> — <code>test/serial-drain-coordinator-integration.test.ts</code> (“runs one task phase at a time…”, line ~285) asserts that activating another project during a run answers <code>409</code>. It becomes <code>200</code> with the run unaffected; its <code>DELETE /api/queue?projectId=&lt;running&gt;</code> 409 stays.</li>
+    <li><b>Constraint</b> — no change to how a run executes. <code>GET</code> routes are unchanged.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
@@ -46,7 +50,8 @@
     <li><label><input type="checkbox" /> <span class="label-text">Stage, reorder, remove and clear on another project's queue succeed during a run.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The same writes on the running project's queue still answer <code>409</code>.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Starting another project's queue during a run answers <code>409</code> and names the running project.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover each of the above.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover each of the above, including a write that names no project while the running project is active (refused) and while another is active (allowed); the guard test goes red when the guard compares with the wrong project (mutation check recorded in the writeup).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

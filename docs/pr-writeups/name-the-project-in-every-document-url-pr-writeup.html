@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Name the project in every document, catalog and task URL</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Name the project in every document, catalog and task URL</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-name-the-project-in-every-document-url.html"><code>task-name-the-project-in-every-document-url.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 11 changed (1 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+268</span> / <span style="color:var(--bad)">−35</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>New routes <code>/projects/:projectId/docs</code> and <code>/projects/:projectId/docs/*</code> serve the named project's <code>docs/</code> folder. They go through the same handler as <code>/docs/*</code>: the same decoding, lexical and realpath containment, and headers. An unknown project ID answers 404. The UI now names the project in every document URL: the task viewer's iframe and “open” link, and the queue's title links. The review-history drawer no longer fetches without a project ID instead of falling back to the active one. The catalog fetch already sent the real ID. <code>/docs/*</code> and the <code>active</code> alias are kept for callers outside the UI. Look hardest at the handler split in <code>staticDocs.ts</code>: containment must be unchanged.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Today a document URL resolves against whichever project is active. That is harmless only while the active project can't change during a run. M10.2·3 lets it change, and then the running task's report page would follow the selection to another repository.</p>
+  <ul>
+    <li>Unblocks M10.2·3 (switch projects during a run) and M10.2·4 (keep the running queue in view).</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-name-the-project-in-every-document-url.html"><code>task-name-the-project-in-every-document-url.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>The only document route was <code>/docs/*</code>, which serves the active project.</li>
+        <li><code>resolveTaskDocUrl</code> always built <code>/docs/tasks/…</code>.</li>
+        <li>The review-history fetch dropped <code>projectId</code> when it had none, and the server then used the active project.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>/projects/&lt;id&gt;/docs/…</code> serves that project, whichever is active; an unknown ID returns 404 <code>Project "&lt;id&gt;" not found</code>.</li>
+        <li>The viewer and queue links name the project (<code>activeProjectId</code>, passed from <code>App.tsx</code>).</li>
+        <li>The drawer asks only with a project ID.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/server/routes/staticDocs.ts</span></h3>
+      <p>The old <code>handleStaticDoc</code> body becomes <code>serveDoc(docsRoot, urlPrefix, rawSubpath, reply)</code>. Its decoding, traversal check (403), directory-index lookup, realpath containment (404), MIME type and security headers are unchanged; only the 404 message now uses the URL prefix. <code>handleActiveDoc</code> keeps the old <code>/docs</code> root resolution, including its 404 when no project is active. <code>handleProjectDoc</code> looks up the project by ID and never falls back to the active project.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">147</span>  <span class="del">// Serve all docs routes under /docs/*</span>
+<span class="ln">148</span>  <span class="del">app.get('/docs/*', handleStaticDoc);</span>
+<span class="ln">149</span>  <span class="del">app.get('/docs', handleStaticDoc);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">163</span>  <span class="add">const { projectId } = request.params;</span>
+<span class="ln">164</span>  <span class="add">const project = app.db ? new ProjectStore(app.db.getDatabase()).getProject(projectId) : null;</span>
+<span class="ln">165</span>  <span class="add">if (!project) {</span>
+<span class="ln">166</span>  <span class="add">  return reply.status(404).send({ … `Project "${projectId}" not found` … });</span>
+<span class="ln">174</span>  <span class="add">return serveDoc(</span>
+<span class="ln">175</span>  <span class="add">  path.join(project.path, 'docs'),</span>
+<span class="ln">176</span>  <span class="add">  `/projects/${projectId}/docs`,</span>
+<span class="ln">…</span>
+<span class="ln">183</span>  <span class="add">// Serve all docs routes under /docs/* (active project) and /projects/:projectId/docs/*</span>
+<span class="ln">184</span>  <span class="add">app.get('/docs/*', handleActiveDoc);</span>
+<span class="ln">185</span>  <span class="add">app.get('/docs', handleActiveDoc);</span>
+<span class="ln">186</span>  <span class="add">app.get('/projects/:projectId/docs/*', handleProjectDoc);</span>
+<span class="ln">187</span>  <span class="add">app.get('/projects/:projectId/docs', handleProjectDoc);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/staticDocs.ts:64–187</span></div>
+        <p>Containment is unchanged. From decoding onwards, <code>serveDoc</code> is the old handler body character for character. The only difference is the 404 message's prefix, and for the alias that prefix is <code>/docs</code>, so its message reads as before. The project route takes its root only from the stored project, with no <code>active</code> or <code>docsRoot</code> fallback. <code>getProject('active')</code> just misses, so the alias does not reach the new route. I re-ran mutation 1 myself: with line 176 changed to <code>activeDocsRoot() ?? path.join(project.path, 'docs')</code>, <code>test/static-docs-route.test.ts</code> failed at line 315 (<code>expected '&lt;html&gt;&lt;body&gt;first spec&lt;/body&gt;&lt;/html&gt;' to contain 'second spec'</code>). I then restored the file from a copy (<code>cmp</code> identical), and the four touched suites passed again (68 tests).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed: the containment and mutation re-run stand as reviewed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/staticDocs.ts:160–187</span></div>
+        <p>Second review. I checked the new route beyond what its test covers, against a daemon built from this tree with two registered repositories. A symlink in one project's <code>docs/</code> pointing to a file outside it answers 404. So does a symlink to the other project's <code>docs/</code> folder: the realpath check holds on this route too. <code>/projects/active/docs/…</code> answers 404 <code>Project "active" not found</code>, so the alias does not reach this route. A malformed encoding gets the router's 400, the same as on <code>/docs</code>. My own mutation, <code>serveDoc(activeDocsRoot() as string, …)</code> in place of the project's folder, turned the new test red at the <code>second spec</code> assertion. I restored the file, and <code>cmp</code> found it identical.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/TaskIframeViewer.tsx</span></h3>
+      <p><code>resolveTaskDocUrl</code> takes an optional <code>projectId</code> and puts <code>/projects/&lt;encoded id&gt;</code> in front of the <code>/docs/…</code> path for every href shape (fully qualified URLs are still returned as they are). The viewer takes a <code>projectId</code> prop and passes it on.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">35</span>  <span class="del">export function resolveTaskDocUrl(href?: string, baseUrl: string = ''): string {</span>
+<span class="ln">45</span>  <span class="del">  const base = baseUrl.replace(/\/+$/, '');</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">38</span>  <span class="add">export function resolveTaskDocUrl(href?: string, baseUrl: string = '', projectId?: string): string {</span>
+<span class="ln">48</span>  <span class="add">  const root = baseUrl.replace(/\/+$/, '');</span>
+<span class="ln">49</span>  <span class="add">  const base = projectId ? `${root}/projects/${encodeURIComponent(projectId)}` : root;</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TaskIframeViewer.tsx:49</span></div>
+        <p>Without a <code>projectId</code> the helper still returns <code>/docs/…</code>, which serves the active project. I count AC 2 as met anyway. <code>App</code> passes <code>activeProjectId</code> to both callers, and that value is <code>''</code> only when no project is active. In that state there is no queue, catalog or selected task to link, and the selection is cleared on every switch (<code>App.tsx:697</code>). This matters again in M10.2·4, where the running project and the selected one come apart: the viewer will then need the running task's project, not the selection.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change: agreed. With <code>activeProjectId</code> empty there is nothing to link, and the unprefixed <code>/docs/…</code> branch stays for callers outside the UI. Which project the running task's page names once the running and selected projects differ is M10.2·4's (and M10.2·3's) decision, as the report scopes it.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/vite.config.ts</span>, <span class="file">README.md</span> <span class="badge badge--warn">added in rework</span></h3>
+      <p>Added by the review: the change this diff needs here is missing.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/vite.config.ts:46–50 · README.md:233</span></div>
+        <p><b>The UI's new document URLs are not proxied by the documented dev server.</b> <code>ui/vite.config.ts</code> forwards only <code>/api</code>, <code>/docs</code> and <code>/ws</code> to the daemon (lines 47–49). README line 233 says exactly that for the Frontend Hot-Reload Development Mode. The viewer's iframe, its “Open in Tab” link and the queue's title links now point at <code>/projects/&lt;id&gt;/docs/…</code>, and Vite answers that path itself with the SPA shell.</p>
+        <p>I checked this on this tree. I started Vite with <code>BAYMAX_PORT=4999 npx vite --config ui/vite.config.ts --port 5199</code> and requested both paths with <code>curl -H 'Accept: text/html'</code>. <code>/projects/&lt;uuid&gt;/docs/tasks/m1/task-spec.html</code> answered <code>200</code> with the cockpit's own <code>index.html</code> (the <code>/@vite/client</code> and React refresh preamble). <code>/docs/tasks/m1/task-spec.html</code> answered <code>502</code> from the proxy: it was forwarded, and nothing listens on 4999.</p>
+        <p>So under <code>npm run --prefix ui dev</code>, every task document opens the cockpit inside itself. This diff introduces that regression: before it, the UI used <code>/docs/…</code>, which is proxied. Production, where the daemon on 4000 serves <code>ui/dist</code>, is unaffected. Required changes:</p>
+        <ul>
+          <li>Add the prefix to <code>server.proxy</code>, either <code>'/projects': daemonProxy(DAEMON_ORIGIN)</code> or the narrower regex key <code>'^/projects/[^/]+/docs'</code>. The SPA has no path routing, so either is safe.</li>
+          <li>List the new prefix in README line 233.</li>
+          <li>Optional: a small test that the config's proxy matches a <code>/projects/&lt;id&gt;/docs/…</code> path would keep the two in step.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>ui/vite.config.ts</code> now proxies <code>'^/projects/[^/]+/docs(/|$)'</code> to the daemon with the same <code>daemonProxy(DAEMON_ORIGIN)</code> options as <code>/docs</code>. The regex key keeps every other <code>/projects…</code> path with the SPA. README line 233 now lists <code>/projects/&lt;id&gt;/docs</code>. Re-checked the same way on this tree (<code>BAYMAX_PORT=4999 npx vite --config ui/vite.config.ts --port 5199 --strictPort</code>, <code>curl -H 'Accept: text/html' http://localhost:5199…</code>): <code>/projects/abc-123/docs/tasks/m1/task-spec.html</code> → 502 and <code>/projects/abc-123/docs</code> → 502 (forwarded; nothing on 4999), <code>/docs/tasks/x.html</code> → 502 as before, while <code>/projects/abc-123</code>, <code>/projects/abc-123/docsx</code> and <code>/</code> → 200 with the Vite SPA shell.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/vite.config.ts:49–50 · README.md:233</span></div>
+        <p>Second review: the blocker is closed, and I checked it end to end. The author's check stopped at a 502 from the proxy, so I put a real daemon behind it. I ran <code>node dist/src/start.js</code> from this tree's build on port 4917, with a throwaway database and two registered repositories, and <code>BAYMAX_PORT=4917 npx vite --config ui/vite.config.ts --port 5198 --strictPort</code> in front. Through Vite, each project's <code>/projects/&lt;id&gt;/docs/tasks/m1/task-spec.html</code> answered 200 with its own body. The document's relative <code>theme.css</code> came back as <code>text/css</code>, and <code>/projects/&lt;id&gt;/docs</code> and <code>…/docs/</code> served the folder's <code>index.html</code>. After I activated the second project, <code>/docs/…</code> followed the switch, and the first project's URL still served the first project's file. The CSP, <code>X-Frame-Options</code> and <code>nosniff</code> headers come through the proxy. <code>/projects/&lt;id&gt;</code>, <code>/projects/&lt;id&gt;/docsx</code> and <code>/</code> stayed with Vite's SPA shell. README line 233 names the new prefix. I stopped both servers afterwards.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">ui/src/components/QueueTable.tsx</span></h3><p>New <code>projectId</code> prop; each title link is <code>resolveTaskDocUrl(task.href, '', projectId)</code>.</p></li>
+    <li><h3><span class="file">ui/src/App.tsx</span></h3><p>Passes <code>projectId={activeProjectId}</code> to <code>TaskIframeViewer</code> and <code>QueueTable</code>. Which project a running task's page belongs to once the selection can move is left to M10.2·3, as the report says.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:1226</span></div>
+        <p>Optional. Nothing tests that <code>App</code> passes <code>projectId</code> to <code>QueueTable</code>. I removed that one line and ran <code>test/ui-queue-table.test.ts</code>, <code>test/ui-task-iframe-viewer.test.ts</code>, <code>test/ui-app.test.ts</code>, <code>test/ui-queue-controls.test.ts</code> and <code>test/ui-queue-project-scope.test.ts</code>. All 81 tests stayed green, while the queue's title links fell back to <code>/docs/…</code>, the active project. Only three test files assert a project-named document URL, and none of them renders the queue through <code>App</code>. The viewer's line has its cockpit test; this one has only the component test, which passes the prop itself. One test would close it. Call <code>installFakeDaemon</code> with an active project and <code>items: stagedItems(1)</code> (<code>test/helpers/fakeDaemon.tsx</code>), then <code>renderLiveApp(daemon, { initialTab: 'queue' })</code>, and expect the title link's <code>href</code> to start with <code>/projects/&lt;id&gt;/docs/</code>. M10.2·3 and M10.2·4 will change which project these two lines pass, so the test would guard that work as well.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">ui/src/components/ReviewHistoryDrawer.tsx</span></h3><p>The fetch effect returns early without a <code>projectId</code>, and the request always carries <code>?projectId=</code>.</p></li>
+    <li><h3><span class="file">test/static-docs-route.test.ts</span></h3><p>New test on a real daemon with two registered repositories, both holding <code>docs/tasks/m1/task-spec.html</code>. Each named URL serves its own file before and after switching the active project, while <code>/docs</code> follows the switch. A relative asset (<code>theme.css</code>) resolves under the named project. The test also covers an unknown ID (404 with message), an encoded <code>..</code> escape (403, outside file not served), and the missing-document message. The existing <code>/docs</code> tests are unchanged and pass.</p></li>
+    <li><h3><span class="file">test/ui-task-iframe-viewer.test.ts</span>, <span class="file">test/ui-queue-table.test.ts</span></h3><p><code>resolveTaskDocUrl</code> with a project for every href shape plus encoding; the viewer's iframe <code>src</code> and open link; the cockpit's viewer (rendered <code>App</code> with <code>initialProject</code>); and the queue's title link.</p></li>
+    <li><h3><span class="file">test/ui-review-history-project.test.tsx</span> <span class="badge badge--dark">new</span></h3><p>happy-dom: the drawer requests <code>/api/tasks/…/history?projectId=p-4</code>, and makes no request without a project.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Containment unchanged</h3>
+      <p>Both routes funnel into one <code>serveDoc</code>, whose body is the old handler's from decoding onwards. The project route resolves its root from the stored project path only. The new test covers traversal on the project route; the existing traversal, malformed-URI and symlink tests still cover <code>/docs</code>.</p>
+    </div>
+    <div class="card">
+      <h3>② Aliases kept</h3>
+      <p><code>/docs/*</code>, <code>active</code> in <code>/api/projects/:id/catalogs</code>, and a missing <code>projectId</code> on <code>/api/tasks/:id</code> behave as before, for callers outside the UI. No UI code uses them now: <code>grep -rn "href={\|/docs/\|/api/tasks\|/catalogs" ui/src</code> (non-test) leaves only <code>resolveTaskDocUrl</code>'s own branches, which are prefixed when a project is given.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Named URL serves its project whichever is active (AC 1, AC 4)</td><td>Two projects, same relative path, before and after activation switch.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>UI names the project (AC 2)</td><td>Viewer iframe and link, cockpit viewer, queue link, history fetch.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unknown ID 404; escape refused (AC 3)</td><td><code>Project "no-such-project" not found</code>; <code>..%2F..%2Fsecret.txt</code> → 403.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 1: project route serves the active project</td><td><code>static-docs-route</code> went red (“expected … first spec … to contain second spec”); restored, <code>cmp</code> identical, green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 2: <code>resolveTaskDocUrl</code> ignores the project</td><td>3 tests red (viewer helper, viewer render, queue link); restored, green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 3: <code>App</code> stops passing <code>projectId</code> to the viewer</td><td>Cockpit test red; restored, green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation 4: drawer falls back to the active project</td><td>“asks for nothing without a project” red; restored, green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 5)</td><td>typecheck, lint, format, build, tests: 149 files passed, 1 skipped; 2493 tests passed, 4 skipped. Prettier check clean on every touched file.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the second review. I read the bundle as it is on disk and took no claim as given, including the first review's. The first review's verdict and the notice that its feedback was addressed are below, unchanged.</p>
+    <p><b>What holds.</b> All five acceptance criteria hold in the code and in the tests. The first review's blocker is closed. Through the Vite dev server, with a daemon built from this tree behind it, each project's document URL served its own file, and it still did after I activated the other project. I reproduced the route mutation the fourth criterion asks for, with a variant of my own, and mutations 2, 3 and 4 of the Test plan. Each one turned its tests red, and I restored each file byte for byte. <code>npm run ci</code> passed on this tree: 149 files passed and 1 skipped; 2,493 tests passed and 4 skipped.</p>
+    <p><b>One failed run, not from this diff.</b> My first <code>npm run ci</code> failed one test, in <code>test/model-verification.test.ts</code>. Neither that file nor the code it runs is in this diff. The file passed five times on its own, and the whole suite passed on the second run with the tree unchanged. The cause and a fix are in a <code>FINDING</code> under General comments.</p>
+    <p><b>What I add.</b> Two praise notes inline, on <code>staticDocs.ts</code> and <code>vite.config.ts</code>, with the evidence. One optional nit on <code>App.tsx</code>: no test covers the queue table's <code>projectId</code>. Under General comments: two notes headed “Second review” (what I checked, and my assumptions) and one <code>FINDING</code>, <code>[ADJACENT]</code>.</p>
+    <p><b>For your QA.</b> Open a task from the queue and from the cockpit, once under <code>npm run --prefix ui dev</code> and once under the built daemon, and check that the document loads with its styles. The suite ran on Node v25.2.1: this machine has no Node 22, the version <code>.nvmrc</code> pins.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 1 note fixed (dev-server proxy and README line; the general blocker note points at the same fix), 5 answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 80 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>One blocker: the dev-server proxy (inline at <code>ui/vite.config.ts</code>). It does not fail an acceptance criterion. It fails the report's Definition of done: “No regression in the signals we care about” and “Docs / runbook updated if behavior changed”. The rest is ready.</p>
+    <ul>
+      <li>AC 1, 3 and 4: <code>handleProjectDoc</code> and the new test, with two real repositories at the same relative path, before and after activation. It also covers an unknown ID (404 with message) and an encoded <code>..</code> (403).</li>
+      <li>AC 2: the viewer iframe, its open link, the queue title links and the history fetch all name the project. The catalog fetch already did. <code>grep -rn "href={\|/docs/\|/api/tasks\|/catalogs" ui/src</code> (non-test) finds nothing else.</li>
+      <li>AC 5: <code>catalogs.ts</code> and <code>tasks.ts</code> are untouched, the <code>/docs</code> handler body is unchanged, the existing route tests pass, and <code>npm run ci</code> passes on this tree.</li>
+    </ul>
+    <p>Once the proxy and the README line are fixed, I expect this to pass.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Addressed: the proxy entry and the README line are in the working tree (see the inline reply at <code>ui/vite.config.ts</code>); <code>npm run ci</code> re-run green.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Assumption, Node version: I ran <code>npm run ci</code> on the system Node v25.2.1, not on the Node 22 from <code>.nvmrc</code> that the README recommends. nvm has no Node 22 installed, and installing one would change this machine's setup. <code>engines</code> is <code>&gt;=22.0.0</code>. Typecheck, lint, format and build passed. Tests: 149 files passed and 1 skipped; 2493 tests passed and 4 skipped. That matches the writeup's numbers exactly, and the working tree was unchanged afterwards.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; no change. The implementer's run used the same Node v25.2.1.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Assumption, README scope: I did not block on the README's API section leaving out <code>/projects/:projectId/docs/*</code>. That section belongs to M10.4: <code>task-align-specs-and-readme-with-runs.html</code> requires that “the README's API section names the project-addressed controls and document URLs”. The dev-mode line (README:233) is a different case. M10.4 lists other README lines and allows no changes under <code>ui/</code>, so the proxy and its README line belong to this report.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed; the README API section stays with M10.4·2. Only the dev-mode line changed here.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>No out-of-scope findings recorded. I checked the nearby cases by code anchor, and each already has a task:</p>
+    <ul>
+      <li>Run controls that do not name a project (<code>/api/queue/${action}</code> in <code>App.tsx</code>): M10.3's <code>task-address-run-controls-by-project.html</code>.</li>
+      <li>Run events that do not name a project: M10.2·2.</li>
+      <li>Which project the cockpit shows while another one runs: M10.2·4.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; no change.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I checked.</b> I started from the files on disk: the report, this writeup, the diff of the ten modified code files and the new test file. I took no claim as given, including the first review's. Nothing blocks.</p>
+    <ul>
+      <li><b>AC 1, 3 and 4.</b> <code>handleProjectDoc</code> looks the project up by ID and serves only that project's <code>docs/</code> folder. The new test covers two repositories at the same relative path before and after a switch, an unknown ID, an encoded <code>..</code> and a missing document. <code>serveDoc</code> is the old handler body with one change, the prefix in the 404 message. Beyond the test, a symlink out of the folder and a symlink into the other project's folder both answer 404, and <code>/projects/active/docs/…</code> answers 404 (inline at <code>staticDocs.ts</code>).</li>
+      <li><b>AC 2.</b> I searched wider than the report's grep: every <code>fetch(</code>, <code>src={</code>, <code>href</code> and <code>/api</code> string under <code>ui/src</code>. Every request for a document, a catalog or a task now names the project. <code>TaskIframeViewer</code> and <code>QueueTable</code> each have one render site, both in <code>App</code>, and both pass <code>activeProjectId</code>. The helper's unprefixed branch is reached only when there is no project, as the first review found. The drawer's early return mirrors its existing guard for a missing task ID, and <code>projectId</code> was already in the effect's dependencies.</li>
+      <li><b>AC 5.</b> <code>catalogs.ts</code> and <code>tasks.ts</code> are untouched. <code>/docs</code> keeps its root resolution, including the <code>docsRoot</code> fallback and the 404 when no project is active, and its 404 message reads as before. The existing route tests pass.</li>
+      <li><b>Mutations.</b> The route serving the active project: red (my variant, inline). Mutation 2, the helper ignoring the project: 4 tests red, not the 3 the Test plan gives, because the cockpit test also goes through the helper. Mutation 3: the cockpit test red. Mutation 4: “asks for nothing without a project” red. A fifth mutation of my own stays green (the nit at <code>App.tsx:1226</code>). I restored every file and compared it with <code>cmp</code>, and the tree's checksum matched the one I took before my first run.</li>
+      <li><b>Scope and docs.</b> The README's API section belongs to M10.4·2 and the architecture's interface surface to M10.4·1; both tasks name the document URLs. The dev-mode README line belonged to this report, and it is done. No document in this repository uses a root-absolute <code>/docs/</code> href, so none depends on the active project.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Node version.</b> As in the first review, <code>npm run ci</code> ran on the system Node v25.2.1. This machine has Node 16, 24 and 25 but no Node 22, and installing one would change its setup. <code>engines</code> is <code>&gt;=22.0.0</code>, and the command is the README's.</li>
+      <li><b>The failed first run does not block.</b> The skill sends a failed check to rework. Here the failure is in a test this diff does not touch, on a path it does not change: <code>POST /api/harnesses/models</code> through the Claude adapter's login check. The same file passed five times on its own, and the whole <code>npm run ci</code> passed on the unchanged tree. No change within this report could fix it, so I recorded it as a <code>FINDING</code> and judged the rest. The cause is the 300 ms limit in that test; see the finding.</li>
+      <li><b>My own servers and files.</b> The end-to-end checks used a database, two repositories and logs under the session's scratch folder, on ports 4917 and 5198, with <code>BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH=1</code>, so no agent CLI was asked for its models. Both servers are stopped. Nothing in the repository changed except this writeup and the report.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] A timeout test in the CI gate can fail under load, because Claude's login check shares its 300 ms limit (<code>test/model-verification.test.ts</code> line 279, “fails a call that exceeds the timeout, within the bound”; <code>Math.min(timeoutMs ?? 10_000, 10_000)</code>, <code>src/supervisor/adapters/claude.ts</code> line 154; the <code>catch</code> in <code>ClaudeConnectionRegistry.prepare</code>, <code>src/supervisor/claudeConnections.ts</code> lines 355–358).</b><br>The test sets <code>timeoutMs: 300</code> and expects <code>Timed out after 300ms</code> from a stand-in <code>claude</code> that sleeps 5 s on <code>slow-model</code>. Before that call, the adapter runs the login check, <code>claude --setting-sources '' auth status --json</code>, under the same 300 ms limit. If starting the stand-in shell script takes longer than that, the check times out. Its <code>catch</code> reports any error as <code>Claude subscription authentication preflight failed; sign in with the selected native configuration directory</code>, and the test fails on that message. That is what my first <code>npm run ci</code> on this tree gave: one failure out of 2,497 tests, after 395 ms, which fits the 300 ms limit plus setup. It did not happen again in five runs of the file on its own, in twelve copies at once, or in eight copies with a load average of 36 on ten cores, and the second full run passed. So it is rare. But it fails a gate that every implement, review and rework round runs, and an unattended review then has to tell it apart from a real failure. Neither file is in this diff. A fix in the test alone: pass <code>claude: { authRunner: async () =&gt; ({ …signed-in status… }) }</code> to <code>appWith</code>, as <code>test/claude-connections.test.ts</code> already does. The login check then answers at once, and the model call still goes through the stand-in CLI and its timeout. Also worth a look: the <code>catch</code> turns a slow check into “sign in”, which in production would point the owner at the wrong cause. I searched <code>docs/tasks</code> and its notes by anchor (<code>model-verification.test</code>, <code>claudeConnections.ts</code>, <code>supervisedClaudeAuth</code>, <code>preflight failed</code>): no task or note covers it. The ad-hoc note on load-sensitive waits (ADHOC·12) names other files.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

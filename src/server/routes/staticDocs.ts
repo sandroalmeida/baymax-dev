@@ -51,27 +51,22 @@ export async function staticDocsRoutes(
   app: FastifyInstance,
   options?: StaticDocsPluginOptions,
 ): Promise<void> {
-  const handleStaticDoc = async (
-    request: FastifyRequest<{ Params: { '*'?: string } }>,
-    reply: FastifyReply,
-  ) => {
+  /** `/docs/*` is the active project's docs folder, kept for callers outside the UI. */
+  const activeDocsRoot = (): string | null => {
     const activeProject = app.db ? new ProjectStore(app.db.getDatabase()).getActiveProject() : null;
-    const docsRoot = activeProject
+    return activeProject
       ? path.join(activeProject.path, 'docs')
       : options?.docsRoot
         ? resolveDocsRoot(options.docsRoot)
         : null;
-    if (!docsRoot) {
-      return reply.status(404).send({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'No active project is configured',
-          statusCode: 404,
-        },
-      });
-    }
-    const rawSubpath = request.params['*'] ?? '';
+  };
 
+  const serveDoc = async (
+    docsRoot: string,
+    urlPrefix: string,
+    rawSubpath: string,
+    reply: FastifyReply,
+  ) => {
     let decodedSubpath: string;
     try {
       decodedSubpath = decodeURIComponent(rawSubpath);
@@ -124,7 +119,7 @@ export async function staticDocsRoutes(
       return reply.status(404).send({
         error: {
           code: 'NOT_FOUND',
-          message: `Document not found: /docs/${rawSubpath}`,
+          message: `Document not found: ${urlPrefix}/${rawSubpath}`,
           statusCode: 404,
         },
       });
@@ -144,7 +139,50 @@ export async function staticDocsRoutes(
     return reply.send(stream);
   };
 
-  // Serve all docs routes under /docs/*
-  app.get('/docs/*', handleStaticDoc);
-  app.get('/docs', handleStaticDoc);
+  const handleActiveDoc = async (
+    request: FastifyRequest<{ Params: { '*'?: string } }>,
+    reply: FastifyReply,
+  ) => {
+    const docsRoot = activeDocsRoot();
+    if (!docsRoot) {
+      return reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'No active project is configured',
+          statusCode: 404,
+        },
+      });
+    }
+    return serveDoc(docsRoot, '/docs', request.params['*'] ?? '', reply);
+  };
+
+  // A URL that names its project keeps serving that project when the selection changes.
+  const handleProjectDoc = async (
+    request: FastifyRequest<{ Params: { projectId: string; '*'?: string } }>,
+    reply: FastifyReply,
+  ) => {
+    const { projectId } = request.params;
+    const project = app.db ? new ProjectStore(app.db.getDatabase()).getProject(projectId) : null;
+    if (!project) {
+      return reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: `Project "${projectId}" not found`,
+          statusCode: 404,
+        },
+      });
+    }
+    return serveDoc(
+      path.join(project.path, 'docs'),
+      `/projects/${projectId}/docs`,
+      request.params['*'] ?? '',
+      reply,
+    );
+  };
+
+  // Serve all docs routes under /docs/* (active project) and /projects/:projectId/docs/*
+  app.get('/docs/*', handleActiveDoc);
+  app.get('/docs', handleActiveDoc);
+  app.get('/projects/:projectId/docs/*', handleProjectDoc);
+  app.get('/projects/:projectId/docs', handleProjectDoc);
 }

@@ -310,4 +310,48 @@ describe('TaskIframeViewer Component & Sandboxed Preview (#M4.4·1)', () => {
       expect(html).not.toMatch(/allow-popups-to-escape-sandbox/);
     });
   });
+
+  describe('Document URLs that name their project (M10.2·1)', () => {
+    it('puts the project in the document URL for every href shape', () => {
+      expect(resolveTaskDocUrl('m4/task-1.html', '', 'p-1')).toBe(
+        '/projects/p-1/docs/tasks/m4/task-1.html',
+      );
+      expect(resolveTaskDocUrl('/docs/tasks/m1/task-spec.html', '', 'p-1')).toBe(
+        '/projects/p-1/docs/tasks/m1/task-spec.html',
+      );
+      expect(resolveTaskDocUrl('docs/tasks/m1/task-spec.html', '', 'p-1')).toBe(
+        '/projects/p-1/docs/tasks/m1/task-spec.html',
+      );
+      expect(resolveTaskDocUrl('tasks/m2/task-test.html', 'http://localhost:3000/', 'p-1')).toBe(
+        'http://localhost:3000/projects/p-1/docs/tasks/m2/task-test.html',
+      );
+      expect(resolveTaskDocUrl('m4/task-1.html', '', 'a b/c')).toBe(
+        '/projects/a%20b%2Fc/docs/tasks/m4/task-1.html',
+      );
+    });
+
+    it("points the iframe and the open link at the given project's document", () => {
+      const html = renderToString(
+        React.createElement(TaskIframeViewer, {
+          task: { id: 'M1.1·1', title: 'Spec', href: 'm1/task-spec.html' },
+          projectId: 'p-2',
+        }),
+      );
+      expect(html).toContain('src="/projects/p-2/docs/tasks/m1/task-spec.html"');
+      expect(html).toContain('href="/projects/p-2/docs/tasks/m1/task-spec.html"');
+      expect(html).not.toContain('"/docs/tasks/m1/task-spec.html"');
+    });
+
+    it("has the cockpit open the selected task from the selected project's URL", () => {
+      const html = renderToString(
+        React.createElement(App, {
+          initialTab: 'cockpit',
+          initialProject: 'p-3',
+          initialSelectedTask: { id: 'M1.1·1', title: 'Spec', href: 'm1/task-spec.html' },
+        }),
+      );
+      // The cockpit passes a reload key, so the URL carries a cache-busting query.
+      expect(html).toContain('src="/projects/p-3/docs/tasks/m1/task-spec.html?_r=');
+    });
+  });
 });

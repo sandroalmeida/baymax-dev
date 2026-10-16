@@ -435,4 +435,25 @@ describe('Queue Table Component & Manager (M4.2·2)', () => {
       expect(pos2).toBeLessThan(pos1);
     });
   });
+
+  describe('Document links that name their project (M10.2·1)', () => {
+    it("links each task title to its project's document", () => {
+      const html = renderToString(
+        React.createElement(QueueTable, {
+          items: [
+            {
+              id: 'M1.1·1',
+              title: 'Spec',
+              status: 'Ready',
+              href: 'm1/task-spec.html',
+              milestoneId: 'm1.1',
+              milestoneTitle: 'M1.1',
+            },
+          ],
+          projectId: 'p-7',
+        }),
+      );
+      expect(html).toContain('href="/projects/p-7/docs/tasks/m1/task-spec.html"');
+    });
+  });
 });

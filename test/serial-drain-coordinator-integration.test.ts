@@ -281,10 +281,11 @@ describe('serial drain coordinator API', () => {
         })
       ).statusCode,
     ).toBe(409);
+    // Selecting another project is allowed during the run (M10.2·3); the run keeps its own.
     expect(
       (await daemon!.app.inject({ method: 'POST', url: `/api/projects/${secondId}/activate` }))
         .statusCode,
-    ).toBe(409);
+    ).toBe(200);
     expect(
       (await daemon!.app.inject({ method: 'DELETE', url: `/api/queue?projectId=${firstId}` }))
         .statusCode,

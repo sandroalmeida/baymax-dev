@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Carry the project and run on run events</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Carry the project and run on run events</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-carry-project-and-run-on-run-events.html"><code>task-carry-project-and-run-on-run-events.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+249</span> / <span style="color:var(--bad)">−12</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Every frame a run broadcasts now carries its <code>projectId</code> and <code>runId</code>, and so do its halts and the halt status. <code>TerminalFrame</code> and <code>HaltEventPayload</code> gain the two fields as optional additions. The coordinator stamps its own frames through one private <code>broadcast</code> helper, and hands Done marking and the cost ledger a broadcaster that stamps the same way. It passes the run on every <code>triggerHalt</code>, including a halt restored after a restart that was recorded before the fields existed. The halt supervisor copies the halt's run onto its halt and resolution frames. <code>GET /api/queue/halt-status</code> returns top-level <code>projectId</code>/<code>runId</code>. <code>GET /api/queue/execution</code> already returned both, and a test now pins them while running, paused and halted. One correction to the spec: the multiplexer's process-level frames are not run frames, so they are left alone (see focus ①).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The UI learns the running project only from the active one. Once the owner can look at another project during a run (M10.2·3), it needs the running project from the run itself. M10.3 then needs the run ID to keep two runs apart.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-carry-project-and-run-on-run-events.html"><code>task-carry-project-and-run-on-run-events.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Frames named a task (and an execution or process), never the project or run.</li>
+        <li>Halt events and <code>/api/queue/halt-status</code> did not say which run was halted.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>The coordinator's frames (<code>task:stage_start</code>, <code>task:stage_complete</code>, <code>task:stdout</code>/<code>stderr</code>/<code>event</code>, <code>task:cost_error</code>) carry both fields. So do <code>task:cost_updated</code> and <code>task:completed</code>, the halt frames and the resolution frames.</li>
+        <li><code>currentHalt</code> and the halt status name the run. A halt from an older record takes the run from the restored status.</li>
+        <li>Additive only: no field renamed or removed, and all existing tests pass unchanged.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>New private <code>runFields()</code>, <code>broadcast()</code> and <code>runBroadcaster()</code> (lines 427–443). All five <code>this.options.multiplexer?.broadcast(</code> calls now go through <code>this.broadcast(</code>. <code>recordExecutionCost</code> and <code>mutatePostPushDone</code> get <code>this.runBroadcaster()</code>. <code>halt()</code> adds the run fields to its halt, and the restored halt is completed from the restored status before it is raised again (line 507).</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">2602</span>  <span class="del">this.haltEvent = this.options.haltSupervisor.triggerHalt({ ...extra, message, reason, taskId });</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">2624</span>  <span class="add">this.haltEvent = this.options.haltSupervisor.triggerHalt({</span>
+<span class="ln">2625</span>  <span class="add">  ...extra,</span>
+<span class="ln">2626</span>  <span class="add">  message,</span>
+<span class="ln">2627</span>  <span class="add">  reason,</span>
+<span class="ln">2628</span>  <span class="add">  taskId,</span>
+<span class="ln">2629</span>  <span class="add">  ...this.runFields(),</span>
+<span class="ln">2630</span>  <span class="add">});</span></code></pre>
+        </div>
+      </div>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new helpers —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">427</span>  <span class="add">private runFields(): { projectId?: string; runId?: string } {</span>
+<span class="ln">428</span>  <span class="add">  const { projectId, runId } = this.status;</span>
+<span class="ln">429</span>  <span class="add">  return { ...(projectId ? { projectId } : {}), ...(runId ? { runId } : {}) };</span>
+<span class="ln">430</span>  <span class="add">}</span>
+<span class="ln">…</span>
+<span class="ln">433</span>  <span class="add">private broadcast&lt;T = unknown&gt;(frame: TerminalFrame&lt;T&gt;): void {</span>
+<span class="ln">434</span>  <span class="add">  this.options.multiplexer?.broadcast&lt;T&gt;({ ...frame, ...this.runFields() });</span>
+<span class="ln">435</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:425-426, 445</span></div>
+        <p><b>The new helpers took <code>persist()</code>'s doc comment.</b> They were inserted between <code>/** Writes the run position so a halt, a skip or an operator action survives a restart. */</code> and <code>private persist()</code>. That comment now sits stacked on top of <code>runFields()</code>'s own (lines 425–426), and <code>persist()</code> (line 445) has none. Move the comment back above <code>persist()</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the comment <code>Writes the run position so a halt, a skip or an operator action survives a restart.</code> is back directly above <code>persist()</code>, and <code>runFields()</code> keeps only its own.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:438-443</span></div>
+        <p><b>Optional: <code>runBroadcaster()</code> is never absent.</b> Before this change, a coordinator without a multiplexer passed <code>multiplexer: undefined</code> to Done marking and the cost ledger. Now it always passes an object. As a result, <code>mutatePostPushDone</code> reports <code>eventEmitted: true</code> (<code>src/orchestrator/doneMutator.ts:363</code>) when nothing was sent. Nothing reads that flag on this path, so no behavior changes today. Returning <code>undefined</code> when <code>this.options.multiplexer</code> is unset would keep the old meaning exactly.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: <code>runBroadcaster()</code> now returns <code>undefined</code> when the coordinator has no multiplexer, so Done marking and the cost ledger see exactly what they saw before (and <code>eventEmitted</code> keeps its meaning).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:507</span></div>
+        <p><b>The restored-halt fill is right, and it reaches further than the writeup says.</b> <code>{ ...this.runFields(), ...this.haltEvent }</code> lets a recorded run win and fills in only a record that predates the fields. It also covers the <code>DAEMON_STOPPED</code> halts that <code>shutdown()</code> (line 725) and <code>restore()</code> (line 496) build without the fields. I removed the fill as a mutation (M3), and the restore test went red, as the writeup records.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1241, 1273, 929</span></div>
+        <p><b>Second review: the abort fix stamps the run only when there is one.</b> <code>abort()</code> passes <code>this.runFields()</code> only when <code>hasRun</code> is true (lines 1241 and 1273). When the abort clears only a halt raised outside a run, <code>this.status</code> may still hold the IDs of a finished run, and those are not stamped onto <code>queue:aborted</code>. The halt-resolution path passes the run as well (line 929). <code>task:resumed</code> and <code>task:skipped</code> therefore name the run even when the halt does not. With the run taken out of <code>abort()</code> (M7), the two new abort cases go red and nothing else does.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/orchestrator/haltSupervisor.ts</span></h3><p><code>task:halt</code>/<code>task:halted</code> spread <code>runFields(haltEvent)</code>; the resolution frame spreads <code>runFields(previousHalt)</code>. A halt without the fields (tests, callers outside a run) yields no keys, so frames stay as before.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/haltSupervisor.ts:311; src/orchestrator/drainCoordinator.ts:1262</span></div>
+        <p><b>Aborting a running or paused run broadcasts <code>queue:aborted</code> without the run's <code>projectId</code> and <code>runId</code> (AC 3).</b> The resolution frame takes its run only from the halt being resolved: <code>...runFields(previousHalt)</code> (line 311). An abort of a run that is running or paused has no halt. <code>DrainCoordinator.abort()</code> calls <code>supervisor.resolve({ action: 'abort', … })</code> (<code>drainCoordinator.ts:1262</code>) while the supervisor has no <code>currentHalt</code>, so <code>runFields(undefined)</code> adds nothing.</p>
+        <p>This is the usual way an owner stops a live run, and the spec's Details bullet (2) names <code>queue:aborted</code> as one of the run's frames. The UI already treats this frame as a run event (<code>RUN_EVENT_FRAMES</code>, <code>ui/src/App.tsx:117</code>). M10.2·3 has to match it to the running project, and M10.3 has to match it to its run.</p>
+        <p>I reproduced it with a temporary probe test, deleted afterwards. The probe used a real coordinator with a harness blocked in <code>sleep 30</code>, then sent <code>POST /api/queue/resolve {"action":"abort"}</code>: once while running, and once after <code>POST /api/queue/pause</code>. In both cases <code>queue:aborted</code> was the only frame without the run, and it carried neither field. Aborting a <em>halted</em> run does stamp the frame, and the new test covers that case.</p>
+        <p><b>Required change.</b></p>
+        <ol>
+          <li>Give the resolution frame the run when no halt supplies it. One way: add optional <code>projectId</code>/<code>runId</code> to <code>HaltResolutionOptions</code>, as <code>HaltEventPayload</code> gained them. In <code>resolve()</code>, stamp <code>{ ...runFields(options), ...runFields(previousHalt) }</code>, so a recorded halt still wins. The coordinator then passes <code>...this.runFields()</code> in both of its <code>supervisor.resolve</code> calls (lines 919 and 1262). <code>this.status</code> still holds both IDs after the abort sets the state to <code>aborted</code>.</li>
+          <li>Cover it with a test. See the note on <code>test/harness-events-drain.test.ts</code>.</li>
+        </ol>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>HaltResolutionOptions</code> gains optional <code>projectId</code>/<code>runId</code> (<code>src/orchestrator/types.ts</code>). The resolution frame spreads <code>runFields(previousHalt)</code> then <code>runFields(options)</code> (<code>haltSupervisor.ts</code>). <code>DrainCoordinator.abort()</code> passes <code>this.runFields()</code> whenever it has a run, and the halt-resolution path passes it too. A running or paused abort now sends <code>queue:aborted</code> with the run's project and run.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/haltSupervisor.ts:311-312; src/orchestrator/types.ts:377</span></div>
+        <p><b>Second review. Optional: the options' run overrides the halt's, the reverse of what the first review asked and of what the type's comment says.</b></p>
+        <ul>
+          <li><b>The code.</b> The frame spreads <code>runFields(previousHalt)</code> and then <code>runFields(options)</code>. When both name a run, the coordinator's wins.</li>
+          <li><b>What was asked.</b> The first review asked for the opposite order, "so a recorded halt still wins".</li>
+          <li><b>What the comment says.</b> The comment on <code>HaltResolutionOptions.projectId</code> presents the options as a fallback: "an abort of a running or paused run has no halt to take it from".</li>
+        </ul>
+        <p>Today the two never differ, so this changes nothing now. Every halt the coordinator holds was raised by <code>halt()</code> with its own run, or restored and filled from the same <code>drain_runs</code> row, and nothing else in <code>src/</code> raises a halt.</p>
+        <p>Swapping the two lines would bring three things into line: the comment, the restore fill (<code>drainCoordinator.ts:513</code>, where the recorded halt wins), and the frame's top-level run, which would then always match the run <code>data.previousHalt</code> names, whenever it names one.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/orchestrator/types.ts</span>, <span class="file">src/server/types.ts</span></h3><p>Optional <code>projectId</code>/<code>runId</code> on <code>HaltEventPayload</code> and on <code>TerminalFrame</code>.</p></li>
+    <li><h3><span class="file">src/server/routes/haltResolution.ts</span></h3><p><code>GET /api/queue/halt-status</code> adds <code>projectId</code> and <code>runId</code> (or <code>null</code>) from <code>currentHalt</code>; the existing keys are unchanged.</p></li>
+    <li><h3><span class="file">test/harness-events-drain.test.ts</span></h3><p>Two tests on a real run with the recorded-CLI fake; the fake gains a <code>fail</code> control that exits 1. (a) The execution status while running and paused, then one frame from each source (<code>task:stage_start</code>, <code>task:event</code>, <code>task:stdout</code>, <code>task:stage_complete</code>, <code>task:cost_updated</code>), and every frame of the run, all carry the run's project and run. (b) A halted run: the status, <code>/api/queue/halt-status</code> (top level and <code>currentHalt</code>), <code>task:halt</code>, <code>task:halted</code> and, after an abort, <code>queue:aborted</code>.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-events-drain.test.ts:385-458</span></div>
+        <p><b>No test aborts a run that is running or paused, and that is how the gap in the halt supervisor note got through.</b> The "every frame" assertion (line 424) runs only on a run that completes. The abort at line 451 starts from a halt, the one abort path that already carries the run.</p>
+        <p><b>Required change.</b> Add a case that blocks a phase with the existing <code>block</code> control, aborts while the run is running, and asserts that <code>queue:aborted</code> carries <code>{ projectId, runId }</code>. Add the same case once after <code>POST /api/queue/pause</code>. Extending the "no frame without the run" check to these runs would also catch any future frame on the abort path. Record in the Test plan that the new test goes red when the new stamping is removed, as AC 4 asks.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: <code>it.each(['running', 'paused'])</code> blocks refine with the existing <code>block</code> control, pauses for the paused case, checks there is no halt, aborts through <code>/api/queue/resolve</code>, and asserts <code>queue:aborted</code> carries <code>{ projectId, runId }</code> and that no frame of the run lacks either field. Mutations M7 (abort passes no run) and M8 (resolution ignores the options' run) each turn both cases red; see the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-events-drain.test.ts:43</span></div>
+        <p><b>The <code>\`fail\`</code> in the <code>FAKE_CLI</code> doc comment shows its backslashes.</b> The comment is a plain <code>/** … */</code> block outside the template literal, so the escapes stay as written. <code>block</code>, <code>noUsage</code> and <code>lookalike</code> in the same sentence use bare backticks. Drop the backslashes.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the backslashes are gone.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/harness-events-drain.test.ts:428-460, 462-492</span></div>
+        <p><b>Second review. The blocker is closed; one optional line remains.</b> The two abort cases at line 428 are what the first review asked for. Each blocks refine, pauses in the paused case and checks that no halt holds the run. It then aborts and asserts <code>queue:aborted</code> and every other frame of the run. I reproduced M7 and M8: each turns exactly these two cases red.</p>
+        <p>Their every-frame check also catches more than the abort. M1 (the coordinator's <code>broadcast</code> unstamped) now fails 3 tests, and M2 (<code>runBroadcaster</code> unstamped) fails 4.</p>
+        <p>The halted-run test (line 462) is the only one of the four here without that check. I ran two temporary probes on it, both of which passed. One added the check to that test. The other resolved the same halt with <code>skip</code>. Every frame named the run: <code>task:stage_start</code>, <code>task:stderr</code>, <code>task:cost_updated</code>, <code>task:halt</code>, <code>task:halted</code>, <code>queue:aborted</code> and <code>task:skipped</code>. Adding the same <code>frames.filter(…)</code> assertion at the end of that test would guard the halt path as the others guard theirs. The probes were removed, and the file matches its pre-review sha256.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">test/halt-recovery-integration.test.ts</span></h3><p>Uses the existing remote-publishing setup, whose finalize runs <code>mutatePostPushDone</code>. A push halt is recorded, then its <code>halt_json</code> is stripped of both fields to stand for an older record. After a restart the halt status still names the run. The retry's <code>task:resumed</code> and the Done step's <code>task:completed</code> carry both fields.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Process-level frames left alone (spec corrected)</h3>
+      <p>The refined spec planned to stamp the frames <code>TerminalMultiplexer.attachSupervisor</code> sends for supervised processes, through a run context the coordinator would register. Implementing it showed those frames are not the run's. The run's agents spawn under <code>DrainCoordinator.processSupervisor</code> (line 381), which is never attached to the multiplexer. The real daemon attaches no supervisor to the multiplexer at all (<code>src/start.ts</code> builds the server without one), so these frames are sent only for tests and embedders that pass a supervisor. A test confirmed that a whole run sends no frame with only a <code>processId</code>. They are not run frames, so that part was dropped and the report's Details bullets say why. <i>(Reason corrected in rework; the first version wrongly said the app supervisor runs other work.)</i></p>
+    </div>
+    <div class="card">
+      <h3>② Restored halts</h3>
+      <p><code>{ ...this.runFields(), ...this.haltEvent }</code>: the recorded fields win when present, so a halt keeps the run it was raised in. The restored status supplies them only when the record predates them.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1: execution status</td><td><code>projectId</code> and <code>runId</code> while running, paused (via <code>/api/queue/pause</code>) and halted.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2: halt status</td><td>Top-level and <code>currentHalt</code> fields, for a fresh halt and for one restored from a record without them.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3: frames</td><td>A sample from the coordinator, its output sink, the cost ledger, Done marking, halts and resolutions. Every frame broadcast during the refine→review run carries both fields, and so does every frame of a run aborted while running or paused, <code>queue:aborted</code> included (rework).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (AC 4)</td><td>Each change was run against the three M10.2·2 tests and restored (<code>cmp</code> identical) before the next. M1 coordinator <code>broadcast</code> unstamped → 1 red. M2 <code>runBroadcaster</code> unstamped → 2 red. M3 restored halt not filled → 1 red. M4 halt-status top-level <code>projectId</code> dropped → 2 red. M5a halt frames unstamped (only <code>task:halt</code>/<code>task:halted</code>) → 1 red. M5b resolution frame unstamped entirely → 4 red. M6 <code>halt()</code> not passing the run → 1 red. Rework: M7 <code>abort()</code> passes no run → 2 red (running and paused abort cases). M8 the resolution ignores the options' run → 2 red. After restoring: 5 passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5: additive; <code>npm run ci</code></td><td>No existing test changed except the fake CLI's new opt-in <code>fail</code> control. typecheck, lint, format, build, tests: 149 files passed, 1 skipped; 2498 tests passed, 4 skipped (after rework).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the second review. It read the whole bundle as it is on disk and took no claim as given, including the first review's and the author's replies. The first review's verdict and the notice that its feedback was addressed are below, unchanged.</p>
+    <p><b>What holds.</b></p>
+    <ul>
+      <li><b>The blockers.</b> Both blockers of the first review are closed. Aborting a running or a paused run now sends <code>queue:aborted</code> with the run's <code>projectId</code> and <code>runId</code>. Two new tests hold it: M7 and M8 each turn exactly those two red.</li>
+      <li><b>The criteria.</b> All five acceptance criteria hold in the code and in the tests. I listed every <code>broadcast</code> in <code>src/</code> again, and each frame a run sends is stamped.</li>
+      <li><b>Probes.</b> Temporary probes found every frame of a halted run named, through an abort and through a skip.</li>
+      <li><b>CI.</b> <code>npm run ci</code> is green: 149 files and 2,498 tests.</li>
+      <li><b>The spec correction.</b> The correction for the process-level frames is right: the daemon never attaches a process supervisor to the multiplexer.</li>
+    </ul>
+    <p><b>What I add.</b> Three inline notes, each headed “Second review”:</p>
+    <ul>
+      <li>Praise for the <code>hasRun</code> guard in <code>abort()</code>.</li>
+      <li>Optional, <code>haltSupervisor.ts</code>: the resolution frame lets the coordinator's run override the halt's, the reverse of the type's comment. It has no effect today.</li>
+      <li>Optional, the test file: the halted-run test is the only one without the every-frame check.</li>
+    </ul>
+    <p>Under General comments, three notes:</p>
+    <ul>
+      <li>What I ran, with small optional corrections to this writeup: the Test plan's M1 and M2 counts predate the rework, as do some tour text and line numbers.</li>
+      <li>My assumptions.</li>
+      <li>The out-of-scope findings. There are none.</li>
+    </ul>
+    <p><b>For your QA.</b> No review ran the suite on Node 22, the <code>.nvmrc</code> pin, because this host does not have it. Nothing of this change shows in the cockpit yet: #M10.2·4, which depends on this task, is the first UI to read the fields. To see them, open <code>ws://127.0.0.1:4000/ws/terminal</code> during a run and look at the frames, or call <code>GET /api/queue/halt-status</code> while a run is halted.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 8 notes fixed (2 blockers, 3 nits, the M5 label, the focus ① reason, the README sentence), 2 answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 82 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Two blockers, both from one gap: aborting a live run sends <code>queue:aborted</code> without naming the run, and no test catches it.</b></p>
+    <ul>
+      <li><b>AC 3 is not met for <code>queue:aborted</code> when the run is running or paused</b> (<code>src/orchestrator/haltSupervisor.ts:311</code>, <code>src/orchestrator/drainCoordinator.ts:1262</code>). I reproduced it in both states. See the inline note on the halt supervisor entry.</li>
+      <li><b>No test covers that abort</b> (<code>test/harness-events-drain.test.ts</code>). See the inline note on that entry.</li>
+    </ul>
+    <p>I traced everything else to the code, and it holds.</p>
+    <ul>
+      <li><b>AC 1.</b> <code>GET /api/queue/execution</code> returns <code>getStatus()</code> unchanged, and the test pins both fields while running, paused and halted.</li>
+      <li><b>AC 2.</b> Halt-status returns top-level <code>projectId</code>/<code>runId</code>, <code>null</code> when nothing is halted, and <code>currentHalt</code> carries them too. This holds for a fresh halt and for one restored from a record without the fields.</li>
+      <li><b>AC 3, other frames.</b> Every other source is stamped:
+        <ul>
+          <li>All five coordinator <code>broadcast</code> sites go through the helper.</li>
+          <li><code>recordExecutionCost</code> and <code>mutatePostPushDone</code> are the only steps given a multiplexer, and both get <code>runBroadcaster()</code>.</li>
+          <li>Both <code>triggerHalt</code> calls in the coordinator (lines 509 and 2624) carry the run, and nothing else in <code>src/</code> raises a halt.</li>
+        </ul>
+      </li>
+      <li><b>AC 5.</b> The change is additive. No existing assertion changed, the UI reads halt-status without a strict schema, and CI is green.</li>
+    </ul>
+    <p>The fix is small. Once it lands, I expect this to pass.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Both blockers fixed; see the inline replies on the halt supervisor and the test file.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran.</b></p>
+    <ul>
+      <li><b><code>npm run ci</code> is green.</b> Typecheck, lint, format and build pass. Tests: 149 files passed and 1 skipped; 2496 tests passed and 4 skipped, matching the Test plan. <i>Assumption:</i> I ran it on Node v25.2.1. <code>.nvmrc</code> pins 22, which is not installed on this host, and the installed <code>better-sqlite3</code> is built for 25. <code>engines</code> is <code>&gt;=22.0.0</code>, so this was the README's documented command on a supported Node, not a weaker check.</li>
+      <li><b>Mutation checks.</b> I reproduced M1 (1 red), M2 (2 red) and M3 (1 red) against the three M10.2·2 tests. M5's label is imprecise. Unstamping only <code>task:halt</code>/<code>task:halted</code> gives the recorded 1 red. Removing the resolution frame's stamping as well gives 2 red, because the restore test's <code>task:resumed</code> check fails too. Please say in the Test plan which stamping M5 removed.</li>
+      <li><b>Clean-up.</b> The abort probe was a temporary test file, deleted after it ran. I restored each mutated file from a backup and checked it by sha256. The working tree's status and diff match what they were before the review.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>M5 is now split in the Test plan: M5a removes only the halt frames' stamping (1 red); M5b removes the resolution frame's stamping entirely (4 red after this rework's new abort cases).</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The spec correction for source (4) is right, but its stated reason is not.</b> I agree that the process-level frames <code>TerminalMultiplexer.attachSupervisor</code> sends are not frames of a run. The coordinator spawns every harness under its own <code>processSupervisor</code> (line 381), and nothing attaches that supervisor to the multiplexer.</p>
+    <p>The reason given is wrong, though. Focus area ① says the multiplexer listens to an app supervisor "which runs other work, such as checks and discovery". Nothing in <code>src/</code> runs work under <code>app.supervisor</code>, and the real daemon has none: <code>src/start.ts</code> calls <code>startServer({ modelDiscovery: {} })</code>, so <code>buildApp</code> builds the multiplexer without a supervisor. These frames are never sent in production. Only tests and embedders that pass a <code>supervisor</code> produce them, which makes the case for leaving them alone stronger.</p>
+    <p>Please correct focus area ① and the report's Details bullet ("which runs other processes"). I accept the change to AC 4 from "(1)–(4)" to "(1)–(3)", since the report records the correction.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Corrected in focus area ① and in the report's Details bullet: the daemon attaches no supervisor to the multiplexer (<code>src/start.ts</code> calls <code>startServer({ modelDiscovery: {} })</code>), so those frames are only sent for tests and embedders.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: the doc updates belong to M10.4.</b> The Definition of done asks for docs when behavior changes, and no doc changed. The plan assigns that work to M10.4:</p>
+    <ul>
+      <li>#M10.4·1 covers "the identities on frames" in <code>docs/architecture.html</code>.</li>
+      <li>#M10.4·2 aligns the README's API section (lines 343–345), where halt-status is described. It notes that M10 tasks may write parts of the README as they land.</li>
+    </ul>
+    <p>So I did not hold the review on docs. One spot is left out: the README's WebSocket section (line 377) lists the fields frames carry (<code>executionId</code>, <code>seq</code>), and #M10.4·2 does not include it. While this is in rework, an optional sentence there would cover it, for example: "frames a run broadcasts also carry its <code>projectId</code> and <code>runId</code>".</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Done: README's WebSocket section (after the <code>seq</code> paragraph) now says every frame a queue run broadcasts, including halt and resolution frames, carries the run's <code>projectId</code> and <code>runId</code>, and that the two status endpoints return them.</p>
+    </div>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what it ran.</b> It read the whole bundle as it is on disk: the report, this writeup and the eight changed files.</p>
+    <ul>
+      <li><b>Acceptance criteria.</b> All five hold in the code and in the tests.
+        <ul>
+          <li><b>AC 1.</b> <code>getStatus()</code> is returned unchanged, and the tests pin both fields while running, paused and halted.</li>
+          <li><b>AC 2.</b> Halt-status names the run at the top level and on <code>currentHalt</code>. This holds for a fresh halt and for a restored record without the fields.</li>
+          <li><b>AC 3.</b> I listed every <code>broadcast</code> call in <code>src/</code> again. The five coordinator sites go through <code>this.broadcast</code>, and Done marking and the cost ledger get <code>runBroadcaster()</code>. The halt frames take the run from the halt. The resolution frame takes it from the halt or from the coordinator. The four helpers on <code>HaltSupervisor</code> that raise a halt without the run (<code>evaluatePhaseResult</code>, <code>checkReworkCap</code>, <code>checkWorkingTreeCleanliness</code>, <code>handleHarnessCrash</code>) have no caller in <code>src/</code>. Apart from broadcasts, <code>sendToClient</code> sends only per-connection protocol frames (<code>terminal:connected</code>, <code>terminal:subscribed</code>, <code>terminal:unsubscribed</code>, <code>pong</code>), and none of them is a run frame.</li>
+          <li><b>AC 4 and AC 5.</b> Covered by the mutations and the CI run below.</li>
+        </ul>
+      </li>
+      <li><b>The first review's notes.</b> Each change the replies claim is in the code.
+        <ul>
+          <li>Both blockers are closed; see the inline notes.</li>
+          <li><code>persist()</code> has its comment back (line 450).</li>
+          <li><code>runBroadcaster()</code> returns <code>undefined</code> without a multiplexer (line 443).</li>
+          <li>The <code>FAKE_CLI</code> comment has no backslashes.</li>
+          <li>Focus area ① and the report's Details bullet are corrected. The README sentence was added, and it is accurate.</li>
+        </ul>
+      </li>
+      <li><b><code>npm run ci</code> is green.</b> Typecheck, lint, format and build pass. Tests: 149 files passed and 1 skipped; 2,498 tests passed and 4 skipped, as the Test plan says.</li>
+      <li><b>Mutations.</b> I applied each mutation on its own and ran it against the five M10.2·2 tests: four in <code>test/harness-events-drain.test.ts</code> and one in <code>test/halt-recovery-integration.test.ts</code>. After each, I restored the file and compared its sha256.
+        <ul>
+          <li>M3, M6, M7 and M8 match the record: 1, 1, 2 and 2 red.</li>
+          <li>M1 now fails 3 tests and M2 fails 4, not the 1 and 2 the Test plan gives. Those counts were taken against the three tests that existed before the rework.</li>
+        </ul>
+      </li>
+      <li><b>Small corrections to this writeup (optional, before the commit).</b>
+        <ul>
+          <li>In the Test plan's mutation row, correct the M1 and M2 counts, and change "the three M10.2·2 tests" to five.</li>
+          <li>The tour's halt supervisor entry still says the resolution frame spreads only <code>runFields(previousHalt)</code>.</li>
+          <li>The types entry does not mention <code>HaltResolutionOptions</code>.</li>
+          <li>The coordinator entry's line numbers predate the rework. The helpers are now at lines 425–448, the restored-halt fill at line 513, and the <code>halt()</code> call at lines 2632–2638.</li>
+        </ul>
+      </li>
+      <li><b>Clean-up.</b> After the mutations and the probes, the working tree's status, its diff and the sha256 of every changed file match what they were before the review.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions made, since nobody could be asked.</b></p>
+    <ul>
+      <li><b>Node version.</b> CI ran on Node v25.2.1. <code>.nvmrc</code> pins 22, and no Node 22 is installed on this host: there is no <code>~/.nvm/versions</code>, <code>/usr/local/bin/node</code> is v24.11.1 and Homebrew's is v25.2.1. The installed <code>better-sqlite3</code> is built for 25. <code>engines</code> is <code>&gt;=22.0.0</code>, so this was the README's documented command on a supported Node, not a weaker check. The change adds only optional fields and object spreads, and none of it depends on the Node version.</li>
+      <li><b>The spec correction for source (4).</b> The first review accepted it, and I checked it again.
+        <ul>
+          <li><code>src/start.ts</code> calls <code>startServer({ modelDiscovery: {} })</code>, so <code>buildApp</code> builds the multiplexer without a supervisor (<code>src/server/app.ts:39</code>).</li>
+          <li><code>terminalWsRoutes</code> attaches only <code>app.supervisor</code>, which the daemon never sets (<code>src/server/ws/terminal.ts:316-319</code>).</li>
+          <li>The coordinator's <code>processSupervisor</code> is not attached anywhere.</li>
+        </ul>
+        So the daemon never sends those process-level frames, and AC 4's "(1)–(3)" stands.</li>
+      <li><b>Docs.</b> As in the first review, two documents belong to later tasks. <code>docs/architecture.html</code> belongs to #M10.4·1, whose Area touched lists "<code>projectId</code> and <code>runId</code> on frames". The README's API section belongs to #M10.4·2. Neither task covers the README's WebSocket section, and that section now has its sentence.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: out-of-scope findings.</b> None. I looked at two things and left both out, because neither is a defect today:</p>
+    <ul>
+      <li>The four <code>HaltSupervisor</code> helpers named above would raise a halt without the run, but nothing in <code>src/</code> calls them.</li>
+      <li><code>restore()</code> persists a fresh <code>DAEMON_STOPPED</code> halt (line 509) before it fills in the run (line 513). That record lacks the fields until the next write. Its only reader is <code>restore()</code> itself, which fills them again.</li>
+    </ul>
+    <p>Nothing I saw is a live defect that touches users or data.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

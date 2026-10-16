@@ -26,10 +26,14 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
    */
   app.get('/api/queue/halt-status', async (_request: FastifyRequest, reply: FastifyReply) => {
     const haltSup = app.haltSupervisor ?? supervisor;
+    const currentHalt = haltSup.currentHalt ?? null;
     return reply.status(200).send({
       data: {
         isHalted: haltSup.isHalted,
-        currentHalt: haltSup.currentHalt ?? null,
+        // The run the halt holds, so a client looking at another project still finds it.
+        projectId: currentHalt?.projectId ?? null,
+        runId: currentHalt?.runId ?? null,
+        currentHalt,
         haltCount: haltSup.haltHistory.length,
         history: haltSup.haltHistory,
       },

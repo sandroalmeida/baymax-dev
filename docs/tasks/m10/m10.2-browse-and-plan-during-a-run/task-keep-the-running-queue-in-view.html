@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the cockpit separates the project on screen from the project that runs.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.2·4</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -36,6 +36,9 @@
     <li><b>Run chip</b> — while a run is active, every tab shows a chip with the running project, its current task and phase. Clicking it opens that project's cockpit.</li>
     <li><b>Controls</b> — pause, resume, abort and halt resolution act on the run, whichever project is selected. A halt is shown whichever project is selected.</li>
     <li><b>Start</b> — on another project's queue, Start is disabled and says which project is running.</li>
+    <li><b>Where it stands today (2026-10-16)</b> — <code>activateProject</code> refuses while <code>queueState</code> is running or paused (<code>ui/src/App.tsx</code> line ~677). <code>applySnapshot</code> (line ~513) treats a run whose <code>projectId</code> is not the selected one as <code>idle</code>, drops its halt and keeps nothing of it. The cockpit polls only while its own <code>queueState</code> is <code>running</code> (line ~572). Pause and resume (<code>sendRunControl</code>) and abort (<code>handleHalt</code>, <code>submitHaltResolution({ action: 'abort' })</code>) already call project-free endpoints, but they are rendered only in the cockpit's <code>EmergencyControls</code> for the selected project's run.</li>
+    <li><b>Plan</b> — (1) <code>applySnapshot</code> also keeps the latest run and halt as they are (<code>serverRun</code>, <code>serverHalt</code>), whatever the project. The cockpit's own state (<code>queueState</code>, task, phase, halt modal) keeps its per-project behaviour. (2) Polling runs while the server run is running, whichever project it is for. (3) A new <code>ui/src/components/RunChip.tsx</code> is rendered first inside <code>Layout</code>, above every tab and the run details page, while the server run is running, paused or halted. It shows the running project's name, task and phase, or the halt reason, and has Pause/Resume and Abort buttons wired to the existing handlers. Its main button activates the running project if needed and opens the cockpit. (4) <code>activateProject</code> drops its refusal. A daemon refusal is still shown on Settings, as today. (5) <code>QueueControls</code> gains an optional <code>startBlockedBy</code> (the running project's name): when set, Start and Re-run are disabled with a visible note “&lt;name&gt; is running”.</li>
+    <li><b>Tests</b> — a new happy-dom test file on <code>test/helpers/fakeDaemon.tsx</code> (two projects, a run on <code>p1</code>, <code>p2</code> selected). <code>test/ui-run-details.test.tsx</code>'s “shows the refusal on Settings when the queue is running” pins the old refusal; it changes to the new behaviour. Its sibling, where the daemon itself rejects the switch, stays.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
@@ -44,7 +47,8 @@
     <li><label><input type="checkbox" /> <span class="label-text">The run chip shows on every tab during a run and opens the running project's cockpit.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Pause, resume and abort work while another project is selected, and a halt that happens then is shown.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Start on another project's queue is disabled and names the running project.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the switch, the chip, the controls and the disabled Start.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover the switch, the chip, the controls and the disabled Start; the chip test goes red when the chip reads the selected project instead of the run (mutation check recorded in the writeup).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

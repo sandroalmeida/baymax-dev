@@ -4,6 +4,8 @@ import { findGitRoot } from '../catalog/git.js';
 import { mutateCatalogTaskBadgeOnDisk, mutateTaskDocumentBadgeOnDisk } from '../catalog/mutator.js';
 import { BadgeMutationError } from '../catalog/types.js';
 import { parseTaskDocument } from '../catalog/parser.js';
+import { findCatalogPages, updateCatalogRowForReport } from '../catalog/catalogRows.js';
+import { refreshCatalogTallies } from './catalogTallies.js';
 import { executeAtomicCommitAndPush } from './gitCommit.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
 import { assertRepositoryFileContained, requireRepositoryDirectory } from './repository.js';
@@ -41,6 +43,12 @@ async function mutateWriteupStatusToShipped(filePath: string): Promise<boolean> 
     throw err;
   }
   return true;
+}
+
+/** The calendar date where the daemon runs, as the catalog writes it: `YYYY-MM-DD`. */
+function localDate(now: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 function isMissingFile(err: unknown): boolean {
@@ -205,17 +213,41 @@ export async function mutatePostPushDone(
     warnings.push(`No companion writeup at ${path.relative(repoRoot, candidateWriteupPath)}`);
   }
 
-  // 6. Mutate catalog index row if present. A missing catalog or row is only a warning; a
-  // catalog that exists but cannot be read or rewritten halts.
+  // 6. Mirror Done on the catalog, as commit-push-task does: the `<a class="task">` row that links
+  // this report, on the hub or on the per-milestone page that lists it, then the tallies and the
+  // Last updated dates. A missing catalog or row is only a warning; a catalog page that exists but
+  // cannot be read or rewritten halts.
   let resolvedCatalogPath: string | undefined;
-
-  if (taskId) {
+  const catalogPages: string[] = [];
+  let rowFound = false;
+  try {
+    const pages = options.catalogPath ? [candidateCatalogPath] : await findCatalogPages(repoRoot);
+    const reportReal = await fs.realpath(resolvedTaskPath);
+    for (const page of pages) {
+      await assertRepositoryFileContained(repoRoot, page);
+      const content = await fs.readFile(page, 'utf8');
+      const row = updateCatalogRowForReport(content, path.dirname(page), reportReal, 'Done');
+      if (!row.found) continue;
+      rowFound = true;
+      catalogPages.push(page);
+      if (!row.changed) continue;
+      await fs.writeFile(page, row.content, 'utf8');
+      resolvedCatalogPath ??= page;
+      updatedFiles.push(path.relative(repoRoot, page));
+    }
+  } catch (err) {
+    if (!isMissingFile(err)) return documentFailure('catalog', err);
+  }
+  // A catalog that names its rows by task ID only, as the hub's rows once did.
+  if (!rowFound && taskId) {
     try {
       const catalogMutation = await mutateCatalogTaskBadgeOnDisk(
         candidateCatalogPath,
         taskId,
         'Done',
       );
+      rowFound = true;
+      catalogPages.push(candidateCatalogPath);
       if (catalogMutation.changed) {
         resolvedCatalogPath = candidateCatalogPath;
         updatedFiles.push(path.relative(repoRoot, candidateCatalogPath));
@@ -229,6 +261,25 @@ export async function mutatePostPushDone(
       } else {
         return documentFailure('catalog', err);
       }
+    }
+  } else if (!rowFound) {
+    warnings.push(`No catalog row links ${path.relative(repoRoot, resolvedTaskPath)}`);
+  }
+  if (resolvedCatalogPath) {
+    try {
+      const tallies = await refreshCatalogTallies(
+        repoRoot,
+        catalogPages,
+        localDate(options.now ?? new Date()),
+      );
+      warnings.push(...tallies.warnings);
+      for (const file of tallies.changed) {
+        if (!updatedFiles.includes(file)) updatedFiles.push(file);
+      }
+    } catch (err) {
+      warnings.push(
+        `The catalog tallies were not refreshed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 

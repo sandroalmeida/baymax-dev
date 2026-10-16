@@ -542,7 +542,7 @@ describe('run details page (M8.2·1)', () => {
       expect(screen.queryByTestId('run-row-p2-run')).toBeNull();
     });
 
-    it('shows the refusal on Settings when the queue is running, not behind the page', async () => {
+    it('switches project during a run and leaves the page, keeping the run in view (M10.2·4)', async () => {
       const daemon = installFakeDaemon({
         projects: TWO_PROJECTS,
         items: stagedItems(1),
@@ -555,13 +555,13 @@ describe('run details page (M8.2·1)', () => {
 
       pickProject('p2');
 
+      // The page belonged to the project being left; the switch itself is no longer refused.
+      await waitFor(() => expect(daemon.calls).toContain('POST /api/projects/p2/activate'));
       await waitFor(() => expect(screen.queryByTestId('view-run-details')).toBeNull());
-      expect(screen.getByTestId('view-settings')).toBeTruthy();
       expect(
-        screen.getByText('Stop the current queue before switching repositories.'),
-      ).toBeTruthy();
-      // The switch was refused before any request: the project did not change.
-      expect(daemon.calls.some((call) => call.includes('/activate'))).toBe(false);
+        screen.queryByText('Stop the current queue before switching repositories.'),
+      ).toBeNull();
+      expect(screen.getByTestId('run-chip-project').textContent).toBe('Project One');
     });
 
     it('shows the daemon’s refusal on Settings when it rejects the switch', async () => {

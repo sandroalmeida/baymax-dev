@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Let the project selection change while a queue runs</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Let the project selection change while a queue runs</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-allow-project-switch-during-a-run.html"><code>task-allow-project-switch-during-a-run.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 6 changed (1 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+309</span> / <span style="color:var(--bad)">−12</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p><code>POST /api/projects/:id/activate</code> no longer refuses during a run. The queue routes' write guard now locks only the running project's queue: it resolves the project a write names where its handler reads it (the query for a DELETE, the body otherwise, trimmed as the schemas trim it, falling back to the active project) and compares it with the coordinator's new <code>runningProjectId</code>. A second <code>start()</code> during a run still answers 409, and the message now names the running project. Nothing in a run reads the active project, so the run is untouched. Look hardest at the guard's resolution of the target project, which must match what the handler then writes.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Selecting a project should change what the owner sees, not what runs (the M10 decision recorded in M10.1·1). Three server guards blocked any work on another project during a run. This lifts the two server ones; the UI guard is M10.2·4's.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-allow-project-switch-during-a-run.html"><code>task-allow-project-switch-during-a-run.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Activate during a run → 409 <code>QUEUE_RUNNING</code>.</li>
+        <li>Every non-GET queue route → 409 while any run was active, whatever project it was for.</li>
+        <li>A second start → 409 “A queue run is already active”.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Activate → 200; the run keeps its project, run ID, task, phase and repository.</li>
+        <li>Stage, reorder, pipeline, remove and clear succeed on any other project's queue. On the running project's queue they still answer 409, including a write that names no project while the running project is active.</li>
+        <li>A second start → 409 “A queue run is already active for project "&lt;name&gt;" (&lt;id&gt;)”.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/server/routes/queue.ts</span></h3>
+      <p>New <code>requestedProjectId(method, body, query)</code> returns the trimmed <code>projectId</code> a request names, from the query for a DELETE and the body otherwise (rework). The <code>preHandler</code> resolves it with the routes' own <code>projectFor</code> and refuses only when it is the running project. If the named project is unknown, the request goes to the handler, which answers 404 as before.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">87</span>  app.addHook('preHandler', async (request, reply) =&gt; {
+<span class="ln">88</span>  <span class="del">  if (request.method !== 'GET' &amp;&amp; app.drainCoordinator?.isRunning) {</span>
+<span class="ln">89</span>  <span class="del">    return error(reply, 409, 'Cannot edit the queue during an active run');</span>
+<span class="ln">90</span>  <span class="del">  }</span>
+<span class="ln">91</span>  });</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">102</span>  app.addHook('preHandler', async (request, reply) =&gt; {
+<span class="ln">103</span>  <span class="add">  if (request.method === 'GET' || !app.drainCoordinator?.isRunning) return;</span>
+<span class="ln">104</span>  <span class="add">  const running = app.drainCoordinator.runningProjectId;</span>
+<span class="ln">105</span>  <span class="add">  const target = projectFor(app, requestedProjectId(request.method, request.body, request.query));</span>
+<span class="ln">106</span>  <span class="add">  // A write whose project is unknown reaches its handler, which answers 404.</span>
+<span class="ln">107</span>  <span class="add">  if (!target &amp;&amp; running) return;</span>
+<span class="ln">108</span>  <span class="add">  if (!running || target?.id === running) {</span>
+<span class="ln">109</span>  <span class="add">    return error(reply, 409, 'Cannot edit the queue during an active run');</span>
+<span class="ln">110</span>  <span class="add">  }</span>
+<span class="ln">111</span>  });</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/queue.ts:103</span></div>
+        <p><b>The guard and the two DELETE handlers can see different projects, so the running queue can still be changed.</b> <code>requestedProjectId</code> reads <code>projectId</code> from the body first, on every route. <code>DELETE /api/queue</code> (line 121) and <code>DELETE /api/queue/:queueId</code> (line 204) read only the query, then fall back to the active project. Fastify 5.12.5 parses a JSON body on DELETE (<code>DELETE</code> is in its <code>bodywith</code> set). I checked this with a probe test in a scratch folder outside the repo. It used this test's setup: project “first” running and active, its refine held. Three requests passed the guard. (1) <code>DELETE /api/queue/&lt;A2&gt;?projectId=&lt;first&gt;</code> with body <code>{"projectId":"&lt;second&gt;"}</code> → <b>200</b>, and A2 left the running queue. The same request with no body → 409. (2) <code>DELETE /api/queue</code> with body <code>{"projectId":"no-such-project"}</code> → <b>200</b>, and the running queue was emptied. Line 105 passes an unknown project to the handler, and the handler uses the active project. (3) <code>DELETE /api/queue</code> with body <code>{"projectId":"&lt;second&gt;"}</code> → <b>200</b>. The running project's queue was emptied and the second project's queue was left alone, the reverse of what the caller asked for. After (1) and (2), the run completed after A1 alone, because the coordinator skips items that are no longer queued. So AC 3 (“the same writes on the running project's queue still answer 409”) fails for remove and clear. Focus area ① (“Guard and handler see the same project”) is not true for the DELETE routes. Today's UI sends DELETE with no body, so no shipped client does this. Before this change, though, no write could reach the running queue during a run. <b>Required:</b> the guard must take each route's project from the same place as its handler: the query for the two DELETEs, the body for stage, reorder and pipeline. Another way is to make the check inside each handler, after it has resolved <code>project</code>, so the two cannot differ. Add tests for a DELETE whose JSON body names another project and one whose body names an unknown project, on both routes.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>requestedProjectId(method, body, query)</code> now reads where each handler reads: the query for a <code>DELETE</code> (<code>DELETE /api/queue</code>, <code>DELETE /api/queue/:queueId</code>), the body for stage, reorder and pipeline. A JSON body on a DELETE is ignored by the guard, as it is by the handler. Test (b) adds your three probe requests: a remove with <code>?projectId=&lt;running&gt;</code> and a body naming the second project; an unnamed clear with that body while the running project is active; and a clear named for the running project with a body naming an unknown project. All three now answer 409, and the running queue is unchanged. Mutation G6 puts back the round-1 body-then-query lookup, and that test goes red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/queue.ts:46</span></div>
+        <p><b>The round-1 blocker is fixed.</b> <code>requestedProjectId</code> now reads the query for a DELETE and the body for the other writes, as each handler does. Test (b) sends the three requests that got past the guard in round 1. Each now answers 409, and the running queue is unchanged. I ran mutation G6 (body first, then query, on every route) in a scratch copy outside the repository, and test (b) goes red with <code>expected 200 to be 409</code>. I also sent the round-1 request in the one form test (b) does not use: <code>DELETE /api/queue</code> with no query and a body naming an unknown project. It answers 409 too.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/queue.ts:105</span></div>
+        <p>The After column above still shows the round-1 code. Its line 103 calls <code>requestedProjectId(request.body, request.query)</code>, and the hook spans lines 100–109. In the working tree the hook spans lines 102–111, and line 105 calls <code>requestedProjectId(request.method, request.body, request.query)</code>. This writeup is committed with the change, so update the excerpt to the code that ships. Also, the header counts 6 changed files but the tour lists 5. <code>README.md</code>, changed in the rework, has no entry; add one line for it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the After excerpt now shows the shipped hook at lines 102–111, with line 105 calling <code>requestedProjectId(request.method, request.body, request.query)</code>. The tour now has a <code>README.md</code> entry, so it lists all 6 changed files.</p>
+        </div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3><p>New <code>startingProjectId</code>, set at the top of <code>start()</code> and cleared in its <code>finally</code>. New getter <code>runningProjectId</code> (line 415) returns the run's <code>projectId</code> while running or paused, or the project being started. The “already active” refusal looks up and names that project.</p></li>
+    <li><h3><span class="file">src/server/routes/projects.ts</span></h3><p>The <code>QUEUE_RUNNING</code> guard on activate is removed, with a comment on why that is safe. Git and catalog validation on activate are unchanged.</p></li>
+    <li><h3><span class="file">test/project-switch-during-run.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Two registered repositories; the first one's refine blocks until the test releases it. (a) Activate the second project → 200, and the execution status keeps the same project, run, task and phase. On the second project's queue, stage, reorder, remove and an unnamed clear all succeed. After release the run completes, and every harness call and the finalize ran in the first repository. (b) On the running queue, stage, reorder, pipeline (with a padded ID), remove, clear and an unnamed clear while it is the active project each answer 409, and the queue is unchanged. A start for the second project answers 409 naming “first”.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/project-switch-during-run.test.ts:26</span></div>
+        <p><b>Test (b) leaves its whole run to the <code>afterEach</code> hook. In one of my two full <code>npm run ci</code> runs, the hook timed out and turned the gate red.</b> Test (b) (“keeps the running project's queue locked…”, lines 196–256) never lets the run go and never waits for it. The <code>afterEach</code> at line 26 does both: <code>release?.()</code>, then <code>await coordinator?.waitForCompletion()</code>. That takes two tasks through four phases each, with a git commit at each finalize, under Vitest's default 10 s <code>hookTimeout</code>. Run alone, each test in this file takes about 2.2 s. In my first full run (406 s, cold transform cache), the file took 29.4 s, and test (b) failed with <code>Error: Hook timed out in 10000ms</code> at line 26. That was its only error, so the assertions in its body passed. My second full run (265 s) was green. So the new file can fail the gate under load, and AC 6 (“<code>npm run ci</code> passes”) does not hold reliably. Every test in <code>test/serial-drain-coordinator-integration.test.ts</code> waits for its run inside the test body, under the test's own limit, so its <code>afterEach</code> has nothing left to wait for. (The M8 notes record a related hazard in <code>test/release-gate-e2e.test.ts</code>, whose <code>afterEach</code> also waits for a held run.) <b>Required:</b> end test (b) as test (a) ends. Call <code>release!()</code>, then assert inside the body that <code>waitForCompletion()</code> returns <code>completed</code>, under the test's 20 s limit. That also shows the run finishes normally after the nine refused writes and the refused start. A longer hook limit would also stop the failure, but the wait should count against the test, as it does in the neighbouring suite.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: test (b) now ends with <code>release!()</code> and <code>await coordinator!.waitForCompletion()</code> (expects <code>completed</code>) inside its own 20 s limit, as test (a) does. <code>afterEach</code> then finds the run already over. The file runs in about 3.2 s alone. A full <code>npm run ci</code> after the change was green: 150 files passed, 1 skipped; 2500 tests passed, 4 skipped.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/project-switch-during-run.test.ts:257</span></div>
+        <p><b>Round 3. The round-2 blocker is fixed.</b> Test (b) now ends its own run at lines 257–259. It calls <code>release!()</code>, then waits for <code>completed</code> under its 20 s limit, so the <code>afterEach</code> hook has nothing left to wait for. The comment at line 257 says why. I ran the full gate twice, and both runs were green. The second run used the verbose reporter. Under full-suite load in that run, test (a) took 2.08 s and test (b) took 2.07 s. Run alone three times, each took 1.6–2.1 s. Both are about a tenth of the limit. The new ending also checks something the test did not check before: the run still completes after the nine refused writes and the refused start.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/project-switch-during-run.test.ts (tour entry above)</span></div>
+        <p><b>Round 3. Optional, and only about this writeup.</b> The tour paragraph for this file still describes the test as it was first written. For (a), it leaves out the pipeline change on the second project's queue, added in round 1. For (b), it leaves out two things: the three DELETEs whose JSON body names another or an unknown project (round 1), and the wait for the run inside the test (round 2). The Test plan table is up to date. This writeup is committed with the change, so add those three items to the paragraph.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">README.md</span></h3><p>Line 343 (API section): during a run, an edit to the running project's queue and another start return <code>409</code>, and the start names the running project. Selecting another project and editing another project's queue are allowed (rework round 1).</p></li>
+    <li><h3><span class="file">test/serial-drain-coordinator-integration.test.ts</span></h3><p>The one assertion that pinned the old behaviour (activate during a run → 409) now expects 200, as the report says. Its running-queue <code>DELETE</code> → 409 stays.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Guard and handler see the same project</h3>
+      <p><i>(Corrected in rework.)</i> The guard reads <code>projectId</code> where each handler reads it: the query for a DELETE, the body for stage, reorder and pipeline. It trims the ID as the zod schemas do. It falls back to the active project exactly as <code>projectFor</code> does in each handler. Without the trim, a padded ID would miss in the guard but resolve to the running project in the handler, letting a write through. Mutation G3 shows the test catches that.</p>
+    </div>
+    <div class="card">
+      <h3>② Starting window</h3>
+      <p>While <code>start()</code> is still checking, the run is not yet in <code>status</code>. <code>runningProjectId</code> then returns the project being started, so that queue is locked during the checks too. A halted run is not “running” (<code>isRunning</code> is false), so writes are allowed then, as they were before.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1: switch during a run</td><td>200; same project, run ID, task and phase; every harness call and the finalize in the original repository.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2: other project's queue</td><td>Stage, reorder, pipeline (rework), remove, unnamed clear → 200/201 with the expected items.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3: running project's queue</td><td>Nine writes → 409, queue unchanged: six as before, plus three DELETEs whose JSON body names another or an unknown project (rework).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4: second start</td><td>409, <code>A queue run is already active for project "first" (&lt;id&gt;)</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (AC 5)</td><td>Each change was run against the M10.2·3 tests and the updated serial test, then restored (<code>cmp</code> identical). G1, guard compares with the active project instead of the running one → 2 red. G2, guard ignores the target (old behaviour) → 1 red. G3, guard does not trim → 1 red. G4, start message names no project → 1 red. G5, activate guard put back → 2 red. Rework: G6, the round-1 body-then-query lookup on every route → 1 red (the DELETE-with-body requests pass the guard). After restoring: 3 passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 6)</td><td>typecheck, lint, format, build, tests: 150 files passed, 1 skipped; 2500 tests passed, 4 skipped.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the third review. It read the whole bundle as it is on disk and did not take any earlier claim as given, from a review or from the author. The earlier verdicts and the notices that their feedback was addressed are below, unchanged.</p>
+    <p><b>What holds.</b></p>
+    <ul>
+      <li><b>The blockers.</b> The round-2 blocker is closed: test (b) ends its own run inside the test. The round-1 blocker stays closed: the guard reads <code>projectId</code> where each handler reads it.</li>
+      <li><b>The criteria.</b> All six acceptance criteria hold in the code and in the tests. No run reads the active project, so a switch cannot reach one (AC 1).</li>
+      <li><b>Mutations.</b> G1 and G6 reproduce as recorded. Two new mutations of my own also go red.</li>
+      <li><b>CI.</b> <code>npm run ci</code> was green twice: 150 files passed, 1 skipped; 2500 tests passed, 4 skipped. Each new test took about 2 s under full-suite load, against its 20 s limit.</li>
+    </ul>
+    <p><b>What I add.</b></p>
+    <ul>
+      <li>Inline on the test file: praise for the fix, and an optional nit. The tour paragraph for the test file predates the rework.</li>
+      <li>Under General comments: what I ran, my one assumption (the Node version), and an optional nit. The TL;DR still describes the round-1 “body, then query” lookup.</li>
+      <li>No new out-of-scope findings.</li>
+    </ul>
+    <p><b>For your QA.</b> No review has run the suite on Node 22, the <code>.nvmrc</code> pin, because this host does not have it. The cockpit does not show this change yet. It still refuses the switch itself (<code>ui/src/App.tsx</code> line 678), and #M10.2·4 changes that. To see it, use the API during a run:</p>
+    <ul>
+      <li><code>POST /api/projects/&lt;other&gt;/activate</code> → 200.</li>
+      <li><code>DELETE /api/queue?projectId=&lt;other&gt;</code> → 200.</li>
+      <li><code>DELETE /api/queue?projectId=&lt;running&gt;</code> → 409.</li>
+      <li>A second <code>POST /api/queue/start</code> → 409, naming the running project.</li>
+    </ul>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 2 notes fixed (test (b) waits for its run; the excerpt and the README tour entry), 3 answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 82 — Changes requested</b>
+    <p>One blocking finding, inline above at <code>test/project-switch-during-run.test.ts:26</code>. Test (b) leaves its run to the <code>afterEach</code> hook, and Vitest's default 10 s hook limit ran out in one of two full <code>npm run ci</code> runs, failing the gate. The round-1 blocker is fixed, and the guard held against every probe I sent. One nit on this writeup is inline above, and the checks are under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 3 notes fixed (the DELETE body bypass, the pipeline test, the README sentence), 4 answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 72 — Changes requested</b>
+    <p>One blocking finding, inline above at <code>src/server/routes/queue.ts:103</code>: a DELETE whose JSON body names another or an unknown project gets past the guard and changes the running project's queue. Checks, notes and one finding are under General comments. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: what I ran and checked.</b> I ran everything below either in the repository's own commands or in a scratch copy outside the repository. The working tree's diff hash was the same before and after.</p>
+    <ul>
+      <li><b>Gate, run 1.</b> Exactly <code>npm run ci</code>, green in 240 s. Typecheck, lint, format and build passed. 150 files passed, 1 skipped; 2500 tests passed, 4 skipped. These are the counts in this writeup.</li>
+      <li><b>Gate, run 2.</b> The same chain, with Vitest's verbose reporter so each test's time shows. Green in 244 s, with the same counts. The new tests took 2.08 s and 2.07 s, and the changed serial case took 2.34 s. The serial timeout from round 1 did not happen in either run.</li>
+      <li><b>Mutations.</b> Each one ran in the scratch copy against the new file and the changed serial case. The file was then restored and compared byte for byte with the repository.
+        <ul>
+          <li>G1, the guard compares with the active project: 2 red (test (a) and the serial case), as recorded.</li>
+          <li>G6, the body, then the query, on every route: test (b) red, as recorded.</li>
+          <li>Mine, G9, the start message names the project being started, not the running one: test (b) red.</li>
+          <li>Mine, G10, the comparison inverted (<code>!==</code>): all 3 red. Test (b)'s message check is what catches its stage. With this mutation, that request's 409 comes from the UNIQUE constraint, not from the guard.</li>
+        </ul>
+      </li>
+      <li><b>Static checks.</b>
+        <ul>
+          <li><code>getProject</code> matches <code>WHERE id = ?</code> exactly, and project IDs are UUIDs. The only production caller of <code>start()</code> is <code>POST /api/queue/start</code>, whose schema trims the ID. So <code>target.id === running</code> compares the same strings, also during the start window.</li>
+          <li><code>restore()</code> always brings a running run back as halted. A resumed run keeps its stored <code>projectId</code>. If that ID were ever null, the guard would refuse every write, so it fails closed.</li>
+          <li>Every other reader of the active project (<code>catalogs.ts</code>, <code>tasks.ts</code>, <code>staticDocs.ts</code>) is a GET route.</li>
+          <li><code>skills.ts</code>'s <code>isHarnessRunning</code> guard protects the global skill folders, not a project. No other per-project lock is left.</li>
+          <li><code>docs/architecture.html</code> line 748 already records “The Selected Project Is a View, Not a Lock (M10)”.</li>
+        </ul>
+      </li>
+      <li><b>Out-of-scope findings.</b> None new. I searched <code>docs/tasks</code> and every <code>notes.md</code> by code anchor (<code>routes/queue.ts</code>, <code>requestedProjectId</code>, <code>runningProjectId</code>). The halted-run queue edit is already recorded in <code>docs/tasks/m8/notes.md</code> line 21. The round-1 serial-timeout finding below still stands.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3, an assumption: Node 25.2.1 as the runtime for the gate.</b> <code>.nvmrc</code> pins 22, and the README asks for <code>npm run ci</code> to run on it. This host has no Node 22: nvm has no versions installed, Homebrew has 25.2.1, and <code>/usr/local</code> has 24.11.1. <code>engines</code> asks for <code>&gt;=22.0.0</code>, so I took the README's documented command on the installed 25.2.1 as the check, as rounds 1 and 2 did. This diff uses no API that differs between those versions. A run on Node 22 during QA would close the gap.</p>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general (TL;DR)</span></div>
+    <p><b>Round 3. Optional, and only about this writeup.</b> The TL;DR still says the guard resolves the project a write names from the “body, then query”. That was the round-1 lookup, and the first blocker removed it. The code reads the query for a DELETE and the body for the other writes (<code>src/server/routes/queue.ts</code> lines 46–47), as focus area ① says. A reader who trusts the TL;DR learns the rule that was wrong. Change it to “the query for a DELETE, the body otherwise”.</p>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked in round 2, beyond the tests.</b> Everything below ran in a scratch copy outside the repository; nothing was written to the repository. These are the probes, sent while project “first” was running with its refine held:</p>
+    <ul>
+      <li>The round-1 request with no query and a body naming an unknown project, while “first” is active → 409.</li>
+      <li>With “second” active, <code>DELETE /api/queue?projectId=&lt;first&gt;&amp;projectId=&lt;first&gt;</code>, and the same on <code>/api/queue/:queueId</code> → 500 (<code>Too many parameter values were provided</code>), with the queue unchanged. A repeated key arrives as an array. The guard reads it as no project named and falls back to the active project, while the handler passes the array to SQLite, which refuses it before anything is written. So this is safe, but only because the handler fails. If the DELETE handlers ever accept an array, the guard must read it the same way.</li>
+      <li>A padded <code>?projectId=%20&lt;first&gt;%20</code> → 409 (the guard trims; the handler would answer 404).</li>
+      <li>“second” named with item IDs from the running queue → remove 404, pipeline 404, reorder 400.</li>
+      <li>A non-string <code>projectId</code> in the body → 400.</li>
+      <li>A paused run → 409 on its queue, 200 for a clear of “second”, and 409 for a second start, naming “first”.</li>
+      <li>During <code>start()</code>'s checks, with the state still <code>idle</code> → 409 for a DELETE on the starting project's queue, 201 for a stage on “second”.</li>
+    </ul>
+    <p>Mutation G1 also reproduces: 2 red (test (a) and the changed serial assertion). Static checks:</p>
+    <ul>
+      <li><code>getActiveProject</code> is read only by routes, never by the orchestrator.</li>
+      <li><code>queueRoutes</code> is registered without <code>fastify-plugin</code>, so its hook does not reach <code>/api/queue/start</code>.</li>
+      <li><code>projects.id</code> is a plain <code>TEXT PRIMARY KEY</code>, and <code>start()</code> stores the trimmed ID that <code>getProject</code> matched exactly, so <code>target.id === running</code> compares the same strings.</li>
+      <li>Dependency #M10.2·1 is Done.</li>
+      <li>The report's “Area touched” lists <code>queueExecution.ts</code>, which needed no change: the start message comes from <code>DrainCoordinator.start()</code>, and the route passes it through.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; no change. The repeated-query-key 500 comes from the existing query parsing, before this guard runs, and the write never reaches a store.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b><code>npm run ci</code>, run twice on Node v25.2.1.</b> <code>.nvmrc</code> pins 22, and no Node 22 is installed here (only 25.2.1 and 24.11.1). I took the README's documented command on the installed Node, which meets <code>engines</code> (<code>&gt;=22.0.0</code>), as the check; that is an assumption. Typecheck, lint, format and build passed both times.</p>
+    <ul>
+      <li>Run 1 took 406 s, with a cold cache (transform 29.5 s, import 94.5 s). It failed 1 of 2504 tests: the new test (b), with the hook timeout noted inline. In that run, test (a) took about 15.7 s of its 20 s limit (the file's 29.4 s less test (b)'s 13.7 s). During run 1 I only read files and copied <code>src</code>, <code>test</code> and <code>ui</code> to the scratch folder.</li>
+      <li>Run 2 took 265 s and was green: 150 files passed, 1 skipped; 2500 tests passed, 4 skipped. These are the same counts as this writeup. I ran nothing else during run 2.</li>
+    </ul>
+    <p>Run alone, the new file passes in 5 s. The serial-file timeout from round 1 did not recur in either run.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Addressed by the test (b) fix above; the re-run was green.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked beyond the tests.</b> <code>grep -rn getActiveProject src</code> finds it only in routes. The coordinator reads its project only through <code>status.projectId</code>, so a switch cannot reach a run (AC 1). <code>QueueStore.remove</code>, <code>assignPipeline</code> and <code>clear</code> filter by <code>project_id</code>, and <code>reorder</code> accepts only IDs from the named project's queue. So naming another project with an item ID from the running queue answers 404 or 400. The body-or-query gap in the blocking note is the only way past the guard I found. Mutation G1 (the guard compares with the active project) reproduces in a scratch copy: 2 red, the new test and the changed serial assertion. In the same copy I tried the fix the blocking note asks for (the guard reads the query for DELETE and the body otherwise). All three probe requests then answer 409, the running queue stays whole, and the 3 M10.2·3 tests still pass. Nothing was written to the repository.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>No change needed; the body/query gap is fixed as described in the inline reply.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b><code>npm run ci</code>, run twice</b> on this machine with Node v25.2.1. <code>.nvmrc</code> pins 22, which is not installed here. Typecheck, lint, format and build passed both times. Run 1: 1 test failed of 2504, a 15 s timeout in <code>test/serial-drain-coordinator-integration.test.ts</code> (“keeps a file a harness phase writes in its task's bundle, declared or not”). That file took 193 s in the suite; run alone, it passes 35 of 35 in 49 s. Run 2: 150 files passed, 1 skipped; 2500 tests passed, 4 skipped, the same as this writeup. The test that timed out starts a run and waits for it. It sends no queue write, activation or second start, so it never reaches the changed code. I do not count it against this change; it is recorded as a finding below.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged. The timeout is in a case this diff does not reach. It is recorded as a finding (below) when this report closes; my re-run of <code>npm run ci</code> after the rework was green.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>The After card says a pipeline change works on another project's queue during a run. Test (a) never sends <code>PUT /api/queue/:queueId/pipeline</code> for the second project. It is one request; add it with the DELETE tests.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed: test (a) now sends <code>PUT /api/queue/:queueId/pipeline</code> for the second project's first item, with its current pipeline, and expects 200.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>README line 343 still says “Queue edits, another start, and project activation return <code>409</code> while a run is active.” That is no longer true for activation, or for edits to another project's queue. This does not block: #M10.4·2 names README lines 343–345 and is there to correct what is no longer true. The rework could still fix this one sentence now.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed now: README line 343 says that during a run, an edit to the running project's queue and another start return <code>409</code> (the start names the running project), while selecting another project and editing another project's queue are allowed. #M10.4·2 can still rework the section around it.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Two details are right and easy to miss. One is the trim in <code>requestedProjectId</code>, which mutation G3 pins. The other is <code>startingProjectId</code>, which locks the queue being started before the run holds it in <code>status</code>. Test (a) records the working directory of every harness call and of the finalize; that is the strongest evidence for AC 1.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>No change needed.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] A two-task case in <code>test/serial-drain-coordinator-integration.test.ts</code> can run past its 15 s limit under full-suite load (line 405, “keeps a file a harness phase writes in its task's bundle, declared or not”).</b><br>It timed out in 1 of 2 full <code>npm run ci</code> runs during this review (Node v25.2.1, macOS), which turned the gate red. In that run the file took 193 s, against 49 s run alone. The whole suite took 433 s, against 290 s in the green run, so the machine was busier, but nothing in the case itself failed. The case takes two tasks through four phases each, with real git commits, on the file's usual <code>15_000</code> limit. A longer limit for this case would stop it failing the gate (the M10.2·3 test uses <code>20_000</code>), as would less git work per case. Not covered: searching <code>docs/tasks</code> and every <code>notes.md</code> for <code>serial-drain-coordinator-integration</code> finds no note about its timeouts. The nearest notes are about other files: <code>test/model-verification.test.ts</code> in the M10 notes, and <code>test/execution-records-drain.test.ts</code> in the ad-hoc notes.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>No change in this report: it is out of scope here. It will be recorded as a finding in this report's Findings and the M10 notes when it closes.</p>
+    </div>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

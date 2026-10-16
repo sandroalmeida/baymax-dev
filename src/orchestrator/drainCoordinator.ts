@@ -246,12 +246,6 @@ export interface DrainResolveOutcome {
 
 class UnsafeBundleError extends Error {}
 
-/**
- * The task's own phases left changes its PR writeup does not declare. Not foreign: Baymax saw
- * them appear during the task's harness executions. A retry of the halt approves them.
- */
-class UndeclaredChangesError extends UnsafeBundleError {}
-
 /** An abort or daemon stop arrived; finalize stops before its next Git step. */
 class InterruptedError extends Error {}
 
@@ -262,7 +256,6 @@ class UnauthorizedCommitError extends Error {}
 class RemoteDivergedError extends Error {}
 
 function gitSafetyReason(error: unknown, fallback: string): string {
-  if (error instanceof UndeclaredChangesError) return 'UNDECLARED_TASK_CHANGES';
   if (error instanceof UnauthorizedCommitError) return 'UNAUTHORIZED_COMMITS_DETECTED';
   if (error instanceof RemoteDivergedError) return 'REMOTE_DIVERGED';
   if (error instanceof FinalizeStepError) return error.reason;
@@ -832,12 +825,10 @@ export class DrainCoordinator {
           : null;
 
       // Skip leaves the halted task behind, so its bundle cannot ride along into the next task.
-      // A retry of an undeclared-changes halt is the owner's approval of exactly those files.
-      const approvedFiles = await this.assertResumable(
+      await this.assertResumable(
         repositoryPath,
         input.action === 'skip' ? null : taskFilePath,
         item ?? null,
-        input.action === 'retry' && this.haltEvent?.reason === 'UNDECLARED_TASK_CHANGES',
       );
       // Before anything is written: a resume that is refused leaves the halt and the report alone.
       await this.assertStagesReadyToResume(items, repositoryPath, [
@@ -854,7 +845,6 @@ export class DrainCoordinator {
         reply: reply?.text,
         haltReason: previousHalt ? String(previousHalt.reason) : undefined,
         haltTimestamp: previousHalt?.timestamp,
-        ...(approvedFiles.length > 0 ? { approvedFiles } : {}),
         timestamp: new Date().toISOString(),
       });
       // The audit entry stays even if the stop fence below refuses; run state changes only after it.
@@ -1193,29 +1183,19 @@ export class DrainCoordinator {
     return { continued: { ...continued, sessionId }, phase, stageConfig };
   }
 
-  /**
-   * Retry and clarify keep the halted task's bundle; anything else must leave a clean tree. A
-   * retry of an `UNDECLARED_TASK_CHANGES` halt returns the undeclared files the task's own phases
-   * changed, which it approves; every other resume returns none.
-   */
+  /** Retry and clarify keep the halted task's bundle; anything else must leave a clean tree. */
   private async assertResumable(
     repositoryPath: string,
     taskFilePath: string | null,
     item: QueueItemRecord | null,
-    approveOwn: boolean,
-  ): Promise<string[]> {
+  ): Promise<void> {
     try {
       await this.assertProjectStillRegistered(repositoryPath);
       await assertSafeGit(repositoryPath, taskFilePath === null);
-      const approved =
-        taskFilePath && approveOwn
-          ? await this.validateDirtyBundle(taskFilePath, repositoryPath, item ?? undefined, true)
-          : [];
-      if (taskFilePath && !approveOwn) {
+      if (taskFilePath) {
         await this.validateDirtyBundle(taskFilePath, repositoryPath, item ?? undefined);
       }
       await this.assertRemoteState(repositoryPath, true);
-      return approved;
     } catch (error) {
       // A preflight cut short by a stop (a killed fetch) answers as the stop, not a conflict.
       if (this.stopped) throw new DrainResolveError('The daemon is stopping', 503);
@@ -1669,11 +1649,9 @@ export class DrainCoordinator {
           });
         } catch (error) {
           const reason =
-            error instanceof UndeclaredChangesError
-              ? 'UNDECLARED_TASK_CHANGES'
-              : error instanceof UnsafeBundleError
-                ? 'FOREIGN_GIT_CONFLICT'
-                : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED');
+            error instanceof UnsafeBundleError
+              ? 'FOREIGN_GIT_CONFLICT'
+              : gitSafetyReason(error, 'HARNESS_EXECUTION_FAILED');
           this.recordExecutionHalt(executionId, reason);
           this.halt(
             error instanceof Error ? error.message : String(error),
@@ -2523,17 +2501,15 @@ export class DrainCoordinator {
   }
 
   /**
-   * The task's bundle: the report, its writeup, the files the writeup declares, and the files a
-   * retry approved. Any other change halts. One the task's own phases made is
-   * `UNDECLARED_TASK_CHANGES`, which names the phases and is approved by a retry (`approveOwn`
-   * returns those files instead of throwing); any other is `FOREIGN_GIT_CONFLICT`. Without the
-   * queue item, nothing is known to be the task's own.
+   * The task's bundle: the report, its writeup, the files the writeup declares, and every file the
+   * task's own phases changed in this run, declared or not. Anything else changed outside the
+   * drain cycle (by hand during a halt, or by another process) and halts the run as
+   * `FOREIGN_GIT_CONFLICT`. Without the queue item, nothing is known to be the task's own.
    */
   private async validateDirtyBundle(
     taskFilePath: string,
     repositoryPath: string,
     item?: QueueItemRecord,
-    approveOwn = false,
   ): Promise<string[]> {
     const taskRelative = path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/');
     const writeupPath = resolveCompanionWriteupPath(taskFilePath, repositoryPath);
@@ -2554,35 +2530,15 @@ export class DrainCoordinator {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    if (item) {
-      for (const resolution of this.resolutions) {
-        if (resolution.taskId !== item.id) continue;
-        for (const file of resolution.approvedFiles ?? []) allowed.add(file);
-      }
-    }
+    for (const file of this.changedFilesOfTask(item).keys()) allowed.add(file);
     const dirty = await this.dirtyPaths(repositoryPath);
-    const undeclared = [...dirty].filter((file) => !allowed.has(file));
-    if (undeclared.length === 0) return [...dirty];
-
-    const changedBy = this.changedFilesOfTask(item);
-    const own = undeclared.filter((file) => changedBy.has(file));
-    const foreign = undeclared.filter((file) => !changedBy.has(file));
+    const foreign = [...dirty].filter((file) => !allowed.has(file));
     if (foreign.length > 0) {
       throw new UnsafeBundleError(
-        `Foreign working-tree changes outside the active task bundle: ${foreign.join(', ')}` +
-          (own.length > 0
-            ? `. This task's own phases also changed files its PR writeup does not declare: ${own.join(', ')}`
-            : ''),
+        `Foreign working-tree changes outside the active task bundle: ${foreign.join(', ')}`,
       );
     }
-    if (approveOwn) return own;
-    const phases = [...new Set(own.flatMap((file) => changedBy.get(file)!))];
-    throw new UndeclaredChangesError(
-      `The ${phases.join(' and ')} phase${phases.length > 1 ? 's' : ''} of this task changed ` +
-        `files its PR writeup does not declare: ${own.join(', ')}. Declare each in the writeup's ` +
-        `file list as <span class="file">path</span>, or retry the task to approve them as part ` +
-        `of its bundle.`,
-    );
+    return [...dirty];
   }
 
   /** The paths this run's executions of the item changed, each with the phases that did. */

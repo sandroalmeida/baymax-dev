@@ -360,6 +360,8 @@ export class DrainCoordinator {
   };
   private pending: Promise<void> | null = null;
   private starting = false;
+  /** The project `start()` is checking, before the run holds it in its status. */
+  private startingProjectId: string | null = null;
   private resolving = false;
   private readonly finalizeProgress = new Map<string, FinalizeProgress>();
   private haltEvent: HaltEvent | null = null;
@@ -407,6 +409,12 @@ export class DrainCoordinator {
 
   get isRunning(): boolean {
     return this.starting || this.isActive();
+  }
+
+  /** The project whose queue is running or paused, or being started; null otherwise. */
+  get runningProjectId(): string | null {
+    if (this.isActive()) return this.status.projectId;
+    return this.starting ? this.startingProjectId : null;
   }
 
   getStatus(): DrainRunStatus {
@@ -1304,11 +1312,23 @@ export class DrainCoordinator {
 
   async start(projectId: string): Promise<DrainRunStatus> {
     if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
-    if (this.isRunning) throw new DrainStartError('A queue run is already active', 409);
+    if (this.isRunning) {
+      const runningId = this.runningProjectId;
+      const running = runningId
+        ? new ProjectStore(this.options.db.getDatabase()).getProject(runningId)
+        : null;
+      throw new DrainStartError(
+        running
+          ? `A queue run is already active for project "${running.name}" (${running.id})`
+          : 'A queue run is already active',
+        409,
+      );
+    }
     if (this.options.haltSupervisor.isHalted || this.status.state === 'halted') {
       throw new DrainStartError('Resolve the current halt before starting a queue', 409);
     }
     this.starting = true;
+    this.startingProjectId = projectId;
     try {
       const db = this.options.db.getDatabase();
       const project = new ProjectStore(db).getProject(projectId);
@@ -1383,6 +1403,7 @@ export class DrainCoordinator {
       return snapshot;
     } finally {
       this.starting = false;
+      this.startingProjectId = null;
     }
   }
 

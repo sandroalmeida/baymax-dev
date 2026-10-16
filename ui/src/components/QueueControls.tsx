@@ -313,6 +313,8 @@ export interface QueueControlsProps {
   onClear?: () => void;
   onStageTasks?: () => void;
   activeTaskId?: string;
+  /** The project whose queue is running elsewhere: Start and Re-run wait for it to end. */
+  startBlockedBy?: string | null;
   className?: string;
 }
 
@@ -326,8 +328,10 @@ export function QueueControls(props: QueueControlsProps) {
     onClear,
     onStageTasks,
     activeTaskId,
+    startBlockedBy,
     className,
   } = props;
+  const blockedTitle = startBlockedBy ? `${startBlockedBy} is running; one run at a time` : null;
 
   const internalManager = useMemo(
     () =>
@@ -576,6 +580,8 @@ export function QueueControls(props: QueueControlsProps) {
                 className="baymax-btn baymax-btn--secondary"
                 data-testid="queue-restart-btn"
                 onClick={() => manager.start()}
+                disabled={Boolean(startBlockedBy)}
+                title={blockedTitle ?? undefined}
               >
                 ↺ Re-run Queue
               </button>
@@ -585,13 +591,21 @@ export function QueueControls(props: QueueControlsProps) {
                 className="baymax-btn baymax-btn--primary"
                 data-testid="queue-start-btn"
                 onClick={() => manager.start()}
-                disabled={isEmpty}
-                title={isEmpty ? 'Stage tasks from catalog to run' : 'Start serial queue run'}
+                disabled={isEmpty || Boolean(startBlockedBy)}
+                title={
+                  blockedTitle ??
+                  (isEmpty ? 'Stage tasks from catalog to run' : 'Start serial queue run')
+                }
               >
                 ▶ Start Queue Run
               </button>
             )}
           </div>
+        )}
+        {startBlockedBy && (
+          <p className="queue-start-blocked" data-testid="queue-start-blocked">
+            {startBlockedBy} is running. Start waits until that run ends.
+          </p>
         )}
       </div>
     </div>

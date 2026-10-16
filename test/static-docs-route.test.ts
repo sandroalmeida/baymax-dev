@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import type { FastifyInstance } from 'fastify';
-import { buildApp, getMimeType, resolveDocsRoot } from '../src/server/index.js';
+import { execFileSync } from 'node:child_process';
+import { buildApp, createDaemonServer, getMimeType, resolveDocsRoot } from '../src/server/index.js';
 
 describe('Fastify Static Docs Route Handler', () => {
   describe('getMimeType', () => {
@@ -253,6 +254,89 @@ describe('Fastify Static Docs Route Handler', () => {
         expect(inside.payload).toContain('Task 1 in Sandbox');
       } finally {
         await fs.rm(outside, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('Document URLs that name their project (M10.2·1)', () => {
+    let temporaryDirectory: string | undefined;
+
+    afterEach(async () => {
+      if (temporaryDirectory) await fs.rm(temporaryDirectory, { recursive: true, force: true });
+      temporaryDirectory = undefined;
+    });
+
+    it("serves each project's own file at the same relative path, whichever project is active", async () => {
+      temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-project-docs-'));
+      const makeRepository = async (name: string) => {
+        const repository = path.join(temporaryDirectory!, name);
+        await fs.mkdir(path.join(repository, 'docs', 'tasks', 'm1'), { recursive: true });
+        execFileSync('git', ['init', '-q', repository]);
+        await fs.writeFile(
+          path.join(repository, 'docs', 'tasks', 'm1', 'task-spec.html'),
+          `<html><body>${name} spec</body></html>`,
+        );
+        await fs.writeFile(
+          path.join(repository, 'docs', 'tasks', 'index.html'),
+          `<html><body><h1>${name} catalog</h1></body></html>`,
+        );
+        await fs.writeFile(path.join(repository, 'docs', 'theme.css'), `/* ${name} theme */`);
+        return repository;
+      };
+      const firstPath = await makeRepository('first');
+      const secondPath = await makeRepository('second');
+      await fs.writeFile(path.join(temporaryDirectory, 'secret.txt'), 'outside');
+
+      const daemon = createDaemonServer({
+        dbPath: path.join(temporaryDirectory, 'baymax.db'),
+        port: 0,
+      });
+      await daemon.start();
+      try {
+        const register = async (repositoryPath: string) =>
+          (
+            await daemon.app.inject({
+              method: 'POST',
+              url: '/api/projects',
+              payload: { path: repositoryPath },
+            })
+          ).json().data.id as string;
+        const firstId = await register(firstPath);
+        const secondId = await register(secondPath);
+        const get = (url: string) => daemon.app.inject({ method: 'GET', url });
+
+        // The first project is active; each named URL still serves its own project.
+        expect((await get('/docs/tasks/m1/task-spec.html')).body).toContain('first spec');
+        const first = await get(`/projects/${firstId}/docs/tasks/m1/task-spec.html`);
+        expect(first.statusCode).toBe(200);
+        expect(first.headers['content-type']).toBe('text/html; charset=utf-8');
+        expect(first.headers['content-security-policy']).toContain('sandbox allow-scripts');
+        expect(first.body).toContain('first spec');
+        expect((await get(`/projects/${secondId}/docs/tasks/m1/task-spec.html`)).body).toContain(
+          'second spec',
+        );
+
+        // Switching the selection moves /docs but not the named URLs.
+        await daemon.app.inject({ method: 'POST', url: `/api/projects/${secondId}/activate` });
+        expect((await get('/docs/tasks/m1/task-spec.html')).body).toContain('second spec');
+        expect((await get(`/projects/${firstId}/docs/tasks/m1/task-spec.html`)).body).toContain(
+          'first spec',
+        );
+        // A relative link inside a task document resolves under the same project.
+        expect((await get(`/projects/${firstId}/docs/theme.css`)).body).toContain('first theme');
+
+        const unknown = await get('/projects/no-such-project/docs/tasks/m1/task-spec.html');
+        expect(unknown.statusCode).toBe(404);
+        expect(unknown.json().error.message).toBe('Project "no-such-project" not found');
+
+        const escaping = await get(`/projects/${firstId}/docs/..%2F..%2Fsecret.txt`);
+        expect(escaping.statusCode).toBe(403);
+        expect(escaping.body).not.toContain('outside');
+        expect(
+          (await get(`/projects/${firstId}/docs/tasks/m1/missing.html`)).json().error.message,
+        ).toBe(`Document not found: /projects/${firstId}/docs/tasks/m1/missing.html`);
+      } finally {
+        await daemon.stop();
       }
     });
   });

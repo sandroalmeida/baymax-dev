@@ -46,6 +46,8 @@ export default defineConfig({
     proxy: {
       '/api': daemonProxy(DAEMON_ORIGIN),
       '/docs': daemonProxy(DAEMON_ORIGIN),
+      // Documents addressed by project (`/projects/<id>/docs/…`); other paths stay with the SPA.
+      '^/projects/[^/]+/docs(/|$)': daemonProxy(DAEMON_ORIGIN),
       '/ws': daemonProxy(`ws://127.0.0.1:${DAEMON_PORT}`, true),
     },
   },

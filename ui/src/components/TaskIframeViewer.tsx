@@ -21,6 +21,8 @@ export interface TaskIframeViewerProps {
   taskTitle?: string;
   taskStatus?: string;
   baseUrl?: string;
+  /** The project the document belongs to; its URL names it so a selection change can't redirect it. */
+  projectId?: string;
   reloadKey?: string | number;
   onReload?: () => void;
   onClose?: () => void;
@@ -30,9 +32,10 @@ export interface TaskIframeViewerProps {
 }
 
 /**
- * Resolves a task document href into a fully-qualified or normalized Fastify static doc endpoint path (/docs/tasks/...).
+ * Resolves a task document href into a fully-qualified or normalized Fastify static doc endpoint path:
+ * /projects/<projectId>/docs/tasks/... when the project is named, /docs/tasks/... (the active project) otherwise.
  */
-export function resolveTaskDocUrl(href?: string, baseUrl: string = ''): string {
+export function resolveTaskDocUrl(href?: string, baseUrl: string = '', projectId?: string): string {
   if (!href) return '';
   const trimmed = href.trim();
   if (!trimmed) return '';
@@ -42,7 +45,8 @@ export function resolveTaskDocUrl(href?: string, baseUrl: string = ''): string {
     return trimmed;
   }
 
-  const base = baseUrl.replace(/\/+$/, '');
+  const root = baseUrl.replace(/\/+$/, '');
+  const base = projectId ? `${root}/projects/${encodeURIComponent(projectId)}` : root;
 
   // Normalize path
   if (trimmed.startsWith('/docs/')) {
@@ -100,6 +104,7 @@ export function TaskIframeViewer({
   taskTitle,
   taskStatus,
   baseUrl = '',
+  projectId,
   reloadKey,
   onReload,
   onClose,
@@ -117,7 +122,7 @@ export function TaskIframeViewer({
   const effectiveTitle = task?.title || taskTitle || '';
   const effectiveStatus = task?.status || taskStatus || '';
 
-  const rawDocUrl = resolveTaskDocUrl(effectiveHref, baseUrl);
+  const rawDocUrl = resolveTaskDocUrl(effectiveHref, baseUrl, projectId);
 
   // Compute final iframe src with cache-busting timestamp/counter when reloaded
   const computedSrc = rawDocUrl

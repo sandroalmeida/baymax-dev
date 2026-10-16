@@ -165,6 +165,8 @@ export interface QueueTableProps {
   onOpenCatalogDrawer?: () => void;
   /** Opens the task's run details; the row offers no such button without it. */
   onOpenRunDetails?: (task: QueuedTaskItem) => void;
+  /** The project the queue belongs to; each task's document link names it. */
+  projectId?: string;
   loading?: boolean;
   className?: string;
   manager?: QueueTableManager;
@@ -178,6 +180,7 @@ export function QueueTable({
   onRemoveTask,
   onOpenCatalogDrawer,
   onOpenRunDetails,
+  projectId,
   loading = false,
   className = '',
   manager: externalManager,
@@ -368,7 +371,7 @@ export function QueueTable({
                       <span className="queue-task-id">{taskLabel}</span>
                       {task.href ? (
                         <a
-                          href={resolveTaskDocUrl(task.href)}
+                          href={resolveTaskDocUrl(task.href, '', projectId)}
                           className="queue-task-title-link"
                           target="_blank"
                           rel="noreferrer"

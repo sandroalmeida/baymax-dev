@@ -79,6 +79,7 @@ import type {
   PipelineStageConfig,
 } from './types.js';
 import type { HaltSupervisor } from './haltSupervisor.js';
+import type { TerminalFrame } from '../server/types.js';
 import type { TerminalMultiplexer } from '../server/ws/terminal.js';
 
 type HarnessPhase = Exclude<DrainPhase, 'finalize'>;
@@ -421,6 +422,31 @@ export class DrainCoordinator {
     return new DrainRunStore(this.options.db.getDatabase());
   }
 
+  /** The project and run every frame of this run carries; nothing when no run is known. */
+  private runFields(): { projectId?: string; runId?: string } {
+    const { projectId, runId } = this.status;
+    return { ...(projectId ? { projectId } : {}), ...(runId ? { runId } : {}) };
+  }
+
+  /** Broadcasts a frame of this run, naming its project and run. */
+  private broadcast<T = unknown>(frame: TerminalFrame<T>): void {
+    this.options.multiplexer?.broadcast<T>({ ...frame, ...this.runFields() });
+  }
+
+  /**
+   * The broadcaster handed to the steps a run calls (Done marking, the cost ledger); none when
+   * the coordinator has no multiplexer, as before.
+   */
+  private runBroadcaster():
+    { broadcast: <T = unknown>(frame: TerminalFrame<T>) => number } | undefined {
+    const multiplexer = this.options.multiplexer;
+    if (!multiplexer) return undefined;
+    return {
+      broadcast: <T = unknown>(frame: TerminalFrame<T>) =>
+        multiplexer.broadcast<T>({ ...frame, ...this.runFields() }),
+    };
+  }
+
   /** Writes the run position so a halt, a skip or an operator action survives a restart. */
   private persist(): void {
     const { runId, projectId, repositoryPath } = this.status;
@@ -483,6 +509,8 @@ export class DrainCoordinator {
       this.persist();
     }
     if (this.status.state === 'halted' && this.haltEvent) {
+      // A halt recorded before halts named their run takes the run from the restored status.
+      this.haltEvent = { ...this.runFields(), ...this.haltEvent };
       // Keeps the original halt time; the event is the one recorded before the restart.
       this.options.haltSupervisor.triggerHalt(this.haltEvent);
     }
@@ -898,6 +926,7 @@ export class DrainCoordinator {
         action: input.action,
         taskId: haltedTaskId ?? undefined,
         note: input.note,
+        ...this.runFields(),
         ...(clarification
           ? {
               detail: clarification.pending
@@ -1241,6 +1270,7 @@ export class DrainCoordinator {
       action: 'abort',
       taskId: this.status.taskId ?? undefined,
       note: input.note,
+      ...(hasRun ? this.runFields() : {}),
     });
     return {
       action: 'abort',
@@ -1528,7 +1558,7 @@ export class DrainCoordinator {
         if (this.shouldStop()) return;
         this.status.phase = phase;
         this.persist();
-        this.options.multiplexer?.broadcast({
+        this.broadcast({
           type: 'task:stage_start',
           timestamp: new Date().toISOString(),
           taskId: item.id,
@@ -1641,7 +1671,7 @@ export class DrainCoordinator {
             );
             return;
           }
-          this.options.multiplexer?.broadcast({
+          this.broadcast({
             type: 'task:stage_complete',
             timestamp: new Date().toISOString(),
             taskId: item.id,
@@ -2001,7 +2031,7 @@ export class DrainCoordinator {
       const timestamp = new Date().toISOString();
       const stream = type === 'task:stdout' ? 'stdout' : 'stderr';
       const seq = saved ? save(stream, { chunk }, timestamp) : undefined;
-      this.options.multiplexer?.broadcast({
+      this.broadcast({
         type,
         timestamp,
         taskId,
@@ -2018,7 +2048,7 @@ export class DrainCoordinator {
       event: (event) => {
         const timestamp = new Date().toISOString();
         const seq = save('event', { event }, timestamp);
-        this.options.multiplexer?.broadcast({
+        this.broadcast({
           type: 'task:event',
           timestamp,
           taskId,
@@ -2214,7 +2244,7 @@ export class DrainCoordinator {
         reportedApiCostUsd: result.reportedApiCostUsd,
         tokens: this.phaseTokens(result, harness),
         db: this.options.db.getDatabase(),
-        multiplexer: this.options.multiplexer,
+        multiplexer: this.runBroadcaster(),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2222,7 +2252,7 @@ export class DrainCoordinator {
       console.error(
         `[baymax] cost ledger write failed for execution ${executionId} (task ${item.id}, ${phase}): ${message}`,
       );
-      this.options.multiplexer?.broadcast({
+      this.broadcast({
         type: 'task:cost_error',
         timestamp: new Date().toISOString(),
         taskId: item.id,
@@ -2461,7 +2491,7 @@ export class DrainCoordinator {
     const done = await mutatePostPushDone({
       taskFilePath,
       workingDirectory: repositoryPath,
-      multiplexer: this.options.multiplexer,
+      multiplexer: this.runBroadcaster(),
       skipPush: true,
     });
     if (!done.success) {
@@ -2599,7 +2629,13 @@ export class DrainCoordinator {
     if (this.interruption || !this.isActive()) return;
     this.status.state = 'halted';
     this.status.message = message;
-    this.haltEvent = this.options.haltSupervisor.triggerHalt({ ...extra, message, reason, taskId });
+    this.haltEvent = this.options.haltSupervisor.triggerHalt({
+      ...extra,
+      message,
+      reason,
+      taskId,
+      ...this.runFields(),
+    });
     this.persist();
   }
 }

@@ -347,6 +347,10 @@ export interface HaltEventPayload {
   metadata?: Record<string, unknown>;
   /** Set only when re-raising a recorded halt; a new halt is stamped with the current time. */
   timestamp?: string;
+  /** The project of the run the halt holds. */
+  projectId?: string;
+  /** The run the halt holds. */
+  runId?: string;
 }
 
 export interface HaltEvent extends HaltEventPayload {
@@ -370,6 +374,9 @@ export interface HaltResolutionOptions {
   /** What a `clarify` does next, said in its message: the session it continues, or a new one. */
   detail?: string;
   metadata?: Record<string, unknown>;
+  /** The run resolved; an abort of a running or paused run has no halt to take it from. */
+  projectId?: string;
+  runId?: string;
 }
 
 export interface HaltResolutionResult {

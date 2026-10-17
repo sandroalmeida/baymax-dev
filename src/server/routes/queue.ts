@@ -53,6 +53,28 @@ function requestedProjectId(method: string, body: unknown, query: unknown): stri
   return undefined;
 }
 
+/** Why a write to the running queue would disturb the task the run is working on, if it would. */
+function activeTaskRefusal(
+  route: string,
+  params: unknown,
+  body: unknown,
+  activeQueueId: string,
+  items: QueueItemRecord[],
+): string | null {
+  const queueId = (params as { queueId?: string } | undefined)?.queueId;
+  if (route === '/api/queue/:queueId' && queueId === activeQueueId)
+    return 'Cannot remove the task the run is working on';
+  if (route === '/api/queue/:queueId/pipeline' && queueId === activeQueueId)
+    return 'Cannot change the pipeline of the task the run is working on';
+  if (route === '/api/queue/reorder') {
+    const order = (body as { queueIds?: unknown } | undefined)?.queueIds;
+    const from = items.findIndex((item) => item.queueId === activeQueueId);
+    const to = Array.isArray(order) ? order.indexOf(activeQueueId) : -1;
+    if (from !== to) return 'Cannot move the task the run is working on';
+  }
+  return null;
+}
+
 function projectFor(app: Parameters<FastifyPluginAsync>[0], id?: string) {
   if (!app.db) return null;
   const projects = new ProjectStore(app.db.getDatabase());
@@ -98,16 +120,36 @@ async function withDiskStatus(projectPath: string, items: QueueItemRecord[]) {
 }
 
 export const queueRoutes: FastifyPluginAsync = async (app) => {
-  // Only the running project's queue is locked during a run; any other project's may change.
+  // During a run, only the task it is working on is held in place: the rest of the running queue
+  // may change, and the run reads it again for each next task. Other projects' queues are free.
   app.addHook('preHandler', async (request, reply) => {
     if (request.method === 'GET' || !app.drainCoordinator?.isRunning) return;
-    const running = app.drainCoordinator.runningProjectId;
+    const coordinator = app.drainCoordinator;
+    const running = coordinator.runningProjectId;
     const target = projectFor(app, requestedProjectId(request.method, request.body, request.query));
     // A write whose project is unknown reaches its handler, which answers 404.
     if (!target && running) return;
-    if (!running || target?.id === running) {
+    if (running && target?.id !== running) return;
+    // While the run is still starting, its queue waits for the start's checks to finish.
+    const { state } = coordinator.getStatus();
+    if (!running || (state !== 'running' && state !== 'paused')) {
       return error(reply, 409, 'Cannot edit the queue during an active run');
     }
+    // Clearing would take the run's queue away under it, whatever task it is on.
+    if (request.routeOptions.url === '/api/queue') {
+      return error(reply, 409, 'Cannot clear the queue while it runs');
+    }
+    // Between two tasks nothing is held: the run reads the queue again before the next one.
+    const active = coordinator.activeQueueItemId;
+    if (!active) return;
+    const refusal = activeTaskRefusal(
+      request.routeOptions.url ?? '',
+      request.params,
+      request.body,
+      active,
+      new QueueStore(app.db!.getDatabase()).list(running),
+    );
+    if (refusal) return error(reply, 409, refusal);
   });
 
   app.get<{ Querystring: { projectId?: string } }>('/api/queue', async (request, reply) => {

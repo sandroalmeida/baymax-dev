@@ -39,28 +39,31 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   const multiplexer = options?.multiplexer ?? new TerminalMultiplexer(options?.supervisor);
   app.decorate('multiplexer', multiplexer);
 
-  const haltSupervisor = options?.haltSupervisor ?? new HaltSupervisor({ multiplexer });
   if (options?.haltSupervisor && !options.haltSupervisor.hasMultiplexer && multiplexer) {
     options.haltSupervisor.attachMultiplexer(multiplexer);
   }
-  app.decorate('haltSupervisor', haltSupervisor);
+  // Each run's coordinator owns its halt supervisor; one is passed in only when the caller gave it.
+  let coordinator: DrainCoordinator | undefined;
   if (options?.db) {
-    app.decorate(
-      'drainCoordinator',
+    coordinator =
       options.drainCoordinator ??
-        new DrainCoordinator({
-          db: options.db,
-          haltSupervisor,
-          multiplexer,
-          homeLabProbe: options.modelDiscovery?.homelab,
-          claudeConnections: new ClaudeConnectionRegistry(options.modelDiscovery?.claude),
-          // The start check reads the folders align writes.
-          ...(options.skillAlignment?.homeDir
-            ? { skillAlignment: { homeDir: options.skillAlignment.homeDir } }
-            : {}),
-        }),
-    );
+      new DrainCoordinator({
+        db: options.db,
+        ...(options.haltSupervisor ? { haltSupervisor: options.haltSupervisor } : {}),
+        multiplexer,
+        homeLabProbe: options.modelDiscovery?.homelab,
+        claudeConnections: new ClaudeConnectionRegistry(options.modelDiscovery?.claude),
+        // The start check reads the folders align writes.
+        ...(options.skillAlignment?.homeDir
+          ? { skillAlignment: { homeDir: options.skillAlignment.homeDir } }
+          : {}),
+      });
+    app.decorate('drainCoordinator', coordinator);
   }
+  app.decorate(
+    'haltSupervisor',
+    coordinator?.haltSupervisor ?? options?.haltSupervisor ?? new HaltSupervisor({ multiplexer }),
+  );
 
   // Register WebSocket plugin
   app.register(fastifyWebsocket);

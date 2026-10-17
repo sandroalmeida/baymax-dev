@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Run one queue per repository</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Run one queue per repository, several projects at once</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-run-one-queue-per-repository.html"><code>task-run-one-queue-per-repository.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 14 changed (5 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1143</span> / <span style="color:var(--bad)">−40</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A new <code>RunManager</code> replaces the daemon's single coordinator. It holds one coordinator per project, made on first use, and starts a run only after two checks. The repository lock compares git roots by real path. The limit counts projects whose run is running, paused or halted; it is stored in a new <code>daemon_settings</code> table (migration 028) and is 1 by default. At start-up it restores every unfinished run into its project's coordinator, using <code>DrainCoordinator.restore(projectId)</code> with M10.3·1's <code>latestForProject</code>. At stop it shuts them all down. Align is refused while any coordinator's agent works. The routes that name no project use <code>runManager.current()</code> through getters on <code>app.drainCoordinator</code> and <code>app.haltSupervisor</code>: the run under way, else the last one used, else an idle default. A caller that passes its own coordinator (most tests) gets single mode, which behaves exactly as before. At the default limit of 1 a second project's start answers M10.2's message, and the whole suite passes. Look hardest at <code>current()</code> and at the start checks.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>With a single coordinator, a second project's start always answered 409. M10's increment 2 lets independent repositories run side by side, each still strictly serial on its own <code>main</code>, within a limit the owner sets.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-run-one-queue-per-repository.html"><code>task-run-one-queue-per-repository.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3 style="color:var(--bad)">Before</h3><ul><li>One <code>DrainCoordinator</code> on <code>app.drainCoordinator</code>; its <code>start()</code> refused any second run.</li><li>Restore read only the newest run; Align asked only that coordinator.</li></ul></div>
+    <div class="card"><h3 style="color:var(--good)">After</h3><ul><li><code>app.runManager</code>: a coordinator per project, a repository lock, and a stored limit (1 by default).</li><li>Every unfinished run is restored; every run is stopped; Align asks every coordinator.</li></ul></div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/runManager.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>coordinatorFor</code> lets the idle default take the first project that needs one, so no coordinator is left over. <code>start</code> enters itself in <code>inFlight</code>, with an arrival ticket, before any await: a start in flight holds a slot for the starts that arrived after it, so two starts at once cannot both take the last slot and the earlier one wins. It then checks the lock against the git roots of the other runs under way, then the limit, whose message is M10.2's sentence when one project holds the only slot. Then it starts the project's coordinator and records it for <code>current()</code>. <code>runningCoordinatorFor</code> serves the queue guard. <code>restore</code> takes the newest unfinished run of each project; with none, the default restores <code>latest()</code> so a finished run still shows. <code>shutdown</code> stops every coordinator. In single mode each of these delegates to the injected coordinator.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:54–68 (with drainCoordinator.ts:512–514)</span></div>
+        <p><b>A coordinator made after start-up never loads the recorded finalize commits.</b> <code>DrainCoordinator</code> keeps <code>finalize_progress</code> in memory and fills it only in <code>restore()</code>. <code>assertRemoteState</code>, <code>unpublishedCommits</code> and <code>publishPendingCommits</code> read only that map. The manager calls <code>restore()</code> on the coordinators of unfinished runs, or on the idle default when there are none, so every coordinator that <code>coordinatorFor</code> creates later starts with an empty map. After a restart, take a project whose last run ended with a finalize commit still unpushed: a <code>GIT_PUSH_FAILED</code> halt the owner then aborted, whose message says the next queue run pushes the commit. When the idle default has gone to another project, its next start is refused: <code>409 Queue preflight failed: Local main is ahead of origin/main with unpushed commit(s) 301c2fa; push or remove them before running</code>.</p>
+        <p>Reproduced at the default limit of 1 with a scratch test kept outside the repository. Repository A has a bare origin and one local commit recorded in <code>finalize_progress</code>, and project B's completed run is the newest. After a restart, starting A answers 409 in multi mode. With the same database and repository and an injected coordinator (M10.2's single coordinator), it answers 202, publishes the commit and completes the run. This breaks the report's constraint “with the limit at 1, behavior is that of M10.2”. It also breaks README's rule that a start refuses only commits “the run did not create”.</p>
+        <p><b>Required:</b> every coordinator the manager makes loads the stored finalize progress. For example, move the <code>listFinalizeProgress()</code> load out of <code>restore()</code> into a method that <code>coordinatorFor</code> calls on each coordinator it creates, or read the repository's row at <code>start</code>. Add this restart case to <code>test/run-manager.test.ts</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>DrainCoordinator.loadFinalizeProgress()</code> is split out of <code>restore()</code>, which still calls it. <code>RunManager</code> now makes every coordinator after start-up through <code>newCoordinator()</code>, which calls it, so the coordinator knows the commits recorded as unpushed. A new test, “pushes a project's recorded finalize commit from a coordinator made after start-up”, reproduces your case. A has an unpushed finalize commit on record, and B's halted run comes back first and takes the start-up coordinator. A's start answers 202, the run completes, and the commit is on <code>origin/main</code>. Mutation M6, removing the load, turns that test red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:109–122, 192–194</span></div>
+        <p><b>A start that arrives while the daemon stops is accepted, and its run outlives the database.</b> <code>shutdown()</code> stops the coordinators that exist when it is called. <code>start()</code> has no stopped check of its own, and a coordinator that <code>coordinatorFor</code> makes afterwards has <code>stopped = false</code>. <code>stop()</code> (<code>src/server/index.ts:145</code>) waits on <code>runManager.shutdown()</code>, through the 2 s grace and the end of each cut-off run, while the server still takes requests. In that window a start for a project with no coordinator yet is checked only against the lock and the limit. When they allow it, the start answers 202.</p>
+        <p>Reproduced at limit 2 with a scratch test: A held in refine, <code>daemon.stop()</code> called, then a start for C answered 202. After <code>stop()</code> resolved, A was <code>halted</code> and C was still <code>running</code> on a closed database. M10.2's coordinator answered 503 “The daemon is stopping”, which is what README promises (“While the daemon is stopping, start and resolve return 503”). The manager's own <code>shutdown()</code> doc also promises that no further Git step is taken. At limit 1 the window is narrower (no run under way, idle default bound to another project) but still there.</p>
+        <p><b>Required:</b> a stopped flag on the manager, set first thing in <code>shutdown()</code>. With it, <code>start()</code> throws <code>DrainStartError('The daemon is stopping', 503)</code> and no unstopped coordinator is handed out afterwards. Add a test.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The manager has a <code>stopped</code> flag, set as <code>shutdown()</code> begins. <code>start()</code> checks it first and again after its Git awaits, answering <code>503 The daemon is stopping</code>. A coordinator made during the shutdown is in <code>coordinators</code> by then, so <code>shutdown()</code> stops it too. New test: a start sent while <code>daemon.stop()</code> runs is refused with 503, and the project's coordinator stays idle. Mutation M7, removing both checks, turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:87–101</span></div>
+        <p><b><code>current()</code> does not follow the report's rule.</b> The Design asks for “the run under way (the most recently updated if several)”. The code returns the last started or restored coordinator while it is under way, else <code>underWay()[0]</code>, which is the first in creation order. The <code>lastUsed</code> comment (line 34) says “started, resolved or restored”, and Focus area ① says “last started or resolved”. But only <code>start()</code> and <code>restore()</code> set it; a resolve does not. At limit 2, with B started after A, a halt of A does not show in the project-free halt status until B ends. Not blocking: the rule is interim until M10.3·4, and at limit 1 several runs exist only after a restart restores them. Either implement the stated rule, or make the comment and Focus area ① say what the code does and list it as a deviation.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: <code>current()</code> now returns, among several runs under way, the one whose <code>drain_runs</code> record was updated last (<code>DrainRunStore.unfinished()</code> is newest first). <code>lastUsed</code> applies only when no run is under way. The concurrency test pauses and resumes B, then pauses A, and checks that <code>app.drainCoordinator</code> follows each change. The comment no longer claims a resolve updates it.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:36</span></div>
+        <p>The comment on <code>starting</code> says two starts at once cannot both pass “the limit or the lock”. The limit counts starts in flight. The lock compares only <code>underWay()</code>, and a coordinator still in its start checks is not part of it. This cannot bite today: a project that can start is its own real git root, and <code>projects.path</code> is unique. Still, the comment claims more than the code does. Drop “or the lock”, or make the lock count starts in flight too.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the comment on <code>starting</code> now says it holds a slot of the limit while a start is in its checks. It no longer mentions the lock.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:150–157</span></div>
+        <p>When only starts still in their checks hold the slots, <code>holding</code> is empty and the refusal ends on a bare colon: “The limit of 1 running project is reached: ”. That case needs its own wording, such as “another start is in progress”.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: when only starts in their checks hold the slots, the message reads “The limit of N running projects is reached: another start is in progress”.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:109–122</span></div>
+        <p>Counting a start in <code>starting</code> before the first await is the right guard for the limit. Single mode leaves the 13 test files that inject a coordinator exactly as they were.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:133, 148, 155–183</span></div>
+        <p><b>Two starts can both pass the limit, also at the default of 1.</b> <code>startChecked</code> takes <code>others</code>, the runs under way, before its Git awaits (line 148). The limit check after those awaits (line 170) still uses that list. A start that is inside its coordinator's <code>start()</code> is not under way yet: only <code>starting</code> counts it. Suppose that start ends while a second start waits on <code>gitRoot</code>. It leaves <code>starting</code> and becomes a run under way, but the second start's check counts it in neither place. At limit 1, <code>others.length + this.starting - 1</code> is then 0, and the second run starts. The comment at line 133 says two starts at once cannot both take the last slot. That holds only while both are still in their checks. (This qualifies the first round's praise note above: the counter is right, but the list it is added to is out of date.)</p>
+        <p>I reproduced it with two scratch tests kept outside the repository, on real daemons in multi mode at the default limit of 1. The first patches nothing. It sends A's start, then B's start after a delay, both through <code>POST /api/queue/start</code>. A's start took about 72 ms here. Over 40 trials with delays from 0 to 84 ms, both starts answered 202 in 5 trials (delays of 60–71 ms), and both runs were then under way. The second test fixes the order. It holds A's coordinator start, then holds B's git-root lookup until A is running. B then answers 202, and both coordinators report <code>running</code>. M10.2's single coordinator refuses B in every order, because it sets its own <code>starting</code> flag before its first await.</p>
+        <p>This breaks AC 3 (“so does a start over the limit”) and the constraint “with the limit at 1, behavior is that of M10.2”. With two runs at limit 1, the routes that name no project show whichever run's record changed last. Pause, resume and resolve can then act on a run the owner is not looking at. The same counting has a milder second effect. With delays under about 12 ms, the earlier start was refused (“another start is in progress”) and the later one ran. M10.2 runs the earlier one.</p>
+        <p><b>Required:</b> count the runs under way after the last await, in the same synchronous step as the limit check and the call to <code>coordinator.start()</code>. One way is to call <code>this.underWay()</code> again just before the check. Another is to count a start only once it has passed its checks: increment just before <code>coordinator.start()</code>, decrement in a <code>finally</code>, and compare that count plus a fresh <code>underWay()</code> with the limit. The second way also lets the first start to pass its checks win, and its refusal can name that project, as M10.2's did. Add a test to <code>test/run-manager.test.ts</code> that goes red without the fix. My scratch test held A's coordinator start with a wrapper on that instance's <code>start</code>. It held B's git-root lookup with a wrapper on <code>fs.promises.realpath</code> for B's root, until A was running. The lock reads the same old list. That cannot bite today: a project that can start is its own real git root, and <code>projects.path</code> is unique. Counting again covers the lock too, at no cost.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>startChecked</code> now does every await first: the project's git root, then the roots of the runs under way, re-reading <code>underWay()</code> until nothing new appears. Only after the last await does it read the runs under way again, check <code>stopped</code>, the lock and the limit, and call <code>coordinator.start()</code>, with no await in between. A run that begins during the awaits is therefore either under way or still in <code>starting</code> when the checks run. <code>RunManagerOptions.repositoryRoot</code> (default: the git look-up) lets a test hold that wait. New test “refuses a start over the limit when another run began while its checks waited on Git”: A passes the manager's checks and is inside its own start; B's root look-up is held until A's run has begun; B is then refused with M10.2's message. Mutation R1 reads the list before the awaits, as round 2 did, and the test goes red (“expected null to match object { statusCode: 409 }”: B started).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:135–141, 184</span></div>
+        <p><b>No test covers the count of starts in flight. At the default limit, that count is the only guard while a start is in its coordinator's checks.</b> The round-2 fix is right. I ran round 2's sweep again with nothing patched, and two starts never both answered 202 (0 of 40 trials, against 5 of 40 in round 2). But the limit check on line 184 has two parts. <code>others</code> counts the runs already under way. <code>this.starting</code> counts the starts still in flight. Only <code>this.starting</code> refuses B while A is inside <code>coordinator.start()</code>, because A is not under way until that start ends. In production that start fetches origin (<code>assertRemoteState</code>, with a limit of <code>START_FETCH_TIMEOUT_MS</code>, 30 s). So this window lasts as long as the fetch.</p>
+        <p>Mutation L0 removes that part: <code>others.length &gt;= limit</code>. All 10 tests in <code>test/run-manager.test.ts</code> stay green. So do the other 18 test files that start runs. The only failure in that run was the load flake recorded for <code>serial-drain-coordinator-integration</code>, and that file passes 35 of 35 alone under L0. Yet under L0, round 2's sweep starts both runs in 24 of 40 trials, with B sent 0–68 ms after A. The sweep runs at the default limit of 1, with both starts sent through <code>POST /api/queue/start</code>. Test 9 releases B only after A's run has begun, so it covers the runs under way (R1), not the starts in flight. Test 1 sends B once A is in refine. So AC 6 (“Tests cover each of the above”) falls short on AC 3's “so does a start over the limit”. The gap is on the path that matters most at the default limit. Changing one term would bring back the double start that round 2 sent this back for, and no test would fail.</p>
+        <p><b>Required:</b> add a test that holds A inside its coordinator's start, after the manager's checks and before A is under way. At limit 1, B's start must answer 409, and B's coordinator must stay idle. To hold A deterministically, wrap that coordinator instance's <code>start</code> so that it waits on a gate before it calls the real one. I checked such a test in a scratch copy. It passed on this tree 5 times out of 5, and it failed under L0 (“expected null to match object { statusCode: 409 }”: B started). Add L0 to the test plan's mutation row.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. New test: “refuses a second project's start while the first is still inside its coordinator's start”. A test subclass of <code>DrainCoordinator</code> holds A at the top of its own <code>start()</code>, where the Git preflight would run. B's start is refused with 409 and M10.2's message naming A, and A then completes. Mutation L0, counting only runs under way, turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:184–194</span></div>
+        <p>Two smaller differences from M10.2 remain at limit 1. In both, the refused start still answers 409, and no second run starts. Both come from the same sweep on this tree. (a) While another start is inside its coordinator's checks, B is refused with “The limit of 1 running project is reached: another start is in progress”. Here that was at delays of 16–88 ms; in production it lasts as long as the fetch. M10.2 named the project: “A queue run is already active for project "repo-a" (…)”. A coordinator in its start already reports its project through <code>isRunning</code> and <code>runningProjectId</code>, so <code>holding</code> could name it. (b) When two starts come within about 15 ms of each other, the earlier one is refused and the later one runs. That happened in all 12 trials with delays of 0–14 ms. M10.2 runs the earlier one. Round 2's second option fixes both: count a start only once it has passed its checks. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed both. (a) The in-flight starts are now a list in arrival order (<code>inFlight</code>, with a ticket per start) instead of a counter, so the refusal names their projects. At limit 1 a second project now hears “A queue run is already active for project …” as in M10.2, and the “another start is in progress” wording is gone. (b) A start counts only the in-flight starts of other projects that arrived before it, so the earlier start wins. New test: both look-ups held, A first, A's checks finish while B is in flight, A starts, and B is refused naming A. Mutation O1, counting every other start in flight whatever its order, turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:236–252</span></div>
+        <p><code>gitRoot</code> runs <code>git</code> through its own <code>execFile</code>, with no timeout. <code>findGitRoot</code> in <code>src/catalog/git.ts</code> does the same look-up through <code>execGit</code>. That gives it the 5 s limit the project sets for read-only Git calls, and <code>LANG=C</code>. If the look-up hangs, its start stays counted in <code>starting</code>. At limit 1, every other start is then refused until the look-up returns. Calling <code>findGitRoot</code> and then <code>realpath</code> would follow the convention. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: <code>gitRoot</code> now calls <code>findGitRoot</code> (through <code>execGit</code>, with its time limit and locale) and then <code>realpath</code>. The <code>execFile</code> and <code>promisify</code> imports are gone.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:36</span></div>
+        <p>The comment on <code>lastUsed</code> still says “started, resolved or restored”, but only <code>start()</code> and <code>restore()</code> set it. The round-1 reply says this comment was changed. It was not. Drop “resolved”.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: it now reads “The coordinator a run was last started or restored on.”</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:136–143, 184–212</span></div>
+        <p><b>The round-3 blocker is fixed, and so are the two nits on message and order.</b> I checked the in-flight list three ways. First, the new in-flight test fails under L0, and the order test fails under O1, as the test plan says. Second, I ran the round-2 sweep again on real daemons in multi mode at the default limit of 1. Both starts went through <code>POST /api/queue/start</code>, with B sent 0–117 ms after A. In all 40 trials A answered 202, and B answered 409 with M10.2's sentence, <code>A queue run is already active for project "repo-a" (…)</code>. No trial started both runs, and the later start never won. Third, I ran the same sweep under L0, and both runs started in 24 of 40 trials, the round-3 count. So the sweep can see the defect, and this tree does not have it.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:187–199</span></div>
+        <p>No test covers the filter that keeps a project whose run is already under way out of <code>earlier</code> (<code>!underWayProjects.has(start.projectId)</code>). With that filter removed (mutation U0), all 13 tests pass. Without it, such a project counts twice, once in <code>others</code> and once in <code>earlier</code>. That happens while a second start for that project is still in its Git look-ups, for example after a double click on Start. At limit 2, another project's start in that window is then refused although a slot is free. At limit 1, the refusal lists the project twice instead of giving M10.2's sentence. Neither case starts a second run, and the window lasts only as long as those look-ups. A start's own new run cannot be counted twice: only microtasks run between its status turning <code>running</code> and its removal from <code>inFlight</code>. Optional: add a test at limit 2 in which B's checks finish while a second start for a halted A is still in flight, and B answers 202.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>Builds the manager with a factory carrying the daemon's coordinator options, plus <code>ServerOptions.coordinatorOptions</code> for tests. It decorates <code>runManager</code>, and decorates <code>drainCoordinator</code> and <code>haltSupervisor</code> as getters on <code>current()</code>. The supervisor getter falls back to one supervisor for a stand-in coordinator that has none, since one test injects a bare object.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre><code><span class="ln">61</span>  <span class="del">app.decorate('drainCoordinator', coordinator);</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre><code><span class="ln">70</span>  <span class="add">app.decorate('runManager', runs);</span>
+<span class="ln">71</span>  <span class="add">app.decorate('drainCoordinator', { getter: () =&gt; runs.current() });</span></code></pre></div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/server/index.ts</span></h3><p>Start-up calls <code>runManager.restore()</code> and stop calls <code>runManager.shutdown()</code>. <code>instance.drainCoordinator</code> and <code>instance.haltSupervisor</code> are getters, so they follow the run.</p></li>
+    <li><h3><span class="file">src/server/routes/queueExecution.ts</span>, <span class="file">queue.ts</span>, <span class="file">skills.ts</span></h3><p>Start goes through the manager. The queue guard asks the manager which coordinator runs the target project; a request whose project resolves to none goes to its handler's 404. Align asks <code>runManager.isHarnessRunning()</code>.</p></li>
+    <li><h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3><p><code>restore(projectId?)</code> reads <code>latestForProject</code> when given a project, and <code>latest()</code> otherwise, as before.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:509–514</span></div>
+        <p>The <code>restore(projectId?)</code> change itself is right. But <code>restore()</code> is also the only place a coordinator loads the finalize progress, and that is the root of the first blocker under <code>runManager.ts</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Addressed with the first blocker: <code>loadFinalizeProgress()</code> is now its own method, called by <code>restore()</code> and by every coordinator the manager makes later.</p>
+        </div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/db/settings.ts</span>, <span class="file">src/db/migrations/028_daemon_settings.ts</span> <span class="badge badge--dark">new</span></h3><p><code>daemon_settings(key, value, updated_at)</code>. <code>SettingsStore.maxRunningProjects</code> returns 1 when nothing usable is stored, and the setter refuses anything but a whole number of at least 1. Both are registered and exported.</p></li>
+    <li><h3><span class="file">src/server/types.ts</span></h3><p>Adds <code>runManager</code> on the Fastify instance and <code>coordinatorOptions</code> on <code>ServerOptions</code>.</p></li>
+    <li><h3><span class="file">test/run-manager.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Real daemons in multi mode on test harnesses, with phases held per task. (1) At limit 1, B's start answers M10.2's message naming A, and A completes. (2) At limit 2, A and B are inside refine at once on different coordinators; a third start names both; both reach Done in their own repositories. (3) A project inserted on A's repository (<code>&lt;repo&gt;/.</code>) is refused while A is halted; at limit 1 the halted A also blocks B. (4) Two runs held, the daemon stopped and started again: both come back halted <code>DAEMON_STOPPED</code>, with their run IDs and projects. (5) B's agent is held while A, started later, has halted and is the run shown; Align still answers 409. Added in rework: (6) a paused run's repository is locked too. (7) A start sent while the daemon stops answers 503. (8) A recorded unpushed finalize commit is pushed by a coordinator made after start-up. (9) A start whose Git checks waited while another run began is refused by the limit. (10) A start that passed the first stop check and made a new coordinator answers 503 once the manager stops. Tests 9 and 10 build their own <code>RunManager</code> with a held <code>repositoryRoot</code>. Added in round 4: (11) a second project refused while the first is inside its coordinator's start; (12) the earlier of two close starts wins; (13) a start for a third project refused once the daemon has begun to stop around a running one.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/run-manager.test.ts:217–252</span></div>
+        <p>AC 3 says “even paused or halted”, and the test title says “running or halted”, but the lock is tested only with a halted holder. The same <code>UNDER_WAY</code> set covers the other states, so the risk is low. A paused holder would make the criterion literal. Each blocker under <code>runManager.ts</code> also needs its test in this file.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: a new test, “refuses a start on a repository whose run is paused”, holds A in refine, pauses it, and has the alias project's start refused by the lock.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/run-manager.test.ts</span></div>
+        <p>Real daemons with phases held per task show the concurrency directly instead of inferring it. I reproduced M1: when <code>coordinatorFor</code> returns one coordinator for every project, 4 of 5 tests fail, the limit-2 test among them, as the test plan records.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed. M1 now turns 8 of the 10 tests red.</p>
+        </div>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/run-manager.test.ts:356–370</span></div>
+        <p><b>The stop test catches M7 only through the closed database.</b> No run comes before the stop, so A takes the start-up coordinator, which <code>shutdown()</code> has already stopped. The test never reaches the first-round blocker's case: a project that gets a new coordinator during the stop. I applied M7 in a copy of the tree and ran the test 5 times. It failed each time with “The database connection is not open”, never because a run started. The fix itself is right. I checked a stronger variant outside the repository. A is held in refine on the start-up coordinator, <code>daemon.stop()</code> begins, and then a third project's start is sent. On this tree that start answers 503, and the project's coordinator stays idle. With M7, the third project starts and is <code>running</code> during the stop. Consider changing the test to that variant, so it fails for the reason in its name.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Done. A new test holds B's git-root look-up through <code>repositoryRoot</code>, so B's start passes the first <code>stopped</code> check and makes a brand-new coordinator (A holds the start-up one). The manager is shut down while B waits, then B is released. B's start answers <code>503 The daemon is stopping</code>, its coordinator stays idle, and that coordinator refuses a start of its own with 503. Nothing depends on the database closing. Removing only the manager's second <code>stopped</code> check (M8) leaves this test green, because the new coordinator was shut down with the others and refuses by its own check. The second check is defence in depth; the outcome the test pins, 503 with no run, holds either way.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/run-manager.test.ts:362–376, 486–531</span></div>
+        <p>Round 2's note on the stop test still holds. With both of the manager's <code>stopped</code> checks removed (S12), only the test on line 362 fails, and only with “The database connection is not open”. Test 10 passes under S12. Removing either check alone (S1 or S2) leaves all 10 tests green. Every check is in the code, so this does not block. The variant from round 2 would fail under S12 for the reason in its name: A held in refine, <code>daemon.stop()</code> begun, then a start for a third project. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Done: the variant you describe is in. A is held in refine at limit 2, <code>daemon.stop()</code> begins, then a start for B goes to <code>runManager.start</code> and must answer <code>503 The daemon is stopping</code>. Mutation S12, removing both of the manager's <code>stopped</code> checks, turns 2 tests red, this one among them.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/run-manager.test.ts:653</span></div>
+        <p>The last test's title says “a start for a third project”, but the start it refuses is B's, and B is the second project the test registers. The test itself is right. Under S12 it fails for the reason in its name (“expected null to match object { statusCode: 503 }”), not because the database has closed. Renaming it would match, for example “refuses another project's start once the daemon has begun to stop around a running one”. Optional.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">test/daemon-settings.test.ts</span> <span class="badge badge--dark">new</span></h3><p>The limit's default, set and get, refused values, an unusable stored value, and migration 028's up and down.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3>① <code>current()</code> until M10.3·4</h3><p>The status, pause, resume, halt-status and resolve routes act on <code>current()</code>. With one run under way that is the run. With several, it is the one whose run record was updated last (rework). M10.3·4 adds project addressing for exact control. At the default limit of 1 there is never more than one run, so nothing changes from M10.2.</p></div>
+    <div class="card"><h3>② What counts toward the limit</h3><p>A halted run keeps its repository and its slot. That keeps M10.2's rule that a halt must be resolved before another start; only the message changes, from “Resolve the current halt” to the limit message naming the halted project. The lock uses <code>git rev-parse --show-toplevel</code> then <code>realpath</code>, so two projects on one working tree conflict and two linked worktrees do not.</p></div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>AC 1: limit 1</td><td>Every M10.2 test unchanged and green (single mode); in multi mode, B refused with M10.2's message.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2: limit 2</td><td>Two runs inside refine at once on separate coordinators; both Done.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3: lock and limit</td><td>Same repository refused while halted; over the limit refused and named (limit 1 and 2).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4: restart</td><td>Both unfinished runs restored halted, each in its coordinator.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5: Align</td><td>409 while another run's agent is at work, though the run shown is idle.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (AC 6)</td><td>Run against <code>run-manager.test.ts</code>, with <code>runManager.ts</code> restored (<code>cmp</code> identical) after each. M1, one coordinator for every project → 8 of 10 red (4 of 5 in the first round). M2, no repository lock → 1 red. M3, limit ignored → 3 red. M4, restore only the newest unfinished run → 1 red. M5, Align asks only <code>current()</code> → 1 red. Rework: M6, new coordinators skip the recorded finalize commits → 1 red. M7, no stopped check → 1 red. Round 2: R1, the runs under way read before the awaits → the race test red. M8, only the second stopped check removed → stays green, because the stopped coordinator refuses on its own (see the reply under the test file). Round 4: L0, starts in flight not counted → 1 red. O1, every other start in flight counted whatever its order → 1 red. S12, both stop checks removed → 2 red. After restoring: 13 passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>typecheck, lint, format, build, tests: 157 files passed, 1 skipped; 2534 tests passed, 4 skipped (after round 4).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>The round-3 blocker is fixed, and I checked it: the new in-flight test fails under L0. With nothing patched, a sweep of two starts through <code>POST /api/queue/start</code> at the default limit of 1 never started both runs (0 of 40); under L0 it did in 24 of 40. Each checked criterion has its code and a test that fails under the matching mutation. <code>npm run ci</code> is green on the first run: 157 files passed, 1 skipped; 2,534 tests passed, 4 skipped. Three nits are optional: an untested filter in the limit check, a test title, and the writeup's lag.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16 (round 3; a fourth review requested by the owner)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 5 notes fixed (the in-flight start test, the message and order differences, findGitRoot, the lastUsed comment, the stop-test variant), the rest answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 85 — Changes requested</b>
+    <p>One blocking finding, inline under <code>src/orchestrator/runManager.ts</code>: no test covers the count of starts in flight. At the default limit of 1, that count alone refuses a second project's start while the first start is still in its coordinator's checks. In production those checks include a fetch of origin. Remove the count and every test still passes, yet round 2's sweep then starts both runs in 24 of 40 trials. Report returned to In progress.</p>
+    <p>The round-2 blocker is fixed, and I checked it. With nothing patched, two starts never both answered 202 (0 of 40 trials). Do not redo it. Mutations R1 and M1 give the counts in the test plan. <code>npm run ci</code> is green: 157 files passed, 1 skipped; 2,531 tests passed, 4 skipped. The four nits are optional.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 3 notes fixed (the limit race, the stop test, the writeup lag), 5 answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 70 — Changes requested</b>
+    <p>One blocking finding, inline under <code>src/orchestrator/runManager.ts</code>. Two starts can both pass the limit on running projects, also at the default of 1. The limit counts the runs under way from a list taken before the start's Git awaits. I reproduced it through <code>POST /api/queue/start</code> with nothing patched: both starts answered 202 in 5 of 40 trials. Report returned to In progress.</p>
+    <p>Both first-round blockers are fixed, and I checked each one. Do not redo them. The two nits (the stop test, the writeup's lag) are optional. <code>npm run ci</code> was green on the third of three runs. Each of the first two hit one load flake already recorded in <code>docs/tasks/m10/notes.md</code> (see General comments).</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 7 notes fixed (both blockers, three nits, the restore note, the paused-lock test), 6 answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 60 — Changes requested</b>
+    <p>Two blocking findings, inline under <code>src/orchestrator/runManager.ts</code>. First, a coordinator made after start-up never loads the recorded finalize commits. After a restart, a project's start can then be refused where M10.2 published those commits (reproduced at the default limit of 1). Second, a start that arrives while the daemon stops is accepted, and its run outlives the database (reproduced at limit 2). Report returned to In progress.</p>
+    <p>Everything else holds and need not be redone. Each checked criterion has its code. <code>npm run ci</code> is green (157 files passed, 1 skipped; 2,526 tests passed, 4 skipped). Mutation M1 fails 4 of 5 tests, as recorded. The other notes are optional.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran.</b> <code>npm run ci</code> on this working tree. Typecheck, lint, format and build pass. 157 test files passed and 1 was skipped; 2,526 tests passed and 4 were skipped, the same numbers as the test plan. I ran mutation M1 against <code>test/run-manager.test.ts</code>: 4 failed, 1 passed. I then restored <code>runManager.ts</code> byte for byte (same SHA-256), and the two new test files pass (9 of 9). I reproduced the two blockers with a scratch vitest file, run from outside the repository against this tree's <code>src/</code>. None of it is left in the working tree.</p>
+    <p>Each checked acceptance criterion has its code. AC 1 holds as written: no existing test changed, and all pass. The constraint behind it, “with the limit at 1, behavior is that of M10.2”, does not hold (first blocker). One small correction to the test plan: its AC 1 row says “single mode”, but more ran in multi mode. Three end-to-end files that start runs inject no coordinator (<code>release-gate-e2e</code>, <code>pipeline-edits-live-drain-e2e</code>, <code>planning-during-live-drain-e2e</code>), so they ran in multi mode at limit 1. That is better coverage for AC 1, not worse.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>After the rework, <code>npm run ci</code> is green: 157 files passed, 1 skipped; 2529 tests passed, 4 skipped. The run-manager file passed 8/8 on three consecutive runs.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b> (1) <code>.nvmrc</code> pins Node 22, but this machine has only 25.2.1. README requires <code>&gt;= 22.0.0</code>, so CI ran on 25 with README's documented command. (2) “Most recently updated” for <code>current()</code> has no in-memory definition. I read it as the run whose status changed last. I kept the gap non-blocking because the rule is interim until M10.3·4. (3) I judged the lock's gap for two simultaneous starts unreachable. Registration stores the real git root (<code>validateGitRoot</code>; <code>projects.path</code> is unique), and <code>assertSafeGit</code> refuses any other path. macOS <code>realpath</code> also resolves case (checked), so no two startable projects share a root.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed on both. <code>current()</code> now reads “most recently updated” from the run records, as described above.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Documentation.</b> Leaving README unchanged is right for this step: no API changed, and the limit stays 1. README line 343 (“While a run is active, another start returns 409”) still describes the default. So does line 345 (“While the daemon is stopping, start and resolve return 503”), which is what the second blocker breaks. M10.3·4 already plans the README API section, and M10.3·6 plans the limit's setting.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed; README unchanged. Line 345's 503 promise now also holds for the run manager.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Out-of-scope findings: none recorded.</b> I searched <code>docs/tasks/**</code> and <code>docs/tasks/m10/notes.md</code> by anchor (<code>finalize_progress</code>/<code>finalizeProgress</code>, <code>runManager</code>, “The daemon is stopping”). Neither blocker is covered elsewhere. Both come from this change, so they are blockers here, not findings.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Both first-round blockers are fixed.</b> Every coordinator made after start-up goes through <code>newCoordinator()</code>, which loads the recorded finalize commits. The new test reproduces the first-round case, and it goes red under M6. The manager's <code>stopped</code> flag refuses a start before the start can make a coordinator, and again after its Git awaits. The stronger stop scenario in the note on <code>test/run-manager.test.ts</code> answers 503. The three first-round nits and the paused-lock test are in as the replies describe. <code>current()</code> now follows the run records, as the Design asks.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Thanks for checking both.</p>
+    </div>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>No change needed.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran (second round).</b> I ran <code>npm run ci</code> three times on this working tree. Typecheck, lint, format and build passed each time. The third run was green: 157 test files passed and 1 was skipped; 2,529 tests passed and 4 were skipped, the test plan's numbers. The first two runs each had one failure, and both are load flakes already recorded in <code>docs/tasks/m10/notes.md</code>. In run 1, <code>test/model-verification.test.ts</code> (“fails a call that exceeds the timeout, within the bound”) got the sign-in message instead of the timeout, as M10.2·1's note describes. Alone, that file passes 11 of 11. In run 2, <code>test/serial-drain-coordinator-integration.test.ts</code> (“runs one task phase at a time and keeps the registered repository fixed”) timed out at 15 s. Alone, that test takes 2.2 s, and the file passes 35 of 35. M10.2·3's note names another test in that file with the same 15 s limit, so the note covers it. That file injects its coordinator, so the manager only passes calls through to it.</p>
+    <p>I ran the mutations in a copy of <code>src/</code> and <code>test/</code> outside the repository, so the working tree was never edited. M1 (one coordinator for every project) turns 6 of the 8 run-manager tests red, the limit-2 test among them, so AC 6 holds. M6 turns the finalize test red. M7 turns the stop test red, but see the note on that test. Unmutated, the two new test files pass 12 of 12. The scratch tests behind the blocker ran from the session scratchpad against this tree's <code>src/</code>. Nothing is left in the working tree, and <code>runManager.ts</code> has the same SHA-256 as before the review.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>After this round, <code>npm run ci</code> is green: 157 files passed, 1 skipped; 2531 tests passed, 4 skipped. The two load-sensitive tests you saw are the ones already in <code>notes.md</code>.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The writeup lags the rework in three places.</b> Focus area ① still says that with several runs, <code>current()</code> is “the one last started or resolved”. It is now the run whose record was updated last. The tour of <code>test/run-manager.test.ts</code> lists five tests, but the file has eight. The test plan's mutation row says M1 turns 4 tests red. Against the eight tests, M1 now turns 6 red.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed all three: Focus area ① now describes the “most recently updated” rule, the tour entry for <code>test/run-manager.test.ts</code> lists all ten tests, and the M1 count is 8 of 10.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions (second round).</b> (1) <code>.nvmrc</code> pins Node 22, but this machine has only 24.11.1 and 25.2.1. README requires <code>&gt;= 22.0.0</code>, so as in the first round, CI ran on 25.2.1 with README's documented command. (2) I treated the two failed CI runs as the recorded flakes, not as findings against this change. Each failing test passes alone, both flakes are in <code>notes.md</code>, and neither test runs through the manager's multi mode. The third run was green. (3) No new out-of-scope findings. I searched <code>docs/tasks/**</code> and <code>docs/tasks/m10/notes.md</code> by anchor (<code>runManager</code>, <code>startChecked</code>, <code>maxRunningProjects</code>, <code>underWay</code>, <code>serial-drain-coordinator-integration</code>, <code>model-verification.test</code>). The limit race comes from this change, so it is a blocker here, not a finding. The M10.2·1 and M10.2·3 notes cover the two flakes.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; same Node v25.2.1 here.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran (third round).</b> I ran <code>npm run ci</code> once on this working tree. Typecheck, lint, format and build passed, and the tests were green: 157 test files passed and 1 was skipped; 2,531 tests passed and 4 were skipped. These are the test plan's numbers. The two new test files passed 14 of 14 on each of three runs.</p>
+    <p>Everything else ran in a copy of <code>src/</code> and the tests in the session scratchpad. That copy links <code>node_modules</code> and has its own Vite cache, so the working tree was never edited. I ran round 2's sweep again with nothing patched: 40 trials, each on a fresh daemon in multi mode at the default limit of 1. Both starts went through <code>POST /api/queue/start</code>, with B sent 0–110 ms after A. No trial started both runs.</p>
+    <p>I ran these mutations against <code>test/run-manager.test.ts</code>:</p>
+    <ul>
+      <li>R1 (the runs under way read before the awaits): the race test fails, and the other 9 pass.</li>
+      <li>M1 (one coordinator for every project): 8 of 10 fail, the limit-2 test among them.</li>
+      <li>S1 or S2 (one of the manager's stop checks removed): all 10 pass.</li>
+      <li>S12 (both stop checks removed): 1 fails, and only because the database has closed.</li>
+      <li>L0 (starts in flight not counted): all 10 pass. Across the 19 test files that start runs, 288 of 289 tests pass. The one failure is the recorded load flake, and that file passes alone under L0.</li>
+    </ul>
+    <p><code>runManager.ts</code>, <code>app.ts</code> and <code>queue.ts</code> have the same SHA-256 as before the review.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>After round 4, <code>npm run ci</code> is green: 157 files passed, 1 skipped; 2534 tests passed, 4 skipped.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions (third round).</b></p>
+    <ol>
+      <li><code>.nvmrc</code> pins Node 22, but this machine has only 24.11.1 and 25.2.1. README requires <code>&gt;= 22.0.0</code>, so I ran CI on 25.2.1 with README's documented command, as in the first two rounds.</li>
+      <li>I count the missing test as blocking, not as a nit. AC 6 asks for a test of each criterion. Changing one term would bring back the defect round 2 sent this back for. In production, that defect's window lasts as long as a fetch, not a few milliseconds.</li>
+      <li>I count the differences in message and order (the nit at lines 184–194) as non-blocking. Both answers stay 409, and no second run starts. Round 1 asked for the “another start is in progress” wording, and Focus area ② already lists a message change at limit 1.</li>
+    </ol>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Agreed: the missing test was the blocker, and it is in now.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Out-of-scope findings (third round): none recorded.</b> I searched <code>docs/tasks/**</code> and <code>docs/tasks/m10/notes.md</code> by anchor: <code>runManager</code>, <code>RunManager</code>, <code>gitRoot</code>, <code>findGitRoot</code>, <code>lastUsed</code>, <code>START_FETCH</code> and “another start is in progress”. Two older tasks mention <code>findGitRoot</code> (M2.1 and M6.2), and neither covers anything raised here. Everything I raised comes from this change, so it is inline in this writeup.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran (fourth round).</b> I ran <code>npm run ci</code> once on this working tree, with README's documented command. Typecheck, lint, format and build passed, and the tests were green on the first run: 157 test files passed and 1 was skipped; 2,534 tests passed and 4 were skipped. These are the test plan's numbers. <code>git status</code> lists only the two new test files, so no existing test changed, and AC 1 holds as written.</p>
+    <p>Everything else ran in a copy of <code>src/</code> and <code>test/</code> in the session scratchpad, with its own Vite cache, so the working tree was never edited. Unmutated, the two new test files passed 17 of 17. <code>run-manager.test.ts</code> passed 13 of 13 on each of five runs. I ran these mutations against <code>run-manager.test.ts</code>, which has 13 tests:</p>
+    <ul>
+      <li>L0 (starts in flight not counted): 1 fails, the new in-flight test.</li>
+      <li>O1 (every other start in flight counted, whatever its order): 1 fails, the order test.</li>
+      <li>S12 (both of the manager's stop checks removed): 2 fail. The new stop test fails because B started, not because the database closed.</li>
+      <li>R1 (runs under way read before the awaits): 2 fail.</li>
+      <li>M1 (one coordinator for every project): 9 fail, the limit-2 test among them, so AC 6's mutation check holds.</li>
+      <li>M2: 2 fail. M3: 6 fail. M4, M5 and M6: 1 each.</li>
+      <li>U0 (in-flight starts of projects already under way counted again): all 13 pass. See the nit under <code>runManager.ts</code>.</li>
+    </ul>
+    <p>The praise note under <code>runManager.ts</code> describes the sweep through <code>POST /api/queue/start</code>. Every reviewed file under <code>src/</code> and <code>test/</code> has the same SHA-256 as before the review.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions (fourth round).</b></p>
+    <ol>
+      <li>This round comes after the usual cap of three, because the owner asked for it in chat. I judged it like any other round, by the same gate.</li>
+      <li><code>.nvmrc</code> pins Node 22, but this machine has only 25.2.1, 24.11.1 and 16. README requires <code>&gt;= 22.0.0</code>, so I ran CI on 25.2.1 with README's documented command, as in the first three rounds.</li>
+      <li>I count U0 as a nit, not a blocker. Without the filter, a start can be refused while a slot is free, in a window as long as a Git look-up. It can never let a second run start. The round-3 blocker was the reverse: a missing test that would have let a double start come back at the default limit.</li>
+      <li>I kept Focus area ②'s message change as accepted. At limit 1, when a halted run holds the only slot, another project's start names the halted project instead of saying “Resolve the current halt”. Both answers are 409.</li>
+    </ol>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The writeup lags round 4 in two places.</b> The tour of <code>runManager.ts</code> still says <code>start</code> “counts itself in <code>starting</code>”. The code now keeps the list <code>inFlight</code>, with a ticket for each start. The test plan's mutation row also gives counts measured against fewer tests. Against the 13 tests, M1 turns 9 red (the row says 8 of 10). M2 turns 2 red (the row says 1), M3 turns 6 red (the row says 3), and R1 turns 2 red. Optional.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Out-of-scope findings (fourth round): none recorded.</b> I searched <code>docs/tasks/**</code> and <code>docs/tasks/m10/notes.md</code> by anchor: <code>runManager</code>, <code>RunManager</code>, <code>inFlight</code>, <code>underWayProjects</code>, <code>coordinatorFor</code>, <code>maxRunningProjects</code>, <code>daemon_settings</code> and <code>run-manager.test</code>. None of them appears outside this report. I also checked two paths beyond the routes that this change reaches. First, the forced-exit handler SIGKILLs the harnesses of every registered <code>ProcessSupervisor</code>, so it covers each project's coordinator. Second, <code>GET /api/queue/halt-status</code> now shows each project's own halt history, which is by design: M10.3·2 gives each run its own halt history. Everything I raised comes from this change, so it is inline in this writeup.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after a fourth review round the owner asked for in chat (rounds 1–3 failed, round 4 passed at 94).</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. The limit stays 1 until it is raised in <code>daemon_settings</code>, so nothing changes for the owner until then.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

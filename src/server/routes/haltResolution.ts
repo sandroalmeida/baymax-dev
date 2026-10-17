@@ -25,7 +25,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
    * Returns current halt condition, details of the active halt (if any), and total halt count.
    */
   app.get('/api/queue/halt-status', async (_request: FastifyRequest, reply: FastifyReply) => {
-    const haltSup = app.haltSupervisor ?? supervisor;
+    const haltSup = app.drainCoordinator?.haltSupervisor ?? app.haltSupervisor ?? supervisor;
     const currentHalt = haltSup.currentHalt ?? null;
     return reply.status(200).send({
       data: {
@@ -52,7 +52,8 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
       }>,
       reply: FastifyReply,
     ) => {
-      const haltSup = app.haltSupervisor ?? supervisor;
+      // The supervisor of the run being resolved: with a coordinator, its own.
+      const haltSup = app.drainCoordinator?.haltSupervisor ?? app.haltSupervisor ?? supervisor;
       const body = request.body;
 
       if (!body || typeof body !== 'object' || Array.isArray(body)) {

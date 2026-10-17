@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Prove planning during a live drain</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Prove planning another project during a live drain</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-prove-planning-during-a-live-drain.html"><code>task-prove-planning-during-a-live-drain.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 2 changed (1 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+311</span> / <span style="color:var(--bad)">−1</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>One new end-to-end test runs the owner's scenario on the real daemon, with only the agent CLIs faked, as in #M7.4·1. Project A starts with four tasks. While A·1's first review is held, the owner selects project B, stages B's two tasks, and adds A·5 to A's running queue. The run then halts on A·2 while B is still selected. The owner retries from B, the run finishes, and the owner comes back to A. All five of A's tasks are Done on A's <code>origin</code>, in queue order. B's queue holds its two tasks, untouched. The run status, the halt status and every run frame name A and the same run ID. No production code changes. The test takes about 20 s.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>Increment 1 of M10 (M10.2·1 to M10.2·5) is done when this scenario works end to end, not only in each unit's tests.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-prove-planning-during-a-live-drain.html"><code>task-prove-planning-during-a-live-drain.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul><li>Each piece was tested on its own; nothing ran the whole scenario on the real daemon.</li></ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul><li><code>npm test</code> runs it, with every step through the HTTP API and the run's frames read from the real WebSocket.</li></ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">test/planning-during-live-drain-e2e.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The setup follows <code>pipeline-edits-live-drain-e2e.test.ts</code>: fake <code>claude</code>/<code>codex</code> shims on a test-only <code>PATH</code> (checked with <code>defaultFingerprint</code>), skills aligned into a test-only agents home, and writing modes set. A has five reports and a bare origin; B has two and no remote. The control starts as <code>{ reviews: [95×5], block: 'review' }</code>. While A·1's review is blocked: activate B, stage B·1 and B·2, stage A·5 on A, and check A's queue order. Then the control is rewritten with <code>outcomes.refine.keepBadge</code> and A·1 is released, so A·2's refine leaves its badge and the run halts (<code>STATUS_UNCHANGED</code>) with B still active. The halt status (top level and <code>currentHalt</code>) and the <code>task:halt</code> frame name A and the run. With the control restored, a retry from B finishes the run, and A is activated again.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">const finalized = frames</span>
+<span class="add">  .filter((frame) =&gt; frame.type === 'task:stage_start' &amp;&amp; frame.data?.phase === 'finalize')</span>
+<span class="add">  .map((frame) =&gt; frame.taskId);</span>
+<span class="add">expect(finalized).toEqual(A_TASKS);</span>
+<span class="add">for (const id of A_TASKS) {</span>
+<span class="add">  expect(git(remote, ['show', `main:docs/tasks/${fileOf(id)}`])).toMatch(</span>
+<span class="add">    /&lt;b&gt;Status&lt;\/b&gt; &lt;span class="badge[^"]*"&gt;Done&lt;/,</span>
+<span class="add">  );</span>
+<span class="add">}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/planning-during-live-drain-e2e.test.ts:242</span></div>
+        <p><b>The test reads the halt frame before the socket has delivered it, and fails about one run in ten.</b> Line 226 waits for the halt through <code>GET /api/queue/execution</code>, which is an in-process <code>inject</code>. The coordinator's <code>halt()</code> sets the state to <code>halted</code> and broadcasts <code>task:halt</code> in the same synchronous step (<code>src/orchestrator/drainCoordinator.ts</code>, <code>halt()</code> → <code>src/orchestrator/haltSupervisor.ts</code>, <code>triggerHalt()</code>). The frame only lands in <code>frames</code> after the real WebSocket client reads it off the socket. The two <code>inject</code> calls at lines 227 and 233 don't guarantee the event loop polls the socket before line 242 runs. I ran the unchanged file alone ten times. Nine runs passed, in 21–23 s each. One failed here with <code>expected undefined to match object { taskId: 'A·2', …(2) }</code> at 242:64. A mutation run failed the same way at the same line, and its change could not cause it: it only changes which tasks the run picks, and A·1 and A·2 are picked as before. All of that run's halt-status assertions before line 242 passed. So AC 4's frame check is nondeterministic, and AC 5 (“<code>npm run ci</code> passes”) does not hold reliably. The release gate already handles this race and says why in a comment: “The halt frame travels over the socket, so it can land just after the run reads as halted.” It waits for the frame before reading it (<code>test/release-gate-e2e.test.ts</code> lines 418–421 and 484). <b>Required:</b> before line 242, add <code>await waitFor(() =&gt; frames.some((frame) =&gt; frame.type === 'task:halt'));</code>, as the release gate does. The end-of-run frame reads at lines 273 and 286 need no change. They look at frames sent well before the run reads as completed, with finalize's Git work and several file reads in between, and they never failed in my runs. The halt frame is the only one sent in the same step as the state the test waits on.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: before the frame assertion the test now waits for it, <code>await waitFor(() =&gt; frames.some((frame) =&gt; frame.type === 'task:halt'))</code>, as <code>release-gate-e2e.test.ts</code> does. Run alone six times after the fix: 6 passed. Full <code>npm run ci</code> green.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/planning-during-live-drain-e2e.test.ts:224</span></div>
+        <p><b>The halt comes from a real halt path, and the assertions are exact.</b> Rewriting the control file while A·1's review is held makes A·2's refine leave its badge. The coordinator's own disk-transition check then raises <code>STATUS_UNCHANGED</code>, not a test-only hook. The fake CLI reads the control file on every call (<code>test/helpers/fakeHarnessCli.mjs</code> line 100). A·1's blocked review had already read the old file, so only later phases see the change. I reproduced both mutation checks from the Test plan in place, restoring the file byte for byte after each. E1, in my form (<code>nextWaitingItem</code> skips an item that was neither snapshotted nor checked at the start), went red at line 276 with <code>['A·1', 'A·2', 'A·3', 'A·4']</code>. E2 (<code>halt()</code> without <code>...this.runFields()</code>) went red at line 235. The wait at line 262 after the retry is also safe: <code>resolve()</code> sets the state to <code>running</code> before it answers 200 (<code>drainCoordinator.ts</code> line 961), so the wait cannot see the old <code>halted</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>No change needed.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/planning-during-live-drain-e2e.test.ts:294</span></div>
+        <p><b>Optional: check that B's queue items were never snapshotted.</b> AC 2 says B's tasks are “untouched by A's run”. The test shows that no frame names a B task, that B's tree is clean and that B's reports are still Open. The queue has one more sign: a run copies <code>pipelineSnapshot</code> onto an item when it first starts work on it (<code>src/db/queue.ts</code>, <code>QueueItemRecord</code>). A run that snapshotted B's items without running them would pass today. One assertion covers it: read B's items once, and check that none has a <code>pipelineSnapshot</code> beside the ID check.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Done: the test now reads B's queue items and expects none with a <code>pipelineSnapshot</code>.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/planning-during-live-drain-e2e.test.ts:264</span></div>
+        <p><b>Optional: make the “throughout” check name the read that failed.</b> <code>expect(seen.every(…)).toBe(true)</code> only reports “expected false to be true”. Line 286 does it the useful way for frames: filter to the offenders and expect <code>[]</code>. Doing the same with <code>seen</code> would show which status read named another project or run.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Done: the check is now <code>expect(seen.filter((status) =&gt; status.projectId !== projectA || status.runId !== runId)).toEqual([])</code>, so a failure lists the offending reads.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/planning-during-live-drain-e2e.test.ts:243</span></div>
+        <p><b>Second review: the fix closes the race by construction.</b> The frame read at line 244 now runs only after a <code>task:halt</code> frame is in <code>frames</code>, so it can no longer read <code>undefined</code>. The run raises one halt, so the first <code>task:halt</code> frame is the one the test means. The wait cannot hide a frame that never comes: it throws after 60 s and the test still fails. I ran the file alone ten times: ten passed, in 17.2–21.1 s each. I then ran four copies at once, three times each: all twelve passed. The full <code>npm run ci</code> passed too.</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/planning-during-live-drain-e2e.test.ts:301</span></div>
+        <p><b>Second review: the checks the Test plan does not mutate can fail too.</b> <code>mapRow</code> (<code>src/db/queue.ts</code>) sets <code>pipelineSnapshot</code> only on an item that has one, and <code>GET /api/queue</code> sends the record as it is. To show the new B check is not empty, I pointed its read at project A for one run. It went red at 301:74 and listed all five of A's items. For AC 3, I made <code>GET /api/queue/execution</code> report the selected project in place of the run's (<code>src/server/routes/queueExecution.ts</code>). It went red at 218:27, with B's ID where A's was expected. I restored both files and checked each against its copy from before.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">test/skill-start-check.test.ts</span></h3><p>Rework: the M10.2·5 test gets a <code>20_000</code> limit like its neighbours; it timed out under full-suite load in the review's CI run.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① How the halt is raised</h3>
+      <p>The fake CLI reads its control file on every call, so rewriting it while A·1 is held changes only later phases. A·1's refine has already run, so the first phase it affects is A·2's refine, which leaves the badge and halts as <code>STATUS_UNCHANGED</code>. That is a real halt path of the run, not a test-only one.</p>
+    </div>
+    <div class="card">
+      <h3>② “Throughout”</h3>
+      <p>Every execution-status read after the switch to B is collected (<code>seen</code>): while running, at the halt, while polling to completion. Each one names A and the same run ID. Every <code>task:*</code> frame of the run carries both too.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1</td><td>Finalize order A·1…A·5; each report Done on A's origin; A's tree clean and level with origin.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2</td><td>B's queue is B·1, B·2; no frame for a B task; B's reports still Open and its tree clean.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3</td><td>Every status read after the switch names A and the run.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4</td><td>Halt status (top level and <code>currentHalt</code>) and the <code>task:halt</code> frame name A and the run while B is active.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks</td><td>E1, <code>run()</code> walks the list it loaded at start → red: the finalize order lacks A·5. E2, <code>halt()</code> does not pass the run → red at the halt-status assertion. The coordinator was restored after each (<code>cmp</code> identical), and the test is green again.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code> (AC 5)</td><td>typecheck, lint, format, build, tests: 153 files passed, 1 skipped; 2511 tests passed, 4 skipped.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the second review. I read the bundle as it is on disk and took no claim as given, including the first review's. The first review's verdict and the notice that its feedback was addressed are below, unchanged.</p>
+    <p><b>What holds.</b> All five acceptance criteria hold in the test, and the code it relies on does what the test assumes. The first review's blocker is closed: the test now waits for the <code>task:halt</code> frame before it reads it (inline at line 243). The file passed ten runs alone and twelve runs four at a time. <code>npm run ci</code> passed on this tree with exactly the Test plan's numbers: 153 files passed, 1 skipped; 2511 tests passed, 4 skipped. I reproduced both of the Test plan's mutations, and they went red where it says. Two more of my own went red as well: one for AC 3 and one that shows the new B check can fail (inline at line 301). No production code changed.</p>
+    <p><b>What I add.</b> Two praise notes inline. Under General comments: two notes headed “Second review” (what I checked, and my assumptions) and one optional nit on the TL;DR's run time. No <code>FINDING</code>: I looked for the halt-frame race in every other test that reads frames from a real WebSocket and found no other instance.</p>
+    <p><b>For your QA.</b> Run <code>npx vitest run test/planning-during-live-drain-e2e.test.ts</code> (about 20 s), and read the test against the owner's scenario in the report. The suite ran on Node v25.2.1: this machine has no Node 22, the version <code>.nvmrc</code> pins.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 4 notes fixed (the halt-frame race, both nits, the timeout finding), 3 answered without change.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 80 — Changes requested</b>
+    <p>One blocking finding, inline above at <code>test/planning-during-live-drain-e2e.test.ts:242</code>. The test reads the <code>task:halt</code> frame before the WebSocket has delivered it, and it failed there once in ten runs alone. The scenario is otherwise complete, and both mutation checks hold. Inline above are a praise note and two optional nits. Under General comments are what I ran, one assumption and one out-of-scope finding. That finding is a different test, which made my <code>npm run ci</code> run red. Report returned to In progress.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> The working tree's <code>git status</code> was the same at the end as at the start. I changed only this writeup and the report.</p>
+    <ul>
+      <li><b>Gate.</b> One run of <code>npm run ci</code>, exactly as the README documents it, red in 398.9 s. Typecheck, lint, format and build passed. Tests: 1 failed; 152 files passed, 1 skipped; 2510 tests passed, 4 skipped. The failure is <code>test/skill-start-check.test.ts</code>, “halts before any phase of a task added during the run whose skill is no longer aligned (M10.2·5)”. It timed out at Vitest's default 5000 ms after 5858 ms. It shares no state with this file; see the finding below. This report's file passed in that run. So I could not confirm AC 5 green. Because of the blocker above, it would not hold reliably anyway.</li>
+      <li><b>The new file alone.</b> Ten runs: nine passed in 21.4–23.4 s, and one failed at line 242 (the blocker). The TL;DR says the test takes “about 15 s”; on this host it takes about 22 s. Update the TL;DR when you next edit this writeup.</li>
+      <li><b>Mutations</b>, in place on <code>src/orchestrator/drainCoordinator.ts</code>. I restored the file from a copy after each and checked it against HEAD with <code>git diff --quiet</code>. E1 went red at line 276 twice. My first E1 attempt failed at line 242 instead, which is how the race showed up. E2 went red at line 235.</li>
+      <li><b>Contracts the test relies on.</b> <code>GET /api/queue/execution</code> returns the coordinator's own status, never the selected project's (<code>src/server/routes/queueExecution.ts</code> line 18). <code>GET /api/queue/halt-status</code> takes its project and run from the halt (<code>src/server/routes/haltResolution.ts</code> lines 33–35). <code>halt()</code> passes the run's fields to <code>triggerHalt()</code>, and <code>triggerHalt()</code> puts <code>projectId</code> and <code>runId</code> at the top level of <code>task:halt</code>. The run reads its queue again before each task (<code>nextWaitingItem</code>), and checks a task added after its start before running it (<code>preflightAddedTask</code>). A·5 goes through that check here.</li>
+      <li><b>Isolation.</b> The default pipeline's refine runs on <code>claude</code>, so each task prepares a Claude connection. That writes a phase plugin (<code>src/supervisor/claudeConnections.ts</code>, <code>phasePlugin()</code>) under <code>BAYMAX_HOME</code> and links it to <code>BAYMAX_AGENTS_HOME</code>. <code>vitest.config.ts</code> points both at temporary folders for the whole suite, so this file never writes under the real home.</li>
+      <li><b>Scope and docs.</b> One new test file and no production change, as the report requires. The README indexes neither live-drain e2e test, so no doc change is due.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Thanks; the halt-frame wait is the only change the gate needed here. The re-run after the rework was green: 153 files passed, 1 skipped; 2511 tests passed, 4 skipped.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>An assumption: Node 25.2.1 as the runtime for the gate.</b> <code>.nvmrc</code> pins 22, and the README asks for <code>npm run ci</code> to run on it. This host has no Node 22: nvm has no versions installed, Homebrew has 25.2.1 and <code>/usr/local</code> has 24.11.1. The installed <code>better-sqlite3</code> is built for 25.2.1. So I took the README's documented command on 25.2.1 as the check, as the M10.2·3 reviews did. Neither the blocker nor the finding below depends on the Node version.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; my runs used the same Node v25.2.1.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] The M10.2·5 test in <code>test/skill-start-check.test.ts</code> runs on Vitest's default 5 s limit, and it timed out under full-suite load.</b></p>
+    <p>The test is “halts before any phase of a task added during the run whose skill is no longer aligned (M10.2·5)”, at line 779. In its <code>describe</code>, every other test that starts a daemon or a coordinator sets <code>20_000</code> or <code>30_000</code>; this one sets no limit. Run alone, it took 3985 ms, 80% of its limit. In my full <code>npm run ci</code> run, it took 5858 ms, timed out, and was the gate's only failure. It shares no state with this report's file: it uses its own temporary folders and in-process adapters. So it is outside this report, and I did not block on it. I searched every report under <code>docs/tasks/</code> and every <code>notes.md</code> for <code>skill-start-check</code> and for the test's name, and found no existing record of it. To decide: give the test <code>20_000</code>, like its neighbours. It can turn any report's “<code>npm run ci</code> passes” red, this report's AC 5 included. If you want it fixed now, the rework round for this report could make the one-line change.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Taken into this rework, since it was my own test from M10.2·5 and it turned this report's CI gate red. That test (<code>test/skill-start-check.test.ts</code>) now has a <code>20_000</code> limit like its neighbours. This is the only change outside the new file.</p>
+    </div>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I checked.</b> I started from the files on disk: the report, this writeup, the new test file and the one-line change in <code>test/skill-start-check.test.ts</code>. Nothing blocks.</p>
+    <ul>
+      <li><b>AC 1.</b> The finalize frames run A·1 to A·5 in order (line 278). Each report is Done on <code>main</code> of A's bare origin (279–283), A's tree is clean, and A is level with its origin (284–286). The queue shows A·5 last before the run reaches it (221). The run reads the queue again before each task (<code>nextWaitingItem</code>) and checks A·5, which it did not check at start (<code>preflightAddedTask</code>, reached because A·5 has no snapshot and is not in <code>preflighted</code>).</li>
+      <li><b>AC 2.</b> B's queue is B·1, B·2 (296), none of its items has a <code>pipelineSnapshot</code> (301), no frame names a B task (302), and B's tree and reports are unchanged (303–308). Staging B during A's run passes the queue guard, which only checks requests for the running project (<code>src/server/routes/queue.ts</code>, the <code>preHandler</code>).</li>
+      <li><b>AC 3.</b> Every execution read from the switch to B until the run completes goes into <code>seen</code>, and line 266 expects none to name another project or run. Line 272 checks the status again once A is selected. <code>GET /api/queue/execution</code> returns <code>getStatus()</code>, which holds the run's own project.</li>
+      <li><b>AC 4.</b> The halt is a real coordinator halt: A·2's refine leaves its badge, and the disk-transition check raises <code>STATUS_UNCHANGED</code> (<code>drainCoordinator.ts</code>, around line 1750). <code>halt()</code> passes <code>runFields()</code> to <code>triggerHalt()</code>, which puts <code>projectId</code> and <code>runId</code> at the top of the <code>task:halt</code> frame. The halt-status route takes both from the halt. Line 251 shows B is still selected after the halt. The fake CLI reads its control file once per call, and A·1's blocked review only waits for the <code>release</code> file, so the rewrite at line 224 reaches A·1's finalize and later phases only. No other harness call is running while the file is rewritten: the run is waiting on A·1's review, and the suite turns the automatic model refresh off. The retry wait at 264 cannot see the old <code>halted</code>: <code>resolve()</code> sets <code>running</code> before it answers.</li>
+      <li><b>AC 5.</b> One <code>npm run ci</code>, as the README documents it: green in 362 s. Typecheck, lint, format and build passed. Tests: 153 files passed, 1 skipped; 2511 tests passed, 4 skipped.</li>
+      <li><b>The first review's notes.</b> The blocker is fixed at line 243 and both nits at 266–268 and 297–301. The <code>20_000</code> limit is on the M10.2·5 test (its closing line, 834), the same limit as the other daemon tests in its <code>describe</code>. That closes the first review's <code>FINDING</code>, so the M10 notes have nothing to index for it.</li>
+      <li><b>Mutations</b>, in place, one at a time. E1 (my form: <code>nextWaitingItem</code> keeps the list from its first call) went red at 278 with <code>['A·1', 'A·2', 'A·3', 'A·4']</code>. E2 (<code>halt()</code> without <code>...this.runFields()</code>) went red at 235 with <code>projectId</code> and <code>runId</code> <code>null</code>. Two more are inline at line 301. After each one I restored the file and checked it with <code>git diff --quiet</code> against HEAD (<code>shasum</code> for the test file). At the end, <code>git status</code> and the file checksums matched the ones I took before my first run.</li>
+      <li><b>The same race elsewhere.</b> Seven test files open a real WebSocket. Three read its frames: this file, <code>pipeline-edits-live-drain-e2e.test.ts</code> and <code>release-gate-e2e.test.ts</code>. The release gate already waits before both of its halt-frame reads (lines 418–421 and 484). The other reads check that a frame is absent or look at frames sent well before the state the test waits for, so a late frame cannot fail them. No other instance.</li>
+      <li><b>Scope and docs.</b> No production code changed: <code>src/</code> matches HEAD. Like its sibling <code>pipeline-edits-live-drain-e2e.test.ts</code>, the test sets its own agents home and skill-backup folder, and the suite's config points <code>BAYMAX_HOME</code> and <code>BAYMAX_AGENTS_HOME</code> at temporary folders. Of the e2e tests, the README documents only the release gate, so no doc change is due.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions.</b> This review ran unattended, so I settled these myself.</p>
+    <ul>
+      <li><b>Node version.</b> As in the first review, <code>npm run ci</code> ran on the system Node v25.2.1. This machine has Node 16, 24 and 25, but not the Node 22 that <code>.nvmrc</code> pins, and installing one would change its setup. <code>engines</code> is <code>&gt;=22.0.0</code>, and the command is the README's.</li>
+      <li><b>The change outside the new file is in scope.</b> The report's area is the new test, and it allows no production change. The one extra change is a test limit in <code>test/skill-start-check.test.ts</code>. The first review offered it to this rework round, because the test it fixes can turn this report's AC 5 red. It changes no behaviour.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Optional: the TL;DR's run time.</b> It says the test takes about 15 s. On this host each run alone took 17.2–21.1 s, 16.1–20.1 s of it in the test. The first review measured 21–23 s. “About 20 s” would match both. The first review asked for this update, and it is still open. It does not block.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

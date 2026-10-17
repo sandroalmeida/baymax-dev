@@ -502,16 +502,25 @@ export class DrainCoordinator {
   }
 
   /**
-   * Restores the last run at daemon startup. A run left `running` means the daemon died mid-phase;
-   * it comes back halted (`DAEMON_STOPPED`) so nothing resumes without an operator action.
+   * Reads the finalize commits recorded as not yet pushed, by repository. A coordinator made after
+   * start-up reads them too, so its first start pushes what an earlier daemon left unpushed.
    */
-  restore(): void {
-    // A record still running belongs to a daemon that died mid-phase.
-    this.writeExecution('restart', (store) => store.markInterrupted());
+  loadFinalizeProgress(): void {
     for (const { repositoryPath, progress } of this.runs.listFinalizeProgress()) {
       this.finalizeProgress.set(repositoryPath, progress as FinalizeProgress);
     }
-    const run = this.runs.latest();
+  }
+
+  /**
+   * Restores the last run at daemon startup: of one project when it is named, else of any. A run
+   * left `running` means the daemon died mid-phase; it comes back halted (`DAEMON_STOPPED`) so
+   * nothing resumes without an operator action.
+   */
+  restore(projectId?: string): void {
+    // A record still running belongs to a daemon that died mid-phase.
+    this.writeExecution('restart', (store) => store.markInterrupted());
+    this.loadFinalizeProgress();
+    const run = projectId ? this.runs.latestForProject(projectId) : this.runs.latest();
     if (!run) return;
     this.status = {
       runId: run.id,

@@ -35,7 +35,11 @@ export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
         .send({ error: { code: 'BAD_REQUEST', message: parsed.error.message, statusCode: 400 } });
     }
     try {
-      const status = await app.drainCoordinator.start(parsed.data.projectId);
+      // Through the run manager: the project's own coordinator, after the repository lock and
+      // the limit on running projects.
+      const status = app.runManager
+        ? await app.runManager.start(parsed.data.projectId)
+        : await app.drainCoordinator.start(parsed.data.projectId);
       return reply.status(202).send({ data: status });
     } catch (error) {
       const statusCode = error instanceof DrainStartError ? error.statusCode : 500;

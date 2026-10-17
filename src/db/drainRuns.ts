@@ -99,6 +99,31 @@ export class DrainRunStore {
     return row ? mapRow(row) : null;
   }
 
+  /** The most recently updated run of one project, whatever its state; other projects' are ignored. */
+  latestForProject(projectId: string): DrainRunRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM drain_runs WHERE project_id = ?
+         ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(projectId) as DrainRunRow | undefined;
+    return row ? mapRow(row) : null;
+  }
+
+  /**
+   * Every run not yet over (running, paused or halted), newest first, across projects. A run
+   * left running or paused by a daemon that died is here too: restoring it makes it a halt.
+   */
+  unfinished(): DrainRunRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM drain_runs WHERE state IN ('running', 'paused', 'halted')
+         ORDER BY updated_at DESC, rowid DESC`,
+      )
+      .all() as DrainRunRow[];
+    return rows.map(mapRow);
+  }
+
   saveFinalizeProgress(repositoryPath: string, progress: unknown | null): void {
     if (progress === null) {
       this.db

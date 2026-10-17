@@ -18,5 +18,6 @@ export * from './executions.js';
 export * from './harnessModels.js';
 export * from './skills.js';
 export * from './seeds/index.js';
+export * from './settings.js';
 
 export const DB_SUBSYSTEM = 'db';

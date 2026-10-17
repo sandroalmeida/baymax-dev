@@ -25,6 +25,7 @@ import { migration024 } from './024_model_discovery_sources.js';
 import { migration025 } from './025_project_reference_repositories.js';
 import { migration026 } from './026_task_changed_files.js';
 import { migration027 } from './027_drain_runs_by_project.js';
+import { migration028 } from './028_daemon_settings.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -55,6 +56,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration025,
   migration026,
   migration027,
+  migration028,
 ];
 
 export {
@@ -85,4 +87,5 @@ export {
   migration025,
   migration026,
   migration027,
+  migration028,
 };

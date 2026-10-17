@@ -24,6 +24,7 @@ import { migration023 } from './023_claude_connections.js';
 import { migration024 } from './024_model_discovery_sources.js';
 import { migration025 } from './025_project_reference_repositories.js';
 import { migration026 } from './026_task_changed_files.js';
+import { migration027 } from './027_drain_runs_by_project.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -53,6 +54,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration024,
   migration025,
   migration026,
+  migration027,
 ];
 
 export {
@@ -82,4 +84,5 @@ export {
   migration024,
   migration025,
   migration026,
+  migration027,
 };

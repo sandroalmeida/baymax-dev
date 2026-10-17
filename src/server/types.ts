@@ -3,7 +3,11 @@ import type { ModelDiscoveryOptions } from '../supervisor/modelDiscovery.js';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { DatabaseManager } from '../db/connection.js';
 import type { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
-import type { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
+import type {
+  DrainCoordinator,
+  DrainCoordinatorOptions,
+} from '../orchestrator/drainCoordinator.js';
+import type { RunManager } from '../orchestrator/runManager.js';
 import type { HarnessEvent, ProcessSupervisor } from '../supervisor/index.js';
 import type { DaemonConfig } from '../types/index.js';
 import type { TerminalMultiplexer } from './ws/terminal.js';
@@ -14,6 +18,8 @@ declare module 'fastify' {
     supervisor?: ProcessSupervisor;
     haltSupervisor?: HaltSupervisor;
     drainCoordinator?: DrainCoordinator;
+    /** One coordinator per project; set whenever the daemon has a database. */
+    runManager?: RunManager;
     multiplexer?: TerminalMultiplexer;
     modelDiscovery?: ModelDiscoveryOptions;
     modelVerification?: ModelVerificationOptions;
@@ -37,6 +43,11 @@ export interface ServerOptions {
   supervisor?: ProcessSupervisor;
   haltSupervisor?: HaltSupervisor;
   drainCoordinator?: DrainCoordinator;
+  /**
+   * Options merged into every coordinator the daemon makes for a project (tests set an adapter
+   * factory and a finalize here to run several projects on test harnesses).
+   */
+  coordinatorOptions?: Partial<DrainCoordinatorOptions>;
   multiplexer?: TerminalMultiplexer;
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
   docsRoot?: string;

@@ -123,13 +123,18 @@ export const queueRoutes: FastifyPluginAsync = async (app) => {
   // During a run, only the task it is working on is held in place: the rest of the running queue
   // may change, and the run reads it again for each next task. Other projects' queues are free.
   app.addHook('preHandler', async (request, reply) => {
-    if (request.method === 'GET' || !app.drainCoordinator?.isRunning) return;
-    const coordinator = app.drainCoordinator;
-    const running = coordinator.runningProjectId;
+    if (request.method === 'GET') return;
     const target = projectFor(app, requestedProjectId(request.method, request.body, request.query));
     // A write whose project is unknown reaches its handler, which answers 404.
-    if (!target && running) return;
-    if (running && target?.id !== running) return;
+    if (!target) return;
+    // The coordinator running this project's queue, if one is; any other project's queue is free.
+    const coordinator =
+      app.runManager?.runningCoordinatorFor(target.id) ??
+      (app.drainCoordinator?.isRunning && app.drainCoordinator.runningProjectId === target.id
+        ? app.drainCoordinator
+        : null);
+    if (!coordinator) return;
+    const running = coordinator.runningProjectId;
     // While the run is still starting, its queue waits for the start's checks to finish.
     const { state } = coordinator.getStatus();
     if (!running || (state !== 'running' && state !== 'paused')) {

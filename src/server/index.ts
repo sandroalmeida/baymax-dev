@@ -82,8 +82,13 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
     app,
     db,
     supervisor: options?.supervisor,
-    haltSupervisor: app.haltSupervisor,
-    drainCoordinator: app.drainCoordinator,
+    // Read when asked: the run they are for changes with what runs.
+    get haltSupervisor() {
+      return app.haltSupervisor;
+    },
+    get drainCoordinator() {
+      return app.drainCoordinator;
+    },
     config,
     isRunning: false,
     async start(): Promise<string> {
@@ -102,8 +107,8 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
           seedDefaultRateCards(connection);
           seedDefaultSubscriptions(connection);
         })();
-        // A run halted (or cut off) before the last stop comes back halted, with its reason.
-        app.drainCoordinator?.restore();
+        // Every run halted (or cut off) before the last stop comes back halted, with its reason.
+        app.runManager?.restore();
       } catch (error) {
         db.close();
         throw error;
@@ -137,7 +142,7 @@ export function createDaemonServer(options?: ServerOptions): DaemonServerInstanc
     },
     async stop(): Promise<void> {
       // Harnesses die and Git goes quiet before the database closes under the coordinator.
-      await app.drainCoordinator?.shutdown();
+      await app.runManager?.shutdown();
       await discovery;
       if (!instance.isRunning && !app.server?.listening) {
         db.close();

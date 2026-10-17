@@ -373,6 +373,10 @@ export class DrainCoordinator {
   private pendingReply: PendingReply | null = null;
   /** Set by a `retry` that has a note, and taken by the first harness phase of that task. */
   private pendingNote: PendingNote | null = null;
+  /** The queue item the run is working on, from its selection until it completes. */
+  private activeQueueId: string | null = null;
+  /** Queue items whose per-task checks passed in this daemon: at the start, or before dispatch. */
+  private preflighted = new Set<string>();
   /** Set while an abort or a daemon stop is taking the run down; the loop exits at its next check. */
   private interruption: 'abort' | 'shutdown' | null = null;
   /** Aborted with every interruption: kills in-flight fetches and pushes. */
@@ -409,6 +413,14 @@ export class DrainCoordinator {
 
   get isRunning(): boolean {
     return this.starting || this.isActive();
+  }
+
+  /**
+   * The queue item a running or paused run is working on. The queue routes keep it in place:
+   * the rest of the running queue may change, and the run reads it again for each next task.
+   */
+  get activeQueueItemId(): string | null {
+    return this.isActive() ? this.activeQueueId : null;
   }
 
   /** The project whose queue is running or paused, or being started; null otherwise. */
@@ -952,7 +964,7 @@ export class DrainCoordinator {
       const note = input.action === 'retry' ? input.note?.trim() : undefined;
       this.pendingNote = note && haltedTaskId ? { taskId: haltedTaskId, text: note } : null;
       this.persist();
-      this.pending = this.run(items, repositoryPath)
+      this.pending = this.run(repositoryPath)
         .catch((error: unknown) => {
           this.halt(error instanceof Error ? error.message : String(error), 'UNEXPECTED_STATUS');
         })
@@ -1372,6 +1384,7 @@ export class DrainCoordinator {
           );
         }
         if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
+        this.preflighted = new Set(pending.map((item) => item.queueId));
       } catch (error) {
         if (error instanceof DrainStartError) throw error;
         if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
@@ -1397,7 +1410,7 @@ export class DrainCoordinator {
       this.pendingReply = null;
       this.persist();
       const snapshot = this.getStatus();
-      this.pending = this.run(items, repositoryPath).catch((error: unknown) => {
+      this.pending = this.run(repositoryPath).catch((error: unknown) => {
         this.halt(error instanceof Error ? error.message : String(error), 'UNEXPECTED_STATUS');
       });
       return snapshot;
@@ -1407,7 +1420,42 @@ export class DrainCoordinator {
     }
   }
 
-  private async run(items: QueueItemRecord[], repositoryPath: string): Promise<void> {
+  /**
+   * The first task of the run's queue, as it is now, that still has work: not skipped, not
+   * complete on disk. Read again for each task, so a task added or moved during the run is taken
+   * in queue order, and one removed is not.
+   */
+  private async nextWaitingItem(
+    queue: QueueStore,
+    projectId: string,
+    repositoryPath: string,
+  ): Promise<QueueItemRecord | null> {
+    for (const item of queue.list(projectId)) {
+      if (this.status.skippedTaskIds.includes(item.id)) continue;
+      const taskFilePath = await resolveTaskFile(repositoryPath, item.href);
+      if ((await new DrainStateMachine().evaluateFile(taskFilePath)).action === 'complete')
+        continue;
+      return item;
+    }
+    return null;
+  }
+
+  /** The per-task start checks, for a task the run did not check when it started. */
+  private async preflightAddedTask(item: QueueItemRecord): Promise<string | null> {
+    const prefix = `Preflight failed for task ${item.id}, added after the run's checks`;
+    try {
+      await this.assertHarnessesCompatible([item]);
+      const unaligned = await this.unalignedSkills([item]);
+      if (unaligned.length > 0) return `${prefix}: ${unalignedMessage(unaligned)}`;
+      const readOnly = this.readOnlyStages([item]);
+      if (readOnly.length > 0) return `${prefix}: ${readOnlyMessage(readOnly)}`;
+      return null;
+    } catch (error) {
+      return `${prefix}: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
+  private async run(repositoryPath: string): Promise<void> {
     const db = this.options.db.getDatabase();
     const pipelines = new PipelineStore(db);
     const queue = new QueueStore(db);
@@ -1422,14 +1470,29 @@ export class DrainCoordinator {
     }
     // Taken once per run: HEAD may only move through the active task's own finalize commits.
     let expectedHead = await readHead(repositoryPath);
-    for (const item of items) {
-      if (this.status.skippedTaskIds.includes(item.id)) continue;
+    const projectId = this.status.projectId!;
+    while (true) {
+      const next = await this.nextWaitingItem(queue, projectId, repositoryPath);
+      if (!next) break;
+      // Read again with no await in between: removed since (e.g. its pipeline was archived), it
+      // is not run; changed since, the run takes it as it is now. From here the queue routes keep
+      // the item in place.
+      const item = queue.list(projectId).find((candidate) => candidate.queueId === next.queueId);
+      if (!item) continue;
+      this.activeQueueId = item.queueId;
       const taskFilePath = await resolveTaskFile(repositoryPath, item.href);
-      if ((await new DrainStateMachine().evaluateFile(taskFilePath)).action === 'complete')
-        continue;
-      // Removed since the run loaded its list (e.g. its pipeline was archived): nothing to run.
-      // Checked here, with no await before the snapshot below, so a removal can't slip between.
-      if (!queue.isQueued(item.queueId)) continue;
+      if (!item.pipelineSnapshot && !this.preflighted.has(item.queueId)) {
+        const failure = await this.preflightAddedTask(item);
+        if (this.shouldStop()) return;
+        if (failure) {
+          // The halt holds this task: a retry or a skip acts on it, not on the one before it.
+          this.status.taskId = item.id;
+          this.status.phase = null;
+          this.halt(failure, 'HARNESS_EXECUTION_FAILED', item.id);
+          return;
+        }
+        this.preflighted.add(item.queueId);
+      }
       // The task runs its whole cycle on the pipeline as it was when the task first started;
       // edits made since then reach only tasks that have not started.
       let pipeline = item.pipelineSnapshot;
@@ -1551,6 +1614,7 @@ export class DrainCoordinator {
         if (decision.action === 'complete') {
           await assertSafeGit(repositoryPath, true);
           this.status.completedTasks += 1;
+          this.activeQueueId = null;
           break;
         }
 
@@ -1717,6 +1781,7 @@ export class DrainCoordinator {
       }
     }
     if (this.shouldStop()) return;
+    this.activeQueueId = null;
     this.status.state = 'completed';
     this.status.taskId = null;
     this.status.phase = null;

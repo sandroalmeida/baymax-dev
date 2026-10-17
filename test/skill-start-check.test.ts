@@ -775,6 +775,63 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
       expect((await made.coordinator.waitForCompletion()).state).toBe('completed');
     }, 20_000);
   });
+
+  it('halts before any phase of a task added during the run whose skill is no longer aligned (M10.2·5)', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const refining = new Promise<void>((resolve) => (entered = resolve));
+    const made = await world(
+      { A1: report('A1', 'Open'), A2: report('A2', 'Open') },
+      async (context) => {
+        if (context.id === 'A1' && context.phase === 'refine') {
+          entered();
+          await gate;
+        }
+        return completes(context);
+      },
+    );
+    const call = (method: 'POST', url: string, payload: object) =>
+      made.daemon.app.inject({ method, url, payload });
+    const stageOne = (id: string) =>
+      call('POST', '/api/queue/stage', {
+        projectId: made.projectId,
+        tasks: [{ id, href: `${id}.html`, milestoneId: 'm1', milestoneTitle: 'M1' }],
+      });
+    expect((await stageOne('A1')).statusCode).toBe(201);
+    await made.align();
+    expect((await made.start()).statusCode).toBe(202);
+    await refining;
+
+    // While A1 runs, the owner edits a skill and adds A2: A1 passed its checks at the start,
+    // A2 was never checked.
+    await made.edit('implement-report');
+    expect((await stageOne('A2')).statusCode).toBe(201);
+    release();
+
+    const halted = await made.coordinator.waitForCompletion();
+    expect(halted).toMatchObject({ state: 'halted', taskId: 'A2' });
+    expect(halted.message).toBe(
+      "Preflight failed for task A2, added after the run's checks: implement runs implement-report on codex: the installed copy differs from the stored skill. Align the skill in the Skills tab, then try again.",
+    );
+    const halt = (
+      await made.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+    ).json().data.currentHalt;
+    expect(halt).toMatchObject({ reason: 'HARNESS_EXECUTION_FAILED', taskId: 'A2' });
+    expect(made.events).toContain('A1:finalize');
+    expect(made.events.filter((event) => event.startsWith('A2:'))).toEqual([]);
+
+    // Once the skill is aligned again, a retry runs A2 in the same run.
+    await made.align(['implement-report']);
+    expect((await made.resolve({ action: 'retry' })).statusCode).toBe(200);
+    expect((await made.coordinator.waitForCompletion()).state).toBe('completed');
+    expect(made.events.filter((event) => event.startsWith('A2:'))).toEqual([
+      'A2:refine',
+      'A2:implement',
+      'A2:review',
+      'A2:finalize',
+    ]);
+  });
 });
 
 describe('the stages a run may not start on', () => {

@@ -78,7 +78,7 @@ import type {
   HaltResolutionAction,
   PipelineStageConfig,
 } from './types.js';
-import type { HaltSupervisor } from './haltSupervisor.js';
+import { HaltSupervisor } from './haltSupervisor.js';
 import type { TerminalFrame } from '../server/types.js';
 import type { TerminalMultiplexer } from '../server/ws/terminal.js';
 
@@ -120,7 +120,11 @@ export interface DrainRunStatus {
 
 export interface DrainCoordinatorOptions {
   db: DatabaseManager;
-  haltSupervisor: HaltSupervisor;
+  /**
+   * The run's own halt supervisor. Unset, the coordinator makes one on its multiplexer: a halt of
+   * this run then holds no other coordinator's run.
+   */
+  haltSupervisor?: HaltSupervisor;
   multiplexer?: TerminalMultiplexer;
   /** Builds a phase's adapter; it must spawn through `supervisor` so abort and stop reach it. */
   adapterFactory?: (
@@ -386,7 +390,12 @@ export class DrainCoordinator {
   /** Every harness process the coordinator launches runs under this supervisor. */
   readonly processSupervisor = new ProcessSupervisor();
 
+  /** The halt supervisor of this coordinator's runs: their halts and halt history. */
+  readonly haltSupervisor: HaltSupervisor;
+
   constructor(private readonly options: DrainCoordinatorOptions) {
+    this.haltSupervisor =
+      options.haltSupervisor ?? new HaltSupervisor({ multiplexer: options.multiplexer });
     // A harness spawned in the gap between the loop's last check and an interruption is killed
     // as soon as it appears, so abort and stop never wait on it.
     this.processSupervisor.on('spawn', (info: { kill: (signal?: NodeJS.Signals) => boolean }) => {
@@ -532,7 +541,7 @@ export class DrainCoordinator {
       // A halt recorded before halts named their run takes the run from the restored status.
       this.haltEvent = { ...this.runFields(), ...this.haltEvent };
       // Keeps the original halt time; the event is the one recorded before the restart.
-      this.options.haltSupervisor.triggerHalt(this.haltEvent);
+      this.haltSupervisor.triggerHalt(this.haltEvent);
     }
   }
 
@@ -772,7 +781,7 @@ export class DrainCoordinator {
     this.resolving = true;
     try {
       if (input.action === 'abort') return await this.abort(input);
-      const supervisor = this.options.haltSupervisor;
+      const supervisor = this.haltSupervisor;
       if (this.status.state !== 'halted') {
         throw new DrainResolveError(
           supervisor.isHalted
@@ -1257,7 +1266,7 @@ export class DrainCoordinator {
 
   /** Kills the running harness group and ends the run; the bundle stays on disk. */
   private async abort(input: DrainResolveInput): Promise<DrainResolveOutcome> {
-    const supervisor = this.options.haltSupervisor;
+    const supervisor = this.haltSupervisor;
     const hasRun = this.isActive() || this.status.state === 'halted';
     if (!hasRun && !supervisor.isHalted) {
       throw new DrainResolveError('No queue run or halt to abort', 409);
@@ -1306,7 +1315,7 @@ export class DrainCoordinator {
    */
   private shouldStop(): boolean {
     if (this.interruption) return true;
-    const supervisor = this.options.haltSupervisor;
+    const supervisor = this.haltSupervisor;
     if (supervisor.isHalted && this.isActive()) {
       this.status.state = 'halted';
       this.haltEvent = supervisor.currentHalt ?? null;
@@ -1336,7 +1345,7 @@ export class DrainCoordinator {
         409,
       );
     }
-    if (this.options.haltSupervisor.isHalted || this.status.state === 'halted') {
+    if (this.haltSupervisor.isHalted || this.status.state === 'halted') {
       throw new DrainStartError('Resolve the current halt before starting a queue', 409);
     }
     this.starting = true;
@@ -2715,7 +2724,7 @@ export class DrainCoordinator {
     if (this.interruption || !this.isActive()) return;
     this.status.state = 'halted';
     this.status.message = message;
-    this.haltEvent = this.options.haltSupervisor.triggerHalt({
+    this.haltEvent = this.haltSupervisor.triggerHalt({
       ...extra,
       message,
       reason,

@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the daemon holds one coordinator per running project, within a limit.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -37,6 +37,11 @@
     <li><b>Limit</b> — a daemon-wide limit on running projects, stored in SQLite, 1 by default. A start over the limit answers <code>409</code> and names the running projects.</li>
     <li><b>Recovery</b> — on start-up the manager restores every unfinished run (M10.3·1). On stop it stops them all.</li>
     <li><b>Skills</b> — Align is refused while an agent of any run is working (<code>src/server/routes/skills.ts</code>, line 250, today checks the one coordinator).</li>
+    <li><b>Who reads the coordinator today (grep, 2026-10-16)</b> — <code>app.drainCoordinator</code> is read by <code>queueExecution.ts</code> (execution status, start, pause, resume), <code>haltResolution.ts</code> (status, resolve), <code>queue.ts</code> (the write guard), <code>skills.ts</code> (Align's refusal), <code>executions.ts</code> (<code>transcriptsDir</code>) and <code>server/index.ts</code> (<code>restore()</code> at start-up, <code>shutdown()</code> at stop). <code>app.haltSupervisor</code> is the coordinator's since M10.3·2.</li>
+    <li><b>Design</b> — a new <code>src/orchestrator/runManager.ts</code> owns a coordinator per project, created on first use from one factory that has the daemon's options. <code>start(projectId)</code> checks the repository lock and the limit, then starts that project's coordinator. A project's run counts toward the limit, and holds its repository, while it is running, paused or halted. <code>current()</code> is the coordinator the project-free routes act on until M10.3·4 names the project: the run under way (the most recently updated if several), else the last one used, else an idle default. <code>app.drainCoordinator</code> and <code>app.haltSupervisor</code> become getters on <code>current()</code>, and <code>app.runManager</code> is new. The start route goes through the manager; the queue guard asks the manager for the coordinator running the target project; Align asks whether any coordinator's agent is working. <code>restore()</code> brings back every unfinished run into its project's coordinator (<code>DrainCoordinator.restore(projectId)</code> reads <code>latestForProject</code>). With none, the default coordinator restores <code>latest()</code> as today, so a completed run still shows after a restart. <code>shutdown()</code> stops them all.</li>
+    <li><b>Injected coordinator</b> — a caller that passes <code>drainCoordinator</code> to <code>createDaemonServer</code> (most tests do) gets the manager in single mode: that coordinator serves every project, and starts, restore and stop behave exactly as before. For tests of several runs, <code>ServerOptions.coordinatorOptions</code> merges test-only options (adapter factory, finalize) into every coordinator the manager creates.</li>
+    <li><b>Limit</b> — migration <code>028_daemon_settings</code> adds a <code>daemon_settings(key, value)</code> table and a <code>SettingsStore</code> with <code>maxRunningProjects</code> (default 1, read at each start). A start over the limit answers 409 with <code>A queue run is already active for project "&lt;name&gt;" (&lt;id&gt;)</code> when one project holds the only slot, the message M10.2·3 introduced. With more, it says <code>The limit of &lt;n&gt; running projects is reached: "&lt;name&gt;" (&lt;id&gt;), …</code>. No API or UI sets the limit yet; M10.3·6 shows it.</li>
+    <li><b>Repository lock</b> — compared by the real path of each run's git root (<code>git rev-parse --show-toplevel</code>, then <code>realpath</code>). Since <code>POST /api/projects</code> stores real paths, two projects on one repository happen only through paths the store keeps as given (a symlink registered through <code>ProjectStore</code>); the test registers one that way.</li>
     <li><b>Constraint</b> — with the limit at 1, behavior is that of M10.2.</li>
   </ul>
 
@@ -47,7 +52,7 @@
     <li><label><input type="checkbox" /> <span class="label-text">A start for a repository another run owns, even paused or halted, answers <code>409</code>; so does a start over the limit.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">After a restart, both unfinished runs are restored.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Align is refused while any run's agent is working.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover each of the above.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover each of the above; the concurrency test goes red when the manager uses one coordinator for every project (mutation check recorded in the writeup). <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Run tasks added during a drain</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Run tasks added to the queue while it drains</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-run-tasks-added-during-a-drain.html"><code>task-run-tasks-added-during-a-drain.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed (1 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+517</span> / <span style="color:var(--bad)">−56</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p><code>run()</code> no longer walks the list it loaded at the start. Before each task it reads the project's queue again and takes the first task that is neither skipped nor complete on disk. A task added or moved during the run is taken in queue order, and one removed is not. The coordinator holds the task it is on (<code>activeQueueItemId</code>). The queue guard now refuses only what would disturb that task: removing it, moving it, changing its pipeline, or clearing the running queue. Every other write to the running queue goes through. A task the run did not check at its start gets the start's per-task checks (CLI compatibility, skill alignment, write mode) before its pipeline snapshot. A failure halts the run on that task as <code>HARNESS_EXECUTION_FAILED</code>, with the status naming that task. A resumed run already re-read the queue, so the restart case needed only a test. Look hardest at the selection loop and the guard's reorder rule.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>The owner wants to keep adding work to a queue that is draining and have the same run do it. Until now a run loaded its queue once, so a task added later was never reached, and the routes refused every write to the running queue.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.2-browse-and-plan-during-a-run/task-run-tasks-added-during-a-drain.html"><code>task-run-tasks-added-during-a-drain.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>for (const item of items)</code> over the list read by <code>start()</code> or <code>resolve()</code>; only <code>queue.isQueued</code> caught a removal.</li>
+        <li>Every write to the running project's queue → 409.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Each next task comes from the live queue. The run ends when no task is waiting.</li>
+        <li>Add, reorder and remove waiting tasks, and change their pipeline, during the run. The task in progress stays put. A clear, or another start, is still refused.</li>
+        <li>An added task is checked before it runs. <code>QueueStore.isQueued</code>, now unused, is removed.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>New <code>activeQueueId</code> and <code>preflighted</code> fields. New getter <code>activeQueueItemId</code> (line 422). <code>start()</code> fills <code>preflighted</code> with the tasks it checked. New <code>nextWaitingItem</code> (line 1428) and <code>preflightAddedTask</code> (line 1444). <code>run(repositoryPath)</code> loses its <code>items</code> argument; both callers are updated. <code>activeQueueId</code> is cleared when a task completes and when the run completes. The selected item is read again with <code>queue.list().find</code> and no await in between, which replaces the <code>isQueued</code> check, and is held from that moment.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1425</span>  <span class="del">for (const item of items) {</span>
+<span class="ln">1426</span>  <span class="del">  if (this.status.skippedTaskIds.includes(item.id)) continue;</span>
+<span class="ln">1427</span>  <span class="del">  const taskFilePath = await resolveTaskFile(repositoryPath, item.href);</span>
+<span class="ln">1428</span>  <span class="del">  if ((await new DrainStateMachine().evaluateFile(taskFilePath)).action === 'complete')</span>
+<span class="ln">1429</span>  <span class="del">    continue;</span>
+<span class="ln">…</span>  <span class="del">  if (!queue.isQueued(item.queueId)) continue;</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1474</span>  <span class="add">while (true) {</span>
+<span class="ln">1475</span>  <span class="add">  const next = await this.nextWaitingItem(queue, projectId, repositoryPath);</span>
+<span class="ln">1476</span>  <span class="add">  if (!next) break;</span>
+<span class="ln">…</span>  <span class="add">  const item = queue.list(projectId).find((candidate) =&gt; candidate.queueId === next.queueId);</span>
+<span class="ln">…</span>  <span class="add">  if (!item) continue;</span>
+<span class="ln">…</span>  <span class="add">  this.activeQueueId = item.queueId;</span>
+<span class="ln">…</span>  <span class="add">  if (!item.pipelineSnapshot &amp;&amp; !this.preflighted.has(item.queueId)) {</span>
+<span class="ln">…</span>  <span class="add">    const failure = await this.preflightAddedTask(item);</span>
+<span class="ln">…</span>  <span class="add">    …halt on it as HARNESS_EXECUTION_FAILED, status naming it</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1480</span></div>
+        <p><b>The selection and the hold.</b> The chosen item is read again with no await before it, and <code>activeQueueId</code> is set in the same tick. That closes the window <code>isQueued</code> used to guard, and holds the item from then on. The new halt also puts its own task in the run status, so a retry or a skip acts on that task. I reproduced Q1, the mutation AC 6 asks for, in a scratch copy: with <code>nextWaitingItem</code> walking a list read once when <code>run()</code> begins, 3 tests go red (the add test, the hold test and the added-task check). The restart test stays green, as expected, since <code>resolve()</code> already reads the queue again.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1433 and 1476</span></div>
+        <p><b>Optional. A task staged during the last scan is accepted and never run.</b> <code>nextWaitingItem</code> walks the array <code>queue.list</code> returned when the scan began. After the last task completes, nothing is held, so a stage that lands while the final scan reads the report files gets <code>201</code>. The scan then returns <code>null</code> and the run ends as <code>completed</code>, with the new task left waiting. I measured it in a scratch copy by staging A2 from inside the final scan's <code>evaluateFile</code> of A1. The result: <code>201</code>, “Completed 1 queued task(s)”, queue A1, A2, and no phase of A2. The window is a few milliseconds and nothing is lost, since a new start runs the task. It is still a write the guard accepts as made during the run that the run never takes (AC 1). A small fix: when the scan finds nothing, read the queue again synchronously, and scan again if it holds a <code>queueId</code> the scan did not see.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1482</span></div>
+        <p><b>Optional. A halt or an abort leaves <code>activeQueueId</code> set, and the next run holds that item until it selects one.</b> The field is cleared only when a task completes (line 1617) and when the run completes (line 1784). <code>start()</code> resets <code>preflighted</code> (line 1387) but not this field. Measured in a scratch copy: I aborted a run while it was on A2 and started a new one. Right after <code>start()</code> returned, <code>activeQueueItemId</code> was still A2's item. It stays so through <code>publishPendingCommits</code>, which may push, and through the first scan. In that window, removing, moving or re-piping that item answers <code>409</code> “Cannot remove the task the run is working on”, though no run is on it. Clearing the field in <code>start()</code> and on abort fixes it. After a halt and a retry, the stale hold is the halted task, which the run usually takes again first, so that case does no harm.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/server/routes/queue.ts</span></h3><p>The guard keeps the M10.2·3 project resolution. For the running project's queue it still refuses while <code>start()</code> is checking, and refuses a clear while the run is live (line 140). Between two tasks it allows everything else. With a task held, <code>activeTaskRefusal</code> (line 57) refuses a remove or pipeline change of that item, and a reorder that changes that item's index in the queue.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/queue.ts:135</span></div>
+        <p><b>Optional. No test pins the lock while <code>start()</code> is still checking.</b> The report keeps that lock (“the starting queue stays locked as today”). Before this change, one refusal covered both a starting and a running queue, and the M10.2·3 test pinned it. Now the lock is its own branch, and that test no longer reaches it. In a scratch copy I changed line 135 to <code>if (!running)</code>, which drops the lock. All 23 test files that call <code>/api/queue</code> stayed green (469 tests). To pin it, a test could hold <code>start()</code> in its checks (with a compatibility checker that waits, for example), stage a task, and expect <code>409</code> “Cannot edit the queue during an active run”.</p>
+      </div>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/queue.ts:69</span></div>
+        <p><b>On Focus ②.</b> The rule is the one the report asks for: a reorder is refused when the held item's index changes. Focus ② says more than that. The tasks before the held one are not always finished or skipped: a reorder that lands during a scan can put a waiting task there. And a waiting task can move ahead of the held one when it swaps places with a finished one, because the held index does not change. By the rule, [A finished, X held, B] → [B, X, A] passes the guard. Both cases are harmless: X keeps running, and B runs next. The code needs no change. Only the writeup's claim is too broad.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/db/queue.ts</span></h3><p><code>isQueued</code> is removed; nothing calls it now.</p></li>
+    <li><h3><span class="file">README.md</span></h3><p>The API paragraph now says that the running queue may change, what stays held, and the added-task check.</p></li>
+    <li><h3><span class="file">test/queue-edits-during-run.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Three tests on a real daemon with A1–A4 in the repository and A1's refine held. (1) Stage A3 and A4 during the run, reorder to A1, A4, A2, A3 and remove A3: the run starts A1, A4, A2, completes 3, and never touches A3. (2) Moving, removing and re-piping A1 → 409 with their messages, and the queue is unchanged. Swapping A2 and A3 behind A1 → 200, and the run order follows. (3) Stop the daemon mid-run. On a new daemon over the same database the run is halted on A1. Add A3 ahead of A2, remove A2, retry: A1 finishes, then A3, and A2 never runs.</p></li>
+    <li><h3><span class="file">test/skill-start-check.test.ts</span></h3><p>Start A1 with aligned skills and hold its refine. Then edit <code>implement-report</code>, stage A2 and release. The run finishes A1, then halts on A2 before any phase: the status and halt name A2, with the exact message. After aligning again, a retry runs A2's four phases.</p></li>
+    <li><h3><span class="file">test/project-switch-during-run.test.ts</span></h3><p>The M10.2·3 refusal test is updated to the new rule, as the report expects: each refused write now carries its own message (move, pipeline, remove, clear). The DELETE-with-body cases now target the held task. The duplicate-stage case is dropped, since a stage is no longer a guard refusal.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Selection and the held item</h3>
+      <p><code>nextWaitingItem</code> awaits file reads, so the item it returns is read again synchronously, and <code>activeQueueId</code> is set in the same tick. From then until the task completes, the guard holds it, including across the home-lab probe and the Claude check that precede the snapshot. The inner loop leaves only on <code>complete</code> (or returns on a halt/stop), so the outer loop cannot pick the same unfinished task twice.</p>
+    </div>
+    <div class="card">
+      <h3>② What “moving the active task” means</h3>
+      <p>A reorder is refused when the held item's index changes. Tasks before it are complete or skipped, so the rule keeps it where it is and leaves the order of the waiting tasks free. A reorder that puts a waiting task before it is refused for the same reason.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>AC 1–2: add, reorder, remove during a run</td><td>Run order A1, A4, A2; A3 never runs; then A1, A3, A2 after a swap.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3: active task</td><td>Move, remove and pipeline change on it → 409 with messages; the queue is unchanged.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4: restart</td><td>Halted <code>DAEMON_STOPPED</code> on A1; with A2 removed and A3 added while halted, the retry runs A1 to done, then A3 only.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 5: added task's check</td><td>Edited skill → halt on A2 (<code>HARNESS_EXECUTION_FAILED</code>, exact message), no A2 phase; after Align a retry runs it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks (AC 6)</td><td>Run against the new and updated tests, then the coordinator was restored (<code>cmp</code> identical). Q1, <code>run()</code> walks the list it loaded at the start → 3 red. Q2, nothing held (<code>activeQueueItemId</code> always null) → 2 red. Q3, added task not checked → 1 red. Q4, the halt leaves the previous task in the status → 1 red. After restoring: 6 passed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>typecheck, lint, format, build, tests: 152 files passed, 1 skipped; 2510 tests passed, 4 skipped.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 90 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>What holds.</b></p>
+    <ul>
+      <li><b>The criteria.</b> All six acceptance criteria hold in the code and in the tests.
+        <ul>
+          <li>AC 1–2: <code>run()</code> takes each next task from the queue as it is now. A task added or moved is taken in queue order, and one removed is not.</li>
+          <li>AC 3: the guard refuses a remove, a move or a pipeline change of the held item, and a clear, each with its own message.</li>
+          <li>AC 4: a resumed run reads the queue again, and the new restart test pins it.</li>
+          <li>AC 5: a task the run did not check at its start gets the CLI, skill and write-mode checks before its snapshot. A failure halts the run on that task before any phase.</li>
+        </ul>
+      </li>
+      <li><b>Mutation (AC 6).</b> Q1 reproduces as recorded: 3 red, the add test among them.</li>
+      <li><b>CI.</b> <code>npm run ci</code> was green: 152 files passed, 1 skipped; 2510 tests passed, 4 skipped. These are the counts in this writeup.</li>
+    </ul>
+    <p><b>What I add.</b></p>
+    <ul>
+      <li>Inline on <code>src/orchestrator/drainCoordinator.ts</code>: praise for the selection and the hold. Two optional nits:
+        <ul>
+          <li>a task staged during the last scan is accepted and never run;</li>
+          <li>the held item outlives a halt or an abort, into the first moments of the next run.</li>
+        </ul>
+      </li>
+      <li>Inline on <code>src/server/routes/queue.ts</code>: an optional nit, since no test pins the lock during <code>start()</code>'s checks. Also a note that Focus ② claims more than the reorder rule does.</li>
+      <li>Under General comments: what I ran, one assumption, and three out-of-scope findings.
+        <ul>
+          <li>[SAME-CLASS], worth taking into this report: a waiting task given another pipeline during the run is dispatched without the checks. This change opened that route.</li>
+          <li>[SAME-CLASS], worth taking into this report: three sibling halts before the snapshot still leave the previous task in the run status, so the UI's retry and skip are refused. This live defect predates this change.</li>
+          <li>[ADJACENT]: the Queue tab's Stage button is still disabled while a run is running.</li>
+        </ul>
+      </li>
+    </ul>
+    <p><b>For your QA.</b> Start a run of two tasks in the UI. While the first one runs:</p>
+    <ul>
+      <li>stage a third from the Cockpit's <b>+ Stage Task</b>, and see it run in queue order (the Queue tab's button is disabled while running; see General comments);</li>
+      <li>drag a waiting task ahead of another, and see the run order follow;</li>
+      <li>remove a waiting task, and see that it never runs;</li>
+      <li>try to move, remove or re-pipe the running task, and see each one refused with its message.</li>
+    </ul>
+    <p>No review has run the gate on Node 22, the version <code>.nvmrc</code> pins.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> I ran the gate with the repository's own command. Every mutation and experiment ran in a scratch copy outside the repository. The reviewed files in the working tree were not touched, and <code>git status</code> was the same before and after.</p>
+    <ul>
+      <li><b>Gate.</b> Exactly <code>npm run ci</code>, green. Typecheck, lint, format and build passed. 152 files passed, 1 skipped; 2510 tests passed, 4 skipped. The tests took 249 s.</li>
+      <li><b>Mutation Q1 (AC 6).</b> <code>nextWaitingItem</code> walks a list read once when <code>run()</code> begins. Result: 3 red, namely the add test, the hold test and the added-task check. The restart test stays green, as it should.</li>
+      <li><b>The lock during <code>start()</code>.</b> With the lock dropped, the 23 test files that call <code>/api/queue</code> stay green (469 tests). See the inline nit.</li>
+      <li><b>Scenarios through the daemon, on the test harness.</b>
+        <ul>
+          <li>a stage during the final scan (inline nit);</li>
+          <li>the held item after an abort (inline nit);</li>
+          <li>a waiting task given another pipeline during the run, on this tree and on <code>HEAD</code> (first finding);</li>
+          <li>a Claude connection check that fails on the second task, on this tree and on <code>HEAD</code> (second finding).</li>
+        </ul>
+      </li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: the gate ran on Node 25.2.1.</b> <code>.nvmrc</code> pins Node 22, and the README asks for <code>npm run ci</code> on that version so results match GitHub Actions. This machine has no Node 22 (only 16, 24 and 25) and no version manager I could find. The README requires <code>&gt;= 22.0.0</code>. So I ran the documented command on the default Node, 25.2.1, and took its result as the gate. GitHub Actions remains the check on Node 22.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] A waiting task given another pipeline during the run is dispatched without the start's checks (<code>preflighted</code>, <code>src/orchestrator/drainCoordinator.ts</code> line 1484; <code>PUT /api/queue/:queueId/pipeline</code>, <code>src/server/routes/queue.ts</code> line 223).</b><br>This report checks a task that the run did not check at its start, before the task is dispatched. <code>preflighted</code> records which queue items were checked, but not the pipeline each was checked on. This change also lets a waiting task be given another pipeline during the run, which <code>HEAD</code> refused with <code>409</code>. So a task checked at the start on one pipeline, then given another, runs on the new one unchecked. I measured it in a scratch copy. A1 and A2 are queued on the default pipeline, with Claude and Codex aligned, and the run starts. While A1 refines, A2 is given Economy Local, whose OpenCode skills are not installed. On this tree that request answers <code>200</code>, and A2 runs refine, implement, review and finalize without a halt. On <code>HEAD</code> the same request answers <code>409</code>. A start with A2 on that pipeline is refused by the skill check, as the existing M8.6·2 test shows. How I counted: I read every write that changes what a task not yet started will snapshot. There are two further instances. (1) The one above, which this change opened. (2) Editing the pipeline itself during the run (<code>PUT /api/pipelines/:id</code>, <code>src/server/routes/pipelines.ts</code> line 487). That one predates this change; I found it by reading and did not measure it. Instance 1 is worth fixing now, by widening this report, and the fix is small: keep the pipeline each item was checked on (a <code>Map</code> from <code>queueId</code> to <code>assignedPipeline</code>), and check again when <code>item.assignedPipeline</code> differs. Instance 2 needs the skill and write-mode checks to run at every snapshot. They only read files, so that is cheap, but it is a wider decision and yours to make. Not covered elsewhere: I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>preflighted</code>, <code>assignPipeline</code>, <code>queueId/pipeline</code> and <code>updatePipeline</code>. The hits cover the pipeline store and its routes (M3.1, M6.2, M6.3), snapshots, archiving and stage editing (M7.1, M7.3, an M7 note), and the M10.2·3 guard. None is about the checks after a reassignment.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] Live defect, from before this change: three more halts before the pipeline snapshot leave the previous task in the run status, so the UI's retry and skip are refused (<code>src/orchestrator/drainCoordinator.ts</code> lines 1502, 1521 and 1561; <code>resolve()</code>, line 785).</b><br>This report's new halt first puts its own task in the run status (lines 1489–1490), and Q4 pins that. The three halts beside it in the same block do not: the unknown pipeline (line 1502), the home-lab probe (line 1521) and the Claude connection check (line 1561). Each names its task on the halt, but <code>this.status.taskId</code> still holds the task before, because it is set only after the snapshot (line 1576). <code>resolve()</code> takes the halted task from the run status (line 785), while the UI sends the halt's task (<code>ui/src/App.tsx</code> line 951). I measured it in a scratch copy, on this tree and on <code>HEAD</code> alike, with a stub Claude registry that fails for the second task. A1 completes, then A2's check fails. The run status names A1, in phase finalize, while the halt names A2. Retry and skip with the halt's task both answer <code>409</code>: “The halted task is A1, not A2”. A skip with no task skips A1, which is already done, and the run halts on A2 again. From the UI, only abort gets the owner out. The daemon runs the Claude check for every Claude stage, and the default pipeline has two. So a Claude sign-in that fails on any task after the first hits this. How I counted: every <code>this.halt(…, item.id)</code> in <code>run()</code> between the selection (line 1482) and line 1576. There are four, and this report handles one. This is worth fixing now, by widening this report. The fix is the same two lines, in the same block, and Q4 already shows how to test it. For example, set <code>status.taskId</code> and <code>status.phase</code> once, right after <code>activeQueueId</code> is set; that covers all four. Not covered elsewhere: I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>assertHomeLabPipelineAvailable</code>, <code>status.taskId</code>, <code>haltedTaskId</code> and “halted task is”. No task report matches. The only note that does, in M8 (2026-10-07), is about editing the queue while a run is halted, which is a different defect.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] The Queue tab's “+ Stage Task” stays disabled while a run is running (<code>ui/src/components/QueueControls.tsx</code> line 527).</b><br>After this change, the daemon accepts a stage into the running queue. But the button the Queue tab offers for it is still <code>disabled={isRunning}</code>, a rule from when the running queue was locked. It is enabled while the run is paused. The Cockpit tab's “+ Stage Task” (<code>ui/src/App.tsx</code> line 1187) opens the same drawer during a run. The queue table's reorder, remove and pipeline controls are not locked either. So the feature can be reached from the UI, just not where an owner would look for it first. A fix: drop <code>disabled={isRunning}</code> from the Stage button only, and keep Clear disabled, since the daemon still refuses a clear. No test pins the disabled state. Not covered elsewhere: I searched <code>docs/tasks</code> and every <code>notes.md</code> for <code>QueueControls</code>, <code>queue-add-btn</code> and “Stage Task”. M4.2's control bar report holds the original rule (“queue order locked” while running). M10.2·4 only disables Start during another project's run. M10.2·6 proves the scenario through the API, not the UI.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

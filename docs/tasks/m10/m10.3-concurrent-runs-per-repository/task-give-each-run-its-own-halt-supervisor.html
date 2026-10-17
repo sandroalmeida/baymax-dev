@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a halt in one project leaves the other projects running.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -34,6 +34,8 @@
   <ul>
     <li><b>Area touched</b> — <code>src/orchestrator/haltSupervisor.ts</code>, <code>src/orchestrator/drainCoordinator.ts</code>, <code>src/server/app.ts</code>, <code>src/server/routes/haltResolution.ts</code>.</li>
     <li><b>Approach</b> — each run owns a halt supervisor and its halt history. The halt status and the resolution read the supervisor of the run they are for.</li>
+    <li><b>Shape (2026-10-16)</b> — the coordinator owns its halt supervisor. <code>DrainCoordinatorOptions.haltSupervisor</code> becomes optional: when it is not given, the coordinator creates one on its own multiplexer, and it exposes the one it uses as <code>coordinator.haltSupervisor</code>. Its six reads of <code>this.options.haltSupervisor</code> go through that. <code>buildApp</code> no longer creates a supervisor for the coordinator. It passes one only when the caller gave one (tests do), and decorates <code>app.haltSupervisor</code> with the coordinator's. The halt routes read <code>app.drainCoordinator.haltSupervisor</code> first, then the app's, then their own fallback. So in M10.3·3, the run manager can give each project's coordinator its own supervisor and route a status or resolution to the coordinator it is for.</li>
+    <li><b>Test</b> — two coordinators on one database and multiplexer, each built without a supervisor, for two projects. A halts, while B starts and runs to completion. Aborting A's halt leaves B's halt history untouched.</li>
     <li><b>Constraint</b> — with one run, the halt flow is the same as today, including recovery of a halt after restart.</li>
   </ul>
 
@@ -41,7 +43,8 @@
   <ul class="checklist">
     <li><label><input type="checkbox" /> <span class="label-text">With two coordinators in a test, a halt in one leaves the other free to start and to continue.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Resolving one run's halt does not touch the other's.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The existing halt and recovery tests pass unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The existing halt and recovery tests pass unchanged, and <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The two-coordinator test goes red when both coordinators share one supervisor (mutation check recorded in the writeup).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

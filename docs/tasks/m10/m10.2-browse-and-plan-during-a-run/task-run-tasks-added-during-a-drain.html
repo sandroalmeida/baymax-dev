@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the run takes its next task from the queue, not from the list it loaded.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.2·5</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -36,6 +36,9 @@
     <li><b>Next task</b> — after each task, the run reads the next waiting task from the queue in its current order, skipping tasks that are complete or skipped. The run ends when no task is waiting.</li>
     <li><b>Active task</b> — cannot be removed or moved, and keeps its pipeline snapshot. Waiting tasks can be added, reordered, removed and given another pipeline.</li>
     <li><b>Checks</b> — <code>start()</code> checks every queued task before the run begins (the skill check, the unfinished count, the home-lab probe). Refinement lists which of these are per task and applies them to a task added mid-run before it is dispatched.</li>
+    <li><b>Checks, listed (2026-10-16)</b> — <code>start()</code> runs, over the unfinished tasks: <code>assertHarnessesCompatible</code> (installed CLIs and flags), <code>unalignedSkills</code> (skill alignment), <code>readOnlyStages</code> (stages that cannot write), and the unfinished count. The home-lab probe and the Claude connection check already run per task inside <code>run()</code>, before the task's pipeline snapshot. The first three are per task, so the run applies them to a task it did not check at start (or at the last resume preflight) before it snapshots that task's pipeline. A failure halts the run as <code>HARNESS_EXECUTION_FAILED</code> on that task, and a retry goes through the resume preflight as today. The unfinished count is a start-only question.</li>
+    <li><b>Restart already re-reads the queue</b> — a run cut off by a stop comes back halted (<code>DAEMON_STOPPED</code>), and every resolution that resumes calls <code>run()</code> with <code>QueueStore.list()</code> read at that moment (<code>resolve</code>, line ~778). With <code>run()</code> picking each next task from the live queue, AC 4 needs a test, not a change.</li>
+    <li><b>Active task</b> — the coordinator exposes the queue item it is running (set before any await that precedes the pipeline snapshot). The route guard refuses (<code>409</code>) a remove of that item, a clear of the running queue, a pipeline change on that item (it would drop its snapshot), and a reorder that changes that item's position. All other writes to the running queue are allowed. While <code>start()</code> is still checking, the starting queue stays locked as today.</li>
     <li><b>Constraint</b> — a task's cycle runs on its pipeline as it was when the task first started (M7.1·2), unchanged.</li>
   </ul>
 
@@ -45,7 +48,8 @@
     <li><label><input type="checkbox" /> <span class="label-text">Reordering waiting tasks during a run changes the order they run in; removing one means it does not run.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Removing or moving the active task answers <code>409</code>.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">After a daemon restart, a resumed run continues with the queue as it is then.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover adding, reordering and removing during a run, and the restart.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A task added during a run whose skill is not aligned halts the run before any phase of it runs, and nothing of it is dispatched.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover adding, reordering and removing during a run, the active-task refusals, the added-task check, and the restart; the add test goes red when <code>run()</code> walks the list it loaded at start (mutation check recorded in the writeup). <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

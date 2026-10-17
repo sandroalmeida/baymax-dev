@@ -192,11 +192,6 @@ export class QueueStore {
     if (row.archived_at) throw new Error(`Pipeline ${pipelineId} is archived`);
   }
 
-  /** True while the item is still in its project's queue. */
-  isQueued(queueId: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM queue_items WHERE id = ?').get(queueId));
-  }
-
   /**
    * Items assigned to a pipeline that the drain has never started (no pipeline copy), in every
    * project. Started items run on their copy and are not "waiting".

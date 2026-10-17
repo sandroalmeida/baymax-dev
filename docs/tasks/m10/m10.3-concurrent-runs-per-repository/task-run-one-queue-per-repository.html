@@ -15,13 +15,64 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the daemon holds one coordinator per running project, within a limit.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·3</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-16 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b> It took four review rounds: the drain halted at the three-round cap, and the owner asked for one more round in chat.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/run-one-queue-per-repository-pr-writeup.html"><code>pr-writeups/run-one-queue-per-repository-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 94 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>The round-3 blocker is fixed, and I checked it: a sweep of two starts through <code>POST /api/queue/start</code> at the default limit of 1 never started both runs (0 of 40). Three optional nits are in the PR writeup.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16 (round 3)</b>
+    <p>Fixes pushed to the working tree; a fourth review was requested by the owner in chat, past the three-round cap. See the PR writeup for inline replies.</p>
+  </div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 85</b>
+    <ul>
+      <li>No test covers the count of starts in flight (<code>this.starting</code> in the limit check, <code>src/orchestrator/runManager.ts</code> line 184). At the default limit of 1, that count alone refuses a second project's start while the first start is still in its coordinator's checks. In production those checks include a fetch of origin (up to 30 s). With the count removed (mutation L0), every test still passes. The 10 run-manager tests pass, and so do the other test files that start runs. Yet round 2's sweep through <code>POST /api/queue/start</code> then starts both runs in 24 of 40 trials. AC 6 asks for tests of AC 3's “so does a start over the limit”. Add a test that holds A inside its coordinator's start and has B refused with 409 at limit 1, and record L0 in the writeup.</li>
+    </ul>
+    The round-2 blocker is fixed, and I checked it (0 of 40 trials with nothing patched). See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 70</b>
+    <ul>
+      <li>Two starts can both pass the limit on running projects, also at the default of 1. <code>RunManager.startChecked</code> counts the runs under way from a list it takes before its Git awaits. A start that finishes during those awaits is then counted neither in that list nor in <code>starting</code>. Reproduced at limit 1 through <code>POST /api/queue/start</code> with nothing patched: both starts answered 202 in 5 of 40 trials, and both runs were then under way. This breaks AC 3 (“so does a start over the limit”) and “with the limit at 1, behavior is that of M10.2”. Count the runs under way after the last await, in the same step as the check, and add a test that fails without that.</li>
+    </ul>
+    Both first-round blockers are fixed. See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-16</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-16 — confidence 60</b>
+    <ul>
+      <li>A coordinator the run manager makes after start-up never loads the recorded finalize commits: <code>finalize_progress</code> is loaded only in <code>DrainCoordinator.restore()</code>. After a restart, a project with an unpushed finalize commit on record can be refused at its next start (“Local main is ahead of origin/main …”), where M10.2 published the commit. Reproduced at the default limit of 1. This breaks “with the limit at 1, behavior is that of M10.2”.</li>
+      <li>A start that arrives while the daemon stops is accepted (202) when its project has no coordinator yet, and that run keeps going after the database closes. The manager has no stopped state, and its <code>shutdown()</code> stops only the coordinators that already exist. Reproduced at limit 2; README says such a start answers 503.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>The daemon has a single <code>DrainCoordinator</code> (<code>src/server/app.ts</code>, line 51), and
@@ -41,18 +92,18 @@
     <li><b>Design</b> — a new <code>src/orchestrator/runManager.ts</code> owns a coordinator per project, created on first use from one factory that has the daemon's options. <code>start(projectId)</code> checks the repository lock and the limit, then starts that project's coordinator. A project's run counts toward the limit, and holds its repository, while it is running, paused or halted. <code>current()</code> is the coordinator the project-free routes act on until M10.3·4 names the project: the run under way (the most recently updated if several), else the last one used, else an idle default. <code>app.drainCoordinator</code> and <code>app.haltSupervisor</code> become getters on <code>current()</code>, and <code>app.runManager</code> is new. The start route goes through the manager; the queue guard asks the manager for the coordinator running the target project; Align asks whether any coordinator's agent is working. <code>restore()</code> brings back every unfinished run into its project's coordinator (<code>DrainCoordinator.restore(projectId)</code> reads <code>latestForProject</code>). With none, the default coordinator restores <code>latest()</code> as today, so a completed run still shows after a restart. <code>shutdown()</code> stops them all.</li>
     <li><b>Injected coordinator</b> — a caller that passes <code>drainCoordinator</code> to <code>createDaemonServer</code> (most tests do) gets the manager in single mode: that coordinator serves every project, and starts, restore and stop behave exactly as before. For tests of several runs, <code>ServerOptions.coordinatorOptions</code> merges test-only options (adapter factory, finalize) into every coordinator the manager creates.</li>
     <li><b>Limit</b> — migration <code>028_daemon_settings</code> adds a <code>daemon_settings(key, value)</code> table and a <code>SettingsStore</code> with <code>maxRunningProjects</code> (default 1, read at each start). A start over the limit answers 409 with <code>A queue run is already active for project "&lt;name&gt;" (&lt;id&gt;)</code> when one project holds the only slot, the message M10.2·3 introduced. With more, it says <code>The limit of &lt;n&gt; running projects is reached: "&lt;name&gt;" (&lt;id&gt;), …</code>. No API or UI sets the limit yet; M10.3·6 shows it.</li>
-    <li><b>Repository lock</b> — compared by the real path of each run's git root (<code>git rev-parse --show-toplevel</code>, then <code>realpath</code>). Since <code>POST /api/projects</code> stores real paths, two projects on one repository happen only through paths the store keeps as given (a symlink registered through <code>ProjectStore</code>); the test registers one that way.</li>
+    <li><b>Repository lock</b> — compared by the real path of each run's git root (<code>git rev-parse --show-toplevel</code>, then <code>realpath</code>). Since <code>POST /api/projects</code> stores real paths, and staging resolves the task tree through the real path, two projects on one repository happen only through a path written to the store as it was given. The test inserts one (<code>&lt;repo&gt;/.</code>); the lock is checked before the coordinator's own start checks. <i>(Corrected during implementation: a symlinked project cannot stage, so it cannot model this.)</i></li>
     <li><b>Constraint</b> — with the limit at 1, behavior is that of M10.2.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">With the limit at 1, every M10.2 test passes unchanged.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">With the limit at 2, two projects start and run at the same time.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A start for a repository another run owns, even paused or halted, answers <code>409</code>; so does a start over the limit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After a restart, both unfinished runs are restored.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Align is refused while any run's agent is working.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover each of the above; the concurrency test goes red when the manager uses one coordinator for every project (mutation check recorded in the writeup). <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">With the limit at 1, every M10.2 test passes unchanged.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">With the limit at 2, two projects start and run at the same time.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A start for a repository another run owns, even paused or halted, answers <code>409</code>; so does a start over the limit.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After a restart, both unfinished runs are restored.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Align is refused while any run's agent is working.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Tests cover each of the above; the concurrency test goes red when the manager uses one coordinator for every project (mutation check recorded in the writeup). <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

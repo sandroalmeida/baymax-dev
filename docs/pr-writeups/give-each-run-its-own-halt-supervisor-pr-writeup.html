@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Give each run its own halt supervisor</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Give each run its own halt supervisor</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-give-each-run-its-own-halt-supervisor.html"><code>task-give-each-run-its-own-halt-supervisor.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 changed (1 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+195</span> / <span style="color:var(--bad)">−26</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The coordinator now owns its halt supervisor. The option is optional: when it is not given, the coordinator makes one on its multiplexer, and it exposes it as <code>coordinator.haltSupervisor</code>. <code>buildApp</code> stops creating a shared supervisor for the coordinator; it passes one only when the caller supplied it, and decorates <code>app.haltSupervisor</code> with the coordinator's. The halt routes read the coordinator's supervisor first. A new test runs two coordinators for two projects on one database: A halts, B starts and finishes, and aborting A's halt leaves B's supervisor and run alone. With one run nothing changes: every existing halt and recovery test passes unchanged.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>One daemon-wide supervisor means a halt in one project's run would refuse every other run's start (<code>start()</code> checks <code>haltSupervisor.isHalted</code>). M10.3·3's run manager needs a supervisor per run.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-give-each-run-its-own-halt-supervisor.html"><code>task-give-each-run-its-own-halt-supervisor.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3 style="color:var(--bad)">Before</h3><ul><li><code>buildApp</code> made one <code>HaltSupervisor</code> and gave it to the coordinator and the routes.</li><li>The coordinator required one in its options.</li></ul></div>
+    <div class="card"><h3 style="color:var(--good)">After</h3><ul><li>Each coordinator has its own; <code>app.haltSupervisor</code> is the daemon coordinator's.</li><li>Two coordinators halt and resolve independently.</li></ul></div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>haltSupervisor</code> is optional in the options. A public read-only field (line 394) is set in the constructor, and all six <code>this.options.haltSupervisor</code> reads use it. The import of <code>HaltSupervisor</code> becomes a value import.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre><code><span class="del">  haltSupervisor: HaltSupervisor;</span>
+<span class="del">this.options.haltSupervisor.triggerHalt(…)</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre><code><span class="add">  haltSupervisor?: HaltSupervisor;</span>
+<span class="add">readonly haltSupervisor: HaltSupervisor;</span>
+<span class="add">this.haltSupervisor =</span>
+<span class="add">  options.haltSupervisor ?? new HaltSupervisor({ multiplexer: options.multiplexer });</span>
+<span class="add">this.haltSupervisor.triggerHalt(…)</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:123–398</span></div>
+        <p>This matches the report's Shape, and nothing is left behind. All six reads now go through the field: <code>restore()</code> at line 544, <code>resolve()</code> at 784, <code>abort()</code> at 1269, <code>shouldStop()</code> at 1318, <code>start()</code> at 1348 and <code>halt()</code> at 2727. A grep of <code>src/</code> finds no <code>this.options.haltSupervisor</code>. The default is built in the constructor body from the <code>options</code> parameter, on the coordinator's own multiplexer. So a coordinator without a given supervisor broadcasts its halt frames to the same place as its other frames. Making the option optional only widens it. All 17 coordinators the existing tests build still pass their own supervisor (I counted every <code>new DrainCoordinator(</code> under <code>test/</code>; only the new test leaves it out). Each gets the same object back as <code>coordinator.haltSupervisor</code>. The value import adds no cycle: neither <code>haltSupervisor.ts</code> nor anything it imports imports the coordinator.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/server/app.ts</span></h3><p>The coordinator is built first. It gets <code>haltSupervisor</code> only when <code>options.haltSupervisor</code> was given, which the test harnesses do, and keeps the existing <code>attachMultiplexer</code> step. Then <code>app.haltSupervisor</code> is decorated with the coordinator's supervisor, the given one, or a new one when there is no database.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/app.ts:42–66</span></div>
+        <p>The daemon ends up with the same wiring as before. <code>src/start.ts</code> calls <code>startServer({ modelDiscovery: {} })</code>, with no supervisor or coordinator. Before, <code>buildApp</code> made <code>new HaltSupervisor({ multiplexer })</code> and gave that one object to both the coordinator and the app. Now the coordinator makes the same supervisor on the same multiplexer, and the app gets that object. <code>test/release-gate-e2e.test.ts</code> runs this exact path, since it passes neither: its restart test (line 361) reads a restored <code>DAEMON_STOPPED</code> halt through <code>/api/queue/halt-status</code> and retries the run to Done. It passed in the gate. The fallback chain also handles the stub coordinator <code>{ isRunning: true }</code> in <code>test/pipelines-routes.test.ts</code> line 605. The stub has no <code>haltSupervisor</code>, so the app gets a fresh supervisor instead of <code>undefined</code>. One change in precedence, for the record: if a caller passed a coordinator together with a <em>different</em> supervisor, <code>app.haltSupervisor</code> would now be the coordinator's, where it used to be the one passed in. No caller does this. Every one of the 17 server builds under <code>test/</code> that passes both passes the same object, so nothing changes in practice. The new order is also the right one, because the routes act on the coordinator's run.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/server/routes/haltResolution.ts</span></h3><p>Both handlers read <code>app.drainCoordinator?.haltSupervisor ?? app.haltSupervisor ?? supervisor</code>.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/haltResolution.ts:55–56</span></div>
+        <p>Optional, comment only. In <code>POST /api/queue/resolve</code>, the new first term never takes effect. With a coordinator, the handler hands the action to <code>app.drainCoordinator.resolve()</code> and returns (lines 142–189). <code>haltSup</code> is read only after that, at lines 211 and 228, where there is no coordinator, so <code>app.drainCoordinator?.haltSupervisor</code> is always <code>undefined</code> there. The read is harmless and follows the Shape bullet. But the comment "with a coordinator, its own" suggests the route resolves through the coordinator's supervisor, and it does not. The coordinator does that itself in <code>abort()</code> and <code>resolve()</code>. A comment such as "Only used without a coordinator; with one, the coordinator resolves its own run" would say what happens. <code>GET /api/queue/halt-status</code> (line 28) does use the new read, and there it is right.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">test/halt-supervisor-per-run.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Two coordinators, each without a supervisor option, on one database and multiplexer. A (every phase fails) halts. B starts and completes its task while A stays halted, and B's halt history stays empty. The daemon's halt status reports A. Aborting it clears A's halt and leaves B's supervisor, history and completed run untouched.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-supervisor-per-run.test.ts:95–154</span></div>
+        <p>The test fails when the supervisor is shared, and it checks that in more than one way. I ran the Test plan's mutation on a copy of the tree in the session scratchpad, and it reproduces exactly. H1, one default supervisor shared by every coordinator, fails at the identity check (line 98). With that line removed, it fails at <code>runB.haltSupervisor.isHalted</code> with "expected true to be false". Two mutations of my own also fail. H1 with both of those lines removed fails on behavior alone: B's <code>start()</code> is refused with "Resolve the current halt before starting a queue". And when <code>buildApp</code> decorates <code>app.haltSupervisor</code> with a supervisor of its own, line 102 fails. Unmutated, the test passed 8 runs out of 8, about 1.7 s each. On AC 2: B has no halt for A's abort to touch, so this leg shows that B's supervisor, history and run are left alone, not that a second halt survives. That is all a single-coordinator route can show today. The case with both runs halted becomes reachable once controls name their project, and #M10.3·4 requires "Tests cover each control for two projects".</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3>① Callers that pass a supervisor</h3><p>Tests and <code>createDaemonServer</code> callers that pass both a coordinator and a supervisor get the same object back as <code>app.haltSupervisor</code>, as before. The 92 tests in the halt route, recovery and supervisor suites pass unchanged.</p></div>
+    <div class="card"><h3>② Second coordinator and restore</h3><p><code>restore()</code> runs only when the daemon starts, on the daemon's coordinator. The test's second coordinator never restores, so it does not take A's run from <code>latest()</code>. Restoring per project is M10.3·3's job, using M10.3·1's queries.</p></div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>AC 1</td><td>B starts and completes while A is halted.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2</td><td>Aborting A's halt: A aborted, A's supervisor clear; B's supervisor never halted, empty history, run still completed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3</td><td>Existing halt and recovery suites pass unchanged (halt routes, halt recovery, halt supervisor: 92 tests), and so does the full suite.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4: mutation</td><td>H1, a default supervisor shared by every coordinator → red, first at the identity check. With that line removed it is still red, at <code>runB.haltSupervisor.isHalted</code> “expected true to be false”. Restored (<code>cmp</code> identical).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>typecheck, lint, format, build, tests: 155 files passed, 1 skipped; 2517 tests passed, 4 skipped.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>What holds.</b> I read the bundle as it is on disk. Each of the four acceptance criteria has code and a test behind it, and the change matches every point of the report's Shape bullet.</p>
+    <ul>
+      <li><b>AC 1.</b> Two coordinators are built without a supervisor and get two different ones (line 98). A halts on its first phase. B then starts and completes its task while A stays halted (lines 125–139).</li>
+      <li><b>AC 2.</b> <code>/api/queue/halt-status</code> reports A's run. Aborting it through <code>/api/queue/resolve</code> clears A's supervisor, and leaves B's supervisor, its empty history and its completed run as they were (lines 141–154).</li>
+      <li><b>AC 3.</b> <code>git status</code> shows no existing test changed. The three suites the Test plan names (halt routes, halt recovery, halt supervisor) pass: 92 of 92 in a targeted run. <code>npm run ci</code> passed on this tree with exactly the Test plan's numbers: 155 files passed, 1 skipped; 2517 tests passed, 4 skipped.</li>
+      <li><b>AC 4.</b> The recorded mutation reproduces at both points the Test plan gives, and two more mutations of mine also fail (inline at the test file).</li>
+      <li><b>Constraint (one run, restart).</b> The daemon's own wiring is unchanged: there is still one supervisor, shared by the app and its coordinator. The e2e test that drives that path through a restart passes (inline at <code>app.ts</code>).</li>
+      <li><b>Scope and docs.</b> The diff stays inside the Area touched; <code>haltSupervisor.ts</code> did not need to change. The README lists the halt supervisor only as a module, and <code>docs/architecture.html</code> does not describe the wiring, so no doc change is due.</li>
+    </ul>
+    <p><b>What I add.</b> Three praise notes and one optional comment-only nit inline. Under General comments: what I ran, one assumption (the Node version), and why I record no <code>FINDING</code>.</p>
+    <p><b>For your QA.</b> Run <code>npx vitest run test/halt-supervisor-per-run.test.ts</code> (1 test, about 2 s). A by-hand check needs nothing new: with one daemon, a halt, its status, and a retry, skip or abort behave as before. A run halted before the restart still comes back halted. There is still no second run to start next to it; that comes with #M10.3·3.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> <code>git status</code> was the same at the end as at the start, and I changed only this writeup and the report.</p>
+    <ul>
+      <li><b>Gate.</b> I ran <code>npm run ci</code> once, as the README documents it, and it exited 0 after about 5 minutes. Typecheck, lint, format and build passed. Tests: 155 files passed, 1 skipped; 2517 tests passed, 4 skipped.</li>
+      <li><b>Mutations.</b> I ran them on a copy of <code>src/</code> and <code>test/</code> in the session scratchpad, so the working tree under review was never edited. <code>cmp</code> first confirmed the copy matched the tree, and the unmutated test passed there. Before each mutation I restored the copy from the tree, and I compared it with the tree again at the end.</li>
+      <li><b>Targeted runs.</b> The three halt suites: 92 of 92. The new test: 8 runs out of 8 passed.</li>
+      <li><b>Writeup accuracy.</b> The header's 4 files (1 new) and +195 / −26 match the diff (39 + 156 added). So do the tour's line 394, the six reads, the 92 tests, and every row of the Test plan.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>An assumption: Node 25.2.1 as the runtime for the gate.</b> <code>.nvmrc</code> pins 22, and the README asks for <code>npm run ci</code> to run on it. This host has no Node 22: there is no nvm, fnm or Volta install, and the only two binaries are Homebrew's 25.2.1 (the default) and 24.11.1 in <code>/usr/local/bin</code>. The installed <code>better-sqlite3</code> is built for 25.2.1 (ABI 141). So I took the README's documented command on 25.2.1 as the check, as the earlier M10 reviews did. 25.2.1 is inside <code>engines.node</code> (<code>&gt;=22.0.0</code>). The change is plain TypeScript object wiring, with nothing that depends on the Node version. I did not rebuild native modules to switch versions.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>No <code>FINDING</code> recorded.</b> I searched <code>docs/tasks</code> and <code>docs/tasks/m10/notes.md</code> by code anchor for what this change leaves single-run, and each item is already a task:</p>
+    <ul>
+      <li><code>restore()</code> still takes one run from <code>latest()</code> (<code>src/orchestrator/drainCoordinator.ts</code> line 514), as the writeup's focus area ② says. #M10.3·3 restores every unfinished run on start-up.</li>
+      <li>Both halt routes still act on the one decorated coordinator. #M10.3·4 moves them under the project.</li>
+      <li>No test covers a halt in one project while another is mid-run. #M10.3·8's end-to-end scenario does that.</li>
+    </ul>
+    <p>The leftover fallback supervisor in <code>haltResolution.ts</code> (lines 16–21) never runs under <code>buildApp</code>. That was true before this change, and tidying it is not worth a note of its own.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

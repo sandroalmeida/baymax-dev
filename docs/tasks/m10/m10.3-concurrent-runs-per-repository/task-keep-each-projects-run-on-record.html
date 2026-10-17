@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the run store answers per project, not for the latest run overall.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -34,7 +34,8 @@
   <ul>
     <li><b>Area touched</b> — <code>src/db/drainRuns.ts</code> and, if an index is needed, a new migration in <code>src/db/migrations/</code>.</li>
     <li><b>Approach</b> — the latest run of a given project, and a list of every unfinished run (running, paused or halted) across projects. <code>finalize_progress</code> is already keyed by repository path.</li>
-    <li><b>Constraint</b> — with one coordinator, behavior is unchanged: the coordinator reads the latest run of its project.</li>
+    <li><b>Shape (2026-10-16)</b> — two new <code>DrainRunStore</code> methods: <code>latestForProject(projectId)</code> (the most recently updated run of that project, any state) and <code>unfinished()</code> (every run in <code>running</code>, <code>paused</code> or <code>halted</code>, newest first; a run left <code>running</code>/<code>paused</code> by a crash counts, since the coordinator turns it into a <code>DAEMON_STOPPED</code> halt on restore). Migration <code>027_drain_runs_by_project</code> adds <code>idx_drain_runs_project_updated ON drain_runs(project_id, updated_at)</code> for the per-project query; its <code>down</code> drops the index. Migration 006 has only <code>idx_drain_runs_updated</code>, and <code>test/migrator.test.ts</code> pins no migration count.</li>
+    <li><b>Constraint</b> — with one coordinator, behavior is unchanged. The daemon still has a single coordinator that holds no project until a run starts, so it keeps restoring from <code>latest()</code>; M10.3·3's run manager switches to the new queries.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
@@ -42,7 +43,7 @@
     <li><label><input type="checkbox" /> <span class="label-text">The store returns the latest run of a project, ignoring runs of other projects.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The store lists every unfinished run across projects.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A restart with one unfinished run recovers it as today.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover both queries and, if there is a migration, its up and down.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover both queries (including a newer run of another project, and finished runs left out) and the migration's up and down; each query test goes red when its filter is removed (mutation check recorded in the writeup). <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

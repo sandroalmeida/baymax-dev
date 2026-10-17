@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Keep each project's run on record</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Keep each project's run on record</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-keep-each-projects-run-on-record.html"><code>task-keep-each-projects-run-on-record.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 4 changed (2 new)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+158</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p><code>DrainRunStore</code> gains two queries. <code>latestForProject(projectId)</code> returns one project's most recent run. <code>unfinished()</code> returns every running, paused or halted run, newest first, across projects. Migration <code>027_drain_runs_by_project</code> indexes <code>drain_runs(project_id, updated_at)</code> for the first. Nothing calls the new queries yet: the daemon's single coordinator still restores from <code>latest()</code>, unchanged, and M10.3·3's run manager will switch to them. Additive only.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p><code>latest()</code> answers the most recently updated run of any project. With two runs, a restart would bring back only one. The store needs per-project answers before several coordinators can each restore their own run.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-keep-each-projects-run-on-record.html"><code>task-keep-each-projects-run-on-record.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3 style="color:var(--bad)">Before</h3><ul><li>Only <code>latest()</code>: newest of any project.</li><li>Index on <code>updated_at</code> only.</li></ul></div>
+    <div class="card"><h3 style="color:var(--good)">After</h3><ul><li><code>latestForProject</code> and <code>unfinished</code>, beside an unchanged <code>latest()</code>.</li><li>A <code>(project_id, updated_at)</code> index that the per-project query plan uses.</li></ul></div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/drainRuns.ts</span></h3>
+      <p>Two methods beside <code>latest()</code>, with the same tiebreak (<code>updated_at DESC, rowid DESC</code>). <code>unfinished()</code> counts <code>running</code> and <code>paused</code> too, since a daemon that died leaves its run in one of them, and restore turns that into a <code>DAEMON_STOPPED</code> halt.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre><code><span class="com">— new methods —</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre><code><span class="ln">103</span>  <span class="add">latestForProject(projectId: string): DrainRunRecord | null {</span>
+<span class="ln">…</span>  <span class="add">  `SELECT * FROM drain_runs WHERE project_id = ?</span>
+<span class="ln">…</span>  <span class="add">   ORDER BY updated_at DESC, rowid DESC LIMIT 1`</span>
+<span class="ln">117</span>  <span class="add">unfinished(): DrainRunRecord[] {</span>
+<span class="ln">…</span>  <span class="add">  `SELECT * FROM drain_runs WHERE state IN ('running', 'paused', 'halted')</span>
+<span class="ln">…</span>  <span class="add">   ORDER BY updated_at DESC, rowid DESC`</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/drainRuns.ts:102–125</span></div>
+        <p>Both queries match the report's Shape exactly. They keep <code>latest()</code>'s order and tie-break, and they bind <code>projectId</code> as a parameter. <code>unfinished()</code> names the unfinished states rather than excluding the finished ones, so a state added later is not swept in silently. Its state set is exactly what <code>restore()</code> treats as unfinished: <code>src/orchestrator/drainCoordinator.ts</code> line 520 turns <code>running</code> or <code>paused</code> into a <code>DAEMON_STOPPED</code> halt. I ran <code>EXPLAIN QUERY PLAN</code> on each method's own SQL, with a bound parameter. <code>latestForProject</code> gives <code>SEARCH drain_runs USING INDEX idx_drain_runs_project_updated (project_id=?)</code>, with no sort step. <code>unfinished()</code> walks <code>idx_drain_runs_updated</code>. The plan for <code>latest()</code> is <code>SCAN … USING INDEX idx_drain_runs_updated</code> both before and after 027, so the new index does not change it.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/db/migrations/027_drain_runs_by_project.ts</span> <span class="badge badge--dark">new</span></h3><p><code>up</code> creates <code>idx_drain_runs_project_updated</code>; <code>down</code> drops it. Registered in <code>src/db/migrations/index.ts</code> (both lists).</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/migrations/027_drain_runs_by_project.ts:7–12</span></div>
+        <p>The upgrade path holds, and that is the path an installed daemon will take. I migrated a database to 026, inserted runs of two projects, and then ran the default migration list. Only <code>027_drain_runs_by_project</code> was applied. <code>latestForProject</code>, <code>unfinished()</code> and <code>latest()</code> all answered correctly over the rows that already existed, and a second migrate applied nothing. Like 026, the index is created without <code>IF NOT EXISTS</code>; the runner applies each migration once, inside its transaction. <code>src/db/index.ts</code> re-exports the migration list with <code>export *</code>, so 027 needs no other registration.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">test/drain-runs-by-project.test.ts</span> <span class="badge badge--dark">new</span></h3><p>On an in-memory database migrated to the latest version, with three projects. <code>latestForProject</code> ignores a newer run of another project, returns null for a project with no runs, and follows a run's own re-save. <code>latest()</code> is unchanged. <code>unfinished</code> returns running, paused and halted runs, newest first, and drops completed and aborted ones, or returns an empty list. The migration test checks the index's SQL and that the query plan uses it. Its <code>down</code> removes the index, the queries still answer, and <code>up</code> restores it.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/drain-runs-by-project.test.ts:43–116</span></div>
+        <p>These tests catch broken queries. I reproduced both of the Test plan's mutations on a copy of the tree. R1 turned only the cross-project test red, and R2 turned both <code>unfinished()</code> tests red. Three mutations of my own also went red. Without <code>unfinished()</code>'s <code>ORDER BY</code>, the newest-first assertion fails. With <code>latestForProject</code> sorted ascending, 2 tests fail. With <code>'paused'</code> dropped from the state list, 1 test fails. The first test can save its runs within the same millisecond and still passes every time: on a tie, the expected run also wins the <code>rowid</code> tie-break.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3>① Restart unchanged (AC 3)</h3><p>The coordinator still calls <code>latest()</code> in its restore, so a restart with one unfinished run recovers as today. The existing recovery tests pin that: <code>halt-recovery-integration.test.ts</code> (restart after a halt, after a stop mid-phase, after an unpushed finalize) and the M10.2·5 restart test all pass.</p></div>
+    <div class="card"><h3>② Same-millisecond saves</h3><p>Two saves in one millisecond tie on <code>updated_at</code>, and insertion order decides, as in <code>latest()</code>. The re-save test waits 5 ms between saves to model real use. A run saves far less often than that.</p></div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>AC 1</td><td><code>latestForProject('pa')</code> = A's newer run though B's is newest overall; null for a project without runs.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 2</td><td><code>unfinished()</code> = running C, paused B, halted A; completed and aborted runs left out.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 3</td><td>Existing restart/recovery suites green with <code>latest()</code> unchanged.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>AC 4: migration up/down</td><td>Index present with its SQL, used by the plan; gone after <code>down</code>, back after <code>up</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation checks</td><td>R1, project filter replaced by <code>? IS NOT NULL</code> → 1 red (the cross-project test). R2, state filter replaced by <code>1 = 1</code> → 2 red. <code>drainRuns.ts</code> restored (<code>cmp</code> identical) after each.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run ci</code></td><td>typecheck, lint, format, build, tests: 154 files passed, 1 skipped; 2516 tests passed, 4 skipped.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 96 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>What holds.</b> I read the bundle as it is on disk, and each of the four acceptance criteria has code and a test behind it.</p>
+    <ul>
+      <li><b>AC 1 and AC 2.</b> <code>latestForProject</code> and <code>unfinished()</code> match the report's Shape. The migration adds exactly <code>idx_drain_runs_project_updated ON drain_runs(project_id, updated_at)</code>, and its <code>down</code> drops it.</li>
+      <li><b>AC 3.</b> The coordinator is untouched and still restores from <code>latest()</code>. The existing tests that pin a restart with one unfinished run all pass: <code>test/halt-recovery-integration.test.ts</code> at lines 404, 710, 866, 1128 and 1526, and <code>test/queue-edits-during-run.test.ts</code> at line 238.</li>
+      <li><b>AC 4.</b> <code>npm run ci</code> passed on this tree with exactly the Test plan's numbers: 154 files passed, 1 skipped; 2516 tests passed, 4 skipped. Both recorded mutations reproduce.</li>
+      <li><b>Scope and docs.</b> The change stays inside the report's Area touched. The README and <code>docs/architecture.html</code> list neither store methods nor indexes, so no doc change is due.</li>
+    </ul>
+    <p><b>What I add.</b> Three praise notes inline, with the query plans, the upgrade path and the extra mutations I ran. Under General comments: what I ran, and one assumption (the Node version). I record no <code>FINDING</code>, for two reasons:</p>
+    <ul>
+      <li>The only other "latest row" query in <code>src/</code> (<code>src/db/executions.ts</code> line 402) already answers per queue item.</li>
+      <li>No older run can still be <code>running</code>, <code>paused</code> or <code>halted</code> for <code>unfinished()</code> to bring back once M10.3·3 uses it, because a start is refused while a run is active or halted (<code>src/orchestrator/drainCoordinator.ts</code> line 1339).</li>
+    </ul>
+    <p><b>For your QA.</b> Run <code>npx vitest run test/drain-runs-by-project.test.ts</code> (5 tests), and read the two methods against the report's Shape bullet. Nothing in the daemon calls them yet, so there is no behavior to try by hand. The first daemon start after this commit applies migration 027 to the installed database; it adds one index.</p>
+  </div>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> <code>git status</code> was the same at the end as at the start. I changed only this writeup and the report.</p>
+    <ul>
+      <li><b>Gate.</b> I ran <code>npm run ci</code> once, exactly as the README documents it, and it passed in about 5 minutes. Typecheck, lint, format and build passed. Tests: 154 files passed, 1 skipped; 2516 tests passed, 4 skipped.</li>
+      <li><b>Mutations.</b> I ran them on a copy of <code>src/</code> and the new test in the session scratchpad, so the working tree under review was never edited. <code>cmp</code> first confirmed that the copy matched the tree. Unmutated, all 5 tests passed. R1 (<code>WHERE ? IS NOT NULL</code>) turned 1 test red, and R2 (<code>WHERE 1 = 1</code>) turned 2 red. Three more mutations of my own also went red (inline at the test file).</li>
+      <li><b>Upgrade and plans.</b> A database at 026 that holds runs upgrades with only 027 applied, answers correctly, and a second migrate is a no-op. The inline notes give <code>EXPLAIN QUERY PLAN</code> for the store's exact SQL.</li>
+      <li><b>Writeup accuracy.</b> The header's file count (4, 2 new) and its +158 / −0 match the diff (25 + 3 + 13 + 117 lines). So do the tour's line numbers (103 and 117) and every row of the Test plan.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>An assumption: Node 25.2.1 as the runtime for the gate.</b> <code>.nvmrc</code> pins 22, and the README asks for <code>npm run ci</code> to run on it. This host has no Node 22: nvm has no versions installed, and Homebrew has only <code>node@16</code> and <code>node@25</code>. The installed <code>better-sqlite3</code> 11.10.0 is built for 25.2.1 (ABI 141). So I took the README's documented command on 25.2.1 as the check, as earlier M10 reviews did. 25.2.1 is inside <code>engines.node</code> (<code>&gt;=22.0.0</code>). Everything this change does runs inside the SQLite that <code>better-sqlite3</code> bundles (3.49.2), whatever the Node version: the SQL, the index and the query plans. I did not rebuild native modules to switch versions.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-16 after review.</p>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The migration only adds an index.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-16</span>
+  </footer>
+</main>
+</body>
+</html>

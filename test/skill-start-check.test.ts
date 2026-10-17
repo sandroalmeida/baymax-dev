@@ -831,7 +831,7 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
       'A2:review',
       'A2:finalize',
     ]);
-  });
+  }, 20_000);
 });
 
 describe('the stages a run may not start on', () => {

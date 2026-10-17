@@ -247,7 +247,7 @@ export const skillsRoutes: FastifyPluginAsync = async (app: FastifyInstance) => 
     }
     const named = namedSkills(store, parsed.data.keys);
     if ('status' in named) return refuse(reply, named.status, named.message);
-    if (app.drainCoordinator?.isHarnessRunning()) {
+    if (app.runManager?.isHarnessRunning() ?? app.drainCoordinator?.isHarnessRunning()) {
       return refuse(
         reply,
         409,

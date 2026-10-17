@@ -193,8 +193,8 @@ describe('the project selection during a queue run (M10.2·3)', () => {
     expect((await queue(firstId)).map((item) => item.id)).toEqual(['A1', 'A2']);
   }, 20_000);
 
-  it("keeps the running project's queue locked and refuses a second start, naming the run", async () => {
-    const { firstId, secondId, refining, inject, stage, queue } = await setup();
+  it('keeps the running task in place and refuses a second start, naming the run', async () => {
+    const { firstId, secondId, refining, inject, queue } = await setup();
     expect(
       (await inject({ method: 'POST', url: '/api/queue/start', payload: { projectId: firstId } }))
         .statusCode,
@@ -202,44 +202,65 @@ describe('the project selection during a queue run (M10.2·3)', () => {
     await refining;
     const running = await queue(firstId);
 
-    const refusals = [
-      await stage(firstId, ['A1']),
-      await inject({
-        method: 'PUT',
-        url: '/api/queue/reorder',
-        payload: { projectId: firstId, queueIds: [...running].reverse().map((i) => i.queueId) },
-      }),
-      await inject({
-        method: 'PUT',
-        url: `/api/queue/${running[0]!.queueId}/pipeline`,
-        payload: { projectId: ` ${firstId} `, pipelineId: 'any' },
-      }),
-      await inject({
-        method: 'DELETE',
-        url: `/api/queue/${running[0]!.queueId}?projectId=${firstId}`,
-      }),
-      await inject({ method: 'DELETE', url: `/api/queue?projectId=${firstId}` }),
+    // The running queue holds only the task the run is on (A1) in place (M10.2·5); the clear and
+    // every write that would move, drop or re-pipeline A1 is refused.
+    const active = running[0]!.queueId;
+    const refusals: Array<[Awaited<ReturnType<typeof inject>>, string]> = [
+      [
+        await inject({
+          method: 'PUT',
+          url: '/api/queue/reorder',
+          payload: { projectId: firstId, queueIds: [...running].reverse().map((i) => i.queueId) },
+        }),
+        'Cannot move the task the run is working on',
+      ],
+      [
+        await inject({
+          method: 'PUT',
+          url: `/api/queue/${active}/pipeline`,
+          payload: { projectId: ` ${firstId} `, pipelineId: 'any' },
+        }),
+        'Cannot change the pipeline of the task the run is working on',
+      ],
+      [
+        await inject({ method: 'DELETE', url: `/api/queue/${active}?projectId=${firstId}` }),
+        'Cannot remove the task the run is working on',
+      ],
+      [
+        await inject({ method: 'DELETE', url: `/api/queue?projectId=${firstId}` }),
+        'Cannot clear the queue while it runs',
+      ],
       // No project named while the running project is the active one.
-      await inject({ method: 'DELETE', url: '/api/queue' }),
+      [
+        await inject({ method: 'DELETE', url: '/api/queue' }),
+        'Cannot clear the queue while it runs',
+      ],
+      // A DELETE takes its project from the query; a JSON body naming another project, or one
+      // that does not exist, must not lead the guard to a different project than the handler.
+      [
+        await inject({
+          method: 'DELETE',
+          url: `/api/queue/${active}?projectId=${firstId}`,
+          payload: { projectId: secondId },
+        }),
+        'Cannot remove the task the run is working on',
+      ],
+      [
+        await inject({ method: 'DELETE', url: '/api/queue', payload: { projectId: secondId } }),
+        'Cannot clear the queue while it runs',
+      ],
+      [
+        await inject({
+          method: 'DELETE',
+          url: `/api/queue?projectId=${firstId}`,
+          payload: { projectId: 'no-such-project' },
+        }),
+        'Cannot clear the queue while it runs',
+      ],
     ];
-    // A DELETE takes its project from the query; a JSON body naming another project, or one that
-    // does not exist, must not lead the guard to a different project than the handler.
-    refusals.push(
-      await inject({
-        method: 'DELETE',
-        url: `/api/queue/${running[1]!.queueId}?projectId=${firstId}`,
-        payload: { projectId: secondId },
-      }),
-      await inject({ method: 'DELETE', url: '/api/queue', payload: { projectId: secondId } }),
-      await inject({
-        method: 'DELETE',
-        url: `/api/queue?projectId=${firstId}`,
-        payload: { projectId: 'no-such-project' },
-      }),
-    );
-    for (const refused of refusals) {
+    for (const [refused, message] of refusals) {
       expect(refused.statusCode).toBe(409);
-      expect(refused.json().error.message).toBe('Cannot edit the queue during an active run');
+      expect(refused.json().error.message).toBe(message);
     }
     expect((await queue(firstId)).map((item) => item.id)).toEqual(['A1', 'A2']);
 

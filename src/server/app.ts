@@ -18,6 +18,7 @@ import { queueExecutionRoutes } from './routes/queueExecution.js';
 import { uiRoutes } from './routes/ui.js';
 import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
+import { RunManager } from '../orchestrator/runManager.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
 import { isDaemonOrigin, localAccessViolation } from './localAccess.js';
@@ -42,28 +43,42 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   if (options?.haltSupervisor && !options.haltSupervisor.hasMultiplexer && multiplexer) {
     options.haltSupervisor.attachMultiplexer(multiplexer);
   }
-  // Each run's coordinator owns its halt supervisor; one is passed in only when the caller gave it.
-  let coordinator: DrainCoordinator | undefined;
-  if (options?.db) {
-    coordinator =
-      options.drainCoordinator ??
-      new DrainCoordinator({
-        db: options.db,
-        ...(options.haltSupervisor ? { haltSupervisor: options.haltSupervisor } : {}),
-        multiplexer,
-        homeLabProbe: options.modelDiscovery?.homelab,
-        claudeConnections: new ClaudeConnectionRegistry(options.modelDiscovery?.claude),
-        // The start check reads the folders align writes.
-        ...(options.skillAlignment?.homeDir
-          ? { skillAlignment: { homeDir: options.skillAlignment.homeDir } }
-          : {}),
-      });
-    app.decorate('drainCoordinator', coordinator);
+  // One coordinator per project, each owning its halt supervisor (one is passed in only when the
+  // caller gave it). A caller's own coordinator serves every project, as before.
+  let manager: RunManager | undefined;
+  const db = options?.db;
+  if (db) {
+    manager = new RunManager({
+      db,
+      ...(options.drainCoordinator ? { single: options.drainCoordinator } : {}),
+      createCoordinator: () =>
+        new DrainCoordinator({
+          db,
+          ...(options.haltSupervisor ? { haltSupervisor: options.haltSupervisor } : {}),
+          multiplexer,
+          homeLabProbe: options.modelDiscovery?.homelab,
+          claudeConnections: new ClaudeConnectionRegistry(options.modelDiscovery?.claude),
+          // The start check reads the folders align writes.
+          ...(options.skillAlignment?.homeDir
+            ? { skillAlignment: { homeDir: options.skillAlignment.homeDir } }
+            : {}),
+          ...options.coordinatorOptions,
+        }),
+    });
+    const runs = manager;
+    app.decorate('runManager', runs);
+    // The routes that name no project act on the run under way (M10.3·4 names the project).
+    app.decorate('drainCoordinator', { getter: () => runs.current() });
+    // A caller's stand-in coordinator may have no supervisor of its own: the routes get one anyway.
+    let fallback: HaltSupervisor | undefined;
+    app.decorate('haltSupervisor', {
+      getter: () =>
+        runs.current().haltSupervisor ??
+        (fallback ??= options.haltSupervisor ?? new HaltSupervisor({ multiplexer })),
+    });
+  } else {
+    app.decorate('haltSupervisor', options?.haltSupervisor ?? new HaltSupervisor({ multiplexer }));
   }
-  app.decorate(
-    'haltSupervisor',
-    coordinator?.haltSupervisor ?? options?.haltSupervisor ?? new HaltSupervisor({ multiplexer }),
-  );
 
   // Register WebSocket plugin
   app.register(fastifyWebsocket);

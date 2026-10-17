@@ -15,13 +15,32 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the run takes its next task from the queue, not from the list it loaded.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.2·5</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--good">
+    <b>Shipped 2026-10-16 via drain-task-catalog run (post-review; manual QA waived by loop policy).</b> Three review findings are open, one of them a live defect from before this change; see Findings below.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/run-tasks-added-during-a-drain-pr-writeup.html"><code>pr-writeups/run-tasks-added-during-a-drain-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-16 — confidence 90 — promoted to QA</b>
+    <p>No blocking findings. Do your manual QA, then run <code>/commit-push-task</code> to commit and push.</p>
+    <p>Out of scope, recorded under General comments in the writeup:</p>
+    <ul>
+      <li>[SAME-CLASS], worth taking into this report: a waiting task given another pipeline during the run is dispatched without the checks.</li>
+      <li>[SAME-CLASS], worth taking into this report: three halts before the snapshot leave the previous task in the run status, so the UI's retry and skip are refused. This live defect predates this change.</li>
+      <li>[ADJACENT]: the Queue tab's Stage button is still disabled while a run is running.</li>
+    </ul>
+  </div>
 
   <h2>Summary</h2>
   <p>A run loads the queue when it starts and goes through that list
@@ -44,18 +63,26 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A task added during a run is run by that same run, in queue order.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Reordering waiting tasks during a run changes the order they run in; removing one means it does not run.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Removing or moving the active task answers <code>409</code>.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After a daemon restart, a resumed run continues with the queue as it is then.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A task added during a run whose skill is not aligned halts the run before any phase of it runs, and nothing of it is dispatched.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover adding, reordering and removing during a run, the active-task refusals, the added-task check, and the restart; the add test goes red when <code>run()</code> walks the list it loaded at start (mutation check recorded in the writeup). <code>npm run ci</code> passes.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A task added during a run is run by that same run, in queue order.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Reordering waiting tasks during a run changes the order they run in; removing one means it does not run.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Removing or moving the active task answers <code>409</code>.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After a daemon restart, a resumed run continues with the queue as it is then.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A task added during a run whose skill is not aligned halts the run before any phase of it runs, and nothing of it is dispatched.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Tests cover adding, reordering and removing during a run, the active-task refusals, the added-task check, and the restart; the add test goes red when <code>run()</code> walks the list it loaded at start (mutation check recorded in the writeup). <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>#M10.2·3.</li>
     <li>M7.1·2 (pipeline snapshot when a task starts). Done.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the review of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/run-tasks-added-during-a-drain-pr-writeup.html">PR writeup</a>. They came after this report reached QA, so the drain loop recorded them instead of reopening it.</p>
+  <ul>
+    <li><b>2026-10-16 · [SAME-CLASS] Live defect, from before this change: three halts raised before a task's pipeline snapshot leave the previous task in the run status.</b> The unknown-pipeline halt, the home-lab probe and the Claude connection check (<code>src/orchestrator/drainCoordinator.ts</code> lines ~1502, ~1521, ~1561) name the new task on the halt. But <code>status.taskId</code> is set only after the snapshot, and <code>resolve()</code> reads the halted task from the status. After A1 completes and A2's check fails, the UI's retry and skip answer 409 “The halted task is A1, not A2”. A skip with no task skips A1, and the run halts on A2 again. Only abort gets the owner out. Reproduced by the review on this tree and on the commit before it. The fix is the two lines this report added for its own halt (set <code>status.taskId</code>/<code>phase</code> before halting), applied to the three.</li>
+    <li><b>2026-10-16 · [SAME-CLASS] A waiting task given another pipeline during the run skips the start's checks.</b> <code>preflighted</code> records a queue item as checked, not the pipeline it was checked on. This change opened <code>PUT /api/queue/:queueId/pipeline</code> on waiting tasks of the running queue, so a task checked at the start on one pipeline and then moved to another runs on it unchecked. The review measured it: before this change that write answered 409. To decide: key the check by queue item and pipeline, or drop the item from <code>preflighted</code> when its pipeline changes.</li>
+    <li><b>2026-10-16 · [ADJACENT] The Queue tab's “+ Stage Task” is still disabled while a run is running</b> (<code>ui/src/components/QueueControls.tsx</code> line ~527, <code>disabled={isRunning}</code>). The daemon now accepts it, and the Cockpit tab's button works. To decide: enable Stage there and keep Clear disabled.</li>
   </ul>
 
   <h2>Definition of done</h2>

@@ -33,6 +33,22 @@ export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
     return reply.send({ data: found.coordinator.getStatus() });
   });
 
+  // Whether Start would be refused now, and why, in the words a refused start uses. Advisory.
+  app.get('/api/projects/:id/run/availability', async (request: ProjectRequest, reply) => {
+    if (!app.runManager) return reply.status(503).send(unavailable);
+    const availability = await app.runManager.startAvailability(request.params.id);
+    if (!availability) {
+      return reply.status(404).send({
+        error: {
+          code: 'NOT_FOUND',
+          message: `Unknown project ID: ${request.params.id}`,
+          statusCode: 404,
+        },
+      });
+    }
+    return reply.send({ data: availability });
+  });
+
   app.post('/api/projects/:id/run/start', async (request: ProjectRequest, reply) => {
     if (!app.runManager) return reply.status(503).send(unavailable);
     try {

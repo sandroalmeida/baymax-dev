@@ -215,8 +215,7 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
     const start = async () => {
       const started = await daemon!.app.inject({
         method: 'POST',
-        url: '/api/queue/start',
-        payload: { projectId },
+        url: `/api/projects/${projectId}/run/start`,
       });
       expect(started.statusCode).toBe(202);
     };
@@ -387,18 +386,18 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
 
       await start();
       await waitFor(() => existsSync(path.join(bin, 'blocked')));
-      const running = await get('/api/queue/execution');
+      const running = await get(`/api/projects/${projectId}/run`);
       expect(running).toMatchObject({ state: 'running', projectId });
       const runId = running.runId!;
       expect(runId).toEqual(expect.any(String));
 
-      await daemon!.app.inject({ method: 'POST', url: '/api/queue/pause' });
-      expect(await get('/api/queue/execution')).toMatchObject({
+      await daemon!.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/pause` });
+      expect(await get(`/api/projects/${projectId}/run`)).toMatchObject({
         state: 'paused',
         projectId,
         runId,
       });
-      await daemon!.app.inject({ method: 'POST', url: '/api/queue/resume' });
+      await daemon!.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/resume` });
       await fs.writeFile(path.join(bin, 'release'), '');
       expect((await coordinator!.waitForCompletion()).state).toBe('completed');
 
@@ -433,17 +432,17 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
         await start();
         await waitFor(() => existsSync(path.join(bin, 'blocked')));
         if (state === 'paused') {
-          await daemon!.app.inject({ method: 'POST', url: '/api/queue/pause' });
+          await daemon!.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/pause` });
         }
-        const live = await get('/api/queue/execution');
+        const live = await get(`/api/projects/${projectId}/run`);
         expect(live).toMatchObject({ state, projectId });
         const runId = live.runId!;
 
         // No halt holds the run: the abort itself has to name it.
-        expect((await get('/api/queue/halt-status')).isHalted).toBe(false);
+        expect((await get(`/api/projects/${projectId}/run/halt`)).isHalted).toBe(false);
         const aborted = await daemon!.app.inject({
           method: 'POST',
-          url: '/api/queue/resolve',
+          url: `/api/projects/${projectId}/run/resolve`,
           payload: { action: 'abort' },
         });
         expect(aborted.statusCode).toBe(200);
@@ -466,13 +465,13 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
       const halted = await coordinator!.waitForCompletion();
       expect(halted.state).toBe('halted');
       const runId = halted.runId!;
-      expect(await get('/api/queue/execution')).toMatchObject({
+      expect(await get(`/api/projects/${projectId}/run`)).toMatchObject({
         state: 'halted',
         projectId,
         runId,
       });
 
-      const status = await get('/api/queue/halt-status');
+      const status = await get(`/api/projects/${projectId}/run/halt`);
       expect(status).toMatchObject({ isHalted: true, projectId, runId });
       expect(status.currentHalt).toMatchObject({ projectId, runId });
       for (const type of ['task:halt', 'task:halted']) {
@@ -481,7 +480,7 @@ describe('A queue run on the CLIs’ event streams (M8.1·2)', () => {
 
       const resolved = await daemon!.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { action: 'abort' },
       });
       expect(resolved.statusCode).toBe(200);

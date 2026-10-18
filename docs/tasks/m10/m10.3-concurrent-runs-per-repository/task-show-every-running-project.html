@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: one chip per running project, and halts from anywhere.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·6</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -26,30 +26,59 @@
   <h2>Summary</h2>
   <p>After M10.2·4 the cockpit shows one run chip and one run's controls. With several runs, the owner
      needs to see each one, to be told when a project not on screen halts, and to set how many projects may
-     run at once.</p>
+     run at once.
+     <b>Outcome:</b> one chip per run under way (from <code>GET /api/runs</code>), a notice for a halt in a project that is not selected,
+     a Start that is disabled with the daemon's own reason, and a Settings field backed by a new <code>GET/PUT /api/settings</code>.</p>
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — <code>ui/src/App.tsx</code>, the cockpit, queue and halt components, and the Settings tab.</li>
-    <li><b>Chips</b> — one per running project, each with its task and phase; a halted run's chip says so.</li>
-    <li><b>Halts</b> — a halt in a project that is not selected is shown as a notice that opens that project's halt.</li>
-    <li><b>Controls</b> — the cockpit's controls act on the selected project's run.</li>
-    <li><b>Start</b> — enabled when the limit and the repository lock allow it; otherwise disabled with the reason.</li>
-    <li><b>Settings</b> — a field for the limit on running projects.</li>
+    <li><b>Area touched</b> — <code>ui/src/App.tsx</code> (<code>runUnderWay</code>/<code>runIsElsewhere</code> ~line 690, the chip at ~line 1069,
+      <code>startBlockedBy</code> at ~line 1289, the Settings view at ~line 1390), <code>ui/src/serverRunState.ts</code> (<code>fetchRunSnapshot</code>),
+      <code>ui/src/components/RunChip.tsx</code>, <code>ui/src/components/QueueControls.tsx</code> (<code>startBlockedBy</code>, lines 317–607), a new
+      <code>ui/src/components/RunningProjectsSettings.tsx</code> (or a card in the Settings view), a new <code>src/server/routes/settings.ts</code>
+      registered in <code>src/server/app.ts</code>, <code>src/orchestrator/runManager.ts</code> (<code>startChecked</code>), <code>src/server/routes/queueExecution.ts</code>,
+      <code>test/helpers/fakeDaemon.tsx</code>, and <code>README.md</code>.</li>
+    <li><b>Chips</b> — <code>fetchRunSnapshot</code> returns every entry of <code>GET /api/runs</code> under way (running, paused or halted), not only the
+      first. The App renders one <code>RunChip</code> per entry, in the list's order, each with its project's name, task and phase (or its halt message when
+      halted, or its <code>waitingFor</code> text from #M10.3·5 when set). Each chip's Open selects its project and opens the cockpit; its Pause, Resume and Abort
+      address its own project's run (as the single chip does since #M10.3·4). Each chip carries <code>data-project-id</code> so tests can tell them apart.</li>
+    <li><b>Halts</b> — a run under way in a project that is not selected and whose state is <code>halted</code> raises a notice above the tabs
+      (<code>data-testid="halt-notice"</code>, one per such project): <code>&lt;project&gt; halted: &lt;halt message&gt;</code> with an <b>Open</b> button that selects that
+      project and opens its cockpit, where the halt dialog opens from that project's snapshot as today. A notice disappears once that run is no longer halted or
+      its project is selected. The selected project's own halt keeps today's dialog.</li>
+    <li><b>Controls</b> — the cockpit's Pause, Resume, Emergency Halt and halt dialog keep acting on the selected project's run (unchanged since #M10.3·4).</li>
+    <li><b>Start — daemon reason</b> — add <code>GET /api/projects/:id/run/availability</code> → <code>{ data: { canStart: boolean, reason: string | null } }</code>.
+      It reuses the repository-lock and limit checks of <code>RunManager.startChecked</code>, factored into one method (e.g. <code>startBlocker(projectId)</code>) that both use,
+      so the reasons are the same sentences a refused start returns today
+      (<code>Repository … is held by the queue run of project …</code>, <code>A queue run is already active for project …</code>, <code>The limit of N running projects is reached: …</code>).
+      A project whose own run is under way answers <code>canStart: false</code> with no reason (its controls apply instead). Unknown project <code>404</code>; no database <code>503</code>.
+      The availability is advisory: a start can still be refused, and the refusal is shown as today.</li>
+    <li><b>Start — UI</b> — the queue's Start reads that availability with each run snapshot for the selected project. <code>QueueControls</code> takes the reason
+      (replacing <code>startBlockedBy</code>'s fixed “X is running; one run at a time” text): disabled with the reason as its title and the visible note; enabled when
+      <code>canStart</code> is true, also while another project runs below the limit.</li>
+    <li><b>Settings</b> — <code>GET /api/settings</code> → <code>{ data: { maxRunningProjects } }</code>; <code>PUT /api/settings</code> with
+      <code>{ maxRunningProjects }</code> (a whole number ≥ 1, as <code>SettingsStore.setMaxRunningProjects</code> requires) saves it and answers the same body; anything else
+      is <code>400</code> with nothing saved. The Settings tab shows the value in a number field with Save, the daemon's error under it on a refusal. Lowering the limit below
+      the runs under way stops no run: it only refuses further starts.</li>
+    <li><b>Constraint</b> — at the default limit of 1 the visible behaviour stays as after M10.2·4: one chip, Start disabled while another project runs (now with the
+      daemon's sentence <code>A queue run is already active for project "…" (…)</code> instead of the UI's own). No run-control route changes.</li>
+    <li><b>Not here</b> — terminal and costs separated by run are #M10.3·7.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">With two runs, both chips show, and each opens its project's cockpit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A halt in the project not selected raises a notice that opens it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Start is disabled with the reason when the limit is reached or the repository is owned by another run.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The limit can be read and changed in Settings.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover each of the above.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With two runs under way, both chips show (each with its project, task and phase), and each chip's Open selects its project and opens that project's cockpit; each chip's Pause posts to its own project's run.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A halt in the project not selected raises a notice naming the project and the halt message; its Open selects that project and the halt dialog opens there. The notice goes once the run is no longer halted.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Start is disabled with the daemon's reason when the limit is reached or the repository is owned by another run, and enabled while another project runs below the limit — the availability route is tested against the same scenarios as the refused starts in <code>test/run-manager.test.ts</code> (limit, held repository), and its reason equals the refused start's message.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The limit can be read and changed in Settings; <code>GET/PUT /api/settings</code> are tested, including <code>400</code> for 0, 1.5 and a string, with nothing saved.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A chip whose run waits for a home-lab slot shows its <code>waitingFor</code> text.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">UI tests cover each of the above (two chips, halt notice, Start reasons, Settings field) against the fake daemon; existing single-run chip tests still pass; <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M10.3·4.</li>
+    <li>#M10.3·4 (project-addressed run controls, <code>GET /api/runs</code>). Done.</li>
+    <li>#M10.3·5 (<code>waitingFor</code> on the run status). Done.</li>
   </ul>
 
   <h2>Definition of done</h2>
@@ -59,6 +88,7 @@
       <li>Tests added or updated where applicable.</li>
       <li>Docs / runbook updated if behavior changed.</li>
       <li>No regression in the signals we care about.</li>
+      <li>README documents <code>GET/PUT /api/settings</code>, <code>GET /api/projects/:id/run/availability</code>, the chips and the halt notice.</li>
     </ul>
   </div>
 

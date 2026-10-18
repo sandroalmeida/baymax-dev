@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: two projects with the same task ID never mix their output.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·7</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -28,26 +28,51 @@
      with the same ID (both can have an <code>#M1.0·1</code>), so with two runs their output would mix. The
      records already hold the project: <code>executions</code> has <code>project_id</code> and
      <code>run_id</code> with an index on <code>(project_id, task_id)</code> (migration 011), and
-     <code>cost_ledger</code> has <code>project_id</code> (migration 003).</p>
+     <code>cost_ledger</code> has <code>project_id</code> (migration 003).
+     <b>What refinement found:</b> the queries already name the project. <code>GET /api/executions</code> takes <code>projectId</code> and the run details and
+     reply check pass it, the costs routes take <code>projectId</code> and the Costs view passes the selected project, and a transcript is read and followed
+     by execution ID. Two places still match output by task ID alone: the cockpit's live terminal, and the terminal socket's <code>subscribe</code> filter.
+     <b>Outcome:</b> both also match the project (and the run), and tests prove the shared-task-ID case for the terminal, the executions API and the costs API.</p>
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — <code>src/server/ws/terminal.ts</code> (subscriptions), <code>src/server/routes/executions.ts</code>, <code>src/server/routes/costs.ts</code>, and the terminal, run details and costs views in <code>ui/src/</code>.</li>
-    <li><b>Approach</b> — subscriptions and queries name the project (and the run where it applies) as well as the task.</li>
-    <li><b>Constraint</b> — saved transcripts stay where they are.</li>
+    <li><b>Area touched</b> — <code>ui/src/App.tsx</code> (the cockpit's <code>socket.manager.onFrame</code> handler, ~line 656, which keeps a
+      <code>task:stdout</code>/<code>task:stderr</code> frame when <code>frame.taskId === serverTaskId</code>), <code>src/server/ws/terminal.ts</code> (<code>TerminalClient</code>'s
+      <code>filterProcessId</code>/<code>filterTaskId</code>, the <code>subscribe</code> handler ~line 167, <code>broadcast</code>'s filters ~line 236),
+      <code>src/server/types.ts</code> (<code>TerminalClientMessage</code>), <code>ui/src/hooks/useTerminalSocket.ts</code> (<code>subscribe</code>'s filter type), and tests.
+      <br/><b>The set:</b> <code>grep -rn "frame.taskId" ui/src</code> → <code>ui/src/App.tsx:658</code> (the cockpit) and
+      <code>ui/src/hooks/useDaemonEvents.ts:125</code>. The second one is a hook nothing in the app uses
+      (<code>grep -rn useDaemonEvents ui/src</code> finds only its export in <code>hooks/index.ts</code>), so it is left as it is. <code>TranscriptView</code> follows
+      frames by <code>executionId</code>, which is unique, so it needs no change.</li>
+    <li><b>Already scoped (verify, do not rewrite)</b> — <code>src/server/routes/executions.ts</code> (<code>listQuerySchema.projectId</code>, applied by
+      <code>ExecutionStore.list</code> as <code>e.project_id = @projectId</code>); <code>ui/src/components/RunDetailsView.tsx</code> line 231 and
+      <code>ui/src/replyAvailability.ts</code> line 98 pass <code>projectId</code>; <code>src/server/routes/costs.ts</code> passes <code>projectId</code> to every summary and
+      <code>ui/src/components/CostBreakdownView.tsx</code> adds the selected project. Change one of them only if the new shared-task-ID tests show a gap.</li>
+    <li><b>Approach — cockpit</b> — keep a <code>task:stdout</code>/<code>task:stderr</code> frame only when its <code>taskId</code> is the selected project's run task
+      <b>and</b> its <code>projectId</code> is the selected project, and its <code>runId</code>, when the frame has one and the cockpit knows the run, is that run. A frame with no
+      <code>projectId</code> (output outside a run) is dropped by the cockpit, since the coordinator always sends one during a run (<code>DrainCoordinator.broadcast</code>
+      adds <code>runFields()</code>).</li>
+    <li><b>Approach — socket</b> — <code>subscribe</code> takes optional <code>projectId</code> and <code>runId</code> beside <code>processId</code>/<code>taskId</code>. They are echoed in
+      <code>terminal:subscribed</code> and applied in <code>broadcast</code> the same way as the existing ones: a frame that carries the field and differs is not sent.
+      <code>unsubscribe</code> clears them too. The cockpit keeps not using a server-side filter (the comment at ~line 680 says why), so this is for other clients and
+      for completeness of the API.</li>
+    <li><b>Constraint</b> — saved transcripts stay where they are; frame shapes and the executions and costs response bodies are unchanged; with one run, the cockpit shows
+      exactly what it shows today.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Two runs whose tasks share an ID: each terminal shows only its own run's output.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The run details of a task list only that project's executions.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The costs view can show one project's costs.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the shared task ID case for the terminal and the executions API.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Two runs whose tasks share an ID: the cockpit of each project shows only its own run's output — a UI test sends <code>task:stdout</code> frames with the same <code>taskId</code> for <code>p1</code> and <code>p2</code> and checks the console of the selected project holds only its own lines, verified by removing the project check and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A socket client that subscribes with <code>projectId</code> (and with <code>runId</code>) receives only that project's (run's) frames of a shared task ID; <code>unsubscribe</code> clears the filter (test in the terminal socket suite).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The run details of a task list only that project's executions: <code>GET /api/executions?projectId=…&amp;taskId=…</code> with two projects holding the same task ID returns only the named project's records (route test).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The costs view can show one project's costs: the costs summary with <code>projectId</code> counts only that project's rows when two projects share a task file (route or store test).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes; README's WebSocket section names the new <code>subscribe</code> fields.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M10.2·2 and #M10.3·4.</li>
+    <li>#M10.2·2 (frames carry <code>projectId</code> and <code>runId</code>). Done.</li>
+    <li>#M10.3·4 (project-addressed run controls). Done.</li>
   </ul>
 
   <h2>Definition of done</h2>

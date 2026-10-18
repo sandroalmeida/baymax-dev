@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Separate terminal and costs by run</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Separate terminal and costs by run</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-separate-terminal-and-costs-by-run.html"><code>task-separate-terminal-and-costs-by-run.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 9 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+232</span> / <span style="color:var(--bad)">−7</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Two projects can run tasks with the same ID. The cockpit's live console kept an output frame when its <code>taskId</code> matched,
+       so with two runs it showed both projects' output. Now it also needs the frame's <code>projectId</code> to be the selected project, and its
+       <code>runId</code> (when the frame and the cockpit both know one) to be the shown run. The terminal socket's <code>subscribe</code> gains optional
+       <code>projectId</code>/<code>runId</code> filters. The executions and costs queries were already scoped by project, as refinement found. This change
+       adds the shared-task-ID tests that prove it, and changes no query.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>With M10.3 two projects drain at once, and two projects can both hold an <code>#M1.0·1</code>. Every frame a run broadcasts already names its
+     project and run (#M10.2·2), but the cockpit matched output by task ID alone.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-separate-terminal-and-costs-by-run.html"><code>task-separate-terminal-and-costs-by-run.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3 style="color:var(--bad)">Before</h3><ul>
+      <li>The cockpit console showed any run's output for the selected run's task ID.</li>
+      <li>Socket subscriptions could filter by task or process only.</li>
+      <li>Executions and costs were scoped by project, but no test covered a shared task ID for costs.</li></ul></div>
+    <div class="card"><h3 style="color:var(--good)">After</h3><ul>
+      <li>The console shows a frame only when its task, project and (when known) run are the selected project's run.</li>
+      <li><code>subscribe</code> takes <code>projectId</code> and <code>runId</code>; <code>unsubscribe</code> clears them.</li>
+      <li>Tests cover the shared-task-ID case for the console, the socket, executions and costs.</li></ul></div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>The output filter adds the project and run checks. <code>shownRunIdRef</code> holds the selected project's run ID, set from each snapshot.
+         A frame with no <code>projectId</code> is not a run's (the coordinator's <code>broadcast</code> always adds <code>runFields()</code>), so it is dropped.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre><code><span class="ln">658</span>  if (!frame.taskId || frame.taskId !== serverTaskIdRef.current) return;</code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre><code><span class="ln">662</span>  if (!frame.taskId || frame.taskId !== serverTaskIdRef.current) return;
+<span class="ln">663</span>  <span class="add">// A run's output always names its project; output of another project's run, or of an</span>
+<span class="ln">664</span>  <span class="add">// earlier run of this one, is not this cockpit's.</span>
+<span class="ln">665</span>  <span class="add">if (!frame.projectId || frame.projectId !== activeProjectIdRef.current) return;</span>
+<span class="ln">666</span>  <span class="add">if (frame.runId &amp;&amp; shownRunIdRef.current &amp;&amp; frame.runId !== shownRunIdRef.current) return;</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:543, 655</span></div>
+        <p>Optional. <code>applySnapshot</code> writes <code>shownRunIdRef</code> at line 543, but the ref is declared 112 lines later, at 655. This works: the callback only runs after the render has finished, so the binding is set by then. A reader of <code>applySnapshot</code> still meets the name before its declaration. Declaring the ref beside the <code>serverTaskId</code> state (line 514) would put the two values the snapshot sets side by side.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/ws/terminal.ts</span></h3>
+      <p><code>TerminalClient</code> gains <code>filterProjectId</code>/<code>filterRunId</code>. <code>subscribe</code> sets them and echoes them in
+         <code>terminal:subscribed</code>, <code>unsubscribe</code> clears them, and <code>broadcast</code> skips a frame that carries a different value, as it already
+         does for task and process.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre><code><span class="ln">241</span>  // Filter by taskId if client requested filtering
+<span class="ln">242</span>  if (client.filterTaskId &amp;&amp; frame.taskId &amp;&amp; client.filterTaskId !== frame.taskId) {
+<span class="ln">243</span>    continue;
+<span class="ln">244</span>  }</code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre><code><span class="ln">253</span>  if (client.filterTaskId &amp;&amp; frame.taskId &amp;&amp; client.filterTaskId !== frame.taskId) {
+<span class="ln">254</span>    continue;
+<span class="ln">255</span>  }
+<span class="ln">257</span>  <span class="add">// And by project and run, so a shared task ID does not mix two projects' output</span>
+<span class="ln">258</span>  <span class="add">if (client.filterProjectId &amp;&amp; frame.projectId &amp;&amp; client.filterProjectId !== frame.projectId) {</span>
+<span class="ln">259</span>  <span class="add">  continue;</span>
+<span class="ln">260</span>  <span class="add">}</span>
+<span class="ln">261</span>  <span class="add">if (client.filterRunId &amp;&amp; frame.runId &amp;&amp; client.filterRunId !== frame.runId) {</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/ws/terminal.ts:173-193, 257-263</span></div>
+        <p>The two filters follow the task and process ones exactly: a frame that lacks the field passes. The new socket test pins all three behaviours. On a copy of the tree, three mutations each turned it red: dropping the project filter, dropping the run filter, and leaving both set on <code>unsubscribe</code>. Its "does not arrive" checks are sound. <code>waitForFrame</code> searches frames already received before it waits, and the test always sends the excluded frame before the one it awaits. So a frame that slipped through would be found and the check would fail.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/server/types.ts</span></h3><p><code>TerminalClientMessage</code> gains optional <code>projectId</code> and <code>runId</code>.</p></li>
+    <li><h3><span class="file">ui/src/hooks/useTerminalSocket.ts</span></h3><p>A <code>TerminalSubscription</code> type (process, task, project, run) replaces the inline <code>{ processId?, taskId? }</code> in five places, and the subscription message carries the two new fields.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/hooks/useTerminalSocket.ts:338-346 (with ui/src/types/websocket.ts:105-111)</span></div>
+        <p>Optional. The server's <code>TerminalClientMessage</code> gained <code>projectId</code> and <code>runId</code>. The UI's copy of that type, in <code>ui/src/types/websocket.ts</code>, still lists only <code>processId</code> and <code>taskId</code>. <code>sendSubscription</code> compiles only because <code>sendMessage</code> also takes <code>Record&lt;string, unknown&gt;</code>. Adding the two optional fields there would keep the UI's type of the message in step with what it sends.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">ui/src/types/websocket.ts</span></h3><p><code>TerminalFrame</code> gains <code>projectId</code> and <code>runId</code>, which the daemon already sends.</p></li>
+    <li><h3><span class="file">README.md</span></h3><p>The WebSocket paragraph names the new <code>subscribe</code> fields, how they match, and the console's rule.</p></li>
+    <li><h3><span class="file">test/ui-terminal-socket-reliability.test.tsx</span></h3><p>New case: p1 and p2 run <code>M4.2·1</code>, and the console of p1 shows p1's line but not p2's, not an earlier p1 run's, and not a frame with no project. The three existing console tests now send <code>projectId: 'p1'</code> on their output frames, as the daemon always does during a run.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/ui-terminal-socket-reliability.test.tsx:228-257</span></div>
+        <p>Optional. Each of the two checks is pinned, but p2's line is held out by the run check, not the project check. On a copy of the tree I removed one check at a time:</p>
+        <ul>
+          <li><b>Project check removed.</b> The test fails only on <code>no project</code>. The <code>output of p2</code> assertion still passes, because <code>run-p2</code> differs from <code>run-p1</code>.</li>
+          <li><b>Run check removed.</b> The test fails on <code>earlier p1 run</code>.</li>
+          <li><b>Both removed.</b> It fails on <code>output of p2</code>.</li>
+        </ul>
+        <p>So criterion 1's "removing the project check makes the test fail" holds, through the no-project frame. There is a real case where the project check alone keeps another project's output out. Right after a switch from p1 to p2, <code>activeProjectIdRef</code> is already p2, while <code>serverTaskIdRef</code> and <code>shownRunIdRef</code> still hold p1's task and run until p2's snapshot arrives. I checked this with a throwaway test on the copy, using the run chip's Open. I let the refresh started by the socket's open finish, held <code>/api/projects/p2/run</code> with <code>daemon.hold</code>, switched, and pushed a <code>run-p1</code> frame. In that window the refs were p2, <code>M4.2·1</code> and <code>run-p1</code>. The frame stayed out with the project check and showed in p2's console without it. One trap: if a p1 refresh is still in flight at the switch, its late snapshot is applied as "not ours" and clears both refs, and then the case passes without the project check. Adding this case would pin what the check is for.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">test/websocket-terminal.test.ts</span></h3><p>New case: subscribe with task and project (only p1's frame arrives), then project and run (only that run's), then unsubscribe (everything again).</p></li>
+    <li><h3><span class="file">test/costs-by-project.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Two projects with rows for the same task file: <code>GET /api/costs/summary?projectId=…</code> totals only that project's rows, and the unfiltered summary counts both.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3>① Dropping frames with no project</h3>
+      <p>The cockpit now ignores output that names no project. During a run the coordinator always adds <code>projectId</code> and <code>runId</code>
+         (<code>DrainCoordinator.broadcast</code>), so only output outside a run is affected, and the cockpit never showed that for a task anyway. The spec chose this.</p></div>
+    <div class="card"><h3>② What was already done</h3>
+      <p>No executions or costs query changed. <code>test/executions-routes.test.ts</code> (“honours projectId, taskId and limit”) already seeds <code>T1</code> in
+         p1 and p2 and checks that <code>projectId=p1&amp;taskId=T1</code> returns only p1's records, so that criterion rests on an existing test. Costs had no such test,
+         and now has one.</p></div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>Console, shared task ID</td><td>Only the selected project's run's lines show.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: project check removed</td><td>The console test went red. Restored, <code>cmp</code> identical.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Socket subscribe by project and run</td><td>Only matching frames arrive; unsubscribe clears the filter.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: socket project filter removed</td><td>The socket test went red. Restored, <code>cmp</code> identical.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Executions, shared task ID</td><td>Existing <code>test/executions-routes.test.ts</code> case (p1/p2 both <code>T1</code>).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Costs, shared task file</td><td>p1 totals 150 tokens and $0.75, p2 1000 tokens and $4, unfiltered both.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: costs route ignores projectId</td><td>The costs test went red. Restored, <code>cmp</code> identical. All 39 tests in the three suites green after.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code>: 163 files passed, 1 skipped; 2566 tests passed, 4 skipped (second run). The first run failed only on <code>test/serial-drain-coordinator-integration.test.ts</code> “keeps a file a harness phase writes in its task's bundle, declared or not” (15 s timeout, run took 339 s). That is the known load flake recorded in <code>docs/tasks/m10/notes.md</code> (M10.2·3), and this change does not touch it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-18 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <ul>
+      <li><b>The code.</b> The console filter and the socket's two new filters do what the spec asks, in the places it names. Every ticked criterion has code and a test behind it. Criterion 3 rests on the existing test in <code>test/executions-routes.test.ts</code>, which the spec allowed ("verify, do not rewrite").</li>
+      <li><b>The tests.</b> I made seven mutations on a copy of the tree, and each turned a new test red. The three new tests passed 15 runs in a row.</li>
+      <li><b>CI.</b> <code>npm run ci</code> is green on this working tree on its first run. Its counts match the test plan exactly.</li>
+    </ul>
+    <p>Three optional nits are inline: <code>ui/src/App.tsx:543, 655</code>, <code>ui/src/hooks/useTerminalSocket.ts:338-346</code> and <code>test/ui-terminal-socket-reliability.test.tsx:228-257</code>. One out-of-scope finding is under General comments. After a project switch, the console still holds the previous project's output. That bug was there before this change.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <p>Committed to <code>main</code> 2026-10-18 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> The working tree's code diff hash was the same before and after my checks. My only edits are to this writeup and the report.</p>
+    <ul>
+      <li><b>Gate.</b> Exactly <code>npm run ci</code>: exit 0 in 4 min 15 s. Typecheck, lint, format and build passed. 163 files passed and 1 was skipped; 2566 tests passed and 4 were skipped. These are the test plan's counts for its second run. My first run was green, and the <code>serial-drain-coordinator-integration</code> flake did not come back.</li>
+      <li><b>Mutations.</b> I made seven, one at a time, on a copy of the tree outside the repository, with its <code>node_modules</code> linked to the repository's. After each one I put the file back and compared it with <code>cmp</code>. Each one turned a new test red:
+        <ul>
+          <li><b>Console.</b> Removing the project check, the run check, or both. The details are in the note on the console test.</li>
+          <li><b>Socket.</b> Removing the project filter or the run filter, or leaving both set on <code>unsubscribe</code>.</li>
+          <li><b>Costs.</b> Making <code>GET /api/costs/summary</code> ignore <code>projectId</code>. p1 then counted 1150 tokens.</li>
+        </ul></li>
+      <li><b>Stability.</b> The three new tests passed 15 runs in a row.</li>
+      <li><b>The writeup's facts.</b> All of these hold:
+        <ul>
+          <li>9 code files, +232/−7: 166 lines added in tracked files and 66 in the new test.</li>
+          <li>The before and after line numbers in both <code>diff-split</code>s.</li>
+          <li>The five places where <code>TerminalSubscription</code> replaces the inline type.</li>
+          <li><code>test/executions-routes.test.ts:58-62</code>, which seeds <code>T1</code> in p1 and p2. Its <code>projectId=p1&amp;taskId=T1</code> returns only e4 and e1.</li>
+          <li>The flake note, at <code>docs/tasks/m10/notes.md:8</code>.</li>
+        </ul></li>
+      <li><b>The already scoped queries.</b> All five are as the spec lists them: <code>RunDetailsView.tsx:231</code>, <code>replyAvailability.ts:98</code>, <code>CostBreakdownView.tsx:160-162</code>, <code>routes/costs.ts:31</code> and <code>routes/executions.ts:8</code>. None changed, and none needed to.</li>
+      <li><b>What the console rule rests on.</b> The rule is that every output frame of a run names its project, and that holds:
+        <ul>
+          <li><code>DrainCoordinator.start(projectId: string)</code> sets <code>projectId</code> and a new <code>runId</code> before the run begins (<code>src/orchestrator/drainCoordinator.ts:1435-1445</code>).</li>
+          <li><code>restore</code> takes both from the saved record.</li>
+          <li><code>chunkFrame</code> (line 2213) sends output only through <code>broadcast</code>, which adds <code>runFields()</code>.</li>
+        </ul>
+        So during a run, every <code>task:stdout</code>/<code>task:stderr</code> frame with a <code>taskId</code> names its project and run. The supervisor's own output frames have no <code>taskId</code>, and the console already dropped those before this change.</li>
+      <li><b>Security.</b> The two new fields only narrow what the subscribing client receives, and the server reads them the way it reads <code>taskId</code> and <code>processId</code>. Nothing a client sends here reaches another client or a harness.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made myself.</b></p>
+    <ul>
+      <li><b>Node version.</b> <code>.nvmrc</code> pins Node 22, which this host does not have. It has v25.2.1 and v16 from Homebrew, v24.11.1 in <code>/usr/local</code>, and no nvm versions. I ran the gate on v25.2.1, which <code>package.json</code> <code>engines</code> (<code>&gt;=22.0.0</code>) allows and which <code>node_modules</code> is built for. Nothing in this change depends on the Node version.</li>
+      <li><b>Criterion 3 on an existing test.</b> The spec says "verify, do not rewrite" for the executions query. The existing route test already covers two projects with the same task ID, so I accept it as the criterion's route test.</li>
+      <li><b>"Frame shapes are unchanged."</b> <code>terminal:subscribed</code> now also echoes <code>projectId</code> and <code>runId</code>, at the top level and as <code>filterProjectId</code>/<code>filterRunId</code> in <code>data</code>. The spec asks for that echo. It only adds fields, and no UI code reads the acknowledgment.</li>
+      <li><b>"With one run, the cockpit shows exactly what it shows today."</b> I count this as met. The run check can drop a frame the old code showed in one case only, and it needs a stale snapshot. A new run of the same project starts, and its first task has the ID the aborted run stopped on (<code>abort</code> keeps <code>status.taskId</code>). The frame must also arrive before the refresh that follows the start. That window is under a second and comes before any harness output. Dropping the frame there is the spec's own rule: the run is checked only "when the cockpit knows the run".</li>
+      <li><b>No browser.</b> This review used the repository's fake daemon in happy-dom. Manual QA is the first time a browser will see the console with two runs.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><strong>FINDING: [ADJACENT] The cockpit console keeps the previously selected project's output after a project switch</strong><br><code>terminalFrames</code> (<code>ui/src/App.tsx:418</code>) is state of the whole App, and nothing empties it when the selected project changes. <code>activateProject</code> (line 744) and <code>addProject</code> (line 800) call <code>selectActiveProject</code> but never <code>setTerminalFrames([])</code>. Only the console's Clear (line 1234) and the queue's clear (line 461) empty it. With two runs under way, opening p2's cockpit from its run chip or the project selector shows p1's earlier lines, then p2's new ones, with nothing between them. The owner can take p1's output for p2's. I reproduced it with a throwaway test against the fake daemon. p1 and p2 both ran <code>M4.2·1</code>. I pushed a p1 line, clicked p2's <code>run-chip-open</code>, and pushed a p2 line. The console then held both lines. This has been possible since #M10.2·3 allowed a switch during a run. This change neither causes it nor fixes it, and the spec scoped this report to the two places that match output by task ID. It does go against this report's goal, that two projects' output never mixes in one console, so it would be reasonable to fold it in here. A likely fix is to empty the console when the selected project changes, as <code>activateProject</code> already closes the run details page (lines 762–763), and to add a UI test that switches projects. Nothing tracks it yet. I searched <code>docs/tasks/**/*.html</code> and <code>docs/tasks/**/notes.md</code> for <code>terminalFrames</code>, <code>setTerminalFrames</code>, <code>selectActiveProject</code> and <code>activateProject</code>. The only hits (#M6.3·3, #M8.2·1 and #M10.2·4) are about other things.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-17</span>
+  </footer>
+</main>
+</body>
+</html>

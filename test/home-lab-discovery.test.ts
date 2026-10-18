@@ -143,6 +143,7 @@ describe('persistent per-server home lab discovery', () => {
       id: 'my_node',
       name: 'Renamed',
       url: 'http://another-node:8080/v1',
+      maxConcurrentPhases: 1,
     });
     expect(models.get('homelab', key)).toMatchObject({
       stale: true,

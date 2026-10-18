@@ -233,7 +233,7 @@ describe('A queue run with stage sandboxes (M8.1·4)', () => {
     });
     expect(staged.statusCode).toBe(201);
     const start = () =>
-      daemon!.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+      daemon!.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
     const calls = (): { phase: string; args: string[] }[] =>
       existsSync(path.join(bin, 'calls.log'))
         ? readFileSync(path.join(bin, 'calls.log'), 'utf8')

@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Align the vision and architecture with runs</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Align the vision and architecture with per-repository runs</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.4-documentation-alignment/task-align-vision-and-architecture-with-runs.html"><code>task-align-vision-and-architecture-with-runs.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 0 code files (2 documents: <code>docs/vision.html</code>, <code>docs/architecture.html</code>)</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+52</span> / <span style="color:var(--bad)">−15</span> (documents)</span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--good">
+    <b>Owner approved 2026-10-18.</b> The owner approved these changes in chat; the last criterion is ticked.
+  </div>
+
+  <div class="callout callout--warn">
+    <b>Owner approval required before commit.</b> The last acceptance criterion is yours alone. This bundle was prepared by an unattended
+    <code>/drain-task-catalog</code> run, which stops after the review and before the commit. Read the passages below. Then tick the last
+    criterion in the report, or ask for changes. After that, run <code>/commit-push-task</code>.
+  </div>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The vision and the architecture still described one queue and one active project. They now describe what M10.2 and M10.3 built. Each project has
+       its own queue, run strictly serially on its repository's <code>main</code>. Runs of different projects go side by side up to the owner's limit, under a
+       run manager that holds one coordinator per project. Halts are per run, the run controls are addressed by project, frames carry
+       <code>projectId</code>/<code>runId</code>, and runs are kept on record by project and restored per run. Two passages change in the vision. In the
+       architecture, sections 02, 03, 04, 05, 06, 08, 09 and 10 change. No Decision log row is edited, and no file under <code>src/</code>, <code>ui/</code> or <code>test/</code>
+       changes.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>#M10.1·1 recorded the principle, and M10.2 and M10.3 built it. The documents still said “runs the Execution Queue strictly serially on <code>main</code>”, listed
+     <code>POST /api/queue/start</code> and a <code>POST /api/queue/stop</code> that no route serves, and called the selected project “the active project”. This change
+     brings them in line with the code, as M8.7·2 did for M8.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.4-documentation-alignment/task-align-vision-and-architecture-with-runs.html"><code>task-align-vision-and-architecture-with-runs.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3 style="color:var(--bad)">Before</h3><ul>
+      <li>One Execution Queue, serial on <code>main</code>, and no project named.</li>
+      <li>Flows and the API table posted to <code>/api/queue/start</code>, <code>/stop</code> and <code>/resolve</code>.</li>
+      <li>No run manager, per-run halts, run records, limit or home-lab slots.</li></ul></div>
+    <div class="card"><h3 style="color:var(--good)">After</h3><ul>
+      <li>One queue per project, side by side within the limit, each serial on its own repository.</li>
+      <li>Project-addressed run routes, <code>/api/runs</code>, <code>/api/settings</code>, availability, and project document URLs.</li>
+      <li><code>RunManager</code>, per-run <code>HaltSupervisor</code>, <code>drain_runs</code>, <code>daemon_settings</code>, <code>HomeLabSlots</code>, and frame identities.</li></ul></div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <p style="color:var(--muted); font-size:.9rem; margin-top:-4px;">Every changed passage, old beside new, generated from <code>git diff -U0 HEAD</code> with its real line numbers.</p>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">docs/vision.html</span></h3>
+      <p>The in-scope list item for the queue, and the Execution Queue paragraph.</p>
+      <h4 style="margin:14px 0 4px;">In scope <span style="color:var(--muted);font-weight:normal">(line 145 → 145)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">145</span>  <span class="del">&lt;li&gt;&lt;b&gt;Visual Planning &amp;amp; Execution Queue:&lt;/b&gt; Forward-planning queue where developers stage tasks discovered across catalogs, manage and reorder their execution priority, and assign specific saved pipelines to each queued item.&lt;/li&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">145</span>  <span class="add">&lt;li&gt;&lt;b&gt;Visual Planning &amp;amp; Execution Queue:&lt;/b&gt; Forward-planning queue, one for each project, where developers stage tasks discovered across catalogs, manage and reorder their execution priority, and assign specific saved pipelines to each queued item. The queues of different projects can run side by side, each on its own repository, up to a limit the owner sets (one by default); planning, browsing and staging in any project go on while they run.&lt;/li&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">Execution Queue paragraph <span style="color:var(--muted);font-weight:normal">(line 177 → 177)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">177</span>  <span class="del">&lt;p&gt;Baymax runs the Execution Queue strictly serially on &lt;code&gt;main&lt;/code&gt;. For each queued task, Baymax evaluates the disk badge status and invokes the designated harness from the task&#x27;s assigned pipeline. The dashboard displays the task&#x27;s native HTML augmented with active stage markers, past review confidence scores, and live stdout/stderr streams. If review fails, it enters the rework loop (capped at 3 rounds); if review passes (&lt;code&gt;QA&lt;/code&gt;), it executes the finalize workflow.&lt;/p&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">177</span>  <span class="add">&lt;p&gt;Each project has its own Execution Queue, and Baymax runs it strictly serially on that project&#x27;s repository&#x27;s &lt;code&gt;main&lt;/code&gt;: one task in flight per repository. Queues of different projects, each on its own repository, may run side by side, up to the owner&#x27;s limit on running projects (one by default); a halt in one run stops that run alone. For each queued task, Baymax evaluates the disk badge status and invokes the designated harness from the task&#x27;s assigned pipeline. The dashboard displays the task&#x27;s native HTML augmented with active stage markers, past review confidence scores, and live stdout/stderr streams. If review fails, it enters the rework loop (capped at 3 rounds); if review passes (&lt;code&gt;QA&lt;/code&gt;), it executes the finalize workflow.&lt;/p&gt;</span></code></pre></div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">docs/architecture.html</span></h3>
+      <p>Sections 02 to 10, as named by the report. Every name added is found in <code>src/</code> under that name (see the test plan).</p>
+      <h4 style="margin:14px 0 4px;">02 Components <span style="color:var(--muted);font-weight:normal">(line 262 → 262)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">262</span>  <span class="del">&lt;p&gt;The orchestrator that executes the &lt;code&gt;drain-task-catalog&lt;/code&gt; loop. Reads HTML badges from disk to determine phase dispatches (&lt;code&gt;Open&lt;/code&gt; → Refine → &lt;code&gt;Ready&lt;/code&gt; → Implement → &lt;code&gt;In Review&lt;/code&gt; → Review → &lt;code&gt;QA&lt;/code&gt; → Finalize → &lt;code&gt;Done&lt;/code&gt;). Manages the rework counter against the task&#x27;s pipeline review round limit (&lt;code&gt;maxReviewRounds&lt;/code&gt; from the pipeline copy taken when the task started, 3 by default) and enforces uncommitted tree sanity checks.&lt;/p&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">262</span>  <span class="add">&lt;p&gt;Since M10 a &lt;b&gt;run manager&lt;/b&gt; (&lt;code&gt;RunManager&lt;/code&gt;, &lt;code&gt;src/orchestrator/runManager.ts&lt;/code&gt;) holds one &lt;code&gt;DrainCoordinator&lt;/code&gt; for each project, made on that project&#x27;s first start. Each coordinator runs one project&#x27;s queue, strictly serial on its repository&#x27;s &lt;code&gt;main&lt;/code&gt;, with its own &lt;code&gt;HaltSupervisor&lt;/code&gt;, so a halt stops only its own run. The run manager refuses a start while another project&#x27;s run holds the same git root, or while the limit on running projects (&lt;code&gt;SettingsStore.maxRunningProjects&lt;/code&gt;, 1 by default) is reached by other runs under way. The home-lab phases of every run share one count of server slots (&lt;code&gt;HomeLabSlots&lt;/code&gt;).&lt;/p&gt;</span>
+<span class="ln">263</span>  <span class="add">&lt;p&gt;Each coordinator is the orchestrator that executes the &lt;code&gt;drain-task-catalog&lt;/code&gt; loop. Reads HTML badges from disk to determine phase dispatches (&lt;code&gt;Open&lt;/code&gt; → Refine → &lt;code&gt;Ready&lt;/code&gt; → Implement → &lt;code&gt;In Review&lt;/code&gt; → Review → &lt;code&gt;QA&lt;/code&gt; → Finalize → &lt;code&gt;Done&lt;/code&gt;). Manages the rework counter against the task&#x27;s pipeline review round limit (&lt;code&gt;maxReviewRounds&lt;/code&gt; from the pipeline copy taken when the task started, 3 by default) and enforces uncommitted tree sanity checks.&lt;/p&gt;</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:262</span></div>
+        <p>“Made on that project's first start” is narrower than the code. <code>RunManager.coordinatorFor</code> makes a project's coordinator the first time it is needed. That is either the project's first start (<code>startChecked</code>, <code>src/orchestrator/runManager.ts:172</code>) or, when the daemon starts, the restore of the project's unfinished run (<code>restore</code>, line 304). Section 06 covers the second case, so the two sections read together are right. This does not block. If you want the sentence to stand on its own: “made on its first start, or when the daemon restores its unfinished run”.</p>
+      </div>
+      <h4 style="margin:14px 0 4px;">03 Data model <span style="color:var(--muted);font-weight:normal">(line 284 → 285)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">284</span>  <span class="del">&lt;p&gt;All persistent system configuration, queue order, and economic records reside in local SQLite. Task lifecycle state remains strictly on disk within the task HTML documents. Since M8, SQLite also holds one record for each harness execution, with its session ID, and the skills each phase runs.&lt;/p&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">285</span>  <span class="add">&lt;p&gt;All persistent system configuration, queue order, and economic records reside in local SQLite. Task lifecycle state remains strictly on disk within the task HTML documents. Since M8, SQLite also holds one record for each harness execution, with its session ID, and the skills each phase runs. Since M10 it holds each project&#x27;s runs, looked up by project, the daemon-wide limit on running projects, and how many phases each home-lab server runs at once.&lt;/p&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">03 Data model — tables <span style="color:var(--muted);font-weight:normal">(line 407 → 409)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="com">— nothing; added —</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">409</span>  <span class="add">);</span>
+<span class="ln">410</span>  <span class="add"></span>
+<span class="ln">411</span>  <span class="add">&lt;span class=&quot;key&quot;&gt;drain_runs&lt;/span&gt; (             -- one row per queue run; the newest unfinished run of each project is restored</span>
+<span class="ln">412</span>  <span class="add">id               TEXT PRIMARY KEY,</span>
+<span class="ln">413</span>  <span class="add">project_id       TEXT NOT NULL REFERENCES projects(id),</span>
+<span class="ln">414</span>  <span class="add">repository_path  TEXT NOT NULL,</span>
+<span class="ln">415</span>  <span class="add">state            TEXT NOT NULL,   -- running | paused | halted | completed | aborted</span>
+<span class="ln">416</span>  <span class="add">task_id, phase, completed_tasks, message,</span>
+<span class="ln">417</span>  <span class="add">halt_json, skipped_json, resolutions_json,</span>
+<span class="ln">418</span>  <span class="add">started_at, updated_at          -- indexed on (project_id, updated_at)</span>
+<span class="ln">419</span>  <span class="add">);</span>
+<span class="ln">420</span>  <span class="add"></span>
+<span class="ln">421</span>  <span class="add">&lt;span class=&quot;key&quot;&gt;finalize_progress&lt;/span&gt; (      -- an unpushed finalize commit, by repository</span>
+<span class="ln">422</span>  <span class="add">repository_path  TEXT PRIMARY KEY,</span>
+<span class="ln">423</span>  <span class="add">progress_json    TEXT NOT NULL,</span>
+<span class="ln">424</span>  <span class="add">updated_at       TEXT NOT NULL</span>
+<span class="ln">425</span>  <span class="add">);</span>
+<span class="ln">426</span>  <span class="add"></span>
+<span class="ln">427</span>  <span class="add">&lt;span class=&quot;key&quot;&gt;daemon_settings&lt;/span&gt; (        -- key maxRunningProjects: the limit on running projects</span>
+<span class="ln">428</span>  <span class="add">key              TEXT PRIMARY KEY,</span>
+<span class="ln">429</span>  <span class="add">value            TEXT NOT NULL,</span>
+<span class="ln">430</span>  <span class="add">updated_at       TEXT NOT NULL</span>
+<span class="ln">431</span>  <span class="add">);</span>
+<span class="ln">432</span>  <span class="add"></span>
+<span class="ln">433</span>  <span class="add">&lt;span class=&quot;key&quot;&gt;home_lab_servers&lt;/span&gt; (</span>
+<span class="ln">434</span>  <span class="add">id, name, url, discovery, last_successful_at,</span>
+<span class="ln">435</span>  <span class="add">max_concurrent_phases INTEGER NOT NULL DEFAULT 1   -- shared by every run</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">04 Flow 1 <span style="color:var(--muted);font-weight:normal">(line 419 → 447)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">419</span>  <span class="del">&lt;p&gt;&lt;b&gt;Trigger:&lt;/b&gt; User clicks &quot;Start Queue Run&quot; in the web dashboard.&lt;br&gt;</span>
+<span class="ln">420</span>  <span class="del">&lt;b&gt;Path:&lt;/b&gt; Dashboard → &lt;code&gt;POST /api/queue/start&lt;/code&gt; → Drain State Engine selects next queued task → Evaluates disk badge → Fetches assigned pipeline profile → Process Supervisor spawns designated harness CLI.&lt;br&gt;</span>
+<span class="ln">421</span>  <span class="del">&lt;b&gt;Success:&lt;/b&gt; Subprocess streams stdout/stderr over WebSocket; on exit code 0, Drain Engine re-reads disk badge and advances to next phase.&lt;br&gt;</span>
+<span class="ln">422</span>  <span class="del">&lt;b&gt;Failure:&lt;/b&gt; Non-zero exit code or blocked self-check pauses queue and triggers HALT protocol.&lt;/p&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">447</span>  <span class="add">&lt;p&gt;&lt;b&gt;Trigger:&lt;/b&gt; User clicks &quot;Start Queue Run&quot; for the selected project in the web dashboard.&lt;br&gt;</span>
+<span class="ln">448</span>  <span class="add">&lt;b&gt;Path:&lt;/b&gt; Dashboard → &lt;code&gt;POST /api/projects/:id/run/start&lt;/code&gt; → the run manager checks that no other run holds the project&#x27;s git root and that the limit on running projects allows one more → that project&#x27;s coordinator selects the next queued task → Evaluates disk badge → Fetches assigned pipeline profile → Process Supervisor spawns designated harness CLI (a home-lab stage first waits for a free slot of its server, and its run status says so).&lt;br&gt;</span>
+<span class="ln">449</span>  <span class="add">&lt;b&gt;Success:&lt;/b&gt; Subprocess streams stdout/stderr over WebSocket, each frame naming its project and run; on exit code 0, the coordinator re-reads disk badge and advances to next phase. Before each next task it reads the project&#x27;s queue again, so a task staged or moved during the run runs in queue order; only the task the run is on is held in place.&lt;br&gt;</span>
+<span class="ln">450</span>  <span class="add">&lt;b&gt;Failure:&lt;/b&gt; A start the lock or the limit refuses answers &lt;code&gt;409&lt;/code&gt; with the reason, and nothing runs. Non-zero exit code or blocked self-check halts that project&#x27;s run and triggers HALT protocol; other projects&#x27; runs go on.&lt;/p&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">04 Flow 3 <span style="color:var(--muted);font-weight:normal">(line 434 → 462)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">434</span>  <span class="del">&lt;b&gt;Path:&lt;/b&gt; Drain Engine detects halt marker on disk, or reads the outcome report → Halts queue → Pushes WebSocket &lt;code&gt;task:halt&lt;/code&gt; event, with the agent&#x27;s summary and questions when it gave them → Web Cockpit opens intervention modal.&lt;br&gt;</span>
+<span class="ln">435</span>  <span class="del">&lt;b&gt;Success:&lt;/b&gt; Developer chooses an action in the modal → Dashboard sends &lt;code&gt;POST /api/queue/resolve&lt;/code&gt; with &lt;code&gt;retry&lt;/code&gt;, &lt;code&gt;skip&lt;/code&gt;, &lt;code&gt;abort&lt;/code&gt;, &lt;code&gt;clarify&lt;/code&gt;, &lt;code&gt;approve&lt;/code&gt; or &lt;code&gt;reply&lt;/code&gt; → for &lt;code&gt;clarify&lt;/code&gt;, the server writes the answers into the task HTML document on disk → the run goes on, or ends for &lt;code&gt;abort&lt;/code&gt;.&lt;/p&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">462</span>  <span class="add">&lt;b&gt;Path:&lt;/b&gt; Drain Engine detects halt marker on disk, or reads the outcome report → Halts that project&#x27;s run → Pushes WebSocket &lt;code&gt;task:halt&lt;/code&gt; event, with the agent&#x27;s summary and questions when it gave them and the run&#x27;s &lt;code&gt;projectId&lt;/code&gt; and &lt;code&gt;runId&lt;/code&gt; → Web Cockpit opens intervention modal in that project, or shows a notice that opens it when another project is selected.&lt;br&gt;</span>
+<span class="ln">463</span>  <span class="add">&lt;b&gt;Success:&lt;/b&gt; Developer chooses an action in the modal → Dashboard sends &lt;code&gt;POST /api/projects/:id/run/resolve&lt;/code&gt; for the halted run&#x27;s project with &lt;code&gt;retry&lt;/code&gt;, &lt;code&gt;skip&lt;/code&gt;, &lt;code&gt;abort&lt;/code&gt;, &lt;code&gt;clarify&lt;/code&gt;, &lt;code&gt;approve&lt;/code&gt; or &lt;code&gt;reply&lt;/code&gt; → for &lt;code&gt;clarify&lt;/code&gt;, the server writes the answers into the task HTML document on disk → the run goes on, or ends for &lt;code&gt;abort&lt;/code&gt;.&lt;/p&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">04 Flow 4 <span style="color:var(--muted);font-weight:normal">(line 440 → 468)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">440</span>  <span class="del">&lt;b&gt;Path:&lt;/b&gt; Developer writes a reply → &lt;code&gt;POST /api/queue/resolve&lt;/code&gt; with &lt;code&gt;reply&lt;/code&gt; → the engine continues that execution&#x27;s own CLI session for one turn (&lt;code&gt;claude --resume &amp;lt;id&amp;gt; -p&lt;/code&gt;, &lt;code&gt;codex exec resume &amp;lt;id&amp;gt;&lt;/code&gt;, or &lt;code&gt;opencode run --session &amp;lt;id&amp;gt; --dir &amp;lt;repository&amp;gt; --format json&lt;/code&gt; for OpenCode/home-lab), with the model, effort and sandbox its record holds and the reply as the prompt → the turn is a headless run with an execution record and a transcript of its own.&lt;br&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">468</span>  <span class="add">&lt;b&gt;Path:&lt;/b&gt; Developer writes a reply → &lt;code&gt;POST /api/projects/:id/run/resolve&lt;/code&gt; with &lt;code&gt;reply&lt;/code&gt; → the engine continues that execution&#x27;s own CLI session for one turn (&lt;code&gt;claude --resume &amp;lt;id&amp;gt; -p&lt;/code&gt;, &lt;code&gt;codex exec resume &amp;lt;id&amp;gt;&lt;/code&gt;, or &lt;code&gt;opencode run --session &amp;lt;id&amp;gt; --dir &amp;lt;repository&amp;gt; --format json&lt;/code&gt; for OpenCode/home-lab), with the model, effort and sandbox its record holds and the reply as the prompt → the turn is a headless run with an execution record and a transcript of its own.&lt;br&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">05 REST table <span style="color:var(--muted);font-weight:normal">(line 473 → 501)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">473</span>  <span class="del">&lt;tr&gt;&lt;td&gt;&lt;code&gt;POST&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/queue/start&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Initiate serial queue execution.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">474</span>  <span class="del">&lt;tr&gt;&lt;td&gt;&lt;code&gt;POST&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/queue/stop&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Cancel or pause current queue execution.&lt;/td&gt;&lt;/tr&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">501</span>  <span class="add">&lt;tr&gt;&lt;td&gt;&lt;code&gt;POST&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/projects/:id/run/start&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Start that project&#x27;s serial queue run, after the repository lock and the limit on running projects.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">502</span>  <span class="add">&lt;tr&gt;&lt;td&gt;&lt;code&gt;GET&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/projects/:id/run&lt;/code&gt;, &lt;code&gt;…/run/halt&lt;/code&gt;&lt;/td&gt;&lt;td&gt;That project&#x27;s run status (with &lt;code&gt;waitingFor&lt;/code&gt; while a home-lab phase waits for a slot) and its halt; &lt;code&gt;404&lt;/code&gt; when the project has no run.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">503</span>  <span class="add">&lt;tr&gt;&lt;td&gt;&lt;code&gt;POST&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/projects/:id/run/pause&lt;/code&gt;, &lt;code&gt;…/resume&lt;/code&gt;, &lt;code&gt;…/resolve&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Act on that project&#x27;s run only: pause at the next phase boundary, resume, or resolve its halt (&lt;code&gt;retry&lt;/code&gt;, &lt;code&gt;skip&lt;/code&gt;, &lt;code&gt;abort&lt;/code&gt;, &lt;code&gt;clarify&lt;/code&gt;, &lt;code&gt;approve&lt;/code&gt;, &lt;code&gt;reply&lt;/code&gt;); &lt;code&gt;409&lt;/code&gt; when it has no run.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">504</span>  <span class="add">&lt;tr&gt;&lt;td&gt;&lt;code&gt;GET&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/projects/:id/run/availability&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Whether a start would be refused now, with the refusal&#x27;s own sentence. Advisory.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">505</span>  <span class="add">&lt;tr&gt;&lt;td&gt;&lt;code&gt;GET&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/runs&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Each project&#x27;s run with its halt. No run control names an implied “current” run.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">506</span>  <span class="add">&lt;tr&gt;&lt;td&gt;&lt;code&gt;GET&lt;/code&gt;/&lt;code&gt;PUT&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/api/settings&lt;/code&gt;&lt;/td&gt;&lt;td&gt;Read or set &lt;code&gt;maxRunningProjects&lt;/code&gt;, the limit on projects with a run under way.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">507</span>  <span class="add">&lt;tr&gt;&lt;td&gt;&lt;code&gt;GET&lt;/code&gt;&lt;/td&gt;&lt;td&gt;&lt;code&gt;/projects/:projectId/docs/*&lt;/code&gt;&lt;/td&gt;&lt;td&gt;A document of the named project, so a document URL keeps meaning the same project whichever project is selected.&lt;/td&gt;&lt;/tr&gt;</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:501-507</span></div>
+        <p>Each row matches its route, down to the status codes:</p>
+        <ul>
+          <li>A read for a project with no run answers <code>404</code>, and an action answers <code>409</code> (<code>lookupProjectRun</code>, <code>src/server/runLookup.ts</code>).</li>
+          <li>The availability row is <code>RunManager.startAvailability</code>, which returns the sentence a start would be refused with.</li>
+          <li>“No run control names an implied ‘current’ run” is the rule <code>src/server/routes/queueExecution.ts</code> states, and its routes keep it.</li>
+        </ul>
+        <p><code>app.drainCoordinator</code> still resolves to <code>RunManager.current()</code>, but only readers use it (for example, to find the transcripts folder). No control does.</p>
+      </div>
+      <h4 style="margin:14px 0 4px;">05 WebSocket <span style="color:var(--muted);font-weight:normal">(line 513 → 547)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="com">— nothing; added —</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">547</span>  <span class="add">&lt;p&gt;Since M10 every frame a run broadcasts carries that run&#x27;s &lt;code&gt;projectId&lt;/code&gt; and &lt;code&gt;runId&lt;/code&gt;, since two projects can hold reports with the same task ID; a &lt;code&gt;subscribe&lt;/code&gt; may name a &lt;code&gt;projectId&lt;/code&gt; and a &lt;code&gt;runId&lt;/code&gt; beside a task or process.&lt;/p&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">06 State &amp; persistence <span style="color:var(--muted);font-weight:normal">(line 527 → 562)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="com">— nothing; added —</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">562</span>  <span class="add">&lt;p&gt;Since M10 each run is kept on record by project in &lt;code&gt;drain_runs&lt;/code&gt;. When the daemon starts it brings back every unfinished run into its own project&#x27;s coordinator; a run that a stop or crash cut off comes back halted as &lt;code&gt;DAEMON_STOPPED&lt;/code&gt;, and a &lt;code&gt;retry&lt;/code&gt; goes on from the disk status. A finalize commit not yet pushed is recorded by repository in &lt;code&gt;finalize_progress&lt;/code&gt;, so the coordinator that next runs that repository, also one made after start-up, knows the commits it must still publish.&lt;/p&gt;</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">docs/architecture.html:562 (and 285)</span></div>
+        <p>“Since M10 each run is kept on record by project in <code>drain_runs</code>” makes the table sound newer than it is. Migration 006 created <code>drain_runs</code>, with its <code>project_id</code>, and <code>finalize_progress</code>. M10 added two things:</p>
+        <ul>
+          <li>Finding a project's runs by project: index <code>idx_drain_runs_project_updated</code> (migration 027), and <code>DrainRunStore.latestForProject</code> and <code>unfinished</code>.</li>
+          <li>Restoring each project's run on its own.</li>
+        </ul>
+        <p>The first item of the section 03 sentence (“it holds each project's runs, looked up by project”) has the same slant, more mildly. Everything both sentences say the code does is true; only the “since” is off. Optional: “Since M10 each project's run is looked up and restored by project from <code>drain_runs</code>.”</p>
+      </div>
+      <h4 style="margin:14px 0 4px;">08 Configuration <span style="color:var(--muted);font-weight:normal">(line 545 → 580)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">545</span>  <span class="del">&lt;tr&gt;&lt;td&gt;Managed Repositories&lt;/td&gt;&lt;td&gt;SQLite &lt;code&gt;projects&lt;/code&gt; table&lt;/td&gt;&lt;td&gt;Absolute paths on the daemon host, registered in Settings. The active project is selected explicitly; the daemon launch directory is never a project default.&lt;/td&gt;&lt;/tr&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">580</span>  <span class="add">&lt;tr&gt;&lt;td&gt;Managed Repositories&lt;/td&gt;&lt;td&gt;SQLite &lt;code&gt;projects&lt;/code&gt; table&lt;/td&gt;&lt;td&gt;Absolute paths on the daemon host, registered in Settings. The project selected in the cockpit is the one the owner is looking at: selecting another neither stops nor moves a run, and each run keeps the project and repository it started with. The daemon launch directory is never a project default.&lt;/td&gt;&lt;/tr&gt;</span>
+<span class="ln">581</span>  <span class="add">&lt;tr&gt;&lt;td&gt;Running Projects Limit&lt;/td&gt;&lt;td&gt;SQLite &lt;code&gt;daemon_settings&lt;/code&gt; table&lt;/td&gt;&lt;td&gt;&lt;code&gt;maxRunningProjects&lt;/code&gt; (1 by default): how many projects may have a queue run under way at once, each on its own repository. Set in Settings (&lt;code&gt;PUT /api/settings&lt;/code&gt;); lowering it stops no run.&lt;/td&gt;&lt;/tr&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">09 Halt protocol <span style="color:var(--muted);font-weight:normal">(line 559 → 596)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="com">— nothing; added —</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">596</span>  <span class="add">&lt;li&gt;&lt;b&gt;Halts Per Run (M10):&lt;/b&gt; Each run has its own halt supervisor. A halt stops the run it belongs to, and the runs of other projects go on; it is read and resolved through that project&#x27;s routes. A harness that fails because its account reached a usage limit halts its run as &lt;code&gt;USAGE_LIMIT_REACHED&lt;/code&gt;, naming the limit. A home-lab phase that waits for a free server slot is not halted: its run status says what it waits for.&lt;/li&gt;</span></code></pre></div>
+      </div>
+      <h4 style="margin:14px 0 4px;">10 Observability <span style="color:var(--muted);font-weight:normal">(line 570 → 607)</span></h4>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">570</span>  <span class="del">&lt;p&gt;Unbuffered stdout and stderr streams piped through WebSocket rooms dedicated to each active execution run.&lt;/p&gt;</span></code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre style="white-space:pre-wrap"><code><span class="ln">607</span>  <span class="add">&lt;p&gt;Unbuffered stdout and stderr streams piped through WebSocket rooms dedicated to each active execution run. Each frame names its project and run, and the cockpit console shows only the selected project&#x27;s run. One chip per running project, from &lt;code&gt;GET /api/runs&lt;/code&gt;, shows its task and phase, its halt, or the home-lab slot it waits for.&lt;/p&gt;</span></code></pre></div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3>① Nothing the code does not do</h3>
+      <p>Each sentence was written beside the code it describes. Restore is per project and newest-unfinished-first (<code>RunManager.restore</code>). A stopped
+         run comes back <code>DAEMON_STOPPED</code>. <code>finalize_progress</code> is keyed by repository, and <code>unpublishedCommits</code> reads it. The project document route
+         is <code>staticDocs.ts</code>'s <code>handleProjectDoc</code>. The <code>drain_runs</code> block in 03 abbreviates its columns rather than repeating the migration.</p></div>
+    <div class="card"><h3>② What was not touched</h3>
+      <p>The Decision log rows for M10 (“Serial Delivery Is Per Repository”, “The Selected Project Is a View, Not a Lock”) already say this and are unchanged. The
+         <code>harnesses</code> rows in 08 (CLI binaries, Home-Lab URLs) are older wording outside this report's scope and are left as they are. No code file changes.</p></div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>Vision describes one queue per project</td><td>In-scope item (line 145) and Execution Queue paragraph (line 177) name a queue per project, side by side within the limit.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Architecture sections</td><td>02, 03, 04, 05, 06, 08, 09 and 10 describe the run manager, per-run halts, project-addressed controls and document URLs, run records, and frame identities.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Every added name exists in <code>src/</code></td><td><code>grep -rlF</code> found each of <code>RunManager</code>, <code>DrainCoordinator</code>, <code>HaltSupervisor</code>, <code>HomeLabSlots</code>, <code>maxRunningProjects</code>, <code>drain_runs</code>, <code>finalize_progress</code>, <code>daemon_settings</code>, <code>max_concurrent_phases</code>, <code>waitingFor</code>, <code>USAGE_LIMIT_REACHED</code>, <code>DAEMON_STOPPED</code>, <code>run/availability</code>, <code>/api/runs</code>, <code>/api/settings</code> and <code>projects/:projectId/docs</code> in <code>src/</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No stale passage</td><td><code>grep -nE "api/queue/(execution|start|pause|resume|halt-status|resolve|stop)|active project is" docs/vision.html docs/architecture.html</code> finds nothing.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No code change</td><td><code>git status --porcelain</code> lists only files under <code>docs/</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code>: 164 files passed, 1 skipped; 2568 tests passed, 4 skipped (first run).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Owner approval</td><td>Not given by this run. The owner ticks the last criterion before <code>/commit-push-task</code>.</td><td><span class="badge badge--warn">Manual</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-18 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>. The last acceptance criterion is yours alone, and it is still unticked. Tick it or ask for changes before you commit.</p>
+    <ul>
+      <li><b>The four criteria a review can judge hold.</b> I read every added sentence beside the code it describes, and each one is true of the code. Every name the passages add is in <code>src/</code> under that name.</li>
+      <li><b>Scope.</b> Only <code>docs/vision.html</code>, <code>docs/architecture.html</code>, the report and this writeup changed. No Decision log row was edited.</li>
+      <li><b>CI.</b> <code>npm run ci</code> is green on this working tree: 164 files passed and 1 skipped, and 2568 tests passed and 4 skipped. These are the test plan's counts.</li>
+    </ul>
+    <p>Two optional wording nits are inline, at sections 02 and 06. One out-of-scope finding, tagged <code>[COSMETIC]</code>, is under General comments: it concerns section 08 rows that this report did not touch.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <p>Committed to <code>main</code> 2026-10-18 after review and the owner's approval.</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I read each added passage beside the code it describes, and I changed nothing except this writeup and the report. These were the deciding points:</p>
+    <ul>
+      <li><b>Runs and the limit.</b> <code>RunManager.blocker</code> refuses a start with a <code>409</code> when another project's run holds the same git root, or when the limit is reached (<code>queueExecution.ts</code>). <code>SettingsStore.maxRunningProjects</code> is 1 by default and counts running, paused and halted runs. The <code>PUT /api/settings</code> handler states that lowering the limit stops no run.</li>
+      <li><b>Halts per run.</b> The daemon (<code>src/start.ts</code>) passes no shared supervisor, so each coordinator makes its own <code>HaltSupervisor</code>. <code>USAGE_LIMIT_REACHED</code> comes from <code>failedExitHalt</code>, which all five phase runners call.</li>
+      <li><b>The queue during a run.</b> <code>nextWaitingItem</code> reads the project's queue again before each task. The queue routes' <code>preHandler</code> holds only <code>activeQueueItemId</code> in place.</li>
+      <li><b>Frames.</b> Every frame of a run goes through <code>broadcast</code>, which adds <code>runFields()</code>, and halt frames carry the run too. <code>subscribe</code> filters on <code>projectId</code> and <code>runId</code> (<code>src/server/ws/terminal.ts</code>).</li>
+      <li><b>Cockpit.</b> All of these are in place:
+        <ul>
+          <li>one <code>RunChip</code> for each run under way, from <code>GET /api/runs</code>;</li>
+          <li>the <code>halt-notice</code> with its Open button, for a halt in another project;</li>
+          <li>the console's filter on <code>projectId</code> and <code>runId</code> (<code>ui/src/App.tsx</code>);</li>
+          <li><code>RunningProjectsSettings</code> on the Settings tab.</li>
+        </ul></li>
+      <li><b>Restore.</b> <code>RunManager.restore</code> brings back each project's newest unfinished run. <code>DrainCoordinator.restore</code> turns a running or paused run into a <code>DAEMON_STOPPED</code> halt, and <code>newCoordinator</code> calls <code>loadFinalizeProgress</code>. The project document route is <code>handleProjectDoc</code> (<code>staticDocs.ts</code>).</li>
+      <li><b>Schema.</b> The four table blocks added to section 03 match migrations 006, 022, 027, 028 and 029, shortened as the writeup says (for example, <code>ON DELETE CASCADE</code> is left out).</li>
+      <li><b>The writeup's facts.</b>
+        <ul>
+          <li>+52/−15 matches <code>git diff --numstat</code>.</li>
+          <li>Every before and after line number in the tour is right.</li>
+          <li>The test plan's grep for stale passages finds nothing.</li>
+          <li>All four changed files have balanced HTML: the two documents, the report and this writeup.</li>
+        </ul></li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, unattended.</b></p>
+    <ul>
+      <li><b>The Node version for CI.</b> The README asks for <code>npm run ci</code> on the pinned Node 22. Only v25.2.1 and v24.11.1 are installed here, and <code>better-sqlite3</code> is built for v25. I ran the documented command on v25.2.1, and it exited 0. The diff changes no code, so the Node version cannot change the result for this change.</li>
+      <li><b>Criterion 3 and the Decision log.</b> Five M10 Decision log rows (architecture lines 780, 786, 792, 798 and 804) still read “One run per Baymax daemon, across every project (as today)”. That text sits in each row's column for the alternative that was turned down, dated 2026-10-16, and the report forbids editing Decision log rows. I read the criterion as covering the descriptive sections, not that record.</li>
+      <li><b>“Staging in any project go on while they run” (vision, line 145).</b> The daemon accepts staging during a run. The cockpit allows it too, through the “+ Stage Task” button on the cockpit card, which is always enabled. The Queue tab's own “+ Stage Task” is still disabled while the shown project runs. <code>docs/tasks/m10/notes.md</code> already records that gap (2026-10-16, <code>[ADJACENT]</code>), so I do not record it again.</li>
+      <li><b>The owner's criterion.</b> I neither judged it nor ticked it. <code>docs/tasks/m10/notes.md</code> already records that Baymax's own finalize gate ignores a criterion reserved for the owner (2026-10-16, naming #M10.4·1). So this bundle must not reach Baymax's finalize before you tick it.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Already recorded: F-49.</b> In <code>docs/findings.html</code>, F-49 (Open, from M8.7·2) says the section 05 table lists two routes the daemon does not register, <code>POST /api/queue/stop</code> and <code>POST /api/harnesses/test</code>, and has no rows for pause, resume and resolve. This change takes out the first route and adds the three rows. Two parts of F-49 remain:</p>
+    <ul>
+      <li>the <code>POST /api/harnesses/test</code> row (line 515), which nothing in <code>src/</code> serves;</li>
+      <li>the missing rows for the M8 routes (<code>/api/executions</code>, <code>/api/skills</code> and <code>/api/skill-alignment</code>).</li>
+    </ul>
+    <p>Taking out the line 515 row would be a one-line change, in a document you are approving anyway, if you want it in this bundle. Either way, F-49's entry can now say it is partly fixed.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[COSMETIC] Section 08 of the architecture says CLI binaries and home-lab URLs are kept in a SQLite <code>harnesses</code> table, which does not exist.</b></p>
+    <p>The rows are “CLI Binaries” and “Home-Lab URLs” (<code>docs/architecture.html</code> lines 582–583). This report did not change them, and the writeup's focus card ② leaves them as they are. No migration creates a <code>harnesses</code> table. Where the data actually lives:</p>
+    <ul>
+      <li><b>CLI binaries.</b> Their paths are not stored at all. They are looked up on <code>PATH</code> when needed (<code>findExecutable</code> and <code>probeAllHarnesses</code>, <code>src/supervisor/detector.ts</code>). Migration 001 does create <code>harness_registry</code>, with a <code>binary_path</code> column, but nothing in <code>src/</code> reads or writes it.</li>
+      <li><b>Home-lab URLs.</b> They are in <code>home_lab_servers.url</code> (migration 022), the table this change adds to section 03.</li>
+    </ul>
+    <p>The fix is two cells of the owner's document. It is the same kind of slip as F-48 and F-49, which <code>docs/findings.html</code> records for sections 09 and 05. Nothing covers it yet. I searched <code>docs/tasks/**</code>, every <code>notes.md</code> and <code>docs/findings.html</code> for “CLI Binaries”, “Home-Lab URLs”, “<code>harnesses</code> table” and <code>harness_registry</code>. The only hits are the M1 reports that created <code>harness_registry</code>.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Commit after the owner approves, with <code>/commit-push-task</code>. Documents only; no rollout.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-18</span>
+  </footer>
+</main>
+</body>
+</html>

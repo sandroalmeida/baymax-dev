@@ -167,44 +167,97 @@ export class RunManager {
   }
 
   private async startChecked(projectId: string, ticket: number): Promise<DrainRunStatus> {
-    const db = this.options.db.getDatabase();
-    const projects = new ProjectStore(db);
-    const project = projects.getProject(projectId);
+    const project = new ProjectStore(this.options.db.getDatabase()).getProject(projectId);
     if (!project) throw new DrainStartError(`Unknown project ID: ${projectId}`, 404);
     const coordinator = this.coordinatorFor(projectId);
-    const name = (id: string | null) => {
-      const record = id ? projects.getProject(id) : null;
-      return record ? `"${record.name}" (${record.id})` : `"${id}"`;
-    };
-
     // Every await happens here, before the checks: a run that begins meanwhile is then either
     // under way or still in `inFlight` when the checks below read them.
-    const rootOf = this.options.repositoryRoot ?? gitRoot;
-    const root = await rootOf(project.path);
-    const roots = new Map<string, string | null>();
-    const othersNow = () => this.underWay().filter((candidate) => candidate !== coordinator);
-    for (;;) {
-      const unknown = othersNow()
-        .map((other) => other.getStatus().repositoryPath)
-        .filter((otherPath): otherPath is string => Boolean(otherPath) && !roots.has(otherPath!));
-      if (unknown.length === 0) break;
-      for (const otherPath of unknown) roots.set(otherPath, await rootOf(otherPath));
-    }
+    const roots = await this.repositoryRoots(project.path, coordinator);
 
     // From here to the coordinator's own start nothing awaits, so no run can begin in between.
-    const others = othersNow();
     if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
+    const blocker = this.blocker(projectId, coordinator, roots, ticket);
+    if (blocker) throw new DrainStartError(blocker, 409);
+
+    const status = await coordinator.start(projectId);
+    this.touch(coordinator);
+    return status;
+  }
+
+  /**
+   * Whether a project's queue could start now, and if not, why: the same repository lock and limit
+   * a start checks, with the same sentences. A project whose own run is under way cannot start, and
+   * has no reason (its run's controls apply). Advisory: a start makes the checks again. Makes no
+   * coordinator. Null when the project is unknown.
+   */
+  async startAvailability(
+    projectId: string,
+  ): Promise<{ canStart: boolean; reason: string | null } | null> {
+    const project = new ProjectStore(this.options.db.getDatabase()).getProject(projectId);
+    if (!project) return null;
+    if (this.stopped) return { canStart: false, reason: 'The daemon is stopping' };
+    const own = this.runOf(projectId);
+    if (own && UNDER_WAY.has(own.getStatus().state)) return { canStart: false, reason: null };
+    if (this.options.single) {
+      const single = this.options.single;
+      const running = single.getStatus();
+      return single.isRunning && running.projectId && running.projectId !== projectId
+        ? {
+            canStart: false,
+            reason: `A queue run is already active for project ${this.projectName(running.projectId)}`,
+          }
+        : { canStart: true, reason: null };
+    }
+    const roots = await this.repositoryRoots(project.path, own);
+    // Every start still in its checks counts, as for a start that arrives now.
+    const reason = this.blocker(projectId, own, roots, Number.POSITIVE_INFINITY);
+    return { canStart: reason === null, reason };
+  }
+
+  /** A project as the start's messages name it: `"name" (id)`. */
+  private projectName(id: string | null): string {
+    const record = id ? new ProjectStore(this.options.db.getDatabase()).getProject(id) : null;
+    return record ? `"${record.name}" (${record.id})` : `"${id}"`;
+  }
+
+  /** The git root of a project's path, and of each other run's repository, read once each. */
+  private async repositoryRoots(
+    projectPath: string,
+    coordinator: DrainCoordinator | null,
+  ): Promise<{ root: string | null; of: Map<string, string | null> }> {
+    const rootOf = this.options.repositoryRoot ?? gitRoot;
+    const root = await rootOf(projectPath);
+    const of = new Map<string, string | null>();
+    for (;;) {
+      const unknown = this.underWay()
+        .filter((candidate) => candidate !== coordinator)
+        .map((other) => other.getStatus().repositoryPath)
+        .filter((otherPath): otherPath is string => Boolean(otherPath) && !of.has(otherPath!));
+      if (unknown.length === 0) break;
+      for (const otherPath of unknown) of.set(otherPath, await rootOf(otherPath));
+    }
+    return { root, of };
+  }
+
+  /**
+   * Why a project's queue may not start now: another run holds its repository, or the limit on
+   * running projects is reached. Null when it may. Nothing here awaits.
+   */
+  private blocker(
+    projectId: string,
+    coordinator: DrainCoordinator | null,
+    roots: { root: string | null; of: Map<string, string | null> },
+    ticket: number,
+  ): string | null {
+    const others = this.underWay().filter((candidate) => candidate !== coordinator);
     // One run per repository: another project's run on the same git root holds it.
     for (const other of others) {
       const otherPath = other.getStatus().repositoryPath;
-      if (otherPath && root && roots.get(otherPath) === root) {
-        throw new DrainStartError(
-          `Repository ${root} is held by the queue run of project ${name(other.getStatus().projectId)}`,
-          409,
-        );
+      if (otherPath && roots.root && roots.of.get(otherPath) === roots.root) {
+        return `Repository ${roots.root} is held by the queue run of project ${this.projectName(other.getStatus().projectId)}`;
       }
     }
-    const limit = new SettingsStore(db).maxRunningProjects;
+    const limit = new SettingsStore(this.options.db.getDatabase()).maxRunningProjects;
     // Starts of other projects that arrived first and have not begun their run hold a slot too:
     // the earlier start wins, as with a single coordinator.
     const underWayProjects = new Set(others.map((other) => other.getStatus().projectId));
@@ -220,23 +273,17 @@ export class RunManager {
           .map((start) => start.projectId),
       ),
     ];
-    if (others.length + earlier.length >= limit && !coordinator.isRunning) {
+    if (others.length + earlier.length >= limit && !coordinator?.isRunning) {
       const holding = [
-        ...others.map((other) => name(other.getStatus().projectId)),
-        ...earlier.map(name),
+        ...others.map((other) => this.projectName(other.getStatus().projectId)),
+        ...earlier.map((id) => this.projectName(id)),
       ];
       const reached = `The limit of ${limit} running project${limit === 1 ? '' : 's'} is reached`;
-      throw new DrainStartError(
-        limit === 1 && holding.length === 1
-          ? `A queue run is already active for project ${holding[0]}`
-          : `${reached}: ${holding.join(', ')}`,
-        409,
-      );
+      return limit === 1 && holding.length === 1
+        ? `A queue run is already active for project ${holding[0]}`
+        : `${reached}: ${holding.join(', ')}`;
     }
-
-    const status = await coordinator.start(projectId);
-    this.touch(coordinator);
-    return status;
+    return null;
   }
 
   /**

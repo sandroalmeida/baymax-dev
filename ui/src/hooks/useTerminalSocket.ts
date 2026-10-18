@@ -5,6 +5,15 @@ import type {
   TerminalClientMessage,
 } from '../types/websocket.js';
 
+/** What the daemon sends this socket: all of it, or one process, task, project or run. */
+export interface TerminalSubscription {
+  processId?: string;
+  taskId?: string;
+  /** Two projects can hold the same task ID; this keeps one project's frames. */
+  projectId?: string;
+  runId?: string;
+}
+
 export interface UseTerminalSocketOptions {
   url?: string;
   autoConnect?: boolean;
@@ -28,7 +37,7 @@ export interface UseTerminalSocketResult {
   reconnectAttempts: number;
   sendMessage: (message: TerminalClientMessage | Record<string, unknown>) => boolean;
   sendInput: (chunk: string, processId?: string) => boolean;
-  subscribe: (filter: { processId?: string; taskId?: string }) => boolean;
+  subscribe: (filter: TerminalSubscription) => boolean;
   unsubscribe: () => boolean;
   connect: () => void;
   disconnect: () => void;
@@ -67,7 +76,7 @@ export class TerminalSocketManager {
   /** Set by `release()`; unlike disposal, a later `connect()` clears it. */
   private released = false;
   private manualDisconnect = false;
-  private subscription: { processId?: string; taskId?: string } | null = null;
+  private subscription: TerminalSubscription | null = null;
   private detachResumeListeners: (() => void) | null = null;
 
   private statusListeners = new Set<
@@ -314,7 +323,7 @@ export class TerminalSocketManager {
   }
 
   /** Remembers the filter, so every reconnect subscribes again. */
-  subscribe(filter: { processId?: string; taskId?: string }): boolean {
+  subscribe(filter: TerminalSubscription): boolean {
     this.subscription = { ...filter };
     return this.sendSubscription(filter);
   }
@@ -326,11 +335,13 @@ export class TerminalSocketManager {
     });
   }
 
-  private sendSubscription(filter: { processId?: string; taskId?: string }): boolean {
+  private sendSubscription(filter: TerminalSubscription): boolean {
     return this.sendMessage({
       action: 'subscribe',
       processId: filter.processId,
       taskId: filter.taskId,
+      projectId: filter.projectId,
+      runId: filter.runId,
     });
   }
 
@@ -422,7 +433,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions = {}): UseTe
     [manager],
   );
   const subscribe = useCallback(
-    (filter: { processId?: string; taskId?: string }) => manager.subscribe(filter),
+    (filter: TerminalSubscription) => manager.subscribe(filter),
     [manager],
   );
   const unsubscribe = useCallback(() => manager.unsubscribe(), [manager]);

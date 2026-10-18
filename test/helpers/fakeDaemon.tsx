@@ -126,7 +126,7 @@ export interface FakeDaemon {
   /** When set, `POST /api/skill-alignment/apply` answers with this status and message. */
   rejectAlign: { status: number; message: string } | null;
   /**
-   * When set, `POST /api/queue/start` answers 409 with this message and, in `error.skills`, this
+   * When set, `POST /api/projects/:id/run/start` answers 409 with this message and, in `error.skills`, this
    * list. Unset, a start sets the run going.
    */
   startRefusal: { message: string; skills?: Array<Record<string, string>> } | null;
@@ -162,7 +162,7 @@ export interface FakeDaemon {
   /** `GET /api/pipelines/:id/archive-preview` answers, keyed by pipeline id. */
   archivePreviews: Record<string, unknown>;
   /**
-   * What `POST /api/queue/resolve` answers to a `retry` or a `reply`. Unset: unsupported, as
+   * What `POST /api/projects/:id/run/resolve` answers to a `retry` or a `reply`. Unset: unsupported, as
    * before. A refusal answers 409 with its message; an accepted one sets the run going.
    */
   resolve: { refuse: string } | { accept: true } | null;
@@ -340,20 +340,33 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         );
         return json({ data: { ...target, archivedAt: undefined } });
       }
-      if (url === '/api/queue/execution') return json({ data: daemon.run });
-      if (url === '/api/queue/halt-status')
+      // One run, held by the project `daemon.run` names; another project has none.
+      if (url === '/api/runs' && method === 'GET')
+        return json({
+          data: daemon.run.projectId ? [{ run: daemon.run, halt: daemon.halt }] : [],
+        });
+      const runRoute =
+        /^\/api\/projects\/([^/]+)\/run(?:\/(halt|start|pause|resume|resolve))?$/.exec(url);
+      const runProject = runRoute ? decodeURIComponent(runRoute[1]!) : null;
+      const runAction = runRoute?.[2] ?? null;
+      if (runRoute && runAction !== 'start' && daemon.run.projectId !== runProject) {
+        const message = `Project "${runProject}" has no queue run`;
+        return json({ error: { message } }, method === 'GET' ? 404 : 409);
+      }
+      if (runRoute && !runAction && method === 'GET') return json({ data: daemon.run });
+      if (runAction === 'halt' && method === 'GET')
         return json({ data: { isHalted: Boolean(daemon.halt), currentHalt: daemon.halt } });
       if (url === '/api/harnesses') return json(daemon.harnesses);
       if (url === '/api/homelab/health') return json({ servers: daemon.homelab });
-      if ((url === '/api/queue/pause' || url === '/api/queue/resume') && method === 'POST') {
-        const action = url.endsWith('pause') ? 'pause' : 'resume';
+      if ((runAction === 'pause' || runAction === 'resume') && method === 'POST') {
+        const action = runAction;
         const from = action === 'pause' ? 'running' : 'paused';
         if (daemon.run.state !== from)
           return json({ error: { message: `No ${from} queue run to ${action}` } }, 409);
         daemon.run = { ...daemon.run, state: action === 'pause' ? 'paused' : 'running' };
         return json({ data: daemon.run });
       }
-      if (url === '/api/queue/resolve' && method === 'POST') {
+      if (runAction === 'resolve' && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as { action?: string };
         if (body.action === 'abort') {
           daemon.run = { ...daemon.run, state: 'aborted' };
@@ -616,7 +629,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
           },
         });
       }
-      if (url === '/api/queue/start' && method === 'POST') {
+      if (runAction === 'start' && method === 'POST') {
         if (daemon.startRefusal) {
           return json(
             {
@@ -630,7 +643,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
             409,
           );
         }
-        daemon.run = { ...daemon.run, state: 'running', runId: 'run-1' };
+        daemon.run = { ...daemon.run, state: 'running', runId: 'run-1', projectId: runProject };
         return json({ data: daemon.run }, 202);
       }
       if (url === '/api/pipelines' && method === 'POST') {
@@ -736,7 +749,7 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
 export async function renderLiveApp(daemon: FakeDaemon, props: AppProps = {}) {
   const view = render(<App {...props} />);
   await waitFor(() => {
-    if (!daemon.calls.includes('GET /api/queue/execution')) throw new Error('not hydrated');
+    if (!daemon.calls.includes('GET /api/runs')) throw new Error('not hydrated');
     if (daemon.activeProjectId && !daemon.calls.some((call) => call.startsWith('GET /api/queue?')))
       throw new Error('queue not loaded');
   });

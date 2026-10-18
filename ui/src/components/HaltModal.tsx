@@ -102,6 +102,8 @@ export function formatHaltReasonLabel(reason?: string): string {
       return 'Clarification Required';
     case 'SESSION_LOST':
       return 'Agent Session Lost';
+    case 'USAGE_LIMIT_REACHED':
+      return 'Usage Limit Reached';
     // Raised by a daemon from before the task's own changes joined its bundle; a retry clears it.
     case 'UNDECLARED_TASK_CHANGES':
       return 'Undeclared Task Changes';

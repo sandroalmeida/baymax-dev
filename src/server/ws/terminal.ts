@@ -17,6 +17,9 @@ export interface TerminalClient {
   socket: WebSocket;
   filterProcessId?: string;
   filterTaskId?: string;
+  /** Two projects can hold the same task ID: these keep one project's (or one run's) frames. */
+  filterProjectId?: string;
+  filterRunId?: string;
   connectedAt: number;
   /** Cleared on each heartbeat ping and set again by the client's pong. */
   isAlive: boolean;
@@ -167,19 +170,27 @@ export class TerminalMultiplexer {
         if (action === 'subscribe') {
           client.filterProcessId = msg.processId;
           client.filterTaskId = msg.taskId;
+          client.filterProjectId = msg.projectId;
+          client.filterRunId = msg.runId;
           this.sendToClient(client, {
             type: 'terminal:subscribed',
             timestamp: new Date().toISOString(),
             processId: client.filterProcessId,
             taskId: client.filterTaskId,
+            projectId: client.filterProjectId,
+            runId: client.filterRunId,
             data: {
               filterProcessId: client.filterProcessId,
               filterTaskId: client.filterTaskId,
+              filterProjectId: client.filterProjectId,
+              filterRunId: client.filterRunId,
             },
           });
         } else if (action === 'unsubscribe') {
           client.filterProcessId = undefined;
           client.filterTaskId = undefined;
+          client.filterProjectId = undefined;
+          client.filterRunId = undefined;
           this.sendToClient(client, {
             type: 'terminal:unsubscribed',
             timestamp: new Date().toISOString(),
@@ -240,6 +251,14 @@ export class TerminalMultiplexer {
 
       // Filter by taskId if client requested filtering
       if (client.filterTaskId && frame.taskId && client.filterTaskId !== frame.taskId) {
+        continue;
+      }
+
+      // And by project and run, so a shared task ID does not mix two projects' output
+      if (client.filterProjectId && frame.projectId && client.filterProjectId !== frame.projectId) {
+        continue;
+      }
+      if (client.filterRunId && frame.runId && client.filterRunId !== frame.runId) {
         continue;
       }
 

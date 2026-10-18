@@ -172,13 +172,21 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     act(() => {
       socket.push({
         type: 'task:stdout',
+        projectId: 'p1',
         taskId: 'M4.2·1',
         timestamp: '',
         chunk: 'compiling A\r\n',
       });
-      socket.push({ type: 'task:stderr', taskId: 'M4.2·1', timestamp: '', chunk: 'warning A\r\n' });
+      socket.push({
+        type: 'task:stderr',
+        projectId: 'p1',
+        taskId: 'M4.2·1',
+        timestamp: '',
+        chunk: 'warning A\r\n',
+      });
       socket.push({
         type: 'task:stdout',
+        projectId: 'p1',
         taskId: 'M4.2·2',
         timestamp: '',
         chunk: 'other task\r\n',
@@ -193,6 +201,60 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     expect(socket.sent.map((raw) => JSON.parse(raw))).not.toContainEqual(
       expect.objectContaining({ action: 'subscribe', taskId: 'M4.2·1' }),
     );
+  });
+
+  it("shows only the selected project's output when two projects run tasks with the same ID (M10.3·7)", async () => {
+    const daemon = installFakeDaemon({
+      projects: [
+        { id: 'p1', name: 'Project One', path: '/repo/p1', isActive: true },
+        { id: 'p2', name: 'Project Two', path: '/repo/p2', isActive: false },
+      ],
+      activeProjectId: 'p1',
+      items: stagedItems(2),
+      run: { ...running, runId: 'run-p1' },
+      otherRuns: [
+        {
+          run: { ...running, projectId: 'p2', runId: 'run-p2', taskId: 'M4.2·1' },
+          halt: null,
+        },
+      ],
+    });
+    await renderLiveApp(daemon, { initialTab: 'cockpit' });
+    await waitFor(() =>
+      expect(screen.getByTestId('cockpit-task-id').textContent).toContain('M4.2·1'),
+    );
+    const socket = FakeWebSocket.latest()!;
+    act(() => socket.open());
+    act(() => {
+      for (const [projectId, runId, text] of [
+        ['p1', 'run-p1', 'output of p1'],
+        ['p2', 'run-p2', 'output of p2'],
+        ['p1', 'an-earlier-run', 'output of an earlier p1 run'],
+      ]) {
+        socket.push({
+          type: 'task:stdout',
+          projectId,
+          runId,
+          taskId: 'M4.2·1',
+          timestamp: '',
+          chunk: `${text}\r\n`,
+        });
+      }
+      // Output outside any run names no project, and is not this cockpit's either.
+      socket.push({
+        type: 'task:stdout',
+        taskId: 'M4.2·1',
+        timestamp: '',
+        chunk: 'no project\r\n',
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('terminal-console').textContent).toContain('output of p1'),
+    );
+    const shown = screen.getByTestId('terminal-console').textContent;
+    expect(shown).not.toContain('output of p2');
+    expect(shown).not.toContain('earlier p1 run');
+    expect(shown).not.toContain('no project');
   });
 
   it('follows the run to the next task as soon as its stage starts, with its first output', async () => {
@@ -211,6 +273,7 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     act(() =>
       socket.push({
         type: 'task:stdout',
+        projectId: 'p1',
         taskId: 'M4.2·2',
         timestamp: '',
         chunk: 'first B line\r\n',
@@ -233,6 +296,7 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
       for (let i = 0; i < MAX_TERMINAL_FRAMES + 5; i++) {
         socket.push({
           type: 'task:stdout',
+          projectId: 'p1',
           taskId: 'M4.2·1',
           timestamp: '',
           chunk: `line-${i}\r\n`,
@@ -242,6 +306,7 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     act(() =>
       socket.push({
         type: 'task:stdout',
+        projectId: 'p1',
         taskId: 'M4.2·1',
         timestamp: '',
         chunk: 'final-line\r\n',

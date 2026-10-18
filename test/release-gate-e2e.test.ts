@@ -229,17 +229,20 @@ describe('release gate: a disposable end-to-end drain', () => {
   /** A start on aligned skills. While an agent is at work nothing is installed, and none need be. */
   const start = async (instance: DaemonServerInstance, projectId: string) => {
     if (!instance.drainCoordinator!.isHarnessRunning()) await align(instance);
-    return instance.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+    return instance.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
   };
-  const execution = async (instance: DaemonServerInstance) =>
-    (await instance.app.inject({ method: 'GET', url: '/api/queue/execution' })).json().data as {
+  const execution = async (instance: DaemonServerInstance, projectId: string) =>
+    (await instance.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run` })).json()
+      .data as {
       state: string;
       haltReason: string | null;
       message: string | null;
     };
-  const settled = async (instance: DaemonServerInstance) => {
-    await waitFor(async () => !['running', 'idle'].includes((await execution(instance)).state));
-    return execution(instance);
+  const settled = async (instance: DaemonServerInstance, projectId: string) => {
+    await waitFor(
+      async () => !['running', 'idle'].includes((await execution(instance, projectId)).state),
+    );
+    return execution(instance, projectId);
   };
   const statusOf = async (file: string) =>
     (await fs.readFile(file, 'utf8')).match(
@@ -259,7 +262,7 @@ describe('release gate: a disposable end-to-end drain', () => {
     const initialOrigin = git(remote, ['rev-parse', 'main']);
 
     expect((await start(instance, projectId)).statusCode).toBe(202);
-    const run = await settled(instance);
+    const run = await settled(instance, projectId);
     expect(run).toMatchObject({ state: 'completed', haltReason: null });
 
     // Disk transitions, as the coordinator read them back from the report after each phase.
@@ -372,22 +375,23 @@ describe('release gate: a disposable end-to-end drain', () => {
 
     const second = await daemon(dbPath);
     const frames = await terminal(second);
-    expect(await execution(second)).toMatchObject({
+    expect(await execution(second, projectId)).toMatchObject({
       state: 'halted',
       haltReason: 'DAEMON_STOPPED',
     });
-    const halt = (await second.app.inject({ method: 'GET', url: '/api/queue/halt-status' })).json()
-      .data;
+    const halt = (
+      await second.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run/halt` })
+    ).json().data;
     expect(JSON.stringify(halt)).toContain('DAEMON_STOPPED');
 
     await fs.writeFile(path.join(controlDir, 'control.json'), JSON.stringify({ reviews: [95] }));
     const retried = await second.app.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectId}/run/resolve`,
       payload: { action: 'retry', taskId: 'E2E·1' },
     });
     expect(retried.statusCode).toBe(200);
-    await waitFor(async () => (await execution(second)).state === 'completed');
+    await waitFor(async () => (await execution(second, projectId)).state === 'completed');
 
     expect(
       frames
@@ -413,7 +417,7 @@ describe('release gate: a disposable end-to-end drain', () => {
     const origin = git(remote, ['rev-parse', 'main']);
 
     expect((await start(instance, projectId)).statusCode).toBe(202);
-    const run = await settled(instance);
+    const run = await settled(instance, projectId);
     expect(run).toMatchObject({ state: 'halted', haltReason: 'REWORK_CAP_EXCEEDED' });
     // The halt frame travels over the socket, so it can land just after the run reads as halted.
     await waitFor(() =>
@@ -438,9 +442,10 @@ describe('release gate: a disposable end-to-end drain', () => {
     summary: 'The report names two tables and I cannot tell which one to change.',
     questions: ['Which table holds the run records?', 'May I add a column?'],
   };
-  const haltOf = async (instance: DaemonServerInstance) =>
-    (await instance.app.inject({ method: 'GET', url: '/api/queue/halt-status' })).json().data
-      .currentHalt as Record<string, unknown>;
+  const haltOf = async (instance: DaemonServerInstance, projectId: string) =>
+    (
+      await instance.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run/halt` })
+    ).json().data.currentHalt as Record<string, unknown>;
   const recordsOf = async (instance: DaemonServerInstance, projectId: string) =>
     (
       await instance.app.inject({
@@ -472,23 +477,26 @@ describe('release gate: a disposable end-to-end drain', () => {
     const frames = await terminal(first);
     const projectId = await stage(first, root);
     expect((await start(first, projectId)).statusCode).toBe(202);
-    await waitFor(async () => (await execution(first)).state === 'halted');
+    await waitFor(async () => (await execution(first, projectId)).state === 'halted');
 
-    expect(await execution(first)).toMatchObject({
+    expect(await execution(first, projectId)).toMatchObject({
       haltReason: 'NEEDS_OWNER_DECISION',
       message: `The agent needs an owner decision: ${ASKS.summary}`,
     });
     const carried = { agentSummary: ASKS.summary, agentQuestions: ASKS.questions };
-    expect(await haltOf(first)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION', ...carried });
+    expect(await haltOf(first, projectId)).toMatchObject({
+      reason: 'NEEDS_OWNER_DECISION',
+      ...carried,
+    });
     // The frame crosses a real socket, so it can arrive after the run reads as halted.
     await waitFor(() => frames.some((candidate) => candidate.type === 'task:halt'));
     const frame = frames.find((candidate) => candidate.type === 'task:halt')!;
     expect(frame.data).toMatchObject({ reason: 'NEEDS_OWNER_DECISION', ...carried });
     // They are the agent's questions, not a clarification list a Clarify could answer.
-    expect((await haltOf(first)).clarificationQuestions).toBeUndefined();
+    expect((await haltOf(first, projectId)).clarificationQuestions).toBeUndefined();
     const clarify = await first.app.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectId}/run/resolve`,
       payload: { action: 'clarify', taskId: 'E2E·1', answers: ['runs', 'yes'] },
     });
     expect(clarify.statusCode).toBe(409);
@@ -508,7 +516,10 @@ describe('release gate: a disposable end-to-end drain', () => {
     await first.stop();
     daemons.splice(daemons.indexOf(first), 1);
     const second = await daemon(dbPath);
-    expect(await haltOf(second)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION', ...carried });
+    expect(await haltOf(second, projectId)).toMatchObject({
+      reason: 'NEEDS_OWNER_DECISION',
+      ...carried,
+    });
   }, 60_000);
 
   it('keeps a valid completed summary on STATUS_UNCHANGED and halts a retried invalid report', async () => {
@@ -522,16 +533,16 @@ describe('release gate: a disposable end-to-end drain', () => {
     const instance = await daemon(dbPath);
     const projectId = await stage(instance, root);
     expect((await start(instance, projectId)).statusCode).toBe(202);
-    await waitFor(async () => (await execution(instance)).state === 'halted');
+    await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
 
     // The report says completed; the badge did not change, so the task does not advance.
-    expect((await execution(instance)).haltReason).toBe('STATUS_UNCHANGED');
-    expect(await haltOf(instance)).toMatchObject({
+    expect((await execution(instance, projectId)).haltReason).toBe('STATUS_UNCHANGED');
+    expect(await haltOf(instance, projectId)).toMatchObject({
       reason: 'STATUS_UNCHANGED',
       message: "Task status remained 'Open' after refinement process completed with exit code 0",
       agentSummary: summary,
     });
-    expect((await haltOf(instance)).agentQuestions).toBeUndefined();
+    expect((await haltOf(instance, projectId)).agentQuestions).toBeUndefined();
     expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
 
     // Retried: Claude edits the badge but returns an invalid requested outcome. The queue
@@ -548,17 +559,19 @@ describe('release gate: a disposable end-to-end drain', () => {
     );
     const retried = await instance.app.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectId}/run/resolve`,
       payload: { action: 'retry', taskId: 'E2E·1' },
     });
     expect(retried.statusCode).toBe(200);
-    await waitFor(async () => (await execution(instance)).haltReason === 'INVALID_OUTCOME_REPORT');
-    expect(await execution(instance)).toMatchObject({
+    await waitFor(
+      async () => (await execution(instance, projectId)).haltReason === 'INVALID_OUTCOME_REPORT',
+    );
+    expect(await execution(instance, projectId)).toMatchObject({
       state: 'halted',
       phase: 'refine',
       haltReason: 'INVALID_OUTCOME_REPORT',
     });
-    expect(await haltOf(instance)).toMatchObject({
+    expect(await haltOf(instance, projectId)).toMatchObject({
       reason: 'INVALID_OUTCOME_REPORT',
       message: 'The requested outcome report payload is invalid; the phase cannot advance',
     });
@@ -585,17 +598,20 @@ describe('release gate: a disposable end-to-end drain', () => {
     const instance = await daemon(dbPath);
     const projectId = await stage(instance, root);
     expect((await start(instance, projectId)).statusCode).toBe(202);
-    await waitFor(async () => (await execution(instance)).state === 'halted');
+    await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
 
-    expect(await execution(instance)).toMatchObject({
+    expect(await execution(instance, projectId)).toMatchObject({
       haltReason: 'AGENT_HALTED',
       message: `The agent halted: ${summary}`,
     });
-    expect(await haltOf(instance)).toMatchObject({ reason: 'AGENT_HALTED', agentSummary: summary });
-    expect((await haltOf(instance)).agentQuestions).toBeUndefined();
+    expect(await haltOf(instance, projectId)).toMatchObject({
+      reason: 'AGENT_HALTED',
+      agentSummary: summary,
+    });
+    expect((await haltOf(instance, projectId)).agentQuestions).toBeUndefined();
     const clarify = await instance.app.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectId}/run/resolve`,
       payload: { action: 'clarify', taskId: 'E2E·1', answers: ['start it'] },
     });
     expect(clarify.statusCode).toBe(409);
@@ -614,12 +630,14 @@ describe('release gate: a disposable end-to-end drain', () => {
     );
     const retried = await instance.app.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectId}/run/resolve`,
       payload: { action: 'retry', taskId: 'E2E·1' },
     });
     expect(retried.statusCode).toBe(200);
-    await waitFor(async () => (await execution(instance)).haltReason === 'INVALID_OUTCOME_REPORT');
-    expect(await execution(instance)).toMatchObject({
+    await waitFor(
+      async () => (await execution(instance, projectId)).haltReason === 'INVALID_OUTCOME_REPORT',
+    );
+    expect(await execution(instance, projectId)).toMatchObject({
       state: 'halted',
       phase: 'implement',
       haltReason: 'INVALID_OUTCOME_REPORT',
@@ -651,10 +669,10 @@ describe('release gate: a disposable end-to-end drain', () => {
     const instance = await daemon(dbPath);
     const projectId = await stage(instance, root);
     expect((await start(instance, projectId)).statusCode).toBe(202);
-    await waitFor(async () => (await execution(instance)).state === 'halted');
+    await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
 
-    expect((await execution(instance)).haltReason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
-    expect(await haltOf(instance)).toMatchObject({
+    expect((await execution(instance, projectId)).haltReason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+    expect(await haltOf(instance, projectId)).toMatchObject({
       reason: 'UNAUTHORIZED_COMMITS_DETECTED',
       agentSummary: summary,
     });
@@ -679,10 +697,12 @@ describe('release gate: a disposable end-to-end drain', () => {
       const instance = await daemon(dbPath);
       const projectId = await stage(instance, root);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
 
-      expect((await execution(instance)).haltReason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
-      expect(await haltOf(instance)).toMatchObject({
+      expect((await execution(instance, projectId)).haltReason).toBe(
+        'UNAUTHORIZED_COMMITS_DETECTED',
+      );
+      expect(await haltOf(instance, projectId)).toMatchObject({
         reason: 'UNAUTHORIZED_COMMITS_DETECTED',
         agentSummary: ASKS.summary,
         agentQuestions: ASKS.questions,
@@ -715,10 +735,10 @@ describe('release gate: a disposable end-to-end drain', () => {
       const first = await daemon(dbPath);
       const projectId = await stage(first, root);
       expect((await start(first, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(first)).state === 'halted');
+      await waitFor(async () => (await execution(first, projectId)).state === 'halted');
 
       const limit = { reason: 'REWORK_CAP_EXCEEDED', failedRounds: 3, maxReworkRounds: 3 };
-      expect(await haltOf(first)).toMatchObject(limit);
+      expect(await haltOf(first, projectId)).toMatchObject(limit);
       // Three reviews ran, each followed by rework until the third reached the limit.
       const records = await recordsOf(first, projectId);
       expect(records.map((record) => record.phase)).toEqual([
@@ -747,7 +767,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       const second = await daemon(dbPath);
       const retried = await second.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { action: 'retry', taskId: 'E2E·1' },
       });
       expect(retried.statusCode).toBe(200);
@@ -755,7 +775,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         state: 'halted',
         haltReason: 'REWORK_CAP_EXCEEDED',
       });
-      expect(await haltOf(second)).toMatchObject(limit);
+      expect(await haltOf(second, projectId)).toMatchObject(limit);
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('In progress');
     },
@@ -764,10 +784,10 @@ describe('release gate: a disposable end-to-end drain', () => {
 
   describe('a reply continues the halted agent’s own session (M8.4·1)', () => {
     const COMPLETED = (summary: string) => ({ outcome: 'completed', summary, questions: [] });
-    const reply = (instance: DaemonServerInstance, text?: unknown) =>
+    const reply = (instance: DaemonServerInstance, projectId: string, text?: unknown) =>
       instance.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: {
           action: 'reply',
           taskId: 'E2E·1',
@@ -797,8 +817,8 @@ describe('release gate: a disposable end-to-end drain', () => {
         origin: git(made.remote, ['rev-parse', 'main']),
       };
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect((await execution(instance)).haltReason).toBe('NEEDS_OWNER_DECISION');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect((await execution(instance, projectId)).haltReason).toBe('NEEDS_OWNER_DECISION');
       const [asked] = await recordsOf(instance, projectId);
       expect(asked).toMatchObject({ phase, haltReason: 'NEEDS_OWNER_DECISION' });
       return { ...made, instance, projectId, asked: asked!, before };
@@ -845,8 +865,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       pipelines.updatePipeline(pipeline.id, { refine: { parameters: { connection: 'api' } } });
       const projectId = await stage(instance, made.root);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect((await execution(instance)).haltReason).toBe('NEEDS_OWNER_DECISION');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect((await execution(instance, projectId)).haltReason).toBe('NEEDS_OWNER_DECISION');
       const asked = new ExecutionStore(db).list({ projectId })[0]!;
       expect(asked.connection).toMatchObject({
         id: 'api',
@@ -858,8 +878,10 @@ describe('release gate: a disposable end-to-end drain', () => {
       pipelines.updatePipeline(pipeline.id, {
         refine: { parameters: { connection: 'subscription' } },
       });
-      expect((await reply(instance, 'Continue with the API fixture.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await reply(instance, projectId, 'Continue with the API fixture.')).statusCode).toBe(
+        200,
+      );
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       const turn = new ExecutionStore(db)
         .list({ projectId })
         .find((record) => record.continuesExecutionId === asked.id)!;
@@ -878,24 +900,24 @@ describe('release gate: a disposable end-to-end drain', () => {
     }, 60_000);
 
     it('refuses to resume a Claude session after its native subscription account changes', async () => {
-      const { controlDir, instance } = await haltedAsking('refine');
+      const { controlDir, instance, projectId } = await haltedAsking('refine');
       const config = path.join(controlDir, 'control.json');
       const control = JSON.parse(await fs.readFile(config, 'utf8'));
       await fs.writeFile(config, JSON.stringify({ ...control, authEmail: 'other@example.test' }));
       const before = await calls(controlDir);
-      const response = await reply(instance, 'Keep working.');
+      const response = await reply(instance, projectId, 'Keep working.');
       expect(response.statusCode).toBe(409);
       expect(response.json().error.message).toContain('account/workspace changed');
       expect(await calls(controlDir)).toEqual(before);
-      expect((await execution(instance)).state).toBe('halted');
+      expect((await execution(instance, projectId)).state).toBe('halted');
     }, 60_000);
 
     it('resumes a Claude session with the reply, and the task goes on to Done', async () => {
       const { root, remote, controlDir, instance, projectId, asked } = await haltedAsking('refine');
-      const answered = await reply(instance, '  Use the executions table.  ');
+      const answered = await reply(instance, projectId, '  Use the executions table.  ');
       expect(answered.statusCode).toBe(200);
       expect(answered.json().data.message).toContain('Reply sent');
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
       // The exact command: the stage's own flags, the stored session, and the reply as the prompt.
       const invoked = await calls(controlDir);
@@ -975,8 +997,8 @@ describe('release gate: a disposable end-to-end drain', () => {
         asked.id,
       );
 
-      expect((await reply(instance, 'Yes, add the column.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await reply(instance, projectId, 'Yes, add the column.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
       const turnCall = (await calls(controlDir)).find((call) => call[2] === 'resume')!;
       expect(turnCall).toEqual([
@@ -1064,9 +1086,9 @@ describe('release gate: a disposable end-to-end drain', () => {
           {},
         ],
       });
-      expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect(await haltOf(instance)).toMatchObject({
+      expect((await reply(instance, projectId, 'Go on.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect(await haltOf(instance, projectId)).toMatchObject({
         reason: 'STATUS_UNCHANGED',
         agentSummary: 'I looked, and did not write the file.',
       });
@@ -1076,8 +1098,8 @@ describe('release gate: a disposable end-to-end drain', () => {
         haltReason: 'STATUS_UNCHANGED',
       });
 
-      expect((await reply(instance, 'Write it now.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await reply(instance, projectId, 'Write it now.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       const records = await recordsOf(instance, projectId);
       const secondTurn = records.find((record) => record.continuesExecutionId === firstTurn!.id)!;
       expect(secondTurn).toMatchObject({ phase: 'refine', sessionId: asked.sessionId });
@@ -1090,36 +1112,36 @@ describe('release gate: a disposable end-to-end drain', () => {
     }, 60_000);
 
     it('refuses a reply that has no text, no session, or a harness that cannot continue one', async () => {
-      const { root, controlDir, instance, asked } = await haltedAsking('refine');
+      const { root, controlDir, instance, asked, projectId } = await haltedAsking('refine');
       const spawned = (await calls(controlDir)).length;
 
       for (const text of [undefined, '', '   ']) {
-        const refused = await reply(instance, text);
+        const refused = await reply(instance, projectId, text);
         expect(refused.statusCode).toBe(400);
         expect(refused.json().error.message).toContain('needs its text');
       }
-      expect((await reply(instance, 7)).statusCode).toBe(400);
+      expect((await reply(instance, projectId, 7)).statusCode).toBe(400);
 
       // A harness with no verified resume.
       sql(instance, "UPDATE executions SET harness = 'unknown' WHERE id = ?", asked.id);
-      const noResume = await reply(instance, 'Go on.');
+      const noResume = await reply(instance, projectId, 'Go on.');
       expect(noResume.statusCode).toBe(409);
       expect(noResume.json().error.message).toContain('Reply is not available for unknown stages');
       sql(instance, "UPDATE executions SET harness = 'claude' WHERE id = ?", asked.id);
 
       // No stored session: there is nothing to continue, and a new session is never started.
       sql(instance, 'UPDATE executions SET session_id = NULL WHERE id = ?', asked.id);
-      const noSession = await reply(instance, 'Go on.');
+      const noSession = await reply(instance, projectId, 'Go on.');
       expect(noSession.statusCode).toBe(409);
       expect(noSession.json().error.message).toContain('stored no session ID');
 
       // Nothing ran, nothing was recorded, and the halt is where it was.
       expect((await calls(controlDir)).length).toBe(spawned);
-      expect(await execution(instance)).toMatchObject({
+      expect(await execution(instance, projectId)).toMatchObject({
         state: 'halted',
         haltReason: 'NEEDS_OWNER_DECISION',
       });
-      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      expect(await haltOf(instance, projectId)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
       expect(new DrainRunStore(instance.app.db!.getDatabase()).latest()!.resolutions).toEqual([]);
       expect(await statusOf(path.join(root, 'docs', 'tasks', REPORT))).toBe('Open');
     }, 60_000);
@@ -1137,12 +1159,12 @@ describe('release gate: a disposable end-to-end drain', () => {
           },
         );
         const sent = Date.now();
-        expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
-        await waitFor(async () => (await execution(instance)).state === 'halted');
+        expect((await reply(instance, projectId, 'Go on.')).statusCode).toBe(200);
+        await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
         // The stand-in waits 20 s after another session answers: it was stopped, not waited for.
         expect(Date.now() - sent).toBeLessThan(15_000);
 
-        const run = await execution(instance);
+        const run = await execution(instance, projectId);
         expect(run.haltReason).toBe('SESSION_LOST');
         expect(run.message).toContain(inMessage);
         expect(run.message).toContain(asked.sessionId);
@@ -1157,7 +1179,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         expect(spawned).toBe(2);
 
         // The session is gone: a reply has nothing to go to. A retry starts the phase again.
-        const again = await reply(instance, 'Hello?');
+        const again = await reply(instance, projectId, 'Hello?');
         expect(again.statusCode).toBe(409);
         expect(again.json().error.message).toContain('SESSION_LOST halt cannot be answered');
         expect((await calls(controlDir)).length).toBe(spawned);
@@ -1179,8 +1201,10 @@ describe('release gate: a disposable end-to-end drain', () => {
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
         replies: [{ session: 'someone-elses-session' }],
       });
-      expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).haltReason === 'SESSION_LOST');
+      expect((await reply(instance, projectId, 'Go on.')).statusCode).toBe(200);
+      await waitFor(
+        async () => (await execution(instance, projectId)).haltReason === 'SESSION_LOST',
+      );
       const [lost] = await recordsOf(instance, projectId);
       expect(lost).toMatchObject({ continuesExecutionId: asked.id, sessionId: null });
 
@@ -1188,66 +1212,74 @@ describe('release gate: a disposable end-to-end drain', () => {
       // and that halt is one a reply may answer.
       const retried = await instance.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { action: 'retry', taskId: 'E2E·1' },
       });
       expect(retried.statusCode).toBe(200);
       await waitFor(
-        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () =>
+          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
       );
       const spawned = (await calls(controlDir)).length;
 
-      const refused = await reply(instance, 'Are you there?');
+      const refused = await reply(instance, projectId, 'Are you there?');
       expect(refused.statusCode).toBe(409);
       expect(refused.json().error.message).toContain('was answered by another session');
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(JSON.stringify(await calls(controlDir))).not.toContain('someone-elses-session');
-      expect((await execution(instance)).haltReason).toBe('INTERRUPTED_IMPLEMENTATION');
+      expect((await execution(instance, projectId)).haltReason).toBe('INTERRUPTED_IMPLEMENTATION');
     }, 60_000);
 
     it('answers a halt read from the report in the session of the last agent that worked on the task', async () => {
-      const { controlDir, instance, asked } = await haltedAsking('implement', {
+      const { controlDir, instance, asked, projectId } = await haltedAsking('implement', {
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
       });
       // A retry cannot dispatch from In progress with no review round: the run halts on the badge
       // before it starts anything, so this halt is on no execution's record.
       const retried = await instance.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { action: 'retry', taskId: 'E2E·1' },
       });
       expect(retried.statusCode).toBe(200);
       await waitFor(
-        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () =>
+          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
       );
 
-      expect((await reply(instance, 'Yes, add the column.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await reply(instance, projectId, 'Yes, add the column.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       const turn = (await calls(controlDir)).find((call) => call[2] === 'resume')!;
       expect(turn.at(-2)).toBe(asked.sessionId);
       expect(await slashCalls(controlDir, '/implement-report')).toBe(1);
     }, 60_000);
 
     it('keeps an accepted reply when a later request is refused', async () => {
-      const { controlDir, instance } = await haltedAsking('refine');
-      expect((await reply(instance, 'Use the executions table.')).statusCode).toBe(200);
+      const { controlDir, instance, projectId } = await haltedAsking('refine');
+      expect((await reply(instance, projectId, 'Use the executions table.')).statusCode).toBe(200);
       // Held at the next step of the run, so the reply waits to be taken.
       expect(
-        (await instance.app.inject({ method: 'POST', url: '/api/queue/pause' })).statusCode,
+        (await instance.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/pause` }))
+          .statusCode,
       ).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'paused');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'paused');
       // The run is not halted: both are refused, and neither may drop the reply.
-      expect((await reply(instance, 'A second answer.')).statusCode).toBe(409);
+      expect((await reply(instance, projectId, 'A second answer.')).statusCode).toBe(409);
       const retry = await instance.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { action: 'retry', taskId: 'E2E·1' },
       });
       expect(retry.statusCode).toBe(409);
       expect(
-        (await instance.app.inject({ method: 'POST', url: '/api/queue/resume' })).statusCode,
+        (
+          await instance.app.inject({
+            method: 'POST',
+            url: `/api/projects/${projectId}/run/resume`,
+          })
+        ).statusCode,
       ).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
       const invoked = await calls(controlDir);
       const resumes = invoked.filter((call) => call.includes('--resume'));
@@ -1259,10 +1291,10 @@ describe('release gate: a disposable end-to-end drain', () => {
     it.each(['refine', 'implement'] as const)(
       'sends a reply that begins with a hyphen as the message, not as an option (%s)',
       async (phase) => {
-        const { controlDir, instance } = await haltedAsking(phase);
+        const { controlDir, instance, projectId } = await haltedAsking(phase);
         const text = '- Use the executions table.\n-- And yes, add the column.';
-        expect((await reply(instance, text)).statusCode).toBe(200);
-        await waitFor(async () => (await execution(instance)).state === 'completed');
+        expect((await reply(instance, projectId, text)).statusCode).toBe(200);
+        await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
         const turn = (await calls(controlDir)).find(
           (call) => call.includes('--resume') || call[2] === 'resume',
         )!;
@@ -1282,19 +1314,19 @@ describe('release gate: a disposable end-to-end drain', () => {
       await waitFor(() => existsSync(path.join(controlDir, 'blocked-review')));
       await fs.rename(remote, `${remote}.away`);
       await fs.writeFile(path.join(controlDir, 'release'), '');
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      const halted = await execution(instance);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      const halted = await execution(instance, projectId);
       // No harness failed: the reason is the fallback of a failure outside the Git classes.
       expect(halted.haltReason).toBe('HARNESS_EXECUTION_FAILED');
       expect(halted.message).toContain('git fetch');
       await fs.rename(`${remote}.away`, remote);
       const spawned = (await calls(controlDir)).length;
 
-      const refused = await reply(instance, 'Please try the push again.');
+      const refused = await reply(instance, projectId, 'Please try the push again.');
       expect(refused.statusCode).toBe(409);
       expect(refused.json().error.message).toContain("did not follow an agent's execution");
       expect((await calls(controlDir)).length).toBe(spawned);
-      expect((await execution(instance)).haltReason).toBe('HARNESS_EXECUTION_FAILED');
+      expect((await execution(instance, projectId)).haltReason).toBe('HARNESS_EXECUTION_FAILED');
       expect(
         (await recordsOf(instance, projectId)).every((r) => r.continuesExecutionId === null),
       ).toBe(true);
@@ -1302,11 +1334,11 @@ describe('release gate: a disposable end-to-end drain', () => {
       // The halt is still there to be retried, and the retry finishes the task.
       const retried = await instance.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { action: 'retry', taskId: 'E2E·1' },
       });
       expect(retried.statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       expect((await calls(controlDir)).length).toBe(spawned);
     }, 60_000);
 
@@ -1319,10 +1351,10 @@ describe('release gate: a disposable end-to-end drain', () => {
       const instance = await daemon(dbPath);
       const projectId = await stage(instance, root);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
       const [refine] = await recordsOf(instance, projectId);
       expect(refine).toMatchObject({ phase: 'refine', haltReason: 'HARNESS_EXECUTION_FAILED' });
-      const first = await haltOf(instance);
+      const first = await haltOf(instance, projectId);
       expect(first).toMatchObject({ reason: 'HARNESS_EXECUTION_FAILED', executionId: refine!.id });
 
       // The task's pipeline copy is given a sandbox Codex does not list, so implement cannot be
@@ -1341,16 +1373,16 @@ describe('release gate: a disposable end-to-end drain', () => {
       );
       const retried = await instance.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { action: 'retry', taskId: 'E2E·1' },
       });
       expect(retried.statusCode).toBe(200);
       await waitFor(
         async () =>
-          (await execution(instance)).state === 'halted' &&
-          (await haltOf(instance)).timestamp !== first.timestamp,
+          (await execution(instance, projectId)).state === 'halted' &&
+          (await haltOf(instance, projectId)).timestamp !== first.timestamp,
       );
-      const second = await haltOf(instance);
+      const second = await haltOf(instance, projectId);
       expect(second.reason).toBe('HARNESS_EXECUTION_FAILED');
       expect(String(second.message)).toContain('sandbox');
       // The halt names an execution that never started; the newest record is still refine's.
@@ -1358,7 +1390,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect((await recordsOf(instance, projectId))[0]!.id).toBe(refine!.id);
       const spawned = (await calls(controlDir)).length;
 
-      const refused = await reply(instance, 'Please go on.');
+      const refused = await reply(instance, projectId, 'Please go on.');
       expect(refused.statusCode).toBe(409);
       expect(refused.json().error.message).toContain("did not follow an agent's execution");
       expect((await calls(controlDir)).length).toBe(spawned);
@@ -1393,8 +1425,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       });
       expect(staged.statusCode).toBe(201);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect(await haltOf(instance, projectId)).toMatchObject({ taskId: 'E2E·1' });
       const spawned = (await calls(controlDir)).length;
 
       // The queue can be reordered while the run is halted. The run takes it from the top.
@@ -1411,11 +1443,11 @@ describe('release gate: a disposable end-to-end drain', () => {
         });
       expect((await reorder([...queueIds].reverse())).statusCode).toBe(200);
 
-      const refused = await reply(instance, 'Use the executions table.');
+      const refused = await reply(instance, projectId, 'Use the executions table.');
       expect(refused.statusCode).toBe(409);
       expect(refused.json().error.message).toContain('Task E2E·2 is ahead of E2E·1 in the queue');
       expect((await calls(controlDir)).length).toBe(spawned);
-      expect(await haltOf(instance)).toMatchObject({
+      expect(await haltOf(instance, projectId)).toMatchObject({
         taskId: 'E2E·1',
         reason: 'NEEDS_OWNER_DECISION',
       });
@@ -1423,11 +1455,11 @@ describe('release gate: a disposable end-to-end drain', () => {
 
       // With the halted task first again, the same reply is the next thing the run does.
       expect((await reorder(queueIds)).statusCode).toBe(200);
-      expect((await reply(instance, 'Use the executions table.')).statusCode).toBe(200);
+      expect((await reply(instance, projectId, 'Use the executions table.')).statusCode).toBe(200);
       await waitFor(async () =>
         (await calls(controlDir)).some((call) => call.includes('--resume')),
       );
-      await waitFor(async () => (await execution(instance)).state !== 'running');
+      await waitFor(async () => (await execution(instance, projectId)).state !== 'running');
       // The first task's refine was not started again; its session was continued once.
       const invoked = await calls(controlDir);
       expect(
@@ -1445,20 +1477,20 @@ describe('release gate: a disposable end-to-end drain', () => {
           { commit: true, keepBadge: true, report: COMPLETED('Committed my notes.') },
         ],
       });
-      expect((await reply(instance, 'Go on.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      const failed = await execution(instance);
+      expect((await reply(instance, projectId, 'Go on.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      const failed = await execution(instance, projectId);
       expect(failed.haltReason).toBe('HARNESS_EXECUTION_FAILED');
       expect(failed.message).toContain('exit code 3');
 
       // A failed turn can be answered again. This one commits, and leaves the badge alone.
-      expect((await reply(instance, 'Try again.')).statusCode).toBe(200);
+      expect((await reply(instance, projectId, 'Try again.')).statusCode).toBe(200);
       await waitFor(
         async () =>
-          (await execution(instance)).state === 'halted' &&
-          (await execution(instance)).haltReason !== 'HARNESS_EXECUTION_FAILED',
+          (await execution(instance, projectId)).state === 'halted' &&
+          (await execution(instance, projectId)).haltReason !== 'HARNESS_EXECUTION_FAILED',
       );
-      expect(await haltOf(instance)).toMatchObject({
+      expect(await haltOf(instance, projectId)).toMatchObject({
         reason: 'UNAUTHORIZED_COMMITS_DETECTED',
         agentSummary: 'Committed my notes.',
       });
@@ -1475,15 +1507,16 @@ describe('release gate: a disposable end-to-end drain', () => {
     it('refuses a reply to a review halt and to a git halt', async () => {
       const capped = await world({ reviews: [70, 60, 50] });
       const first = await daemon(capped.dbPath);
-      expect((await start(first, await stage(first, capped.root))).statusCode).toBe(202);
-      await waitFor(async () => (await execution(first)).state === 'halted');
-      expect((await execution(first)).haltReason).toBe('REWORK_CAP_EXCEEDED');
-      const review = await reply(first, 'Pass it.');
+      const projectId = await stage(first, capped.root);
+      expect((await start(first, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(first, projectId)).state === 'halted');
+      expect((await execution(first, projectId)).haltReason).toBe('REWORK_CAP_EXCEEDED');
+      const review = await reply(first, projectId, 'Pass it.');
       expect(review.statusCode).toBe(409);
       expect(review.json().error.message).toContain(
         'REWORK_CAP_EXCEEDED halt cannot be answered with a reply',
       );
-      expect((await execution(first)).haltReason).toBe('REWORK_CAP_EXCEEDED');
+      expect((await execution(first, projectId)).haltReason).toBe('REWORK_CAP_EXCEEDED');
       await first.stop();
       daemons.splice(daemons.indexOf(first), 1);
 
@@ -1492,9 +1525,10 @@ describe('release gate: a disposable end-to-end drain', () => {
         outcomes: { refine: { report: COMPLETED('Done.'), commit: true } },
       });
       const second = await daemon(committed.dbPath);
-      expect((await start(second, await stage(second, committed.root))).statusCode).toBe(202);
-      await waitFor(async () => (await execution(second)).state === 'halted');
-      const refused = await reply(second, 'Keep the commit.');
+      const committedId = await stage(second, committed.root);
+      expect((await start(second, committedId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(second, committedId)).state === 'halted');
+      const refused = await reply(second, committedId, 'Keep the commit.');
       expect(refused.statusCode).toBe(409);
       expect(refused.json().error.message).toContain(
         'UNAUTHORIZED_COMMITS_DETECTED halt cannot be answered with a reply',
@@ -1502,14 +1536,14 @@ describe('release gate: a disposable end-to-end drain', () => {
     }, 90_000);
 
     it('resumes the same session after a daemon restart', async () => {
-      const { controlDir, dbPath, instance, asked } = await haltedAsking('refine');
+      const { controlDir, dbPath, instance, asked, projectId } = await haltedAsking('refine');
       await instance.stop();
       daemons.splice(daemons.indexOf(instance), 1);
 
       const second = await daemon(dbPath);
-      expect(await haltOf(second)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
-      expect((await reply(second, 'Use the executions table.')).statusCode).toBe(200);
-      await waitFor(async () => (await execution(second)).state === 'completed');
+      expect(await haltOf(second, projectId)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      expect((await reply(second, projectId, 'Use the executions table.')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(second, projectId)).state === 'completed');
       const resume = (await calls(controlDir)).find((call) => call.includes('--resume'))!;
       expect(resume[resume.indexOf('--resume') + 1]).toBe(asked.sessionId);
       expect(await slashCalls(controlDir, '/refine-report')).toBe(1);
@@ -1521,15 +1555,17 @@ describe('release gate: a disposable end-to-end drain', () => {
     ] as const)(
       'refuses a reply to %s when the installed CLI’s resume command lacks %s',
       async (phase, flag, binary) => {
-        const { controlDir, instance } = await haltedAsking(phase, { resumeHelpWithout: flag });
+        const { controlDir, instance, projectId } = await haltedAsking(phase, {
+          resumeHelpWithout: flag,
+        });
         const spawned = (await calls(controlDir)).length;
-        const refused = await reply(instance, 'Go on.');
+        const refused = await reply(instance, projectId, 'Go on.');
         expect(refused.statusCode).toBe(409);
         expect(refused.json().error.message).toContain('Reply preflight failed');
         expect(refused.json().error.message).toMatch(new RegExp(`${binary} .*9\\.9\\.9`));
         expect(refused.json().error.message).toContain(`does not accept ${flag}`);
         expect((await calls(controlDir)).length).toBe(spawned);
-        expect((await execution(instance)).haltReason).toBe('NEEDS_OWNER_DECISION');
+        expect((await execution(instance, projectId)).haltReason).toBe('NEEDS_OWNER_DECISION');
       },
       60_000,
     );
@@ -1544,7 +1580,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       const instance = await daemon(dbPath);
       const projectId = await stage(instance, root);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
       const [asked] = await recordsOf(instance, projectId);
       expect(asked).toMatchObject({
         phase: 'review',
@@ -1552,11 +1588,11 @@ describe('release gate: a disposable end-to-end drain', () => {
         reviewVerdict: 'failed',
       });
 
-      expect((await reply(instance, 'Send it back as it is.')).statusCode).toBe(200);
+      expect((await reply(instance, projectId, 'Send it back as it is.')).statusCode).toBe(200);
       // Rework runs, and the next review asks again: the run halts on it.
       await waitFor(
         async () =>
-          (await execution(instance)).state === 'halted' &&
+          (await execution(instance, projectId)).state === 'halted' &&
           (await recordsOf(instance, projectId)).length > 4,
       );
       const records = await recordsOf(instance, projectId);
@@ -1662,7 +1698,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       } finally {
         await fs.writeFile(path.join(controlDir, 'release'), '');
       }
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
       expect(await skillsRun(instance, projectId)).toEqual([
         ['refine', 'refine-report', 1],
@@ -1716,7 +1752,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(updated.statusCode).toBe(200);
 
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
       // Every phase sends the command of the skill its own stage names, and no built-in.
       expect(await commands(controlDir)).toEqual([
@@ -1759,7 +1795,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(changed).toBe(1);
 
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       expect(await commands(controlDir)).toEqual([
         '/refine-report',
         '/implement-report',
@@ -1783,8 +1819,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       const projectId = await stage(instance, root);
       await reviewWithOwnSkill(instance);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect(await haltOf(instance, projectId)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
       // Saved again before the reply: the turn continues the session version 1 started.
       await inject(instance, 'PUT', `/api/skills/${SKILL}`)({ body: '# Strict review\n\nMore.\n' });
 
@@ -1792,7 +1828,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         inject(
           instance,
           'POST',
-          '/api/queue/resolve',
+          `/api/projects/${projectId}/run/resolve`,
         )({
           action: 'reply',
           taskId: 'E2E·1',
@@ -1807,13 +1843,13 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(refused.json().error.skills).toEqual([
         { phase: 'review', skill: SKILL, agent: 'codex', status: 'differs' },
       ]);
-      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
+      expect(await haltOf(instance, projectId)).toMatchObject({ reason: 'NEEDS_OWNER_DECISION' });
       expect(await fs.readFile(reportFile, 'utf8')).toBe(reportBefore);
       await align(instance);
 
       const replied = await reply();
       expect(replied.statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
       expect(await skillsRun(instance, projectId)).toEqual([
         ['refine', 'refine-report', 1],
@@ -1837,7 +1873,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       const instance = await daemon(dbPath, { skillAlignment: undefined });
       const projectId = await stage(instance, root);
       const rawStart = () =>
-        instance.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+        instance.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
 
       const refused = await rawStart();
       expect(refused.statusCode).toBe(409);
@@ -1853,7 +1889,11 @@ describe('release gate: a disposable end-to-end drain', () => {
         ['review', 'codex', 'missing'],
         ['rework', 'claude', 'missing'],
       ]);
-      expect((await execution(instance)).state).toBe('idle');
+      // A refused start leaves the project without a run.
+      expect(
+        (await instance.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run` }))
+          .statusCode,
+      ).toBe(404);
       expect(existsSync(envHome)).toBe(false);
 
       // Align writes where the check reads; then the same start runs to Done.
@@ -1862,7 +1902,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         true,
       );
       expect((await rawStart()).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
     }, 60_000);
 
     it('refuses a start on an installed copy that differs from the stored skill, and takes it after Align (M8.7·1)', async () => {
@@ -1870,7 +1910,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       const instance = await daemon(dbPath);
       const projectId = await stage(instance, root);
       const rawStart = () =>
-        instance.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+        instance.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
       const origin = git(remote, ['rev-parse', 'main']);
       const installed = path.join(
         directory,
@@ -1901,7 +1941,11 @@ describe('release gate: a disposable end-to-end drain', () => {
         'review runs review-report on codex: the installed copy differs from the stored skill',
       );
       // Nothing started: no run, no agent, and the check wrote nothing.
-      expect((await execution(instance)).state).toBe('idle');
+      // A refused start leaves the project without a run.
+      expect(
+        (await instance.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run` }))
+          .statusCode,
+      ).toBe(404);
       expect(existsSync(path.join(controlDir, 'calls.log'))).toBe(false);
       expect(await fs.readFile(installed, 'utf8')).toBe(behind);
       expect(git(remote, ['rev-parse', 'main'])).toBe(origin);
@@ -1910,7 +1954,10 @@ describe('release gate: a disposable end-to-end drain', () => {
       await align(instance);
       expect(await fs.readFile(installed, 'utf8')).toContain('Read the whole diff first.');
       expect((await rawStart()).statusCode).toBe(202);
-      expect(await settled(instance)).toMatchObject({ state: 'completed', haltReason: null });
+      expect(await settled(instance, projectId)).toMatchObject({
+        state: 'completed',
+        haltReason: null,
+      });
       expect((await calls(controlDir)).map((call) => call.at(-1)!.split(' ')[0])).toEqual([
         '/refine-report',
         '/implement-report',
@@ -1977,7 +2024,8 @@ describe('release gate: a disposable end-to-end drain', () => {
 
       expect((await start(instance, projectId)).statusCode).toBe(202);
       const before = await written();
-      const resume = () => instance.app.inject({ method: 'POST', url: '/api/queue/resume' });
+      const resume = () =>
+        instance.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/resume` });
       // The implement phase is held below. Whatever these checks do, it is let go again.
       try {
         await waitFor(() => existsSync(path.join(controlDir, 'blocked-implement')));
@@ -1992,9 +2040,14 @@ describe('release gate: a disposable end-to-end drain', () => {
 
         // A pause is recorded at once, but the phase goes on: the agent is still at work.
         expect(
-          (await instance.app.inject({ method: 'POST', url: '/api/queue/pause' })).statusCode,
+          (
+            await instance.app.inject({
+              method: 'POST',
+              url: `/api/projects/${projectId}/run/pause`,
+            })
+          ).statusCode,
         ).toBe(200);
-        expect((await execution(instance)).state).toBe('paused');
+        expect((await execution(instance, projectId)).state).toBe('paused');
         expect((await apply()).statusCode).toBe(409);
         expect(await written()).toEqual(before);
         expect(await previewed()).toBe('differs');
@@ -2011,7 +2064,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       try {
         // The phase ends and the run waits between two phases: now the skill is written.
         await waitFor(() => !instance.drainCoordinator!.isHarnessRunning());
-        expect((await execution(instance)).state).toBe('paused');
+        expect((await execution(instance, projectId)).state).toBe('paused');
         expect(await previewed()).toBe('differs');
         const paused = await apply();
         expect(paused.statusCode).toBe(200);
@@ -2028,7 +2081,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       }
 
       expect((await resume()).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       expect(instance.drainCoordinator!.isHarnessRunning()).toBe(false);
     }, 60_000);
 
@@ -2040,7 +2093,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       const { instance, installed, apply, previewed, edit, written } = await aligned(dbPath);
       const projectId = await stage(instance, root);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
       expect(instance.drainCoordinator!.isHarnessRunning()).toBe(false);
       const before = await written();
       await edit();
@@ -2062,10 +2115,14 @@ describe('release gate: a disposable end-to-end drain', () => {
     const QUESTIONS = ['Which table holds the run records?', 'May I add a column?'];
     const ANSWERS = ['The executions table.', 'Yes, one column.'];
     const reportFile = (root: string) => path.join(root, 'docs', 'tasks', REPORT);
-    const resolve = (instance: DaemonServerInstance, payload: Record<string, unknown>) =>
+    const resolve = (
+      instance: DaemonServerInstance,
+      projectId: string,
+      payload: Record<string, unknown>,
+    ) =>
       instance.app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: `/api/projects/${projectId}/run/resolve`,
         payload: { taskId: 'E2E·1', ...payload },
       });
     /** Scripts the stand-in CLIs anew: they read the control file on every run. */
@@ -2093,7 +2150,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       const instance = await daemon(made.dbPath);
       const projectId = await stage(instance, made.root);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
       return { ...made, instance, projectId };
     };
     /** A run halted because refine wrote its questions into the report. */
@@ -2152,11 +2209,14 @@ describe('release gate: a disposable end-to-end drain', () => {
         // The retried phase does its work this time.
         await rescript(controlDir, { reviews: phase === 'rework' ? [95] : [...script.reviews] });
 
-        const retried = await resolve(instance, { action: 'retry', note: `  ${NOTE}  ` });
+        const retried = await resolve(instance, projectId, {
+          action: 'retry',
+          note: `  ${NOTE}  `,
+        });
         expect(retried.statusCode).toBe(200);
         // A retry's response has no `session`: that is a clarify's.
         expect(retried.json().data).not.toHaveProperty('session');
-        await waitFor(async () => (await execution(instance)).state === 'completed');
+        await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
         // The note follows the slash command and comes before the outcome instruction.
         const invoked = await calls(controlDir);
@@ -2188,13 +2248,15 @@ describe('release gate: a disposable end-to-end drain', () => {
     );
 
     it('sends the same prompt as before to a retry that has no note', async () => {
-      const { root, controlDir, instance } = await halted({
+      const { root, controlDir, instance, projectId } = await halted({
         reviews: [95],
         outcomes: { refine: { report: ASKS, keepBadge: true } },
       });
       await rescript(controlDir, { reviews: [95] });
-      expect((await resolve(instance, { action: 'retry', note: '   ' })).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect(
+        (await resolve(instance, projectId, { action: 'retry', note: '   ' })).statusCode,
+      ).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       const invoked = await calls(controlDir);
       expect(invoked[1]!.at(-1)).toBe(invoked[0]!.at(-1));
       expect(invoked[1]!.at(-1)).toBe(
@@ -2212,12 +2274,14 @@ describe('release gate: a disposable end-to-end drain', () => {
       await waitFor(() => existsSync(path.join(controlDir, 'blocked-review')));
       await fs.rename(remote, `${remote}.away`);
       await fs.writeFile(path.join(controlDir, 'release'), '');
-      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
       await fs.rename(`${remote}.away`, remote);
       const spawned = (await calls(controlDir)).length;
 
-      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await resolve(instance, projectId, { action: 'retry', note: NOTE })).statusCode).toBe(
+        200,
+      );
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       // Finalize ran no agent, so the note is on the run's record and nowhere else.
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(await noted(controlDir)).toEqual([]);
@@ -2229,15 +2293,18 @@ describe('release gate: a disposable end-to-end drain', () => {
 
     it('drops the note of a retry that halts before it starts a phase', async () => {
       // Implement moves the badge to In progress, as its skill does first, and then asks.
-      const { root, controlDir, instance } = await halted({
+      const { root, controlDir, instance, projectId } = await halted({
         reviews: [95],
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
       });
       const spawned = (await calls(controlDir)).length;
       // The retry cannot dispatch from In progress with no review round: it halts on the badge.
-      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
+      expect((await resolve(instance, projectId, { action: 'retry', note: NOTE })).statusCode).toBe(
+        200,
+      );
       await waitFor(
-        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () =>
+          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
       );
       expect((await calls(controlDir)).length).toBe(spawned);
 
@@ -2245,8 +2312,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       const report = await fs.readFile(reportFile(root), 'utf8');
       await fs.writeFile(reportFile(root), report.replace('>In progress<', '>Ready<'));
       await rescript(controlDir, { reviews: [95] });
-      expect((await resolve(instance, { action: 'retry' })).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await resolve(instance, projectId, { action: 'retry' })).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       expect(await slashCalls(controlDir, '/implement-report')).toBe(2);
       expect(await noted(controlDir)).toEqual([]);
     }, 60_000);
@@ -2257,16 +2324,19 @@ describe('release gate: a disposable end-to-end drain', () => {
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
       });
       // The retry halts on the badge before it starts anything, with its note not yet given.
-      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
+      expect((await resolve(instance, projectId, { action: 'retry', note: NOTE })).statusCode).toBe(
+        200,
+      );
       await waitFor(
-        async () => (await execution(instance)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () =>
+          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
       );
       // The owner ends the run, discards the bundle and starts the queue again.
-      expect((await resolve(instance, { action: 'abort' })).statusCode).toBe(200);
+      expect((await resolve(instance, projectId, { action: 'abort' })).statusCode).toBe(200);
       git(root, ['checkout', '--', '.']);
       await rescript(controlDir, { reviews: [95] });
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       expect(await slashCalls(controlDir, '/refine-report')).toBe(2);
       expect(await noted(controlDir)).toEqual([]);
     }, 60_000);
@@ -2281,8 +2351,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       const projectId = await stage(instance, root);
       await stageSecond(instance, projectId);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect(await haltOf(instance, projectId)).toMatchObject({ taskId: 'E2E·1' });
       // The queue can be reordered while the run is halted, and the run takes it from the top:
       // the retry runs the other task's whole cycle before it reaches the task the note is for.
       const queueIds = (
@@ -2298,9 +2368,11 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(reordered.statusCode).toBe(200);
       await rescript(controlDir, { reviews: [95, 95] });
 
-      expect((await resolve(instance, { action: 'retry', note: NOTE })).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state !== 'running', 40_000);
-      expect((await execution(instance)).state).toBe('completed');
+      expect((await resolve(instance, projectId, { action: 'retry', note: NOTE })).statusCode).toBe(
+        200,
+      );
+      await waitFor(async () => (await execution(instance, projectId)).state !== 'running', 40_000);
+      expect((await execution(instance, projectId)).state).toBe('completed');
       const withNote = await noted(controlDir);
       expect(withNote).toHaveLength(1);
       expect(withNote[0]!.at(-1)).toBe(
@@ -2319,12 +2391,14 @@ describe('release gate: a disposable end-to-end drain', () => {
       const projectId = await stage(instance, root);
       await stageSecond(instance, projectId);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect(await haltOf(instance, projectId)).toMatchObject({ taskId: 'E2E·1' });
       await rescript(controlDir, { reviews: [95] });
 
-      expect((await resolve(instance, { action: 'skip', note: NOTE })).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect((await resolve(instance, projectId, { action: 'skip', note: NOTE })).statusCode).toBe(
+        200,
+      );
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       // The second task ran its whole cycle, and none of its phases was told the note.
       expect(await slashCalls(controlDir, '/refine-report', OTHER)).toBe(1);
       expect(await slashCalls(controlDir, '/implement-report', OTHER)).toBe(1);
@@ -2333,11 +2407,13 @@ describe('release gate: a disposable end-to-end drain', () => {
 
     it('tells no agent the note of an approval', async () => {
       // Three failed reviews reach the limit: a halt the owner may approve past.
-      const { root, controlDir, instance } = await halted({ reviews: [70, 70, 70] });
-      expect((await execution(instance)).haltReason).toBe('REWORK_CAP_EXCEEDED');
+      const { root, controlDir, instance, projectId } = await halted({ reviews: [70, 70, 70] });
+      expect((await execution(instance, projectId)).haltReason).toBe('REWORK_CAP_EXCEEDED');
       const spawned = (await calls(controlDir)).length;
-      expect((await resolve(instance, { action: 'approve', note: NOTE })).statusCode).toBe(200);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      expect(
+        (await resolve(instance, projectId, { action: 'approve', note: NOTE })).statusCode,
+      ).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(await noted(controlDir)).toEqual([]);
       expect(await statusOf(reportFile(root))).toBe('Done');
@@ -2348,19 +2424,21 @@ describe('release gate: a disposable end-to-end drain', () => {
         reviews: [95],
         outcomes: { refine: { report: ASKS, keepBadge: true } },
       });
-      expect((await resolve(instance, { action: 'abort', note: NOTE })).statusCode).toBe(200);
-      expect((await execution(instance)).state).toBe('aborted');
+      expect((await resolve(instance, projectId, { action: 'abort', note: NOTE })).statusCode).toBe(
+        200,
+      );
+      expect((await execution(instance, projectId)).state).toBe('aborted');
       await rescript(controlDir, { reviews: [95] });
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       expect(await slashCalls(controlDir, '/refine-report')).toBe(2);
       expect(await noted(controlDir)).toEqual([]);
     }, 60_000);
 
     it('lists every question on a clarification halt the refine runner raised, and takes an answer for each', async () => {
-      const { root, controlDir, instance, asked } = await haltedForClarification();
+      const { root, controlDir, instance, projectId, asked } = await haltedForClarification();
       // The halt followed the refine execution, and carries what the report asks.
-      expect(await haltOf(instance)).toMatchObject({
+      expect(await haltOf(instance, projectId)).toMatchObject({
         reason: 'NEEDS_CLARIFICATION',
         executionId: asked.id,
         clarificationQuestions: QUESTIONS,
@@ -2370,14 +2448,16 @@ describe('release gate: a disposable end-to-end drain', () => {
 
       // One answer for two questions is not an answer to both.
       for (const answers of [[ANSWERS[0]], [...ANSWERS, 'a third'], [ANSWERS[0], '  ']]) {
-        const refused = await resolve(instance, { action: 'clarify', answers });
+        const refused = await resolve(instance, projectId, { action: 'clarify', answers });
         expect(refused.statusCode).toBe(400);
         expect(refused.json().error.message).toContain('non-empty answer for each question');
       }
       expect(await fs.readFile(reportFile(root), 'utf8')).toBe(before);
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(resolutionsOf(instance)).toEqual([]);
-      expect(await haltOf(instance)).toMatchObject({ clarificationQuestions: QUESTIONS });
+      expect(await haltOf(instance, projectId)).toMatchObject({
+        clarificationQuestions: QUESTIONS,
+      });
     }, 60_000);
 
     it.each([
@@ -2396,7 +2476,7 @@ describe('release gate: a disposable end-to-end drain', () => {
           (record) => record.phase === phase,
         )!;
         expect(asked).toMatchObject({ haltReason: 'NEEDS_CLARIFICATION' });
-        expect(await haltOf(instance)).toMatchObject({
+        expect(await haltOf(instance, projectId)).toMatchObject({
           reason: 'NEEDS_CLARIFICATION',
           executionId: asked.id,
           clarificationQuestions: QUESTIONS,
@@ -2404,7 +2484,10 @@ describe('release gate: a disposable end-to-end drain', () => {
         const spawned = (await calls(controlDir)).length;
         const before = await fs.readFile(reportFile(root), 'utf8');
 
-        const refused = await resolve(instance, { action: 'clarify', answers: [ANSWERS[0]] });
+        const refused = await resolve(instance, projectId, {
+          action: 'clarify',
+          answers: [ANSWERS[0]],
+        });
         expect(refused.statusCode).toBe(400);
         expect(refused.json().error.message).toContain('non-empty answer for each question');
         expect(await fs.readFile(reportFile(root), 'utf8')).toBe(before);
@@ -2418,7 +2501,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       const { root, remote, controlDir, instance, projectId, asked } =
         await haltedForClarification();
 
-      const clarified = await resolve(instance, {
+      const clarified = await resolve(instance, projectId, {
         action: 'clarify',
         answers: ANSWERS.map((answer) => `  ${answer}  `),
       });
@@ -2427,7 +2510,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(clarified.json().data.message).toBe(
         `Clarification recorded for task E2E·1; continuing the refine session ${asked.sessionId}.`,
       );
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
       // The exact command: the stored session, and each question with its answer as the message.
       const message = buildClarificationMessage(QUESTIONS, ANSWERS);
@@ -2508,7 +2591,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         // The new refine does its work.
         await rescript(controlDir, { reviews: [95] });
 
-        const clarified = await resolve(instance, {
+        const clarified = await resolve(instance, projectId, {
           action: 'clarify',
           answers: ANSWERS,
           note: NOTE,
@@ -2520,7 +2603,7 @@ describe('release gate: a disposable end-to-end drain', () => {
           'Clarification recorded for task E2E·1; the task goes on in a new session: ',
         );
         expect(clarified.json().data.message).toContain(why);
-        await waitFor(async () => (await execution(instance)).state === 'completed');
+        await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
 
         expect(await resumes(controlDir)).toEqual([]);
         expect(await slashCalls(controlDir, '/refine-report')).toBe(2);
@@ -2551,8 +2634,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       const projectId = await stage(instance, root);
       await stageSecond(instance, projectId);
       expect((await start(instance, projectId)).statusCode).toBe(202);
-      await waitFor(async () => (await execution(instance)).state === 'halted');
-      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·1' });
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      expect(await haltOf(instance, projectId)).toMatchObject({ taskId: 'E2E·1' });
       // The queue can be reordered while the run is halted. The run takes it from the top.
       const queueIds = (
         (
@@ -2567,7 +2650,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(reordered.statusCode).toBe(200);
       const spawned = (await calls(controlDir)).length;
 
-      const clarified = await resolve(instance, { action: 'clarify', answers: ANSWERS });
+      const clarified = await resolve(instance, projectId, { action: 'clarify', answers: ANSWERS });
       expect(clarified.statusCode).toBe(200);
       expect(clarified.json().data).toMatchObject({ session: 'new' });
       // The response does not say that the task goes on: the run takes the other task first.
@@ -2576,8 +2659,8 @@ describe('release gate: a disposable end-to-end drain', () => {
       );
       // As before this change, the run takes the other task first and stops on it: the first
       // task's report, with the answers in it, is not part of that task's bundle.
-      await waitFor(async () => (await execution(instance)).state !== 'running');
-      expect(await haltOf(instance)).toMatchObject({ taskId: 'E2E·2' });
+      await waitFor(async () => (await execution(instance, projectId)).state !== 'running');
+      expect(await haltOf(instance, projectId)).toMatchObject({ taskId: 'E2E·2' });
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(await fs.readFile(reportFile(root), 'utf8')).toContain('<h2>Clarification</h2>');
 
@@ -2594,13 +2677,13 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(await statusOf(reportFile(root))).toBe('Ready');
       await rescript(controlDir, { reviews: [95] });
 
-      const clarified = await resolve(instance, { action: 'clarify', answers: ANSWERS });
+      const clarified = await resolve(instance, projectId, { action: 'clarify', answers: ANSWERS });
       expect(clarified.statusCode).toBe(200);
       expect(clarified.json().data).toMatchObject({ session: 'new' });
       expect(clarified.json().data.message).toContain(
         'with the answers written, the report calls for implement, not refine',
       );
-      await waitFor(async () => (await execution(instance)).state === 'completed');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
       // The refine session has a stored ID and would pass every other check; it is not continued.
       expect(asked.sessionId).toBeTruthy();
       expect(await resumes(controlDir)).toEqual([]);
@@ -2616,11 +2699,11 @@ describe('release gate: a disposable end-to-end drain', () => {
       const { root, controlDir, instance, projectId, asked } = await haltedForClarification({
         replies: [{ session: 'someone-elses-session' }],
       });
-      const clarified = await resolve(instance, { action: 'clarify', answers: ANSWERS });
+      const clarified = await resolve(instance, projectId, { action: 'clarify', answers: ANSWERS });
       expect(clarified.json().data).toMatchObject({ session: 'continued' });
-      await waitFor(async () => (await execution(instance)).state === 'halted');
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
 
-      expect((await execution(instance)).haltReason).toBe('SESSION_LOST');
+      expect((await execution(instance, projectId)).haltReason).toBe('SESSION_LOST');
       const [turn] = await recordsOf(instance, projectId);
       expect(turn).toMatchObject({
         continuesExecutionId: asked.id,
@@ -2635,24 +2718,27 @@ describe('release gate: a disposable end-to-end drain', () => {
     }, 60_000);
 
     it('refuses a retry note or an answer that holds a NUL character, and records nothing', async () => {
-      const { root, controlDir, instance } = await haltedForClarification();
+      const { root, controlDir, instance, projectId } = await haltedForClarification();
       const spawned = (await calls(controlDir)).length;
       const before = await fs.readFile(reportFile(root), 'utf8');
 
-      const answer = await resolve(instance, {
+      const answer = await resolve(instance, projectId, {
         action: 'clarify',
         answers: [ANSWERS[0], 'Yes\u0000, one column.'],
       });
       expect(answer.statusCode).toBe(400);
       expect(answer.json().error.message).toContain('An answer cannot hold a NUL character');
-      const note = await resolve(instance, { action: 'retry', note: 'Read it\u0000 again.' });
+      const note = await resolve(instance, projectId, {
+        action: 'retry',
+        note: 'Read it\u0000 again.',
+      });
       expect(note.statusCode).toBe(400);
       expect(note.json().error.message).toContain('A retry note cannot hold a NUL character');
 
       expect(await fs.readFile(reportFile(root), 'utf8')).toBe(before);
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(resolutionsOf(instance)).toEqual([]);
-      expect(await haltOf(instance)).toMatchObject({ reason: 'NEEDS_CLARIFICATION' });
+      expect(await haltOf(instance, projectId)).toMatchObject({ reason: 'NEEDS_CLARIFICATION' });
     }, 60_000);
   });
 });

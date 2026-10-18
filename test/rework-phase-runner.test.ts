@@ -297,6 +297,36 @@ describe('Rework Phase Runner', () => {
     expect(result.error).toContain('Rework harness process failed with exit code 2');
   });
 
+  it('halts with USAGE_LIMIT_REACHED when the failed run names a usage limit (M10.3·5)', async () => {
+    const taskPath = await createSampleTask(
+      'task-rew-usage.html',
+      'In progress',
+      `<div class="callout callout--bad">
+        <b>Review 2026-09-22 — confidence 70</b>
+      </div>`,
+    );
+    vi.spyOn(gitModule, 'execGit').mockResolvedValue({ stdout: 'commit-sha-123\n', stderr: '' });
+    const result = await runReworkPhase({
+      taskFilePath: taskPath,
+      adapter: {
+        kind: 'opencode',
+        name: 'Mock OpenCode',
+        execute: vi.fn().mockResolvedValue({
+          exitCode: 1,
+          stdout: '',
+          stderr: 'Error: monthly quota exceeded',
+          durationMs: 5,
+        }),
+      },
+      workingDirectory: tempDir,
+      stageConfig: { harness: 'opencode', model: 'm' },
+    });
+    expect(result.haltReason).toBe('USAGE_LIMIT_REACHED');
+    expect(result.error).toBe(
+      'The opencode account reached a usage limit: Error: monthly quota exceeded',
+    );
+  });
+
   it('halts with HARNESS_EXECUTION_FAILED when harness adapter throws an exception', async () => {
     const taskPath = await createSampleTask(
       'task-rew-7.html',

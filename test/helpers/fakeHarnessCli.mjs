@@ -28,6 +28,11 @@
 // the turn with that code before any disk effect. An unknown session ID fails, as the real CLIs
 // do. `resumeHelpWithout` drops one flag from the help of the resume command. Like the real CLIs,
 // it takes a message that starts with a hyphen for an option unless `--` ends the options first.
+// `byReport` scripts one report alone, by its file name, when several runs share the stand-in:
+//   { "byReport": { "task-b-1.html": { "outcomes": { "refine": { "keepBadge": true } },
+//                                      "block": "implement" } } }
+// Its `outcomes` entry for the phase replaces the global one; its `block` touches
+// `<control dir>/blocked-<phase>-<file>` and waits until `<control dir>/release-<file>` exists.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -103,6 +108,12 @@ const state = fs.existsSync(statePath)
   ? JSON.parse(fs.readFileSync(statePath, 'utf8'))
   : { reviews: 0 };
 state.sessions ??= {};
+// Two runs can use the stand-in at once: a state file is replaced whole, never read half-written.
+const writeState = () => {
+  const temporary = `${statePath}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(state));
+  fs.renameSync(temporary, statePath);
+};
 state.replies ??= 0;
 
 const prompt = args[args.length - 1];
@@ -166,8 +177,12 @@ if (resumed !== null) {
   }
 }
 // How this run ends: a reply turn takes the next entry of `replies`, a phase its own entry.
+const reportFile = path.basename(reportPath);
+const own = control.byReport?.[reportFile] ?? {};
 const scripted =
-  resumed !== null ? (control.replies?.[state.replies++] ?? {}) : (control.outcomes?.[phase] ?? {});
+  resumed !== null
+    ? (control.replies?.[state.replies++] ?? {})
+    : (own.outcomes?.[phase] ?? control.outcomes?.[phase] ?? {});
 
 // Each CLI's own event shapes, as recorded in test/fixtures/harness-events/. A resumed run
 // reports the session it continues; a new one gets an ID of its own.
@@ -175,7 +190,7 @@ const ownSession = resumed ?? `fake-${cli}-session-${Object.keys(state.sessions)
 const SESSION = scripted.session ?? ownSession;
 const turns = (state.sessions[ownSession]?.turns ?? 0) + 1;
 state.sessions[ownSession] = { phase, reportPath, turns };
-fs.writeFileSync(statePath, JSON.stringify(state));
+writeState();
 const say = (text) =>
   cli === 'codex'
     ? emit({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text } })
@@ -209,7 +224,12 @@ say(
     : `[fake ${cli}] ${phase} ${path.basename(reportPath)}`,
 );
 
-if (control.block === phase) {
+if (own.block === phase) {
+  fs.writeFileSync(path.join(controlDir, `blocked-${phase}-${reportFile}`), '');
+  while (!fs.existsSync(path.join(controlDir, `release-${reportFile}`))) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+} else if (control.block === phase) {
   fs.writeFileSync(path.join(controlDir, `blocked-${phase}`), '');
   while (!fs.existsSync(path.join(controlDir, 'release'))) {
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -288,7 +308,7 @@ switch (scripted.keepBadge || scripted.badge || scripted.clarify ? 'none' : phas
     break;
 }
 fs.writeFileSync(reportPath, report);
-fs.writeFileSync(statePath, JSON.stringify(state));
+writeState();
 if (scripted.commit) {
   const git = (...gitArgs) => execFileSync('git', ['-C', repo, ...gitArgs], { stdio: 'ignore' });
   git('add', '-A');

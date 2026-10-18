@@ -259,7 +259,8 @@
 
     <div class="layer">
       <h4>Drain State Engine <span class="tag">state machine</span></h4>
-      <p>The orchestrator that executes the <code>drain-task-catalog</code> loop. Reads HTML badges from disk to determine phase dispatches (<code>Open</code> → Refine → <code>Ready</code> → Implement → <code>In Review</code> → Review → <code>QA</code> → Finalize → <code>Done</code>). Manages the rework counter against the task's pipeline review round limit (<code>maxReviewRounds</code> from the pipeline copy taken when the task started, 3 by default) and enforces uncommitted tree sanity checks.</p>
+      <p>Since M10 a <b>run manager</b> (<code>RunManager</code>, <code>src/orchestrator/runManager.ts</code>) holds one <code>DrainCoordinator</code> for each project, made on that project's first start. Each coordinator runs one project's queue, strictly serial on its repository's <code>main</code>, with its own <code>HaltSupervisor</code>, so a halt stops only its own run. The run manager refuses a start while another project's run holds the same git root, or while the limit on running projects (<code>SettingsStore.maxRunningProjects</code>, 1 by default) is reached by other runs under way. The home-lab phases of every run share one count of server slots (<code>HomeLabSlots</code>).</p>
+      <p>Each coordinator is the orchestrator that executes the <code>drain-task-catalog</code> loop. Reads HTML badges from disk to determine phase dispatches (<code>Open</code> → Refine → <code>Ready</code> → Implement → <code>In Review</code> → Review → <code>QA</code> → Finalize → <code>Done</code>). Manages the rework counter against the task's pipeline review round limit (<code>maxReviewRounds</code> from the pipeline copy taken when the task started, 3 by default) and enforces uncommitted tree sanity checks.</p>
     </div>
 
     <div class="layer">
@@ -281,7 +282,7 @@
   <!-- ========================= 3 — DATA MODEL ========================= -->
   <section class="arch-section" id="s3">
     <h2><span class="arch-num">03</span>Data model</h2>
-    <p>All persistent system configuration, queue order, and economic records reside in local SQLite. Task lifecycle state remains strictly on disk within the task HTML documents. Since M8, SQLite also holds one record for each harness execution, with its session ID, and the skills each phase runs.</p>
+    <p>All persistent system configuration, queue order, and economic records reside in local SQLite. Task lifecycle state remains strictly on disk within the task HTML documents. Since M8, SQLite also holds one record for each harness execution, with its session ID, and the skills each phase runs. Since M10 it holds each project's runs, looked up by project, the daemon-wide limit on running projects, and how many phases each home-lab server runs at once.</p>
 
     <h3>Key SQLite tables</h3>
     <pre><code><span class="key">projects</span> (
@@ -405,6 +406,33 @@
   content_hash    TEXT NOT NULL,
   created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (skill_key, version)
+);
+
+<span class="key">drain_runs</span> (             -- one row per queue run; the newest unfinished run of each project is restored
+  id               TEXT PRIMARY KEY,
+  project_id       TEXT NOT NULL REFERENCES projects(id),
+  repository_path  TEXT NOT NULL,
+  state            TEXT NOT NULL,   -- running | paused | halted | completed | aborted
+  task_id, phase, completed_tasks, message,
+  halt_json, skipped_json, resolutions_json,
+  started_at, updated_at          -- indexed on (project_id, updated_at)
+);
+
+<span class="key">finalize_progress</span> (      -- an unpushed finalize commit, by repository
+  repository_path  TEXT PRIMARY KEY,
+  progress_json    TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+
+<span class="key">daemon_settings</span> (        -- key maxRunningProjects: the limit on running projects
+  key              TEXT PRIMARY KEY,
+  value            TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+
+<span class="key">home_lab_servers</span> (
+  id, name, url, discovery, last_successful_at,
+  max_concurrent_phases INTEGER NOT NULL DEFAULT 1   -- shared by every run
 );</code></pre>
     <p>The transcript of an execution is not in SQLite: it is a file named by the execution's ID, in <code>transcripts/</code> beside the database file.</p>
   </section>
@@ -416,10 +444,10 @@
     <ol class="steps">
       <li>
         <h3>Flow 1 — Queue Execution Cycle</h3>
-        <p><b>Trigger:</b> User clicks "Start Queue Run" in the web dashboard.<br>
-           <b>Path:</b> Dashboard → <code>POST /api/queue/start</code> → Drain State Engine selects next queued task → Evaluates disk badge → Fetches assigned pipeline profile → Process Supervisor spawns designated harness CLI.<br>
-           <b>Success:</b> Subprocess streams stdout/stderr over WebSocket; on exit code 0, Drain Engine re-reads disk badge and advances to next phase.<br>
-           <b>Failure:</b> Non-zero exit code or blocked self-check pauses queue and triggers HALT protocol.</p>
+        <p><b>Trigger:</b> User clicks "Start Queue Run" for the selected project in the web dashboard.<br>
+           <b>Path:</b> Dashboard → <code>POST /api/projects/:id/run/start</code> → the run manager checks that no other run holds the project's git root and that the limit on running projects allows one more → that project's coordinator selects the next queued task → Evaluates disk badge → Fetches assigned pipeline profile → Process Supervisor spawns designated harness CLI (a home-lab stage first waits for a free slot of its server, and its run status says so).<br>
+           <b>Success:</b> Subprocess streams stdout/stderr over WebSocket, each frame naming its project and run; on exit code 0, the coordinator re-reads disk badge and advances to next phase. Before each next task it reads the project's queue again, so a task staged or moved during the run runs in queue order; only the task the run is on is held in place.<br>
+           <b>Failure:</b> A start the lock or the limit refuses answers <code>409</code> with the reason, and nothing runs. Non-zero exit code or blocked self-check halts that project's run and triggers HALT protocol; other projects' runs go on.</p>
       </li>
       <li>
         <h3>Flow 2 — Review &amp; Rework Loop</h3>
@@ -431,13 +459,13 @@
       <li>
         <h3>Flow 3 — Interactive Halt Resolution</h3>
         <p><b>Trigger:</b> Agent writes <code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code> into task doc. Since M8 also: the requested outcome report that a Claude Code, Codex or Antigravity agent ends its phase with says it needs an owner decision (<code>NEEDS_OWNER_DECISION</code>) or that it stopped (<code>AGENT_HALTED</code>). That holds on exit code 0 and whatever the badge says; a run that failed or ran out of time keeps its own reason.<br>
-           <b>Path:</b> Drain Engine detects halt marker on disk, or reads the outcome report → Halts queue → Pushes WebSocket <code>task:halt</code> event, with the agent's summary and questions when it gave them → Web Cockpit opens intervention modal.<br>
-           <b>Success:</b> Developer chooses an action in the modal → Dashboard sends <code>POST /api/queue/resolve</code> with <code>retry</code>, <code>skip</code>, <code>abort</code>, <code>clarify</code>, <code>approve</code> or <code>reply</code> → for <code>clarify</code>, the server writes the answers into the task HTML document on disk → the run goes on, or ends for <code>abort</code>.</p>
+           <b>Path:</b> Drain Engine detects halt marker on disk, or reads the outcome report → Halts that project's run → Pushes WebSocket <code>task:halt</code> event, with the agent's summary and questions when it gave them and the run's <code>projectId</code> and <code>runId</code> → Web Cockpit opens intervention modal in that project, or shows a notice that opens it when another project is selected.<br>
+           <b>Success:</b> Developer chooses an action in the modal → Dashboard sends <code>POST /api/projects/:id/run/resolve</code> for the halted run's project with <code>retry</code>, <code>skip</code>, <code>abort</code>, <code>clarify</code>, <code>approve</code> or <code>reply</code> → for <code>clarify</code>, the server writes the answers into the task HTML document on disk → the run goes on, or ends for <code>abort</code>.</p>
       </li>
       <li>
         <h3>Flow 4 — Reply in the Agent's Session (M8)</h3>
         <p><b>Trigger:</b> The run is halted on a reason a reply can answer (the agent asked or stopped, left the badge alone, failed, blocked on its self-check, or left an interrupted or unexpected status), and the halted execution ran on Claude Code, Codex, OpenCode or home-lab and stored a session ID. Native resume compatibility and the newest-execution/queue checks must pass; Antigravity continuation remains unsupported.<br>
-           <b>Path:</b> Developer writes a reply → <code>POST /api/queue/resolve</code> with <code>reply</code> → the engine continues that execution's own CLI session for one turn (<code>claude --resume &lt;id&gt; -p</code>, <code>codex exec resume &lt;id&gt;</code>, or <code>opencode run --session &lt;id&gt; --dir &lt;repository&gt; --format json</code> for OpenCode/home-lab), with the model, effort and sandbox its record holds and the reply as the prompt → the turn is a headless run with an execution record and a transcript of its own.<br>
+           <b>Path:</b> Developer writes a reply → <code>POST /api/projects/:id/run/resolve</code> with <code>reply</code> → the engine continues that execution's own CLI session for one turn (<code>claude --resume &lt;id&gt; -p</code>, <code>codex exec resume &lt;id&gt;</code>, or <code>opencode run --session &lt;id&gt; --dir &lt;repository&gt; --format json</code> for OpenCode/home-lab), with the model, effort and sandbox its record holds and the reply as the prompt → the turn is a headless run with an execution record and a transcript of its own.<br>
            <b>Success:</b> The turn ends; the engine applies phase timeout, native failure, repository, badge and requested-outcome safety checks and goes on from the disk status. OpenCode/home-lab outcomes remain unrequested; same-session continuation is checked independently.<br>
            <b>Failure:</b> A turn that another session answers is stopped at once; a turn that runs to its end without naming its session is not stopped, and whatever it did is in the working tree. Both halt as <code>SESSION_LOST</code>, and the other session is never continued. A reply is refused, and nothing runs, when there is no session to continue.</p>
       </li>
@@ -470,8 +498,13 @@
         <tr><td><code>GET</code></td><td><code>/api/queue</code></td><td>Get active planning execution queue items.</td></tr>
         <tr><td><code>POST</code></td><td><code>/api/queue/stage</code></td><td>Stage tasks from a catalog into the queue.</td></tr>
         <tr><td><code>PUT</code></td><td><code>/api/queue/reorder</code></td><td>Update queue priority ordering (drag-and-drop).</td></tr>
-        <tr><td><code>POST</code></td><td><code>/api/queue/start</code></td><td>Initiate serial queue execution.</td></tr>
-        <tr><td><code>POST</code></td><td><code>/api/queue/stop</code></td><td>Cancel or pause current queue execution.</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/projects/:id/run/start</code></td><td>Start that project's serial queue run, after the repository lock and the limit on running projects.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/projects/:id/run</code>, <code>…/run/halt</code></td><td>That project's run status (with <code>waitingFor</code> while a home-lab phase waits for a slot) and its halt; <code>404</code> when the project has no run.</td></tr>
+        <tr><td><code>POST</code></td><td><code>/api/projects/:id/run/pause</code>, <code>…/resume</code>, <code>…/resolve</code></td><td>Act on that project's run only: pause at the next phase boundary, resume, or resolve its halt (<code>retry</code>, <code>skip</code>, <code>abort</code>, <code>clarify</code>, <code>approve</code>, <code>reply</code>); <code>409</code> when it has no run.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/projects/:id/run/availability</code></td><td>Whether a start would be refused now, with the refusal's own sentence. Advisory.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/api/runs</code></td><td>Each project's run with its halt. No run control names an implied “current” run.</td></tr>
+        <tr><td><code>GET</code>/<code>PUT</code></td><td><code>/api/settings</code></td><td>Read or set <code>maxRunningProjects</code>, the limit on projects with a run under way.</td></tr>
+        <tr><td><code>GET</code></td><td><code>/projects/:projectId/docs/*</code></td><td>A document of the named project, so a document URL keeps meaning the same project whichever project is selected.</td></tr>
         <tr><td><code>GET</code></td><td><code>/api/harnesses</code></td><td>List detected CLI binaries and home-lab endpoints.</td></tr>
         <tr><td><code>GET</code></td><td><code>/api/harnesses/models</code></td><td>Return <code>{data: catalog}</code>: harness models, efforts and sandbox modes, plus scoped source observations, refresh state and affected pipeline evidence. See the source contract below.</td></tr>
         <tr><td><code>POST</code></td><td><code>/api/harnesses/models</code></td><td>Register a model and run a separate execution test for its exact route and optional effort. Return <code>{data: model}</code> with <code>verified</code> or <code>failed</code> status and error; metadata alone cannot verify execution.</td></tr>
@@ -511,6 +544,7 @@
       <li><code>task:halt</code> — Emitted when a hard halt condition or clarification blocker is triggered. Since M8 it carries the agent's own summary and questions when the agent's outcome report gave them.</li>
       <li><code>task:event</code> — Added in M8. One step of a Claude Code, Codex, Antigravity, OpenCode or home-lab phase as Baymax reads it from the native JSON stream: session, text, tool call/result, error or turn completion, with the native object retained in <code>raw</code>. OpenCode/home-lab runs use <code>--dir</code> and <code>--format json</code>; session IDs and streamed output are retained in execution transcripts. Antigravity text deltas render inline. These events do not imply structured outcome support for OpenCode/home-lab.</li>
     </ul>
+    <p>Since M10 every frame a run broadcasts carries that run's <code>projectId</code> and <code>runId</code>, since two projects can hold reports with the same task ID; a <code>subscribe</code> may name a <code>projectId</code> and a <code>runId</code> beside a task or process.</p>
     <p>The socket carries output and events from the daemon to the browser. A client sends only <code>subscribe</code>, <code>unsubscribe</code> and <code>ping</code>; nothing a client sends reaches a harness process, and the console in the cockpit takes no keyboard input. An owner's reply travels over HTTP (Flow 4).</p>
   </section>
 
@@ -525,6 +559,7 @@
       <h4>Application &amp; Queue State <span class="tag">SQLite</span></h4>
       <p>Registered repositories, discovered milestone catalogs, saved pipeline profiles, user queue ordering, and the cost ledger are persisted in <code>~/.baymax/baymax.db</code> via ACID SQLite transactions.</p>
       <p>Since M8 the same database holds the execution records, each with its session ID and its review verdict, and the skills with their versions; transcripts are files beside it. Disk badges remain the only lifecycle state: the records say what was run and are never read to decide a task's status. Two things only are read from them to decide what runs. The number of failed review rounds, used beside the headings in the report, decides whether a report that was sent back goes to rework and when the round limit is reached. And a reply continues the session of the halted task's newest execution, as the phase that halted, with the harness, model, effort and sandbox that record holds.</p>
+      <p>Since M10 each run is kept on record by project in <code>drain_runs</code>. When the daemon starts it brings back every unfinished run into its own project's coordinator; a run that a stop or crash cut off comes back halted as <code>DAEMON_STOPPED</code>, and a <code>retry</code> goes on from the disk status. A finalize commit not yet pushed is recorded by repository in <code>finalize_progress</code>, so the coordinator that next runs that repository, also one made after start-up, knows the commits it must still publish.</p>
       <p>For a containerized home-lab installation, the entire Baymax data directory must be a persistent volume or bind mount on local disk. The database runs in WAL mode, so its companion files belong on that same persistent mount. Container recreation must reuse the mount; <code>:memory:</code> is reserved for tests. Managed repositories require their own durable server paths.</p>
     </div>
   </section>
@@ -542,7 +577,8 @@
       <thead><tr><th style="width: 20%">Config Key</th><th>Location</th><th>Purpose</th></tr></thead>
       <tbody>
         <tr><td>Database</td><td><code>~/.baymax/baymax.db</code></td><td>SQLite database file holding projects, pipelines, and ledger.</td></tr>
-        <tr><td>Managed Repositories</td><td>SQLite <code>projects</code> table</td><td>Absolute paths on the daemon host, registered in Settings. The active project is selected explicitly; the daemon launch directory is never a project default.</td></tr>
+        <tr><td>Managed Repositories</td><td>SQLite <code>projects</code> table</td><td>Absolute paths on the daemon host, registered in Settings. The project selected in the cockpit is the one the owner is looking at: selecting another neither stops nor moves a run, and each run keeps the project and repository it started with. The daemon launch directory is never a project default.</td></tr>
+        <tr><td>Running Projects Limit</td><td>SQLite <code>daemon_settings</code> table</td><td><code>maxRunningProjects</code> (1 by default): how many projects may have a queue run under way at once, each on its own repository. Set in Settings (<code>PUT /api/settings</code>); lowering it stops no run.</td></tr>
         <tr><td>CLI Binaries</td><td>SQLite <code>harnesses</code> table</td><td>Executable paths (<code>/Users/.../.local/bin/claude</code>, etc.).</td></tr>
         <tr><td>Home-Lab URLs</td><td>SQLite <code>harnesses</code> table</td><td>Endpoints: <code>http://llm-server:8080/v1</code>, <code>http://tesla-server:8080/v1</code>.</td></tr>
       </tbody>
@@ -557,6 +593,7 @@
       <li><b>Dirty Tree Guard:</b> Before starting any task, git status is checked. If foreign dirty files exist that cannot be attributed to the current active report, Baymax halts before executing.</li>
       <li><b>Subprocess Runner Failure:</b> If an agent CLI crashes with a non-zero exit code or fails to generate an updated document badge, Baymax attempts one retry before halting and surfacing logs.</li>
       <li><b>Agent Outcome Report (M8):</b> Baymax requests a short structured report from phases that run on Claude Code, Codex or Antigravity. One that asks the owner halts the run as <code>NEEDS_OWNER_DECISION</code>, with its questions; one that says it stopped halts it as <code>AGENT_HALTED</code>, with its reason. Both hold even when the process exits with code 0. A stage on OpenCode or a home-lab model is not asked for a report. A present requested payload that fails outcome validation halts an otherwise successful or status-unchanged phase as <code>INVALID_OUTCOME_REPORT</code>, including resumed reply turns. Missing (undefined) or unrequested reports retain the unreported fallback; Antigravity retains its adapter-level missing-output failure. Process, timeout, repository and disk/review safety halts retain precedence. Invalid reports remain unreported in the execution record, with native exit metadata, the explicit halt reason and raw transcript retained.</li>
+      <li><b>Halts Per Run (M10):</b> Each run has its own halt supervisor. A halt stops the run it belongs to, and the runs of other projects go on; it is read and resolved through that project's routes. A harness that fails because its account reached a usage limit halts its run as <code>USAGE_LIMIT_REACHED</code>, naming the limit. A home-lab phase that waits for a free server slot is not halted: its run status says what it waits for.</li>
       <li><b>Lost Session (M8):</b> A reply turn that another session answers is stopped at once; one that ends without naming its session has run to its end. Both halt the run as <code>SESSION_LOST</code>. Nothing is committed, and the other session is never continued; a retry starts the phase again.</li>
     </ul>
   </section>
@@ -567,7 +604,7 @@
     <div class="grid grid-3">
       <div class="card">
         <h3>Live Streaming Logs</h3>
-        <p>Unbuffered stdout and stderr streams piped through WebSocket rooms dedicated to each active execution run.</p>
+        <p>Unbuffered stdout and stderr streams piped through WebSocket rooms dedicated to each active execution run. Each frame names its project and run, and the cockpit console shows only the selected project's run. One chip per running project, from <code>GET /api/runs</code>, shows its task and phase, its halt, or the home-lab slot it waits for.</p>
       </div>
       <div class="card">
         <h3>Execution Audit Records</h3>

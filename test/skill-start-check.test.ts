@@ -289,8 +289,8 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
       edit,
       homeFiles,
       taskFile: (id: string) => path.join(taskDir, `${id}.html`),
-      start: () => call('POST', '/api/queue/start', { projectId }),
-      resolve: (payload: object) => call('POST', '/api/queue/resolve', payload),
+      start: () => call('POST', `/api/projects/${projectId}/run/start`),
+      resolve: (payload: object) => call('POST', `/api/projects/${projectId}/run/resolve`, payload),
       preview: async (query = '') =>
         (await call('GET', `/api/skill-alignment${query}`)).json().data.agents as Array<{
           agent: string;
@@ -815,7 +815,10 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
       "Preflight failed for task A2, added after the run's checks: implement runs implement-report on codex: the installed copy differs from the stored skill. Align the skill in the Skills tab, then try again.",
     );
     const halt = (
-      await made.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+      await made.daemon.app.inject({
+        method: 'GET',
+        url: `/api/projects/${made.projectId}/run/halt`,
+      })
     ).json().data.currentHalt;
     expect(halt).toMatchObject({ reason: 'HARNESS_EXECUTION_FAILED', taskId: 'A2' });
     expect(made.events).toContain('A1:finalize');

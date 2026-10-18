@@ -164,7 +164,7 @@ describe('Refinement Phase Runner', () => {
       execute: vi.fn().mockResolvedValue({
         exitCode: 1,
         stdout: '',
-        stderr: 'Fatal error: API rate limit exceeded',
+        stderr: 'Fatal error: connection reset by peer',
         durationMs: 80,
       }),
     };
@@ -179,7 +179,39 @@ describe('Refinement Phase Runner', () => {
     expect(result.shouldHalt).toBe(true);
     expect(result.haltReason).toBe('HARNESS_EXECUTION_FAILED');
     expect(result.exitCode).toBe(1);
-    expect(result.error).toContain('Fatal error: API rate limit exceeded');
+    expect(result.error).toContain('Fatal error: connection reset by peer');
+  });
+
+  it('halts with USAGE_LIMIT_REACHED when a failed run names a usage limit (M10.3·5)', async () => {
+    const taskPath = await createSampleTask('task-usage.html', 'Open');
+    const failing = (result: Record<string, unknown>): HarnessAdapter => ({
+      kind: 'claude',
+      name: 'Mock Claude',
+      execute: vi.fn().mockResolvedValue({ stdout: '', durationMs: 5, ...result }),
+    });
+
+    const limited = await runRefinementPhase({
+      taskFilePath: taskPath,
+      adapter: failing({
+        exitCode: 1,
+        stderr: 'warning: retrying\nFatal error: API rate limit exceeded',
+      }),
+      workingDirectory: tempDir,
+      stageConfig: { harness: 'claude', model: 'claude-opus-5-5' },
+    });
+    expect(limited.haltReason).toBe('USAGE_LIMIT_REACHED');
+    expect(limited.error).toBe(
+      'The claude account reached a usage limit: Fatal error: API rate limit exceeded',
+    );
+
+    // A run stopped by its time limit keeps its reason, whatever it printed.
+    const timedOut = await runRefinementPhase({
+      taskFilePath: taskPath,
+      adapter: failing({ exitCode: 124, timedOut: true, stderr: 'usage limit reached' }),
+      workingDirectory: tempDir,
+      timeoutMs: 1_000,
+    });
+    expect(timedOut.haltReason).toBe('HARNESS_EXECUTION_FAILED');
   });
 
   it('halts with STATUS_UNCHANGED when process exits 0 but disk status remains Open', async () => {

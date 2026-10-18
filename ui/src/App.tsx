@@ -540,6 +540,7 @@ export function App({
         index >= 0 ? stagedTasks[index] : null,
       );
       setServerTaskId(ours ? run.taskId : null);
+      shownRunIdRef.current = ours ? run.runId : null;
       // Every snapshot sets the phase, so nothing from an earlier run survives: QA only for a
       // completed run, the server's phase while it has one, and the pending start otherwise.
       const phase = ours ? toCockpitPhase(run.phase) : null;
@@ -649,6 +650,9 @@ export function App({
   });
   const serverTaskIdRef = React.useRef<string | null | undefined>(undefined);
   serverTaskIdRef.current = serverTaskId;
+  // The run the cockpit shows: the selected project's. Two projects can hold the same task ID, so
+  // output is matched by project and run as well as by task.
+  const shownRunIdRef = React.useRef<string | null>(null);
   const refreshRef = React.useRef(refreshRunState);
   refreshRef.current = refreshRunState;
   React.useEffect(
@@ -656,6 +660,10 @@ export function App({
       socket.manager.onFrame((frame) => {
         if (frame.type === 'task:stdout' || frame.type === 'task:stderr') {
           if (!frame.taskId || frame.taskId !== serverTaskIdRef.current) return;
+          // A run's output always names its project; output of another project's run, or of an
+          // earlier run of this one, is not this cockpit's.
+          if (!frame.projectId || frame.projectId !== activeProjectIdRef.current) return;
+          if (frame.runId && shownRunIdRef.current && frame.runId !== shownRunIdRef.current) return;
           const chunk = frame.chunk ?? (frame.data as { chunk?: string } | undefined)?.chunk ?? '';
           setTerminalFrames((prev) =>
             boundFrames([

@@ -195,7 +195,7 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
     });
   };
   const startQueue = (daemon: Daemon, projectId: string) =>
-    daemon.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+    daemon.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
   const reviewLedgerModels = (daemon: Daemon) =>
     (
       daemon.db
@@ -203,10 +203,10 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
         .prepare("SELECT model FROM cost_ledger WHERE phase = 'review' ORDER BY recorded_at, rowid")
         .all() as { model: string }[]
     ).map((row) => row.model);
-  const retry = (daemon: Daemon, taskId: string) =>
+  const retry = (daemon: Daemon, projectId: string, taskId: string) =>
     daemon.app.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectId}/run/resolve`,
       payload: { action: 'retry', taskId },
     });
 
@@ -312,7 +312,7 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
     daemons.splice(0);
 
     const second = await daemonFor(dbPath, root, failFirstReview, events);
-    expect((await retry(second.daemon, 'A1')).statusCode).toBe(200);
+    expect((await retry(second.daemon, projectId, 'A1')).statusCode).toBe(200);
     expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
 
     expect(events).toEqual([
@@ -350,7 +350,7 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
     expect((await coordinator.waitForCompletion()).state).toBe('halted');
 
     expect((await editReviewModel(daemon, original.id, 'review-v2')).statusCode).toBe(200);
-    expect((await retry(daemon, 'A1')).statusCode).toBe(200);
+    expect((await retry(daemon, projectId, 'A1')).statusCode).toBe(200);
     expect((await coordinator.waitForCompletion()).state).toBe('completed');
 
     expect(events.at(-1)).toBe(`A1:review:${original.review.model}`);
@@ -399,7 +399,7 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
     expect(reassigned.statusCode).toBe(200);
     expect(queue.list(projectId)[0]?.pipelineSnapshot).toBeUndefined();
 
-    expect((await retry(daemon, 'A1')).statusCode).toBe(200);
+    expect((await retry(daemon, projectId, 'A1')).statusCode).toBe(200);
     expect((await coordinator.waitForCompletion()).state).toBe('completed');
 
     expect(events.at(-1)).toBe('A1:review:review-other');
@@ -445,13 +445,16 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
     expect(halt.reason).toBe('REWORK_CAP_EXCEEDED');
     expect(halt.message).toContain('(1/1 failed review rounds)');
     expect(halt).toMatchObject({ failedRounds: 1, maxReworkRounds: 1 });
-    const status = await daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' });
+    const status = await daemon.app.inject({
+      method: 'GET',
+      url: `/api/projects/${projectId}/run/halt`,
+    });
     expect(status.json().data.currentHalt).toMatchObject({ failedRounds: 1, maxReworkRounds: 1 });
 
     // Raising the live pipeline does not reach the capped task: a retry halts again, now on the
     // coordinator's own decision, with the snapshot's counts.
     expect((await setRounds(daemon, defaultPipeline(daemon).id, 7)).statusCode).toBe(200);
-    expect((await retry(daemon, 'A1')).statusCode).toBe(200);
+    expect((await retry(daemon, projectId, 'A1')).statusCode).toBe(200);
     expect((await coordinator.waitForCompletion()).state).toBe('halted');
     expect(phases(events)).toEqual(['A1:implement', 'A1:review']);
     expect(daemon.haltSupervisor!.currentHalt).toMatchObject({

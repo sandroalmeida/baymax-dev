@@ -168,8 +168,8 @@ export function TerminalConsole({
         const fitAddon = new FitAddon();
         term.loadAddon(fitAddon);
 
-        // Clear fallback content and open terminal in container
-        containerRef.current.innerHTML = '';
+        // The container holds nothing React renders, so xterm may own it: clearing React's own
+        // nodes here made React's later removal of the fallback throw and unmount the app.
         term.open(containerRef.current);
 
         try {
@@ -422,13 +422,15 @@ export function TerminalConsole({
 
       {/* Terminal Canvas Container */}
       <div className="terminal-screen" data-testid="terminal-screen">
-        <div ref={containerRef} className="terminal-viewport" data-testid="terminal-viewport">
+        <div className="terminal-viewport" data-testid="terminal-viewport">
           {/* Fallback view rendered during SSR or before xterm canvas initializes */}
           {!isClient && (
             <pre className="terminal-fallback-buffer" data-testid="terminal-fallback-buffer">
               {fallbackPreview}
             </pre>
           )}
+          {/* xterm's own element: React renders nothing inside it. */}
+          <div ref={containerRef} className="terminal-canvas" data-testid="terminal-canvas" />
         </div>
       </div>
     </div>

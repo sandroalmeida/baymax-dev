@@ -466,10 +466,14 @@ describe('Halt resolution against the server run (#M6.2·3)', () => {
           status: 409,
         }),
     );
-    const outcome = await submitHaltResolution({ action: 'retry' }, fetchImpl as typeof fetch);
+    const outcome = await submitHaltResolution(
+      'p1',
+      { action: 'retry' },
+      fetchImpl as typeof fetch,
+    );
     expect(outcome).toEqual({ ok: false, message: 'No halted queue run to resolve' });
     expect(fetchImpl).toHaveBeenCalledWith(
-      '/api/queue/resolve',
+      '/api/projects/p1/run/resolve',
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ action: 'retry' }) }),
     );
   });
@@ -481,6 +485,7 @@ describe('Halt resolution against the server run (#M6.2·3)', () => {
         new Response(JSON.stringify({ data: { message: 'resumed', run } }), { status: 200 }),
     );
     const outcome = await submitHaltResolution(
+      'p1',
       { action: 'clarify', answers: ['SQLite'] },
       fetchImpl as typeof fetch,
     );
@@ -491,7 +496,11 @@ describe('Halt resolution against the server run (#M6.2·3)', () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error('connection refused');
     });
-    const outcome = await submitHaltResolution({ action: 'abort' }, fetchImpl as typeof fetch);
+    const outcome = await submitHaltResolution(
+      'p1',
+      { action: 'abort' },
+      fetchImpl as typeof fetch,
+    );
     expect(outcome.ok).toBe(false);
     expect(outcome.message).toContain('connection refused');
   });
@@ -828,8 +837,10 @@ describe('Reply to the agent from the halt modal (#M8.4·2)', () => {
 
       fireEvent.change(field, { target: { value: 'Drop it.' } });
       fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
-      await waitFor(() => expect(daemon.bodies['POST /api/queue/resolve']).toHaveLength(1));
-      expect(daemon.bodies['POST /api/queue/resolve']![0]).toEqual({
+      await waitFor(() =>
+        expect(daemon.bodies['POST /api/projects/p1/run/resolve']).toHaveLength(1),
+      );
+      expect(daemon.bodies['POST /api/projects/p1/run/resolve']![0]).toEqual({
         action: 'reply',
         taskId: TASK,
         reply: 'Drop it.',

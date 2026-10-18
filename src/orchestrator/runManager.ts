@@ -79,6 +79,29 @@ export class RunManager {
     return coordinator;
   }
 
+  /**
+   * The coordinator holding this project's run (under way or ended), or null when the project has
+   * none. Never makes a coordinator: only a start does, so a control cannot create a run.
+   */
+  runOf(projectId: string): DrainCoordinator | null {
+    const holds = (coordinator: DrainCoordinator | undefined): coordinator is DrainCoordinator =>
+      coordinator?.getStatus().projectId === projectId;
+    if (this.options.single) return holds(this.options.single) ? this.options.single : null;
+    const mapped = this.byProject.get(projectId);
+    if (holds(mapped)) return mapped;
+    return this.coordinators.find(holds) ?? null;
+  }
+
+  /** The coordinator of each project that has a run, one per project. */
+  runs(): DrainCoordinator[] {
+    const projectIds = new Set(
+      this.coordinators
+        .map((coordinator) => coordinator.getStatus().projectId)
+        .filter((projectId): projectId is string => Boolean(projectId)),
+    );
+    return [...projectIds].map((projectId) => this.runOf(projectId)!);
+  }
+
   /** The coordinator whose run is under way for this project (or being started), if any. */
   runningCoordinatorFor(projectId: string): DrainCoordinator | null {
     return (

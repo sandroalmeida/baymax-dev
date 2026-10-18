@@ -131,7 +131,7 @@ describe('one queue run per repository (M10.3·3)', () => {
       expect(response.statusCode, response.body).toBe(201);
     };
     const start = (projectId: string) =>
-      inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+      inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
     /** Holds this task's refine on this daemon. */
     const held = (id: string) => {
       const gate = hold(id);
@@ -165,9 +165,9 @@ describe('one queue run per repository (M10.3·3)', () => {
     expect(refused.json().error.message).toBe(
       `A queue run is already active for project "repo-a" (${a})`,
     );
-    // The project-free routes still show the run under way.
+    // The first project's run is still under way.
     expect(
-      (await d.inject({ method: 'GET', url: '/api/queue/execution' })).json().data,
+      (await d.inject({ method: 'GET', url: `/api/projects/${a}/run` })).json().data,
     ).toMatchObject({ state: 'running', projectId: a });
     gate.release();
     await d.api.runManager!.coordinatorFor(a).waitForCompletion();
@@ -347,7 +347,7 @@ describe('one queue run per repository (M10.3·3)', () => {
     const gate = d.held('A1');
     await d.start(a);
     await gate.entered;
-    await d.inject({ method: 'POST', url: '/api/queue/pause' });
+    await d.inject({ method: 'POST', url: `/api/projects/${a}/run/pause` });
     expect(d.statusOf(a).state).toBe('paused');
 
     const locked = await d.start('alias');
@@ -355,7 +355,7 @@ describe('one queue run per repository (M10.3·3)', () => {
     expect(locked.json().error.message).toBe(
       `Repository ${rootA} is held by the queue run of project "repo-a" (${a})`,
     );
-    await d.inject({ method: 'POST', url: '/api/queue/resume' });
+    await d.inject({ method: 'POST', url: `/api/projects/${a}/run/resume` });
     gate.release();
   }, 30_000);
 

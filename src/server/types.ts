@@ -193,4 +193,8 @@ export interface TerminalClientMessage {
   type?: 'subscribe' | 'unsubscribe' | 'ping' | string;
   processId?: string;
   taskId?: string;
+  /** Keeps only frames of this project (a frame naming no project still passes). */
+  projectId?: string;
+  /** Keeps only frames of this run (a frame naming no run still passes). */
+  runId?: string;
 }

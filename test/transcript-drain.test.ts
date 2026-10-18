@@ -238,8 +238,7 @@ describe('Transcripts written by a queue run (M8.1·3)', () => {
     const start = async () => {
       const started = await daemon!.app.inject({
         method: 'POST',
-        url: '/api/queue/start',
-        payload: { projectId },
+        url: `/api/projects/${projectId}/run/start`,
       });
       expect(started.statusCode).toBe(202);
     };

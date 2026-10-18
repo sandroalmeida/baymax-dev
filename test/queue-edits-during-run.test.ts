@@ -159,8 +159,7 @@ describe('editing the running queue (M10.2·5)', () => {
     const queue = queueOf(inject, projectId);
     expect((await stage(['A1', 'A2'])).statusCode).toBe(201);
     expect(
-      (await inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } }))
-        .statusCode,
+      (await inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` })).statusCode,
     ).toBe(202);
     await refining;
 
@@ -194,7 +193,7 @@ describe('editing the running queue (M10.2·5)', () => {
     const projectId = await registered(inject, root);
     const queue = queueOf(inject, projectId);
     expect((await stageOn(inject, projectId)(['A1', 'A2', 'A3'])).statusCode).toBe(201);
-    await inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+    await inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
     await refining;
     const [a1, a2, a3] = await queue();
 
@@ -241,7 +240,7 @@ describe('editing the running queue (M10.2·5)', () => {
     const first = await daemonFor(root, dbPath, events, 'A1');
     const projectId = await registered(first.inject, root);
     expect((await stageOn(first.inject, projectId)(['A1', 'A2'])).statusCode).toBe(201);
-    await first.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+    await first.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
     await first.refining;
     // The daemon stops mid-phase; the run comes back halted as DAEMON_STOPPED.
     const stopping = first.daemon.stop();
@@ -249,8 +248,9 @@ describe('editing the running queue (M10.2·5)', () => {
     await stopping;
 
     const second = await daemonFor(root, dbPath, events);
-    const status = (await second.inject({ method: 'GET', url: '/api/queue/execution' })).json()
-      .data;
+    const status = (
+      await second.inject({ method: 'GET', url: `/api/projects/${projectId}/run` })
+    ).json().data;
     expect(status).toMatchObject({ state: 'halted', projectId, taskId: 'A1' });
     // While halted, the owner adds A3 ahead of A2 and removes A2.
     const queue = queueOf(second.inject, projectId);
@@ -269,7 +269,7 @@ describe('editing the running queue (M10.2·5)', () => {
     const before = events.length;
     const retried = await second.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectId}/run/resolve`,
       payload: { action: 'retry' },
     });
     expect(retried.statusCode).toBe(200);

@@ -237,6 +237,30 @@ describe('Implementation Phase Runner', () => {
     expect(result.error).toContain('Harness process failed with exit code 2');
   });
 
+  it('halts with USAGE_LIMIT_REACHED when the failed run names a usage limit (M10.3·5)', async () => {
+    const taskPath = await createSampleTask('task-impl-usage.html', 'Ready');
+    vi.spyOn(gitModule, 'execGit').mockResolvedValue({ stdout: 'commit-sha-123456\n', stderr: '' });
+    const result = await runImplementationPhase({
+      taskFilePath: taskPath,
+      adapter: {
+        kind: 'codex',
+        name: 'Mock Codex',
+        execute: vi.fn().mockResolvedValue({
+          exitCode: 1,
+          stdout: '',
+          stderr: "You've hit your usage limit. Try again later.",
+          durationMs: 5,
+        }),
+      },
+      workingDirectory: tempDir,
+      stageConfig: { harness: 'codex', model: 'gpt' },
+    });
+    expect(result.haltReason).toBe('USAGE_LIMIT_REACHED');
+    expect(result.error).toBe(
+      "The codex account reached a usage limit: You've hit your usage limit. Try again later.",
+    );
+  });
+
   it('halts with HARNESS_EXECUTION_FAILED when harness throws an unexpected exception', async () => {
     const taskPath = await createSampleTask('task-impl-5.html', 'Ready');
 

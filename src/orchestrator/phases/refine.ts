@@ -30,6 +30,7 @@ import type {
   RefinementPhaseOptions,
   RefinementPhaseResult,
 } from '../types.js';
+import { failedExitHalt } from '../usageLimit.js';
 
 export const SUPPORTED_HARNESSES = ['claude', 'claude-code', 'codex', 'opencode', 'homelab', 'agy'];
 
@@ -259,12 +260,15 @@ export async function runRefinementPhase(
         success: false,
         taskStatus: postDecision.taskStatus,
         shouldHalt: true,
-        haltReason: 'HARNESS_EXECUTION_FAILED',
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,
         durationMs,
-        error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ...failedExitHalt(
+          executionResult.failure,
+          options.stageConfig?.harness,
+          `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ),
       },
       report,
       invalidOutcome,

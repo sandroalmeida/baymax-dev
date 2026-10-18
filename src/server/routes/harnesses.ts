@@ -4,7 +4,7 @@ import { probeAllHomeLabServers } from '../../supervisor/homelabProbe.js';
 import { z } from 'zod';
 import { HarnessModelStore } from '../../db/harnessModels.js';
 import { SUPPORTED_HARNESSES, UnsupportedHarnessError } from '../../orchestrator/phases/refine.js';
-import { HomeLabServerStore } from '../../db/homeLabServers.js';
+import { HomeLabServerStore, MAX_CONCURRENT_PHASES_LIMIT } from '../../db/homeLabServers.js';
 import {
   getModelCatalog,
   refreshModelCatalog,
@@ -73,6 +73,7 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       id: z.string().optional(),
       name: z.string().min(1),
       url: z.string().url(),
+      maxConcurrentPhases: z.number().int().min(1).max(MAX_CONCURRENT_PHASES_LIMIT).optional(),
     })
     .strict();
   const saveServer =
@@ -82,7 +83,9 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       const parsed = serverSchema.safeParse(request.body);
       if (!parsed.success || (!create && parsed.data.id !== undefined))
         return reply.status(400).send({
-          error: { message: 'Expected a server name and HTTP(S) URL; IDs cannot be edited' },
+          error: {
+            message: `Expected a server name, an HTTP(S) URL and, optionally, concurrent phases from 1 to ${MAX_CONCURRENT_PHASES_LIMIT}; IDs cannot be edited`,
+          },
         });
       try {
         const store = new HomeLabServerStore(app.db.getDatabase());
@@ -91,6 +94,7 @@ export const harnessesRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
           parsed.data.name,
           parsed.data.url,
           create,
+          parsed.data.maxConcurrentPhases,
         );
         return reply.status(create ? 201 : 200).send({ data: server });
       } catch (error) {

@@ -4,7 +4,7 @@ import type { QueueExecutionState } from './components/QueueControls.js';
 /** How often the cockpit refreshes the server run while it is active. */
 export const RUN_POLL_INTERVAL_MS = 2_000;
 
-/** `GET /api/queue/execution`: the daemon's queue run, the only source of run progress. */
+/** `GET /api/projects/:id/run`: a project's queue run, the only source of run progress. */
 export interface ServerRunStatus {
   runId: string | null;
   state: 'idle' | 'running' | 'paused' | 'halted' | 'completed' | 'aborted';
@@ -17,7 +17,7 @@ export interface ServerRunStatus {
   haltReason?: string | null;
 }
 
-/** `GET /api/queue/halt-status`: the halt holding the run, if any. */
+/** `GET /api/projects/:id/run/halt`: the halt holding the run, if any. */
 export interface ServerHalt {
   taskId?: string;
   reason: string;
@@ -39,8 +39,34 @@ export interface ServerHalt {
 }
 
 export interface ServerRunSnapshot {
+  /** The selected project's run (idle when it has none) and its halt. */
   run: ServerRunStatus;
   halt: ServerHalt | null;
+  /**
+   * A run under way in any project, with its halt, from `GET /api/runs`: the selected project's
+   * when it has one under way, else the first other.
+   */
+  underWay: { run: ServerRunStatus; halt: ServerHalt | null } | null;
+}
+
+/** The run routes of one project. */
+export function projectRunPath(projectId: string, action?: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/run${action ? `/${action}` : ''}`;
+}
+
+const UNDER_WAY = new Set<ServerRunStatus['state']>(['running', 'paused', 'halted']);
+
+/** A project that has no run yet: nothing to show but idle. */
+function idleRun(projectId: string | null): ServerRunStatus {
+  return {
+    runId: null,
+    state: 'idle',
+    projectId,
+    taskId: null,
+    phase: null,
+    completedTasks: 0,
+    message: null,
+  };
 }
 
 const SERVER_PHASES = new Set<CockpitLifecyclePhase>([
@@ -72,21 +98,41 @@ async function errorMessage(response: Response): Promise<string> {
   }
 }
 
-/** Loads the run and its halt together, so the cockpit never shows one without the other. */
+/**
+ * Loads the selected project's run and its halt together, so the cockpit never shows one without
+ * the other, and the runs of every project, so a run under way elsewhere still shows.
+ */
 export async function fetchRunSnapshot(
   fetchImpl: typeof fetch,
+  projectId: string | null,
   signal?: AbortSignal,
 ): Promise<ServerRunSnapshot> {
-  const [execution, haltStatus] = await Promise.all([
-    fetchImpl('/api/queue/execution', { signal }),
-    fetchImpl('/api/queue/halt-status', { signal }),
+  const [runs, execution, haltStatus] = await Promise.all([
+    fetchImpl('/api/runs', { signal }),
+    projectId ? fetchImpl(projectRunPath(projectId), { signal }) : null,
+    projectId ? fetchImpl(projectRunPath(projectId, 'halt'), { signal }) : null,
   ]);
-  if (!execution.ok) throw new Error(await errorMessage(execution));
-  if (!haltStatus.ok) throw new Error(await errorMessage(haltStatus));
-  const run = ((await execution.json()) as { data: ServerRunStatus }).data;
-  const halt = ((await haltStatus.json()) as { data: { currentHalt: ServerHalt | null } }).data
-    .currentHalt;
-  return { run, halt };
+  if (!runs.ok) throw new Error(await errorMessage(runs));
+  // A 404 from a known project's run is "no run yet"; any other failure is shown.
+  const noRun = (response: Response | null) => !response || response.status === 404;
+  if (execution && !execution.ok && !noRun(execution))
+    throw new Error(await errorMessage(execution));
+  if (haltStatus && !haltStatus.ok && !noRun(haltStatus))
+    throw new Error(await errorMessage(haltStatus));
+  const run =
+    execution && execution.ok
+      ? ((await execution.json()) as { data: ServerRunStatus }).data
+      : idleRun(projectId);
+  const halt =
+    haltStatus && haltStatus.ok
+      ? ((await haltStatus.json()) as { data: { currentHalt: ServerHalt | null } }).data.currentHalt
+      : null;
+  const all = (
+    (await runs.json()) as { data: Array<{ run: ServerRunStatus; halt: ServerHalt | null }> }
+  ).data;
+  const active = all.filter((entry) => UNDER_WAY.has(entry.run.state));
+  const underWay = active.find((entry) => entry.run.projectId === projectId) ?? active[0] ?? null;
+  return { run, halt, underWay };
 }
 
 /**
@@ -121,11 +167,7 @@ export async function requestServerStart(
   fetchImpl: typeof fetch,
 ): Promise<{ ok: true } | { ok: false; message: string; skills?: string[] }> {
   try {
-    const response = await fetchImpl('/api/queue/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectId }),
-    });
+    const response = await fetchImpl(projectRunPath(projectId, 'start'), { method: 'POST' });
     if (!response.ok) {
       const refusal = await startRefusal(response);
       return { ok: false, ...refusal };

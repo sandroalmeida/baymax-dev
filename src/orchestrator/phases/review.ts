@@ -21,6 +21,7 @@ import { resolveHarnessAdapter } from './refine.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
 import { requireRepositoryDirectory } from '../repository.js';
 import type { ReviewPhaseOptions, ReviewPhaseResult } from '../types.js';
+import { failedExitHalt } from '../usageLimit.js';
 
 /**
  * Builds the canonical review prompt for the target task document.
@@ -161,12 +162,15 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
         success: false,
         taskStatus: initialDecision.taskStatus,
         shouldHalt: true,
-        haltReason: 'HARNESS_EXECUTION_FAILED',
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,
         durationMs,
-        error: `Review harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ...failedExitHalt(
+          executionResult.failure,
+          options.stageConfig?.harness,
+          `Review harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ),
       },
       report,
       invalidOutcome,

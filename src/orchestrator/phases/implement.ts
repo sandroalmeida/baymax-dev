@@ -19,6 +19,7 @@ import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
 import { requireRepositoryDirectory } from '../repository.js';
 import type { ImplementationPhaseOptions, ImplementationPhaseResult } from '../types.js';
+import { failedExitHalt } from '../usageLimit.js';
 
 /**
  * Builds the canonical implementation prompt for the target task document.
@@ -174,13 +175,16 @@ export async function runImplementationPhase(
         success: false,
         taskStatus: initialDecision.taskStatus,
         shouldHalt: true,
-        haltReason: 'HARNESS_EXECUTION_FAILED',
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,
         durationMs,
         initialCommitSha,
-        error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ...failedExitHalt(
+          executionResult.failure,
+          options.stageConfig?.harness,
+          `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ),
       },
       report,
       invalidOutcome,

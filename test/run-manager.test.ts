@@ -272,6 +272,63 @@ describe('one queue run per repository (M10.3·3)', () => {
     );
   }, 30_000);
 
+  it("says, before a start, whether it would be refused, in the refused start's words (M10.3·6)", async () => {
+    const { rootA, rootB, dbPath } = await world();
+    const d = await daemonFor(dbPath, ['A1']);
+    const db = d.api.db!.getDatabase();
+    new SettingsStore(db).setMaxRunningProjects(2);
+    const a = await d.register(rootA);
+    const aliasId = 'alias';
+    db.prepare('INSERT INTO projects (id, name, path) VALUES (?, ?, ?)').run(
+      aliasId,
+      'alias',
+      `${rootA}/.`,
+    );
+    const b = await d.register(rootB);
+    await d.stage(a, 'A1');
+    await d.stage(b, 'B1');
+    const availability = async (projectId: string) => {
+      const response = await d.inject({
+        method: 'GET',
+        url: `/api/projects/${projectId}/run/availability`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().data as { canStart: boolean; reason: string | null };
+    };
+
+    // Nothing under way: any project may start, and asking makes no coordinator.
+    const before = d.api.runManager!.coordinators.length;
+    expect(await availability(b)).toEqual({ canStart: true, reason: null });
+    expect(d.api.runManager!.coordinators.length).toBe(before);
+
+    // A halts on its first phase and keeps its repository and a slot.
+    expect((await d.start(a)).statusCode).toBe(202);
+    await d.api.runManager!.runOf(a)!.waitForCompletion();
+    expect(await availability(a)).toEqual({ canStart: false, reason: null });
+    // Below the limit, another repository may start.
+    expect(await availability(b)).toEqual({ canStart: true, reason: null });
+    // The held repository: the same sentence a refused start gives.
+    const locked = await availability(aliasId);
+    expect(locked.canStart).toBe(false);
+    expect(locked.reason).toBe((await d.start(aliasId)).json().error.message);
+    expect(locked.reason).toBe(
+      `Repository ${rootA} is held by the queue run of project "repo-a" (${a})`,
+    );
+
+    // At the limit: the same sentence again.
+    new SettingsStore(db).setMaxRunningProjects(1);
+    const full = await availability(b);
+    expect(full.canStart).toBe(false);
+    expect(full.reason).toBe((await d.start(b)).json().error.message);
+    expect(full.reason).toBe(`A queue run is already active for project "repo-a" (${a})`);
+
+    const unknown = await d.inject({
+      method: 'GET',
+      url: '/api/projects/missing/run/availability',
+    });
+    expect(unknown.statusCode).toBe(404);
+  }, 30_000);
+
   it('restores every unfinished run after a restart', async () => {
     const { rootA, rootB, dbPath } = await world();
     const first = await daemonFor(dbPath);

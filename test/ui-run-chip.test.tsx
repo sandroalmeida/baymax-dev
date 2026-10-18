@@ -66,7 +66,7 @@ describe('the running queue kept in view while another project is selected (M10.
       'Project One is running. Start waits until that run ends.',
     );
     fireEvent.click(start);
-    expect(daemon.calls).not.toContain('POST /api/queue/start');
+    expect(daemon.calls.filter((call) => call.endsWith('/run/start'))).toEqual([]);
   });
 
   it('pauses, resumes and aborts the run from another project', async () => {
@@ -75,18 +75,18 @@ describe('the running queue kept in view while another project is selected (M10.
 
     fireEvent.click(await screen.findByTestId('run-chip-pause'));
     await waitFor(() => expect(screen.getByTestId('run-chip-state').textContent).toBe('Paused'));
-    expect(daemon.calls).toContain('POST /api/queue/pause');
+    expect(daemon.calls).toContain('POST /api/projects/p1/run/pause');
 
     fireEvent.click(screen.getByTestId('run-chip-resume'));
     await waitFor(() => expect(screen.getByTestId('run-chip-state').textContent).toBe('Running'));
-    expect(daemon.calls).toContain('POST /api/queue/resume');
+    expect(daemon.calls).toContain('POST /api/projects/p1/run/resume');
 
     // Abort asks for a second click, then ends the run.
     fireEvent.click(screen.getByTestId('run-chip-abort'));
-    expect(daemon.calls).not.toContain('POST /api/queue/resolve');
+    expect(daemon.calls).not.toContain('POST /api/projects/p1/run/resolve');
     fireEvent.click(screen.getByTestId('run-chip-abort-confirm'));
     await waitFor(() => expect(screen.queryByTestId('run-chip')).toBeNull());
-    expect(daemon.bodies['POST /api/queue/resolve']).toEqual([
+    expect(daemon.bodies['POST /api/projects/p1/run/resolve']).toEqual([
       { action: 'abort', note: 'Aborted from the run chip' },
     ]);
     expect(daemon.activeProjectId).toBe('p2');

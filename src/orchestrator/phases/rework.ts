@@ -19,6 +19,7 @@ import { resolveHarnessAdapter } from './refine.js';
 import { execGit } from '../../catalog/git.js';
 import { requireRepositoryDirectory } from '../repository.js';
 import type { ReworkPhaseOptions, ReworkPhaseResult } from '../types.js';
+import { failedExitHalt } from '../usageLimit.js';
 
 /**
  * Builds the canonical rework prompt for the target task document.
@@ -176,13 +177,16 @@ export async function runReworkPhase(options: ReworkPhaseOptions): Promise<Rewor
         success: false,
         taskStatus: initialDecision.taskStatus,
         shouldHalt: true,
-        haltReason: 'HARNESS_EXECUTION_FAILED',
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,
         stderr: executionResult.stderr,
         durationMs,
         initialCommitSha,
-        error: `Rework harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ...failedExitHalt(
+          executionResult.failure,
+          options.stageConfig?.harness,
+          `Rework harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,
+        ),
       },
       report,
       invalidOutcome,

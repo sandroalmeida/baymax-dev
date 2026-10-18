@@ -139,17 +139,18 @@ describe('the project selection during a queue run (M10.2·3)', () => {
   it('lets the owner select another project and edit its queue while the run goes on', async () => {
     const { first, firstId, secondId, cwds, refining, inject, stage, queue } = await setup();
     expect(
-      (await inject({ method: 'POST', url: '/api/queue/start', payload: { projectId: firstId } }))
-        .statusCode,
+      (await inject({ method: 'POST', url: `/api/projects/${firstId}/run/start` })).statusCode,
     ).toBe(202);
     await refining;
-    const before = (await inject({ method: 'GET', url: '/api/queue/execution' })).json().data;
+    const before = (await inject({ method: 'GET', url: `/api/projects/${firstId}/run` })).json()
+      .data;
     expect(before).toMatchObject({ state: 'running', projectId: firstId, taskId: 'A1' });
 
     const activated = await inject({ method: 'POST', url: `/api/projects/${secondId}/activate` });
     expect(activated.statusCode).toBe(200);
     expect(activated.json().data).toMatchObject({ id: secondId, isActive: true });
-    const after = (await inject({ method: 'GET', url: '/api/queue/execution' })).json().data;
+    const after = (await inject({ method: 'GET', url: `/api/projects/${firstId}/run` })).json()
+      .data;
     expect(after).toMatchObject({
       state: 'running',
       projectId: firstId,
@@ -196,8 +197,7 @@ describe('the project selection during a queue run (M10.2·3)', () => {
   it('keeps the running task in place and refuses a second start, naming the run', async () => {
     const { firstId, secondId, refining, inject, queue } = await setup();
     expect(
-      (await inject({ method: 'POST', url: '/api/queue/start', payload: { projectId: firstId } }))
-        .statusCode,
+      (await inject({ method: 'POST', url: `/api/projects/${firstId}/run/start` })).statusCode,
     ).toBe(202);
     await refining;
     const running = await queue(firstId);
@@ -266,8 +266,7 @@ describe('the project selection during a queue run (M10.2·3)', () => {
 
     const secondStart = await inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: secondId },
+      url: `/api/projects/${secondId}/run/start`,
     });
     expect(secondStart.statusCode).toBe(409);
     expect(secondStart.json().error.message).toBe(

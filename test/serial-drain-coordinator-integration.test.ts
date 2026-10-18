@@ -268,16 +268,14 @@ describe('serial drain coordinator API', () => {
     const { firstId, secondId, events, maximumConcurrent } = await setup();
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     expect(
       (
         await daemon!.app.inject({
           method: 'POST',
-          url: '/api/queue/start',
-          payload: { projectId: firstId },
+          url: `/api/projects/${firstId}/run/start`,
         })
       ).statusCode,
     ).toBe(409);
@@ -304,7 +302,7 @@ describe('serial drain coordinator API', () => {
       'A2:review',
       'A2:finalize',
     ]);
-    const status = await daemon!.app.inject({ method: 'GET', url: '/api/queue/execution' });
+    const status = await daemon!.app.inject({ method: 'GET', url: `/api/projects/${firstId}/run` });
     expect(status.json().data.state).toBe('completed');
     const other = await daemon!.app.inject({
       method: 'GET',
@@ -319,8 +317,7 @@ describe('serial drain coordinator API', () => {
       (
         await daemon!.app.inject({
           method: 'POST',
-          url: '/api/queue/start',
-          payload: { projectId: 'missing' },
+          url: '/api/projects/missing/run/start',
         })
       ).statusCode,
     ).toBe(404);
@@ -329,8 +326,7 @@ describe('serial drain coordinator API', () => {
       (
         await daemon!.app.inject({
           method: 'POST',
-          url: '/api/queue/start',
-          payload: { projectId: firstId },
+          url: `/api/projects/${firstId}/run/start`,
         })
       ).statusCode,
     ).toBe(409);
@@ -340,8 +336,7 @@ describe('serial drain coordinator API', () => {
       (
         await daemon!.app.inject({
           method: 'POST',
-          url: '/api/queue/start',
-          payload: { projectId: firstId },
+          url: `/api/projects/${firstId}/run/start`,
         })
       ).statusCode,
     ).toBe(409);
@@ -349,8 +344,7 @@ describe('serial drain coordinator API', () => {
     await fs.unlink(path.join(first.root, 'foreign.txt'));
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -366,8 +360,7 @@ describe('serial drain coordinator API', () => {
     git(first.root, ['commit', '-q', '-m', 'complete A1']);
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -394,8 +387,7 @@ describe('serial drain coordinator API', () => {
     expect(stage.statusCode).toBe(400);
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(409);
     expect(start.json().error.message).toContain('Task directory escapes');
@@ -406,8 +398,7 @@ describe('serial drain coordinator API', () => {
     const { first, firstId, events } = await setup(undefined, 'refine');
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -446,7 +437,7 @@ describe('serial drain coordinator API', () => {
 
     const retried = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${firstId}/run/resolve`,
       payload: { action: 'retry' },
     });
     expect(retried.statusCode).toBe(409);
@@ -468,8 +459,7 @@ describe('serial drain coordinator API', () => {
     git(second.root, ['commit', '-q', '-m', 'external task']);
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -483,8 +473,7 @@ describe('serial drain coordinator API', () => {
     const { firstId, events } = await setup(undefined, undefined, undefined, undefined, 'refine');
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -505,8 +494,7 @@ describe('serial drain coordinator API', () => {
     );
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -531,8 +519,7 @@ describe('serial drain coordinator API', () => {
     );
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -611,8 +598,7 @@ describe('serial drain coordinator API', () => {
 
     const start = await daemon.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId },
+      url: `/api/projects/${projectId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator.waitForCompletion();
@@ -639,8 +625,7 @@ describe('serial drain coordinator API', () => {
     );
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -658,8 +643,7 @@ describe('serial drain coordinator API', () => {
       const head = git(first.root, ['rev-parse', 'HEAD']).toString();
       const start = await daemon!.app.inject({
         method: 'POST',
-        url: '/api/queue/start',
-        payload: { projectId: firstId },
+        url: `/api/projects/${firstId}/run/start`,
       });
       expect(start.statusCode).toBe(202);
       const final = await coordinator!.waitForCompletion();
@@ -752,8 +736,7 @@ describe('serial drain coordinator API', () => {
     );
     const start = await daemon!.app.inject({
       method: 'POST',
-      url: '/api/queue/start',
-      payload: { projectId: firstId },
+      url: `/api/projects/${firstId}/run/start`,
     });
     expect(start.statusCode).toBe(202);
     const final = await coordinator!.waitForCompletion();
@@ -850,8 +833,12 @@ describe('serial drain coordinator API', () => {
         const halted = coordinator!.getStatus().state === 'halted';
         const response = await daemon!.app.inject(
           halted
-            ? { method: 'POST', url: '/api/queue/resolve', payload: { action: 'retry' } }
-            : { method: 'POST', url: '/api/queue/start', payload: { projectId } },
+            ? {
+                method: 'POST',
+                url: `/api/projects/${projectId}/run/resolve`,
+                payload: { action: 'retry' },
+              }
+            : { method: 'POST', url: `/api/projects/${projectId}/run/start` },
         );
         return { response, final: await coordinator!.waitForCompletion() };
       };

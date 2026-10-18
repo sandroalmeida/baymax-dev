@@ -61,9 +61,10 @@ describe('the running queue kept in view while another project is selected (M10.
 
     const start = (await screen.findByTestId('queue-start-btn')) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
-    expect(start.title).toBe('Project One is running; one run at a time');
+    // The daemon's own sentence, from the availability route (M10.3·6).
+    expect(start.title).toBe('A queue run is already active for project "Project One" (p1)');
     expect(screen.getByTestId('queue-start-blocked').textContent).toBe(
-      'Project One is running. Start waits until that run ends.',
+      'A queue run is already active for project "Project One" (p1)',
     );
     fireEvent.click(start);
     expect(daemon.calls.filter((call) => call.endsWith('/run/start'))).toEqual([]);

@@ -67,9 +67,9 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
     });
     const runs = manager;
     app.decorate('runManager', runs);
-    // The routes that name no project act on the run under way (M10.3·4 names the project).
+    // Not for run controls, which name their project: readers that need any coordinator's settings.
     app.decorate('drainCoordinator', { getter: () => runs.current() });
-    // A caller's stand-in coordinator may have no supervisor of its own: the routes get one anyway.
+    // A caller's stand-in coordinator may have no supervisor of its own: readers get one anyway.
     let fallback: HaltSupervisor | undefined;
     app.decorate('haltSupervisor', {
       getter: () =>

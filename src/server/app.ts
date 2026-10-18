@@ -19,6 +19,7 @@ import { uiRoutes } from './routes/ui.js';
 import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
 import { RunManager } from '../orchestrator/runManager.js';
+import { HomeLabSlots } from '../orchestrator/homeLabSlots.js';
 import { TerminalMultiplexer, terminalWsRoutes } from './ws/terminal.js';
 import type { ServerOptions } from './types.js';
 import { isDaemonOrigin, localAccessViolation } from './localAccess.js';
@@ -48,6 +49,8 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   let manager: RunManager | undefined;
   const db = options?.db;
   if (db) {
+    // One count of home-lab slots for every run, so two projects never overload a server.
+    const homeLabSlots = new HomeLabSlots();
     manager = new RunManager({
       db,
       ...(options.drainCoordinator ? { single: options.drainCoordinator } : {}),
@@ -56,6 +59,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
           db,
           ...(options.haltSupervisor ? { haltSupervisor: options.haltSupervisor } : {}),
           multiplexer,
+          homeLabSlots,
           homeLabProbe: options.modelDiscovery?.homelab,
           claudeConnections: new ClaudeConnectionRegistry(options.modelDiscovery?.claude),
           // The start check reads the folders align writes.

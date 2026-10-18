@@ -1,45 +1,44 @@
-import type { FastifyPluginAsync } from 'fastify';
-import { z } from 'zod';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { DrainResolveError, DrainStartError } from '../../orchestrator/drainCoordinator.js';
+import { lookupProjectRun } from '../runLookup.js';
 
-const startSchema = z.object({ projectId: z.string().trim().min(1) });
+type ProjectRequest = FastifyRequest<{ Params: { id: string } }>;
 
+const unavailable = {
+  error: {
+    code: 'DATABASE_UNAVAILABLE',
+    message: 'Queue execution is unavailable',
+    statusCode: 503,
+  },
+};
+
+// Every control names the project whose run it acts on; none falls back to an implicit run.
 export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
-  app.get('/api/queue/execution', async (_request, reply) => {
-    if (!app.drainCoordinator) {
-      return reply.status(503).send({
-        error: {
-          code: 'DATABASE_UNAVAILABLE',
-          message: 'Queue execution is unavailable',
-          statusCode: 503,
-        },
-      });
-    }
-    return reply.send({ data: app.drainCoordinator.getStatus() });
+  // A list, not a control: each project's run with its halt, so a client finds a run under way in a
+  // project it is not showing.
+  app.get('/api/runs', async (_request, reply) => {
+    if (!app.runManager) return reply.status(503).send(unavailable);
+    return reply.send({
+      data: app.runManager.runs().map((coordinator) => ({
+        run: coordinator.getStatus(),
+        halt: coordinator.haltSupervisor.currentHalt ?? null,
+      })),
+    });
   });
 
-  app.post('/api/queue/start', async (request, reply) => {
-    if (!app.drainCoordinator) {
-      return reply.status(503).send({
-        error: {
-          code: 'DATABASE_UNAVAILABLE',
-          message: 'Queue execution is unavailable',
-          statusCode: 503,
-        },
-      });
-    }
-    const parsed = startSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply
-        .status(400)
-        .send({ error: { code: 'BAD_REQUEST', message: parsed.error.message, statusCode: 400 } });
-    }
+  app.get('/api/projects/:id/run', async (request: ProjectRequest, reply) => {
+    const found = lookupProjectRun(app, request.params.id, 404);
+    if ('refusal' in found)
+      return reply.status(found.refusal.statusCode).send({ error: found.refusal });
+    return reply.send({ data: found.coordinator.getStatus() });
+  });
+
+  app.post('/api/projects/:id/run/start', async (request: ProjectRequest, reply) => {
+    if (!app.runManager) return reply.status(503).send(unavailable);
     try {
       // Through the run manager: the project's own coordinator, after the repository lock and
       // the limit on running projects.
-      const status = app.runManager
-        ? await app.runManager.start(parsed.data.projectId)
-        : await app.drainCoordinator.start(parsed.data.projectId);
+      const status = await app.runManager.start(request.params.id);
       return reply.status(202).send({ data: status });
     } catch (error) {
       const statusCode = error instanceof DrainStartError ? error.statusCode : 500;
@@ -66,19 +65,12 @@ export const queueExecutionRoutes: FastifyPluginAsync = async (app) => {
 
   // Pause takes effect at the next phase boundary; the running phase finishes and nothing is killed.
   for (const action of ['pause', 'resume'] as const) {
-    app.post(`/api/queue/${action}`, async (_request, reply) => {
-      if (!app.drainCoordinator) {
-        return reply.status(503).send({
-          error: {
-            code: 'DATABASE_UNAVAILABLE',
-            message: 'Queue execution is unavailable',
-            statusCode: 503,
-          },
-        });
-      }
+    app.post(`/api/projects/:id/run/${action}`, async (request: ProjectRequest, reply) => {
+      const found = lookupProjectRun(app, request.params.id, 409);
+      if ('refusal' in found)
+        return reply.status(found.refusal.statusCode).send({ error: found.refusal });
       try {
-        const status =
-          action === 'pause' ? app.drainCoordinator.pause() : app.drainCoordinator.resume();
+        const status = action === 'pause' ? found.coordinator.pause() : found.coordinator.resume();
         return reply.send({ data: status });
       } catch (error) {
         const statusCode = error instanceof DrainResolveError ? error.statusCode : 500;

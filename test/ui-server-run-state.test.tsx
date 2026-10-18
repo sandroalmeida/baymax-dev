@@ -73,19 +73,29 @@ function installServer(server: Server) {
     const url = String(input);
     const method = init?.method ?? 'GET';
     server.calls.push(`${method} ${url}`);
-    if (url === '/api/queue/execution') {
+    if (url === '/api/runs') {
       if (server.failSnapshot) return json({ error: { message: 'daemon unavailable' } }, 503);
-      return json({ data: server.run });
+      return json({
+        data: server.run.projectId ? [{ run: server.run, halt: server.halt }] : [],
+      });
     }
     if (url.endsWith('/activate') && method === 'POST') return json({ data: {} });
-    if (url === '/api/queue/halt-status')
-      return json({ data: { isHalted: Boolean(server.halt), currentHalt: server.halt } });
-    if (url === '/api/queue/start' && method === 'POST')
-      return json(server.start.body, server.start.status);
-    if (url === '/api/queue/resolve' && method === 'POST') {
-      server.halt = null;
-      server.run = { ...server.run, state: 'running', haltReason: null };
-      return json({ data: { message: 'resumed', run: server.run } });
+    // One run, held by the project `server.run` names; another project has none.
+    const runRoute = /^\/api\/projects\/([^/]+)\/run(?:\/(halt|start|resolve))?$/.exec(url);
+    if (runRoute) {
+      const [, project, action] = runRoute;
+      if (action === 'start' && method === 'POST')
+        return json(server.start.body, server.start.status);
+      if (server.run.projectId !== project)
+        return json({ error: { message: 'no run' } }, method === 'GET' ? 404 : 409);
+      if (!action) return json({ data: server.run });
+      if (action === 'halt')
+        return json({ data: { isHalted: Boolean(server.halt), currentHalt: server.halt } });
+      if (action === 'resolve' && method === 'POST') {
+        server.halt = null;
+        server.run = { ...server.run, state: 'running', haltReason: null };
+        return json({ data: { message: 'resumed', run: server.run } });
+      }
     }
     if (url.startsWith('/api/queue?projectId=p2'))
       return json({ data: { items: itemsFor(['B1'], 'Open') } });
@@ -207,7 +217,7 @@ describe('cockpit driven by server run state (#M6.3·1)', () => {
     renderApp();
     await waitFor(() => expect(screen.getByTestId('halt-resolve-retry-btn')).toBeTruthy());
     fireEvent.click(screen.getByTestId('halt-resolve-retry-btn'));
-    await waitFor(() => expect(server.calls).toContain('POST /api/queue/resolve'));
+    await waitFor(() => expect(server.calls).toContain('POST /api/projects/p1/run/resolve'));
     await waitFor(() => expect(screen.getByTestId('cockpit-status-running')).toBeTruthy());
     expect(activePhase()).toBe('stage-step-implement');
     expect(screen.getByTestId('cockpit-task-id').textContent).toContain('A1');
@@ -216,7 +226,7 @@ describe('cockpit driven by server run state (#M6.3·1)', () => {
   it('ignores a run that belongs to another project', async () => {
     server.run = { ...idle, state: 'running', projectId: 'other', taskId: 'A1', phase: 'review' };
     renderApp('queue');
-    await waitFor(() => expect(server.calls).toContain('GET /api/queue/execution'));
+    await waitFor(() => expect(server.calls).toContain('GET /api/runs'));
     await waitFor(() => expect(screen.getByTestId('queue-status-badge').textContent).toBe('Idle'));
   });
 
@@ -230,7 +240,7 @@ describe('cockpit driven by server run state (#M6.3·1)', () => {
     renderApp('queue');
     await waitFor(() => expect(screen.getAllByText('Task A1').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByTestId('queue-start-btn'));
-    await waitFor(() => expect(server.calls).toContain('POST /api/queue/start'));
+    await waitFor(() => expect(server.calls).toContain('POST /api/projects/p1/run/start'));
     await waitFor(() =>
       expect(screen.getByText(/Queue preflight failed: Git working tree/)).toBeTruthy(),
     );
@@ -242,12 +252,12 @@ describe('cockpit driven by server run state (#M6.3·1)', () => {
     await waitFor(() => expect(screen.getAllByText('Task A1').length).toBeGreaterThan(0));
     server.run = { ...idle, state: 'running', projectId: 'p1', taskId: 'A1', phase: 'refine' };
     fireEvent.click(screen.getByTestId('queue-start-btn'));
-    await waitFor(() => expect(server.calls).toContain('POST /api/queue/start'));
+    await waitFor(() => expect(server.calls).toContain('POST /api/projects/p1/run/start'));
     await waitFor(() =>
       expect(screen.getByTestId('queue-status-badge').textContent).toContain('Running'),
     );
-    const startIndex = server.calls.indexOf('POST /api/queue/start');
-    expect(server.calls.slice(startIndex + 1)).toContain('GET /api/queue/execution');
+    const startIndex = server.calls.indexOf('POST /api/projects/p1/run/start');
+    expect(server.calls.slice(startIndex + 1)).toContain('GET /api/runs');
 
     server.run = {
       ...server.run,
@@ -267,7 +277,7 @@ describe('cockpit driven by server run state (#M6.3·1)', () => {
   it('a new run shows no leftover QA from the completed run before it', async () => {
     server.run = { ...idle, runId: 'r1', state: 'completed', projectId: 'p1', completedTasks: 2 };
     renderApp();
-    await waitFor(() => expect(server.calls).toContain('GET /api/queue/execution'));
+    await waitFor(() => expect(server.calls).toContain('GET /api/runs'));
     // A completed run names no task, so the header is on standby rather than showing QA.
     await waitFor(() => expect(screen.getByTestId('cockpit-header-standby')).toBeTruthy());
 
@@ -294,7 +304,7 @@ describe('cockpit driven by server run state (#M6.3·1)', () => {
   it('switching to a project with no run shows no leftover QA', async () => {
     server.run = { ...idle, runId: 'r1', state: 'completed', projectId: 'p1', completedTasks: 2 };
     renderApp();
-    await waitFor(() => expect(server.calls).toContain('GET /api/queue/execution'));
+    await waitFor(() => expect(server.calls).toContain('GET /api/runs'));
     await waitFor(() => expect(screen.getByTestId('cockpit-header-standby')).toBeTruthy());
     fireEvent.change(screen.getByTestId('project-selector'), { target: { value: 'p2' } });
     await waitFor(() => expect(server.calls).toContain('GET /api/queue?projectId=p2'));

@@ -8,6 +8,10 @@ export interface TerminalFrame<T = unknown> {
   taskId?: string;
   /** The harness execution an output frame belongs to. */
   executionId?: string;
+  /** The project of the run that sent the frame; unset outside a run. */
+  projectId?: string;
+  /** The run that sent the frame; unset outside a run. */
+  runId?: string;
   /** The frame's line number in that execution's transcript; absent when it is not a line of it. */
   seq?: number;
   chunk?: string;

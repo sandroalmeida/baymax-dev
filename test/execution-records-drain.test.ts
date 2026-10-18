@@ -232,8 +232,7 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     const run = async () => {
       const started = await daemon!.app.inject({
         method: 'POST',
-        url: '/api/queue/start',
-        payload: { projectId },
+        url: `/api/projects/${projectId}/run/start`,
       });
       expect(started.statusCode).toBe(202);
       const runId = started.json().data.runId as string;

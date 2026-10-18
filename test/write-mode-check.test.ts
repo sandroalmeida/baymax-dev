@@ -342,8 +342,9 @@ describe('a queue run starts only on stages that can write', () => {
       coordinator,
       events,
       taskFile: path.join(taskDir, 'A1.html'),
-      start: () => call('POST', '/api/queue/start', { projectId }),
-      resolve: (payload: object) => call('POST', '/api/queue/resolve', payload),
+      start: () =>
+        daemon.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` }),
+      resolve: (payload: object) => call('POST', `/api/projects/${projectId}/run/resolve`, payload),
       /** Sets the modes in the editor's way: one PUT of the pipeline. */
       setModes: async () => {
         const saved = await call('PUT', `/api/pipelines/${strong.id}`, {

@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Share agent capacity across concurrent runs</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Share agent capacity across concurrent runs</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-share-agent-capacity-across-runs.html"><code>task-share-agent-capacity-across-runs.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 24 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1006</span> / <span style="color:var(--bad)">−107</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Home-lab servers now have a capacity, <code>maxConcurrentPhases</code> (migration 029, default 1, set through
+       <code>POST/PUT /api/homelab/servers</code>). One <code>HomeLabSlots</code> count is shared by every coordinator in the daemon. A home-lab
+       phase takes a slot of its server just before its process starts. While it waits, its run status has <code>waitingFor</code>. An abort or a
+       stop cancels the wait. Separately, a harness that exits non-zero with text naming a usage limit now halts its own run as the new
+       <code>USAGE_LIMIT_REACHED</code>, with the limit in the message. The check is one helper applied in all five harness runners. Look hardest at
+       the slot wrapper in <code>drainCoordinator.ts</code> and at the pattern list.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>With #M10.3·3, two projects can drain at once. They share one Claude account and the same home-lab servers. Two phases on the same home-lab
+     model overload it, and a usage-limit failure showed only as a generic <code>HARNESS_EXECUTION_FAILED</code>.</p>
+  <ul>
+    <li>Since #M10.3·2 a halt already stops only its own run. What was missing was a reason that names the limit.</li>
+    <li>Nothing limited the phases one server runs at once. With the limit on running projects at 1 it never mattered, and at 2 it does.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-share-agent-capacity-across-runs.html"><code>task-share-agent-capacity-across-runs.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Two runs on one home-lab server ran their phases on it at the same time.</li>
+        <li>A usage-limit failure halted as <code>HARNESS_EXECUTION_FAILED</code> with the CLI's text, and no reason named the limit.</li>
+        <li>No server had a capacity.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Each server runs at most <code>maxConcurrentPhases</code> phases, counted across runs. Later phases wait in order, and the waiting run says so.</li>
+        <li>A matching failure halts that run as <code>USAGE_LIMIT_REACHED</code> (“The &lt;harness&gt; account reached a usage limit: …”), and other runs go on.</li>
+        <li>Capacity is stored per server and editable over the API.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/homeLabSlots.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>A per-key, first-come-first-served slot count. <code>acquire(key, limit, {signal, onWait})</code> resolves to an idempotent release.
+         A waiter is granted a slot already counted as in use, so a release cannot hand the same slot to two phases. A cancelled signal removes
+         the waiter, rejects with <code>SlotWaitCancelledError</code> and wakes the next waiter.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/homeLabSlots.ts:79</span></div>
+        <p><b>The hand-off is counted before the waiter runs</b></p>
+        <p><code>wake()</code> calls <code>take(key)</code> before it resolves the waiter, so the slot is counted before the waiter's code runs. A new <code>acquire</code> in between finds either the server full or the queue not empty, and waits. A cancel removes its waiter and wakes the next one. <code>grant</code> removes the abort listener, so a phase that has its slot is never cancelled out of it later. Release can be called twice safely, and it removes empty map entries. Changing the limiter to always grant made the one-phase and abort cases fail (2 failed, 2 passed), as the writeup says. I reproduced that in a scratch copy.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>The recording adapter's <code>execute</code> now runs inside <code>withHomeLabSlot(stageConfig, …)</code>. Of this file's +167/−88, all but +81/−2 (<code>git diff -w</code>) is that
+         body re-indented one level; its statements are unchanged. <code>homeLabSlotFor</code> keys a stage by its <code>server</code> parameter, else
+         the saved server with a matching endpoint, else the normalized endpoint. It uses the same rule as <code>resolveHarnessAdapter</code>, and the
+         limit is that server's <code>maxConcurrentPhases</code> (1 when none is saved). The coordinator takes an optional shared
+         <code>homeLabSlots</code> (its own otherwise), and <code>getStatus()</code> adds <code>waitingFor</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1977</span>  <span class="del">execute: async (prompt, cwd, options) =&gt; {</span>
+<span class="ln">1978</span>    const started = Date.now();</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1998</span>  <span class="add">execute: (prompt, cwd, options) =&gt;</span>
+<span class="ln">1999</span>  <span class="add">  this.withHomeLabSlot(stageConfig, async () =&gt; {</span>
+<span class="ln">…</span>
+<span class="ln">2126</span>  <span class="add">private async withHomeLabSlot&lt;T&gt;(stageConfig, run: () =&gt; Promise&lt;T&gt;): Promise&lt;T&gt; {</span>
+<span class="ln">2130</span>  <span class="add">  const slot = this.homeLabSlotFor(stageConfig);</span>
+<span class="ln">2131</span>  <span class="add">  if (!slot) return run();</span>
+<span class="ln">2134</span>  <span class="add">  release = await this.homeLabSlots.acquire(slot.key, slot.limit, {</span>
+<span class="ln">2135</span>  <span class="add">    signal: this.interruptController.signal,</span>
+<span class="ln">2136</span>  <span class="add">    onWait: (busy, limit) =&gt; { this.waitingFor = `Waiting for a free slot …`; },</span>
+<span class="ln">…</span>
+<span class="ln">2143</span>  <span class="add">  try { return await run(); } finally { release(); }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1999</span></div>
+        <p><b>The slot is taken at the right place</b></p>
+        <p>The wait runs inside the recording adapter, before the real adapter's <code>execute</code>. The time limit (<code>executeOptions.timeoutMs</code>) starts there and the execution record is written in <code>onInvocation</code> there, so the wait counts toward neither, as the spec asks. The release is in a <code>finally</code>, so a throw or a kill still gives the slot back. A reply turn uses the same stage parameters, taken from the pipeline snapshot (<code>prepareReply</code>, line 1206), so it waits on the same server's slots. The suite does not cover two of the spec's clauses, so I checked them with throwaway tests in a scratch copy:</p>
+        <ul>
+          <li>A daemon stop while B waits: B's phase never starts, and B is left halted with <code>DAEMON_STOPPED</code>.</li>
+          <li>A pause while B waits: the status shows <code>paused</code> and keeps <code>waitingFor</code>. B's refine runs once A frees the slot, and then B stops at the next phase boundary while A goes on.</li>
+        </ul>
+        <p>Giving each coordinator its own <code>HomeLabSlots</code> in <code>app.ts</code> also made the one-phase and abort cases fail, so the tests do check that runs share the count.</p>
+      </div>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1726</span></div>
+        <p><b>A cancelled wait still writes a $0 cost row</b></p>
+        <p>When an abort or a stop ends the wait, the runner turns <code>SlotWaitCancelledError</code> into a failed result with exit code 1. <code>recordPhaseCost</code> (line 1726) runs before <code>shouldStop()</code> (line 1735). So B1's refine gets a <code>cost_ledger</code> row with 0 tokens and $0, though no process ran. I saw that row in both scratch runs, the abort and the stop. The <code>executions</code> table stays empty, so the README's "starts no execution record" holds. Nothing counts cost rows (failed reviews are counted from <code>executions</code>), and any adapter that throws before its process starts has always left the same row. No change needed. This note is for whoever reads the ledger during QA.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/usageLimit.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>USAGE_LIMIT_PATTERNS</code> (<code>usage limit</code>, <code>limit reached</code>, <code>rate limit</code>/<code>rate-limited</code>, <code>quota</code>; case-insensitive),
+         <code>usageLimitText</code> (first matching line of the failure text), and <code>failedExitHalt(failure, harness, failedMessage)</code>, which the
+         runners spread into their non-zero-exit result.</p>
+      <div class="review-note">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/usageLimit.ts:13</span></div>
+        <p><b>For the owner: the classifier can read the agent's own output</b></p>
+        <p>This does what the spec says: it takes the first matching line of <code>harnessFailureText</code>. But when a failed run leaves no <code>errorText</code> and no stderr, that helper falls back to the assistant's last message and then to all of stdout (<code>src/supervisor/invocation.ts:38</code>). Then any line of the agent's own work that mentions "rate limit", "quota" or "usage limit" decides the halt. I checked this in a scratch copy:</p>
+        <ul>
+          <li>A non-zero exit with empty stderr and the last message <code>I added rate limiting to the API client.</code> halts as <code>USAGE_LIMIT_REACHED</code>, with the message <code>The claude account reached a usage limit: I added rate limiting to the API client.</code></li>
+          <li>The OS error <code>Disk quota exceeded</code> halts the same way.</li>
+        </ul>
+        <p>What it costs: a wrong reason, a message without the exit code or the real failure, and no <code>reply</code>, since the new reason cannot be replied to. Retry, skip and abort still work, and the execution transcript keeps the full output. Focus area ① covers transient 429s; this case is wider. If it matters, the cheap fix is to classify only <code>errorText</code> and stderr, or to keep the original failure text in the message. Not blocking, because this is the rule the spec set.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/refine.ts</span>, <span class="file">implement.ts</span>, <span class="file">review.ts</span>, <span class="file">rework.ts</span>, <span class="file">reply.ts</span></h3>
+      <p>Each non-zero-exit branch now asks <code>failedExitHalt</code> for its reason and message. The time-out branches come earlier and are untouched,
+         so a timed-out run never classifies.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before (refine.ts)</div>
+<pre><code><span class="ln">262</span>  <span class="del">haltReason: 'HARNESS_EXECUTION_FAILED',</span>
+<span class="ln">263</span>  exitCode: executionResult.exitCode,
+<span class="ln">…</span>
+<span class="ln">267</span>  <span class="del">error: `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After (refine.ts)</div>
+<pre><code><span class="ln">262</span>  exitCode: executionResult.exitCode,
+<span class="ln">…</span>
+<span class="ln">267</span>  <span class="add">...failedExitHalt(</span>
+<span class="ln">268</span>  <span class="add">  executionResult.failure,</span>
+<span class="ln">269</span>  <span class="add">  options.stageConfig?.harness,</span>
+<span class="ln">270</span>  <span class="add">  `Harness process failed with exit code ${executionResult.exitCode}: ${executionResult.failure}`,</span>
+<span class="ln">271</span>  <span class="add">),</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/refine-phase-runner.test.ts:207</span></div>
+        <p><b>Only refine has a time-out test</b></p>
+        <p>Acceptance criterion 4 holds for all five runners because of branch order: the unchanged time-out branch comes first. In <code>implement.ts</code> it is line 150, before line 172. In <code>review.ts</code> it is line 138, before line 159. In <code>rework.ts</code> it is line 152, before line 174. In <code>reply.ts</code> it is line 146, before line 153. Only refine has a test for this. A three-line case in each of the other four runner test files would catch a later change that reorders the branches. Optional. I also checked that each runner's own usage-limit test fails when that runner's classification is removed.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">src/orchestrator/types.ts</span></h3><p>Adds <code>USAGE_LIMIT_REACHED</code> to <code>HaltReason</code>. It is not one of the reasons a <code>reply</code> answers.</p></li>
+    <li><h3><span class="file">src/db/migrations/029_home_lab_server_slots.ts</span> <span class="badge badge--dark">new</span>, <span class="file">src/db/migrations/index.ts</span></h3><p>Adds <code>max_concurrent_phases INTEGER NOT NULL DEFAULT 1</code> to <code>home_lab_servers</code> and registers the migration.</p></li>
+    <li><h3><span class="file">src/db/homeLabServers.ts</span></h3><p><code>maxConcurrentPhases</code> on the record. <code>save(…, maxConcurrentPhases?)</code> validates 1–16 integers and keeps the stored value when it is left out (1 when new). Exports <code>MAX_CONCURRENT_PHASES_LIMIT</code>.</p></li>
+    <li><h3><span class="file">src/server/routes/harnesses.ts</span></h3><p>The server schema accepts an optional integer <code>maxConcurrentPhases</code> (1–16) and passes it to <code>save</code>. Anything else is <code>400</code>.</p></li>
+    <li><h3><span class="file">src/server/app.ts</span></h3><p>Makes one <code>HomeLabSlots</code> and gives it to every coordinator the run manager makes. A caller's single coordinator keeps its own. See focus area ②.</p></li>
+    <li><h3><span class="file">ui/src/components/HaltModal.tsx</span></h3><p><code>formatHaltReasonLabel</code> shows <code>USAGE_LIMIT_REACHED</code> as “Usage Limit Reached”.</p></li>
+    <li><h3><span class="file">README.md</span></h3><p>Documents server capacity, the shared count, <code>waitingFor</code>, the cancelled wait and the API field. The API section documents <code>USAGE_LIMIT_REACHED</code>, its patterns, its message and how it is resolved.</p></li>
+    <li><h3><span class="file">test/shared-agent-capacity.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Two real repositories, limit 2, test harnesses, and a pipeline whose stages are all on <code>llm-server</code>. Covers: a one-phase server (B waits, <code>waitingFor</code> exact, B's refine starts only after A's ends, never two at once); a server set to 2 (both at once); an abort of the waiting run (aborted, its phase never starts, A completes); and a usage-limit failure in B (B halts <code>USAGE_LIMIT_REACHED</code> with the exact message, A completes).</p></li>
+    <li><h3><span class="file">test/home-lab-slots.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Limiter units (limit, idempotent release, per-key, FIFO, limit 2, cancelled wait), classifier units, migration 029 on an existing database, store keep/validate, and the API accept/keep/400.</p></li>
+    <li><h3><span class="file">test/home-lab-discovery.test.ts</span></h3><p>One exact-shape expectation of a stored server now includes <code>maxConcurrentPhases: 1</code>. The first full CI run caught it.</p></li>
+    <li><h3><span class="file">test/refine-/implement-/review-/rework-phase-runner.test.ts</span>, <span class="file">test/reply-phase.test.ts</span></h3><p>One usage-limit case per runner, plus a timed-out run with matching text that stays <code>HARNESS_EXECUTION_FAILED</code>. The existing refine non-zero case used <code>Fatal error: API rate limit exceeded</code>, which now classifies as a usage limit. Its text is now <code>Fatal error: connection reset by peer</code>, and the rate-limit text moved to the new case.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The pattern list</h3>
+      <p>The exact text each CLI prints on a usage limit is not in the repository, so the patterns are a starting set kept in one constant.
+         <code>rate limit</code> and <code>quota</code> are broad: a transient API 429 the CLI gave up on now halts as <code>USAGE_LIMIT_REACHED</code>, not as
+         <code>HARNESS_EXECUTION_FAILED</code>. Both are resolved with retry, skip or abort, so only the reason and message differ.</p>
+    </div>
+    <div class="card">
+      <h3>② Where the shared count lives</h3>
+      <p>The spec says <code>RunManager</code> holds the one limiter. Here <code>app.ts</code> makes it and passes it through the coordinator factory the run
+         manager calls, so every coordinator the manager makes shares it and <code>RunManager</code>'s constructor is unchanged. The effect is the same,
+         except for a caller-supplied single coordinator (tests), which counts its own slots.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>One-phase server, two runs</td><td>B waits with <code>waitingFor</code> = <code>Waiting for a free slot on home-lab server "llm-server" (1 of 1 in use)</code>; B's refine starts after A's ends; at most 1 at once.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: limiter always grants</td><td><code>acquire</code> made to <code>return this.take(key)</code> at once: the one-phase and abort cases went red (2 failed, 2 passed). Restored from a saved copy, <code>cmp</code> identical, 4/4 green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Server set to 2</td><td>Both refines run at once; no <code>waitingFor</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Abort while waiting</td><td>B aborted, <code>waitingFor</code> null, B1 refine never starts; A completes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Usage limit in one run</td><td>B halts <code>USAGE_LIMIT_REACHED</code> with the exact message; halt route shows it; A completes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: classifier never matches</td><td><code>usageLimitText</code> made to return null: the usage-limit case went red. Restored, <code>cmp</code> identical, green.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Each runner classifies; time-out does not</td><td>refine, implement, review, rework and reply each halt a matching failure as <code>USAGE_LIMIT_REACHED</code>; a timed-out refine with matching text stays <code>HARNESS_EXECUTION_FAILED</code>; non-matching non-zero cases unchanged (87 runner tests).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Migration and API</td><td>Existing servers get 1 after 029; store keeps a left-out value and refuses 0, 17, 1.5; API 201/200/400 and list show the field.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>README</td><td><code>test/readme.test.ts</code> passes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code>: 160 files passed, 1 skipped; 2549 tests passed, 4 skipped (third run). Run 1 caught a real miss: <code>test/home-lab-discovery.test.ts</code> expected the exact stored-server shape, and the fix is above. Run 2 had one 15 s timeout in <code>test/serial-drain-coordinator-integration.test.ts</code> (“runs one task phase at a time…”). That run took 346 s against about 240 s. The test passed alone and in run 3. It uses no home-lab stage, so <code>homeLabSlotFor</code> returns before reading the database. Load timeouts in this file are already noted in <code>docs/tasks/m10/notes.md</code> (M10.2·3).</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-17 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <p>Committed to <code>main</code> 2026-10-17 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What the review ran</b></p>
+    <ul>
+      <li><code>npm run ci</code> on the working tree passed. Typecheck, lint, format and build passed; 160 test files passed and 1 was skipped; 2549 tests passed and 4 were skipped. It took 268 s.</li>
+      <li>Assumption: CI ran on Node v25.2.1, the only Node on this machine. <code>.nvmrc</code> pins 22 and there is no version manager. The README requires <code>&gt;= 22.0.0</code>.</li>
+      <li>The writeup's mutation result (limiter always grants: 2 failed, 2 passed) reproduced exactly in a scratch copy. Two further changes each made the right test fail: the limiter not shared in <code>app.ts</code>, and the classification removed from each runner in turn (that runner's own test failed each time).</li>
+      <li>The scratch tests of a daemon stop and a pause during the wait are described inline. Nothing was added to the repository, and the working tree was left as found.</li>
+      <li>Every checked acceptance criterion has code and a test behind it.</li>
+      <li>I searched <code>docs/tasks</code> and the milestone notes for <code>usageLimit</code>, <code>HomeLabSlots</code>, <code>harnessFailureText</code> and <code>recordPhaseCost</code> and found nothing related. No out-of-scope finding is recorded.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Focus area ② accepted: the limiter lives in <code>app.ts</code></b></p>
+    <p>The spec has <code>RunManager</code> hold the limiter and also pass it to a caller's single coordinator. Here <code>buildApp</code> makes one limiter per app and passes it through <code>createCoordinator</code>. In production that is the same thing, because every coordinator comes from the factory. With a caller's <code>single</code> coordinator, <code>RunManager</code> builds no other (<code>runManager.ts:45</code>, <code>:67</code>). One coordinator runs one phase at a time, so there is nothing to share. I record this as an assumption, not as a deviation to fix.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The architecture document is left to #M10.4·1</b></p>
+    <p><code>docs/architecture.html</code> does not mention server capacity or <code>USAGE_LIMIT_REACHED</code> yet. That is intended: the Area touched of #M10.4·1 (<code>task-align-vision-and-architecture-with-runs.html</code>) lists "the home-lab slots" under 03 Data model, and 09 Halt protocol. This report's Definition of done asks only for the README, which is updated and accurate.</p>
+  </div>
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Spell out eight paths in the file-by-file tour</b></p>
+    <p>Two tour entries shorten their paths:</p>
+    <ul>
+      <li><code>implement.ts</code>, <code>review.ts</code>, <code>rework.ts</code> and <code>reply.ts</code>, which are files in <code>src/orchestrator/phases/</code>.</li>
+      <li><code>test/refine-/implement-/review-/rework-phase-runner.test.ts</code>, which stands for four test files.</li>
+    </ul>
+    <p>In this repository the daemon reads the tour. <code>validateDirtyBundle</code> (<code>drainCoordinator.ts:2740</code>) compares each <code>&lt;span class="file"&gt;</code> with the changed paths exactly. Under Baymax, these eight files would count as foreign changes unless the same run had recorded them. <code>/commit-push-task</code> does not read the tour, so this flow is not affected. Still, the implement skill asks for one <code>&lt;li&gt;</code> per changed file. One span per full path fixes it. Doc-only, not blocking.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved. Migration 029 runs at the next daemon start and gives every server a capacity of 1, which changes nothing while the limit on running projects is 1.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-17</span>
+  </footer>
+</main>
+</body>
+</html>

@@ -103,6 +103,18 @@ export interface FakeDaemon {
   items: ReturnType<typeof stagedItems>;
   run: ServerRunStatus;
   halt: Record<string, unknown> | null;
+  /**
+   * Runs of other projects, after `run` in `GET /api/runs`. Their status, halt, pause, resume and
+   * abort are served like `run`'s; a start or any other resolution is not.
+   */
+  otherRuns: Array<{ run: ServerRunStatus; halt: Record<string, unknown> | null }>;
+  /** `GET/PUT /api/settings`: the limit on running projects (a PUT below 1 answers 400). */
+  maxRunningProjects: number;
+  /**
+   * What `GET /api/projects/:id/run/availability` answers. Unset, it is worked out as the daemon
+   * does from the runs above and the limit, with the daemon's sentence.
+   */
+  availability: { canStart: boolean; reason: string | null } | null;
   pipelines: Array<Record<string, unknown>>;
   catalog: { milestones: unknown[]; warnings?: unknown[] };
   harnesses: unknown[];
@@ -189,6 +201,9 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
     activeProjectId: 'p1',
     items: [],
     run: { ...IDLE_RUN },
+    otherRuns: [],
+    maxRunningProjects: 1,
+    availability: null,
     halt: null,
     skills: [
       { key: 'address-report-review', name: 'address-report-review' },
@@ -340,15 +355,82 @@ export function installFakeDaemon(overrides: Partial<FakeDaemon> = {}): FakeDaem
         );
         return json({ data: { ...target, archivedAt: undefined } });
       }
-      // One run, held by the project `daemon.run` names; another project has none.
-      if (url === '/api/runs' && method === 'GET')
-        return json({
-          data: daemon.run.projectId ? [{ run: daemon.run, halt: daemon.halt }] : [],
-        });
+      // `daemon.run` and `daemon.otherRuns`, each held by the project it names.
+      const allRuns = () => [
+        ...(daemon.run.projectId ? [{ run: daemon.run, halt: daemon.halt }] : []),
+        ...daemon.otherRuns,
+      ];
+      const underWay = (run: ServerRunStatus) =>
+        run.state === 'running' || run.state === 'paused' || run.state === 'halted';
+      if (url === '/api/runs' && method === 'GET') return json({ data: allRuns() });
+      if (url === '/api/settings' && method === 'GET')
+        return json({ data: { maxRunningProjects: daemon.maxRunningProjects } });
+      if (url === '/api/settings' && method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { maxRunningProjects?: unknown };
+        const limit = body.maxRunningProjects;
+        if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1)
+          return json(
+            {
+              error: {
+                message: 'The limit on running projects must be a whole number of at least 1',
+              },
+            },
+            400,
+          );
+        daemon.maxRunningProjects = limit;
+        return json({ data: { maxRunningProjects: limit } });
+      }
       const runRoute =
-        /^\/api\/projects\/([^/]+)\/run(?:\/(halt|start|pause|resume|resolve))?$/.exec(url);
+        /^\/api\/projects\/([^/]+)\/run(?:\/(halt|start|pause|resume|resolve|availability))?$/.exec(
+          url,
+        );
       const runProject = runRoute ? decodeURIComponent(runRoute[1]!) : null;
       const runAction = runRoute?.[2] ?? null;
+      if (runAction === 'availability' && method === 'GET') {
+        if (daemon.availability) return json({ data: daemon.availability });
+        const own = allRuns().find((entry) => entry.run.projectId === runProject);
+        if (own && underWay(own.run)) return json({ data: { canStart: false, reason: null } });
+        const others = allRuns().filter(
+          (entry) => entry.run.projectId !== runProject && underWay(entry.run),
+        );
+        if (others.length < daemon.maxRunningProjects)
+          return json({ data: { canStart: true, reason: null } });
+        const names = others.map((entry) => {
+          const project = daemon.projects.find((candidate) => candidate.id === entry.run.projectId);
+          return `"${project?.name ?? entry.run.projectId}" (${entry.run.projectId})`;
+        });
+        const limit = daemon.maxRunningProjects;
+        return json({
+          data: {
+            canStart: false,
+            reason:
+              limit === 1 && names.length === 1
+                ? `A queue run is already active for project ${names[0]}`
+                : `The limit of ${limit} running project${limit === 1 ? '' : 's'} is reached: ${names.join(', ')}`,
+          },
+        });
+      }
+      // A run of another project: read, paused, resumed or aborted like `daemon.run`.
+      const other = daemon.otherRuns.find((entry) => entry.run.projectId === runProject);
+      if (runRoute && other && daemon.run.projectId !== runProject) {
+        if (!runAction && method === 'GET') return json({ data: other.run });
+        if (runAction === 'halt' && method === 'GET')
+          return json({ data: { isHalted: Boolean(other.halt), currentHalt: other.halt } });
+        if ((runAction === 'pause' || runAction === 'resume') && method === 'POST') {
+          const from = runAction === 'pause' ? 'running' : 'paused';
+          if (other.run.state !== from)
+            return json({ error: { message: `No ${from} queue run to ${runAction}` } }, 409);
+          other.run = { ...other.run, state: runAction === 'pause' ? 'paused' : 'running' };
+          return json({ data: other.run });
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { action?: string };
+        if (runAction === 'resolve' && method === 'POST' && body.action === 'abort') {
+          other.run = { ...other.run, state: 'aborted' };
+          other.halt = null;
+          return json({ data: { message: 'aborted', run: other.run } });
+        }
+        return json({ error: { message: 'unsupported in fake' } }, 409);
+      }
       if (runRoute && runAction !== 'start' && daemon.run.projectId !== runProject) {
         const message = `Project "${runProject}" has no queue run`;
         return json({ error: { message } }, method === 'GET' ? 404 : 409);

@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Prove two projects draining at once</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Prove two projects draining at once</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-prove-two-projects-draining-at-once.html"><code>task-prove-two-projects-draining-at-once.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 2 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+297</span> / <span style="color:var(--bad)">−4</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A new end-to-end test, <code>test/two-projects-draining-e2e.test.ts</code>, proves Increment 2 on the real daemon, with only the harness executable
+       faked. At a limit of 2, A and B start together. B halts on its first task while A·1 reaches Done on A's origin. The daemon restarts while A runs, and both
+       runs come back. A is retried and finishes while B is still halted, then B is retried and finishes. A second case shows that at the default limit of 1,
+       B's start answers <code>409</code> naming A. The only helper change is a <code>byReport</code> control in the fake harness, so one report can be scripted
+       while two runs share it, plus atomic writes of its state file. No production code changes.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>#M10.3·1 to #M10.3·7 built concurrent runs piece by piece, with focused tests. This report is the milestone's proof: the whole scenario on disposable
+     repositories with bare origins, running in <code>npm test</code>.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-prove-two-projects-draining-at-once.html"><code>task-prove-two-projects-draining-at-once.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3 style="color:var(--bad)">Before</h3><ul>
+      <li>No end-to-end test ran two projects at once.</li>
+      <li>The fake harness was scripted by phase only, so a halt or block hit every run's tasks alike.</li>
+      <li>Its state file was rewritten in place, which a second concurrent process could read half-written.</li></ul></div>
+    <div class="card"><h3 style="color:var(--good)">After</h3><ul>
+      <li>One e2e test proves concurrency, an isolated halt, restart and resolution. A second proves the limit of 1.</li>
+      <li><code>byReport</code> scripts one report's outcomes and block by file name.</li>
+      <li>State is written to a temporary file and renamed into place.</li></ul></div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">test/two-projects-draining-e2e.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Built like the M10.2·6 test: repositories with catalogs and bare origins, <code>claude</code>/<code>codex</code> shims as the only CLIs on <code>PATH</code> (asserted
+         with <code>defaultFingerprint</code>), writing modes, and every stored skill aligned. Done is read from each origin with <code>git show main:docs/tasks/…</code>. The
+         restart stops the first daemon and starts a new one on the same database, then reads both runs from <code>GET /api/runs</code>: A halted
+         <code>DAEMON_STOPPED</code> on A·2, and B halted <code>STATUS_UNCHANGED</code> on B·1.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/two-projects-draining-e2e.test.ts:188-254</span></div>
+        <p>The first case follows the spec's four steps in order, and each assertion maps to a criterion:</p>
+        <ul>
+          <li>Lines 208-216: A·1 is Done on A's origin, with B's halt read at the same point.</li>
+          <li>Lines 222-234: after the restart, <code>GET /api/runs</code> lists both runs with their halts.</li>
+          <li>Lines 238-245: A finishes while B is still halted, with nothing of B on its origin.</li>
+          <li>Lines 248-253: B finishes once its halt is resolved.</li>
+        </ul>
+        <p>The cleanup stops the daemon without waiting for the run, so a failure while A·2 is held still ends the stand-in. I checked this after both failing mutation runs: no process and no temporary folder was left. Twelve copies run at once all passed, at about 27 s and 12 s per case, against 60 s waits.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeHarnessCli.mjs</span></h3>
+      <p>For a report named in <code>byReport</code>, its <code>outcomes[phase]</code> replaces the global one, and its <code>block</code> waits on per-report files
+         (<code>blocked-&lt;phase&gt;-&lt;file&gt;</code>, <code>release-&lt;file&gt;</code>). A control without <code>byReport</code> behaves as before. <code>writeState()</code> writes
+         <code>state.json</code> through a temporary file and a rename, so a concurrent reader never parses a half-written file.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old"><div class="ds-h">Before</div>
+<pre><code><span class="ln">169</span>  <span class="del">const scripted =</span>
+<span class="ln">170</span>  <span class="del">  resumed !== null ? (control.replies?.[state.replies++] ?? {}) : (control.outcomes?.[phase] ?? {});</span>
+<span class="ln">…</span>
+<span class="ln">212</span>  if (control.block === phase) {</code></pre></div>
+        <div class="ds-col ds-new"><div class="ds-h">After</div>
+<pre><code><span class="ln">180</span>  <span class="add">const reportFile = path.basename(reportPath);</span>
+<span class="ln">181</span>  <span class="add">const own = control.byReport?.[reportFile] ?? {};</span>
+<span class="ln">…</span>  <span class="add">  : (own.outcomes?.[phase] ?? control.outcomes?.[phase] ?? {});</span>
+<span class="ln">…</span>
+<span class="ln">227</span>  <span class="add">if (own.block === phase) {</span>
+<span class="ln">…</span>  <span class="add">  … wait for release-&lt;file&gt; …</span>
+<span class="ln">…</span>  <span class="add">} else if (control.block === phase) {</span></code></pre></div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeHarnessCli.mjs:31-35, 111-116</span></div>
+        <p>The temporary file and rename are right. A concurrent reader can no longer parse a truncated <code>state.json</code>, and the spec's helper area covers this change.</p>
+        <p>Each process still reads the whole state, changes it and writes it back, though. Two stand-ins that overlap can each drop the other's update: a <code>sessions</code> entry, or a <code>reviews</code> or <code>replies</code> increment. The next new session can then reuse a session ID.</p>
+        <p>That is harmless here, for three reasons:</p>
+        <ul>
+          <li><code>reviews: []</code> always gives 95.</li>
+          <li>Nothing resumes a session across the two runs.</li>
+          <li>The daemon keeps session IDs as plain execution metadata, with no unique constraint.</li>
+        </ul>
+        <p>Optional: add one line to the <code>byReport</code> paragraph saying that <code>reviews</code>, <code>replies</code> and resumed sessions stay shared and unsynchronised across concurrent runs. Then the next concurrent test will not script a failed review or a reply through them.</p>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card"><h3>① “Both runs are restored”</h3>
+      <p>A run cut off by a stop comes back halted as <code>DAEMON_STOPPED</code> (README), so the test reads “restored” as both runs listed again with their
+         halts. A then goes on through a <code>retry</code>. That is the shipped behaviour; the spec states it.</p></div>
+    <div class="card"><h3>② The shared fake harness</h3>
+      <p>Both runs use one control file and one state file. Reviews are left at 95 because the global review counter is shared. The atomic state write is the
+         one behavioural change to the helper. The other users of the helper (<code>release-gate-e2e</code>, <code>planning-during-live-drain-e2e</code>,
+         <code>pipeline-edits-live-drain-e2e</code>) pass in CI.</p></div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>A Done while B halted</td><td>A·1 Done on A's origin with B halted on B·1 (<code>STATUS_UNCHANGED</code>). After the restart and A's retry, A·1 and A·2 are Done while B is still halted and nothing of B is on its origin.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Restart restores both</td><td><code>GET /api/runs</code> on the new daemon: A halted <code>DAEMON_STOPPED</code> on A·2, and B halted <code>STATUS_UNCHANGED</code> on B·1.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>B finishes once resolved</td><td>After its retry, B completes with 2 tasks, and B·1 and B·2 are Done on its origin.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Limit 1</td><td>B's start answers <code>409</code> with <code>A queue run is already active for project "repo-a" (…)</code>. A completes.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: B·1's entry removed</td><td>B never halts and the first case fails (“condition not met in time”). Restored, <code>cmp</code> identical.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: fake ignores <code>byReport</code></td><td>Both cases fail. Restored, <code>cmp</code> identical.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code>: 164 files passed, 1 skipped; 2568 tests passed, 4 skipped (first run), including the other three users of the fake harness.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-18 — confidence 95 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <ul>
+      <li><b>The spec.</b> Both cases follow the report's scenario step by step, and every ticked criterion has an assertion behind it. Nothing outside <code>test/</code> changed.</li>
+      <li><b>The proof bites.</b> I re-ran both mutations from the test plan:
+        <ul>
+          <li>Without B·1's entry, the first case fails with "condition not met in time".</li>
+          <li>With the stand-in ignoring <code>byReport</code>, both cases fail.</li>
+        </ul>
+        Both files were restored byte for byte.</li>
+      <li><b>CI.</b> <code>npm run ci</code> is green on this working tree on its first run, with the test plan's exact counts.</li>
+    </ul>
+    <p>One optional nit is inline at <code>test/helpers/fakeHarnessCli.mjs</code>. There are no out-of-scope findings.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <p>Committed to <code>main</code> 2026-10-18 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> My only edits are to this writeup and the report. The two code files have the same SHA-256 before and after my checks.</p>
+    <ul>
+      <li><b>Gate.</b> I ran exactly <code>npm run ci</code>, and it exited 0. Typecheck, lint, format and build passed. Vitest reported 164 files passed and 1 skipped, and 2568 tests passed and 4 skipped, in 266.8 s. These are the test plan's counts. The other three users of the stand-in (<code>release-gate-e2e</code>, <code>planning-during-live-drain-e2e</code>, <code>pipeline-edits-live-drain-e2e</code>) are among the passes.</li>
+      <li><b>Mutations.</b> I made each one in place on a backed-up file and ran the new file alone. Then I restored the file and checked it with <code>cmp</code>:
+        <ul>
+          <li>B·1's <code>byReport</code> entry removed: the first case fails after 61.8 s with "condition not met in time", and the limit-1 case passes.</li>
+          <li><code>own</code> forced to <code>{}</code>, so the stand-in ignores <code>byReport</code>: both cases fail with "condition not met in time".</li>
+        </ul></li>
+      <li><b>Stability.</b>
+        <ul>
+          <li>The new file alone: 12.9 s and 6.5 s.</li>
+          <li>Four copies at once: all passed.</li>
+          <li>Twelve copies at once: all passed (24 of 24), at about 27 s and 12 s per case.</li>
+        </ul>
+        No stand-in process and no <code>baymax-two-runs-*</code> folder was left after any run. That includes the failing mutation runs, where A·2's implement was held when the test failed.</li>
+      <li><b>Production paths the test relies on.</b> I read these and changed nothing:
+        <ul>
+          <li>Each task's finalize publishes its task commit and Done commit before the next task starts. So reading A·1 Done on A's origin while A·2 is held is deterministic.</li>
+          <li>A daemon stop leaves an active run halted as <code>DAEMON_STOPPED</code>. <code>RunManager.restore()</code> brings back each project's newest unfinished run.</li>
+          <li><code>retry</code> re-enters the drain loop and starts new sessions. Only reply and clarify continue a session.</li>
+          <li>Shared agent slots apply only to home-lab and OpenCode stages. So the two runs never wait on each other's <code>claude</code>/<code>codex</code> phases.</li>
+          <li>The limit-1 sentence is the run manager's <code>projectName()</code> form, as asserted in <code>test/run-manager.test.ts</code> (#M10.3·3).</li>
+        </ul></li>
+      <li><b>Already recorded.</b> The per-report block copies the stand-in's unbounded wait for its release file. F-42 in <code>docs/findings.html</code> already covers that loop, so I do not record it again. This test adds no exposure: its cleanup stops the daemon without waiting for the run, and that kills a held stand-in.</li>
+      <li><b>The writeup's facts.</b> All of these hold:
+        <ul>
+          <li>2 code files, +297/−4: 273 new lines in the test, and +24/−4 in the helper.</li>
+          <li>The before and after line numbers in the helper's <code>diff-split</code>.</li>
+          <li>The list of the helper's other users.</li>
+        </ul></li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions, resolved without asking.</b></p>
+    <ul>
+      <li><b>Node version.</b> The gate ran on Node v25.2.1, as in the earlier M10 reviews. <code>.nvmrc</code> pins 22, and the README asks for <code>npm run ci</code> on it. But this host has no working Node 22:
+        <ul>
+          <li>nvm has no versions installed.</li>
+          <li>Homebrew has 16, which does not start, and 25.2.1, the default.</li>
+          <li><code>/usr/local</code> has 24.11.1.</li>
+        </ul>
+        Installing a Node would change the host's setup. The <code>engines</code> field is <code>&gt;=22.0.0</code>, and the command is the README's.</li>
+      <li><b>"git show origin/main".</b> Criterion 1 asks for Done to be checked with <code>git show origin/main:&lt;report&gt;</code>. The test reads <code>main</code> in the bare origin itself (<code>git -C &lt;origin&gt; show main:docs/tasks/…</code>), as M10.2·6 does. That is the same branch, read where it lives rather than through the clone's tracking ref, so I take it as meeting the criterion.</li>
+    </ul>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — test-only change, no rollout.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-18</span>
+  </footer>
+</main>
+</body>
+</html>

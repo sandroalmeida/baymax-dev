@@ -138,12 +138,24 @@ describe('a halt supervisor for each run (M10.3·2)', () => {
     expect(runB.haltSupervisor.haltHistory).toEqual([]);
     expect(runA.getStatus().state).toBe('halted');
 
-    // The daemon's halt status is A's run; resolving it leaves B's supervisor and run alone.
-    const status = (await inject({ method: 'GET', url: '/api/queue/halt-status' })).json().data;
-    expect(status).toMatchObject({ isHalted: true, projectId: projectA });
+    // Each project's halt status is its own run's: A's run is the daemon's and is halted; B's run
+    // is not the daemon's, so B has no run there. Resolving A leaves B's supervisor and run alone.
+    const statusA = await inject({ method: 'GET', url: `/api/projects/${projectA}/run/halt` });
+    expect(statusA.statusCode).toBe(200);
+    expect(statusA.json().data).toMatchObject({ isHalted: true, projectId: projectA });
+    const statusB = await inject({ method: 'GET', url: `/api/projects/${projectB}/run/halt` });
+    expect(statusB.statusCode).toBe(404);
+    expect(statusB.json().error.message).toMatch(/has no queue run$/);
+    const refusedB = await inject({
+      method: 'POST',
+      url: `/api/projects/${projectB}/run/resolve`,
+      payload: { action: 'abort' },
+    });
+    expect(refusedB.statusCode).toBe(409);
+    expect(runB.getStatus()).toMatchObject({ state: 'completed', projectId: projectB });
     const aborted = await inject({
       method: 'POST',
-      url: '/api/queue/resolve',
+      url: `/api/projects/${projectA}/run/resolve`,
       payload: { action: 'abort' },
     });
     expect(aborted.statusCode).toBe(200);

@@ -415,6 +415,27 @@ describe('Review Phase Runner', () => {
     expect(result.error).toContain('Review harness process failed with exit code 1');
   });
 
+  it('halts with USAGE_LIMIT_REACHED when the failed run names a usage limit (M10.3·5)', async () => {
+    const taskPath = await createSampleTask('task-rev-usage.html', 'In Review');
+    const result = await runReviewPhase({
+      taskFilePath: taskPath,
+      adapter: {
+        kind: 'claude',
+        name: 'Mock Claude',
+        execute: vi.fn().mockResolvedValue({
+          exitCode: 1,
+          stdout: '',
+          stderr: 'Claude AI usage limit reached|1760000000',
+          durationMs: 5,
+        }),
+      },
+      workingDirectory: tempDir,
+      stageConfig: { harness: 'claude', model: 'claude-opus-5-5' },
+    });
+    expect(result.haltReason).toBe('USAGE_LIMIT_REACHED');
+    expect(result.error).toContain('usage limit reached');
+  });
+
   it('halts with HARNESS_EXECUTION_FAILED when harness adapter throws an exception', async () => {
     const taskPath = await createSampleTask('task-rev-8.html', 'In Review');
 

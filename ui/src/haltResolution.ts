@@ -1,4 +1,5 @@
 import type { HaltResolutionAction } from './components/HaltModal.js';
+import { projectRunPath } from './serverRunState.js';
 
 export interface HaltResolutionRequest {
   action: HaltResolutionAction;
@@ -21,16 +22,18 @@ export type HaltResolutionOutcome =
   { ok: true; message: string; run: HaltResolutionRun | null } | { ok: false; message: string };
 
 /**
- * Posts a halt resolution and reports what the server actually did. The cockpit updates only from
- * an `ok` outcome; a refused action (4xx) or a failed request leaves the halt in place.
+ * Posts a halt resolution to the named project's run and reports what the server actually did.
+ * The cockpit updates only from an `ok` outcome; a refused action (4xx) or a failed request leaves
+ * the halt in place.
  */
 export async function submitHaltResolution(
+  projectId: string,
   request: HaltResolutionRequest,
   fetchImpl: typeof fetch = fetch,
 ): Promise<HaltResolutionOutcome> {
   let response: Response;
   try {
-    response = await fetchImpl('/api/queue/resolve', {
+    response = await fetchImpl(projectRunPath(projectId, 'resolve'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),

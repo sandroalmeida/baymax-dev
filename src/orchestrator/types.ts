@@ -29,7 +29,9 @@ export type HaltReason =
   | 'NEEDS_OWNER_DECISION'
   | 'AGENT_HALTED'
   | 'INVALID_OUTCOME_REPORT'
-  | 'SESSION_LOST';
+  | 'SESSION_LOST'
+  // A harness failed because its account reached a usage limit; only that run halts.
+  | 'USAGE_LIMIT_REACHED';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';

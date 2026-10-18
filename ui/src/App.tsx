@@ -42,15 +42,17 @@ import { MAX_TERMINAL_FRAMES, useTerminalSocket } from './hooks/useTerminalSocke
 import {
   RUN_POLL_INTERVAL_MS,
   fetchRunSnapshot,
+  fetchStartAvailability,
   projectRunPath,
   requestServerStart,
   toCockpitPhase,
   toQueueState,
-  type ServerHalt,
   type ServerRunSnapshot,
   type ServerRunStatus,
+  type StartAvailability,
 } from './serverRunState.js';
 import { RunChip } from './components/RunChip.js';
+import { RunningProjectsSettings } from './components/RunningProjectsSettings.js';
 
 export interface AppProps {
   /** WebSocket implementation for the terminal socket; `null` keeps the socket closed. */
@@ -511,18 +513,22 @@ export function App({
   // first snapshot (props-only renders keep their initial task).
   const [serverTaskId, setServerTaskId] = useState<string | null | undefined>(undefined);
   const [runStateError, setRunStateError] = useState<string | null>(null);
-  // A run under way in any project, and its halt, from the daemon's list of runs: the run chip
-  // shows them on every tab, while the cockpit below keeps to the selected project's run.
+  // A run under way in any project, from the daemon's list of runs (the selected project's when it
+  // has one): it keeps the refresh going, while the cockpit below keeps to the selected project's run.
   const [serverRun, setServerRun] = useState<ServerRunStatus | null>(null);
-  const [serverHalt, setServerHalt] = useState<ServerHalt | null>(null);
+  // Every run under way, in the daemon's order: one chip each, and a notice for each halted run
+  // of a project that is not selected.
+  const [runsUnderWay, setRunsUnderWay] = useState<ServerRunSnapshot['runsUnderWay']>([]);
+  // Whether the daemon would refuse a start of the selected project now, and why.
+  const [startAvailability, setStartAvailability] = useState<StartAvailability | null>(null);
   // The project whose halt the halt dialog shows: its resolution goes to that project's run.
   const haltProjectRef = React.useRef<string | null>(null);
 
   /** Applies a server snapshot: run state, active task, phase and halt all come from the daemon. */
   const applySnapshot = React.useCallback(
-    ({ run, halt, underWay }: ServerRunSnapshot) => {
+    ({ run, halt, underWay, runsUnderWay: active }: ServerRunSnapshot) => {
       setServerRun(underWay?.run ?? run);
-      setServerHalt(underWay ? underWay.halt : halt);
+      setRunsUnderWay(active);
       // A run for another project is not this cockpit's run.
       const ours = run.projectId === null || run.projectId === activeProjectIdRef.current;
       const state = ours ? toQueueState(run.state) : 'idle';
@@ -564,9 +570,15 @@ export function App({
     async (signal?: AbortSignal) => {
       if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
       try {
-        applySnapshot(
-          await fetchRunSnapshot(window.fetch.bind(window), activeProjectIdRef.current, signal),
-        );
+        const projectId = activeProjectIdRef.current;
+        const [snapshot, availability] = await Promise.all([
+          fetchRunSnapshot(window.fetch.bind(window), projectId, signal),
+          projectId
+            ? fetchStartAvailability(projectId, window.fetch.bind(window), signal)
+            : Promise.resolve(null),
+        ]);
+        applySnapshot(snapshot);
+        setStartAvailability(availability);
         setRunStateError(null);
       } catch (error) {
         if (!signal?.aborted)
@@ -585,7 +597,9 @@ export function App({
 
   // While the server run is active, keep refreshing it; the phase moves only with the server.
   // A run of another project is followed too, for the run chip.
-  const serverRunning = serverRun?.state === 'running';
+  // Any run still moving keeps the refresh going, so every chip stays current.
+  const serverRunning =
+    serverRun?.state === 'running' || runsUnderWay.some((entry) => entry.run.state === 'running');
   React.useEffect(() => {
     if (queueState !== 'running' && !serverRunning) return;
     const controller = new AbortController();
@@ -685,25 +699,25 @@ export function App({
   };
 
   const isExecuting = queueState === 'running';
-  // The run under way, from the daemon, whichever project is selected.
-  const runUnderWay =
-    serverRun?.projectId &&
-    (serverRun.state === 'running' || serverRun.state === 'paused' || serverRun.state === 'halted')
-      ? { ...serverRun, projectId: serverRun.projectId, state: serverRun.state }
-      : null;
-  const runningProjectName = runUnderWay
-    ? (registeredProjects.find((project) => project.id === runUnderWay.projectId)?.name ??
-      runUnderWay.projectId)
-    : null;
-  const runIsElsewhere = Boolean(runUnderWay && runUnderWay.projectId !== activeProjectId);
-  /** Opens the running project's cockpit, selecting that project first when another is shown. */
-  const openRunningCockpit = async () => {
-    if (!runUnderWay) return;
-    if (runIsElsewhere) await activateProject(runUnderWay.projectId);
-    if (activeProjectIdRef.current !== runUnderWay.projectId) return;
+  /** A project by name, or its ID when the registry does not know it. */
+  const projectNameOf = (projectId: string) =>
+    registeredProjects.find((project) => project.id === projectId)?.name ?? projectId;
+  // The runs under way, from the daemon, whichever project is selected.
+  const chips = runsUnderWay.flatMap(({ run, halt }) =>
+    run.projectId && (run.state === 'running' || run.state === 'paused' || run.state === 'halted')
+      ? [{ ...run, projectId: run.projectId, state: run.state, halt }]
+      : [],
+  );
+  /** Opens a running project's cockpit, selecting that project first when another is shown. */
+  const openRunningCockpit = async (projectId: string) => {
+    if (projectId !== activeProjectIdRef.current) await activateProject(projectId);
+    if (activeProjectIdRef.current !== projectId) return;
     setRunDetailsTask(null);
     leavingSkills(() => setActiveTab('cockpit'));
   };
+  // Start stays disabled with the daemon's own sentence while it would refuse a start.
+  const startBlockedReason =
+    startAvailability && !startAvailability.canStart ? startAvailability.reason : null;
   // While a run is active, only the task the server names is shown; before its first dispatch
   // (or before the queue loads) the header stays on standby instead of guessing the first row.
   const activeExecutingTask =
@@ -1065,21 +1079,53 @@ export function App({
       }}
       isExecuting={isExecuting}
     >
-      {runUnderWay && runningProjectName && (
+      {chips.map((chip) => (
         <RunChip
-          state={runUnderWay.state}
-          projectName={runningProjectName}
-          isElsewhere={runIsElsewhere}
-          taskId={runUnderWay.taskId}
-          phase={runUnderWay.phase}
-          haltMessage={runUnderWay.state === 'halted' ? (serverHalt?.message ?? null) : null}
+          key={chip.projectId}
+          projectId={chip.projectId}
+          state={chip.state}
+          projectName={projectNameOf(chip.projectId)}
+          isElsewhere={chip.projectId !== activeProjectId}
+          taskId={chip.taskId}
+          phase={chip.phase}
+          haltMessage={chip.state === 'halted' ? (chip.halt?.message ?? null) : null}
+          waitingFor={chip.waitingFor ?? null}
           busy={projectBusy}
-          onOpen={() => void openRunningCockpit()}
-          onPause={() => void sendRunControl('pause', runUnderWay.projectId)}
-          onResume={() => void sendRunControl('resume', runUnderWay.projectId)}
-          onAbort={() => void handleHalt('Aborted from the run chip', runUnderWay.projectId)}
+          onOpen={() => void openRunningCockpit(chip.projectId)}
+          onPause={() => void sendRunControl('pause', chip.projectId)}
+          onResume={() => void sendRunControl('resume', chip.projectId)}
+          onAbort={() => void handleHalt('Aborted from the run chip', chip.projectId)}
         />
-      )}
+      ))}
+      {chips
+        .filter((chip) => chip.state === 'halted' && chip.projectId !== activeProjectId)
+        .map((chip) => (
+          <div
+            key={`halt-${chip.projectId}`}
+            className="halt-notice"
+            role="alert"
+            data-testid="halt-notice"
+            data-project-id={chip.projectId}
+          >
+            <span>
+              {projectNameOf(chip.projectId)} halted:{' '}
+              {chip.halt?.message ?? chip.message ?? 'Waiting for a resolution'}
+            </span>
+            <button
+              type="button"
+              className="baymax-btn baymax-btn--sm"
+              data-testid="halt-notice-open"
+              disabled={projectBusy}
+              onClick={() => {
+                // The dialog opens for this halt even when the owner closed it before.
+                shownHaltRef.current = null;
+                void openRunningCockpit(chip.projectId);
+              }}
+            >
+              Open
+            </button>
+          </div>
+        ))}
       {runDetailsTask && (
         <RunDetailsView
           projectId={activeProjectId}
@@ -1286,7 +1332,7 @@ export function App({
               manager={queueControlManager}
               activeTaskId={activeExecutingTask?.id}
               onStageTasks={openCatalogDrawer}
-              startBlockedBy={runIsElsewhere ? runningProjectName : null}
+              startBlockedReason={startBlockedReason}
             />
           </div>
 
@@ -1411,6 +1457,9 @@ export function App({
               {activeProjectId ? 'Configured' : 'Add a repository'}
             </span>
           </div>
+
+          {/* A changed limit can change whether Start may run: ask the daemon again at once. */}
+          <RunningProjectsSettings onSaved={() => void refreshRunState()} />
 
           <ProjectRegistryView
             projects={registeredProjects}

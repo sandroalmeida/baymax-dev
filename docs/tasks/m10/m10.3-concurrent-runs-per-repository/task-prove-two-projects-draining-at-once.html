@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: concurrent runs end to end on disposable repositories.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·8</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -25,26 +25,47 @@
 
   <h2>Summary</h2>
   <p>Increment 2 is done when two projects drain at the same time, a halt in one leaves the other
-     going, both survive a restart, and the default limit of 1 behaves exactly as Increment 1 did.</p>
+     going, both survive a restart, and the default limit of 1 behaves exactly as Increment 1 did.
+     <b>Outcome:</b> one new end-to-end test, on the real daemon with only the harness executable faked, that proves all four.</p>
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — a new end-to-end test beside the M10.2·6 one, reusing the disposable repositories and fake harnesses of <code>test/release-gate-e2e.test.ts</code>.</li>
-    <li><b>Scenario</b> — limit 2, projects A and B, two tasks each. Start both. Make one of B's tasks halt. Restart the daemon while A runs. Resolve B's halt.</li>
-    <li><b>Constraint</b> — no step by hand; the test runs in <code>npm test</code>.</li>
+    <li><b>Area touched</b> — a new <code>test/two-projects-draining-e2e.test.ts</code> beside the M10.2·6 one (<code>test/planning-during-live-drain-e2e.test.ts</code>),
+      reusing its disposable repositories with bare <code>origin</code>s, the <code>claude</code>/<code>codex</code> shims of <code>test/helpers/fakeHarnessCli.mjs</code>, the test
+      <code>PATH</code>, <code>setWritingModes</code> and the skill alignment it applies; and <code>test/helpers/fakeHarnessCli.mjs</code> (one control addition, below).</li>
+    <li><b>Fake harness — per report</b> — its control file is global today: <code>outcomes</code> and <code>block</code> are keyed by phase, so they would hit both projects'
+      tasks at once. Add <code>byReport: { "&lt;report file name&gt;": { "outcomes": {…}, "block": "&lt;phase&gt;" } }</code>: for a report whose file name is listed, its
+      <code>outcomes</code> entry for the phase replaces the global one and its <code>block</code> applies (touching <code>blocked-&lt;phase&gt;-&lt;file&gt;</code> and waiting for
+      <code>release-&lt;file&gt;</code>). Nothing changes for a control file without <code>byReport</code>. Report file names are distinct across the two repositories
+      (<code>task-a-1.html</code>, <code>task-b-1.html</code>, as in M10.2·6's <code>fileOf</code>). Reviews pass at 95 (the global <code>reviews</code> counter is shared by both runs, so no
+      failed review is scripted).</li>
+    <li><b>Scenario</b> — limit 2 (<code>PUT /api/settings</code>), projects A (A·1, A·2) and B (B·1, B·2), each with a bare origin. B·1's refine keeps its badge, so B halts
+      <code>STATUS_UNCHANGED</code>. A·2's implement blocks. Start both (<code>POST /api/projects/:id/run/start</code>), then:
+      <ol>
+        <li>Wait for B halted and A·1 Done on A's origin, with A still running, blocked on A·2.</li>
+        <li>Stop the daemon while A runs. Start a new daemon on the same database. Both runs come back (<code>GET /api/runs</code>): A as <code>DAEMON_STOPPED</code>, B with its
+          <code>STATUS_UNCHANGED</code> halt.</li>
+        <li>Release A·2, <code>retry</code> A (<code>POST /api/projects/A/run/resolve</code>), and wait for A completed with A·1 and A·2 Done on its origin. B is still halted all that time.</li>
+        <li>Drop B·1's keep-badge, <code>retry</code> B, and wait for B completed with B·1 and B·2 Done on its origin.</li>
+      </ol></li>
+    <li><b>Limit 1</b> — a second case: limit 1 (the default), A started and blocked, B's start answers <code>409</code> with
+      <code>A queue run is already active for project "repo-a" (…)</code>, as in M10.2·6 and #M10.3·3. Then A is released and completes.</li>
+    <li><b>Constraint</b> — no step by hand; the test runs in <code>npm test</code> (so in <code>npm run ci</code>), touches no real remote and no installed agent CLI (the shims are the only
+      <code>claude</code>/<code>codex</code> on its <code>PATH</code>, as in M10.2·6). No production code changes.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A's tasks reach Done on its <code>origin</code> while B is halted.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After the restart both runs are restored, and B finishes once its halt is resolved.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">With the limit at 1, starting B while A runs answers <code>409</code>, as in M10.2·6.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A's tasks reach Done on its origin while B is halted (checked on the origin with <code>git show origin/main:&lt;report&gt;</code>, with B's halt read at the same point).</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After the restart both runs are restored (both listed by <code>GET /api/runs</code>, with their halts), and B finishes once its halt is resolved, with both its reports Done on its origin.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With the limit at 1, starting B while A runs answers 409, as in M10.2·6.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The fake harness's <code>byReport</code> control is proved to bite: with B·1's entry removed, B does not halt and the test fails.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text"><code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M10.3·1 to #M10.3·7.</li>
+    <li>#M10.3·1 to #M10.3·7. Done.</li>
   </ul>
 
   <h2>Definition of done</h2>

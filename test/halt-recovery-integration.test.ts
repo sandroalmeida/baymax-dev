@@ -182,10 +182,14 @@ describe('durable halt resolution and recovery', () => {
     return projectId;
   }
 
-  const resolve = (daemon: ReturnType<typeof createDaemonServer>, payload: object) =>
-    daemon.app.inject({ method: 'POST', url: '/api/queue/resolve', payload });
+  const resolve = (
+    daemon: ReturnType<typeof createDaemonServer>,
+    projectId: string,
+    payload: object,
+  ) =>
+    daemon.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/resolve`, payload });
   const startQueue = (daemon: ReturnType<typeof createDaemonServer>, projectId: string) =>
-    daemon.app.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } });
+    daemon.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` });
 
   it('does not carry the previous task phase over to the next task', async () => {
     const { root, dbPath } = await repository({
@@ -229,13 +233,17 @@ describe('durable halt resolution and recovery', () => {
       events,
     );
     const projectId = await registerAndStage(daemon, root, ['A1']);
-    expect((await daemon.app.inject({ method: 'POST', url: '/api/queue/pause' })).statusCode).toBe(
-      409,
-    );
+    expect(
+      (await daemon.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/pause` }))
+        .statusCode,
+    ).toBe(409);
     await startQueue(daemon, projectId);
     await waitFor(() => events.includes('A1:refine'));
 
-    const paused = await daemon.app.inject({ method: 'POST', url: '/api/queue/pause' });
+    const paused = await daemon.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/run/pause`,
+    });
     expect(paused.statusCode).toBe(200);
     expect(paused.json().data.state).toBe('paused');
     // The running phase finishes normally; nothing is killed.
@@ -244,17 +252,22 @@ describe('durable halt resolution and recovery', () => {
     expect(events).toEqual(['A1:refine']);
     expect(coordinator.getStatus().state).toBe('paused');
     expect(
-      (await daemon.app.inject({ method: 'GET', url: '/api/queue/execution' })).json().data.state,
+      (await daemon.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run` })).json()
+        .data.state,
     ).toBe('paused');
     expect(new DrainRunStore(daemon.db.getDatabase()).latest()!.state).toBe('paused');
 
-    const resumed = await daemon.app.inject({ method: 'POST', url: '/api/queue/resume' });
+    const resumed = await daemon.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/run/resume`,
+    });
     expect(resumed.statusCode).toBe(200);
     expect((await coordinator.waitForCompletion()).state).toBe('completed');
     expect(events).toEqual(['A1:refine', 'A1:implement', 'A1:review', 'A1:finalize']);
-    expect((await daemon.app.inject({ method: 'POST', url: '/api/queue/resume' })).statusCode).toBe(
-      409,
-    );
+    expect(
+      (await daemon.app.inject({ method: 'POST', url: `/api/projects/${projectId}/run/resume` }))
+        .statusCode,
+    ).toBe(409);
   }, 20_000);
 
   it('a run resumed from a pause re-checks HEAD before its next dispatch', async () => {
@@ -422,7 +435,7 @@ describe('durable halt resolution and recovery', () => {
     first.coordinator.pause();
     finishRefine();
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const aborted = await resolve(first.daemon, { action: 'abort' });
+    const aborted = await resolve(first.daemon, projectId, { action: 'abort' });
     expect(aborted.statusCode).toBe(200);
     expect(aborted.json().data.run.state).toBe('aborted');
     expect(events).toEqual(['A1:refine']);
@@ -525,7 +538,7 @@ describe('durable halt resolution and recovery', () => {
       failRefine = false;
       const second = await daemonFor(dbPath, root, harness, []);
       expect(ledger(second.daemon)).toHaveLength(1);
-      expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+      expect((await resolve(second.daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
       expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
       expect(
         ledger(second.daemon)
@@ -699,7 +712,7 @@ describe('durable halt resolution and recovery', () => {
       await startQueue(daemon, projectId);
       await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
       await new Promise((resolve) => setTimeout(resolve, 200));
-      expect((await resolve(daemon, { action: 'abort' })).statusCode).toBe(200);
+      expect((await resolve(daemon, projectId, { action: 'abort' })).statusCode).toBe(200);
       const rows = ledger(daemon);
       expect(rows).toHaveLength(1);
       expect(rows[0].phase).toBe('refine');
@@ -719,13 +732,13 @@ describe('durable halt resolution and recovery', () => {
 
     const second = await daemonFor(dbPath, root, async () => OK, events);
     const halt = (
-      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+      await second.daemon.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run/halt` })
     ).json().data;
     expect(halt.isHalted).toBe(true);
     expect(halt.currentHalt.taskId).toBe('A1');
     expect(halt.currentHalt.reason).toBe('HARNESS_EXECUTION_FAILED');
     const execution = (
-      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/execution' })
+      await second.daemon.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run` })
     ).json().data;
     expect(execution.state).toBe('halted');
     expect(execution.taskId).toBe('A1');
@@ -756,7 +769,7 @@ describe('durable halt resolution and recovery', () => {
     expect((await coordinator.waitForCompletion()).state).toBe('halted');
     expect(git(root, ['status', '--porcelain'])).toContain('src.txt');
 
-    const retried = await resolve(daemon, { action: 'retry', taskId: 'A1' });
+    const retried = await resolve(daemon, projectId, { action: 'retry', taskId: 'A1' });
     expect(retried.statusCode).toBe(200);
     expect(retried.json().data.run.state).toBe('running');
     const final = await coordinator.waitForCompletion();
@@ -789,13 +802,13 @@ describe('durable halt resolution and recovery', () => {
     expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
     expect((await coordinator.waitForCompletion()).state).toBe('halted');
 
-    const refused = await resolve(daemon, { action: 'skip' });
+    const refused = await resolve(daemon, projectId, { action: 'skip' });
     expect(refused.statusCode).toBe(409);
     expect(refused.json().error.message).toContain('docs/tasks/A1.html');
     expect(coordinator.getStatus().skippedTaskIds).toEqual([]);
 
     git(root, ['checkout', '--', 'docs/tasks/A1.html']);
-    const skipped = await resolve(daemon, { action: 'skip', taskId: 'A1' });
+    const skipped = await resolve(daemon, projectId, { action: 'skip', taskId: 'A1' });
     expect(skipped.statusCode).toBe(200);
     const final = await coordinator.waitForCompletion();
     expect(final.state).toBe('completed');
@@ -851,7 +864,7 @@ describe('durable halt resolution and recovery', () => {
     expect(isProcessAlive(leader)).toBe(true);
     expect(isProcessAlive(grandchild)).toBe(true);
 
-    const aborted = await resolve(daemon, { action: 'abort' });
+    const aborted = await resolve(daemon, projectId, { action: 'abort' });
     expect(aborted.statusCode).toBe(200);
     expect(aborted.json().data.run.state).toBe('aborted');
     expect(isProcessAlive(leader)).toBe(false);
@@ -859,8 +872,8 @@ describe('durable halt resolution and recovery', () => {
     expect(daemon.haltSupervisor!.isHalted).toBe(false);
     // The killed phase's failure belongs to the abort, not a new halt.
     expect(daemon.haltSupervisor!.haltHistory).toHaveLength(0);
-    expect((await resolve(daemon, { action: 'abort' })).statusCode).toBe(409);
-    expect((await resolve(daemon, { action: 'retry' })).statusCode).toBe(409);
+    expect((await resolve(daemon, projectId, { action: 'abort' })).statusCode).toBe(409);
+    expect((await resolve(daemon, projectId, { action: 'retry' })).statusCode).toBe(409);
   }, 20_000);
 
   it('stopping the daemon kills the harness, mutates no Git state, and restores halted', async () => {
@@ -920,11 +933,13 @@ describe('durable halt resolution and recovery', () => {
     expect(daemon.haltSupervisor!.currentHalt?.reason).toBe('NEEDS_CLARIFICATION');
     expect(daemon.haltSupervisor!.currentHalt?.clarificationQuestions).toEqual(['Which database?']);
 
-    expect((await resolve(daemon, { action: 'clarify', answers: [' '] })).statusCode).toBe(400);
-    expect((await resolve(daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect(
+      (await resolve(daemon, projectId, { action: 'clarify', answers: [' '] })).statusCode,
+    ).toBe(400);
+    expect((await resolve(daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
     expect((await coordinator.waitForCompletion()).state).toBe('halted');
 
-    const answered = await resolve(daemon, {
+    const answered = await resolve(daemon, projectId, {
       action: 'clarify',
       answers: ['SQLite <local>'],
     });
@@ -945,7 +960,7 @@ describe('durable halt resolution and recovery', () => {
     const projectId = await registerAndStage(daemon, root, ['A1']);
     await startQueue(daemon, projectId);
     await coordinator.waitForCompletion();
-    const refused = await resolve(daemon, { action: 'clarify', answers: ['anything'] });
+    const refused = await resolve(daemon, projectId, { action: 'clarify', answers: ['anything'] });
     expect(refused.statusCode).toBe(409);
     expect(refused.json().error.message).toContain('clarification halt');
   }, 20_000);
@@ -989,12 +1004,15 @@ describe('durable halt resolution and recovery', () => {
     expect(halt.latestReview).toBe('Review 2026-10-01 — confidence 88 — Changes requested');
 
     // A reason is required, and a refusal leaves no trace.
-    const noNote = await resolve(daemon, { action: 'approve', note: '  ' });
+    const noNote = await resolve(daemon, projectId, { action: 'approve', note: '  ' });
     expect(noNote.statusCode).toBe(400);
     expect(await fs.readFile(taskFile, 'utf8')).not.toContain('human approval');
     expect(coordinator.getStatus().state).toBe('halted');
 
-    const approved = await resolve(daemon, { action: 'approve', note: 'Checked by hand' });
+    const approved = await resolve(daemon, projectId, {
+      action: 'approve',
+      note: 'Checked by hand',
+    });
     expect(approved.statusCode).toBe(200);
     expect(approved.json().data.message).toContain('Approved as is');
     expect((await coordinator.waitForCompletion()).state).toBe('completed');
@@ -1039,7 +1057,7 @@ describe('durable halt resolution and recovery', () => {
     expect(daemon.haltSupervisor!.currentHalt?.message).toContain('no record');
     expect(events).not.toContain('A1:finalize');
     // A retry meets the same gate.
-    expect((await resolve(daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await resolve(daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
     expect((await coordinator.waitForCompletion()).state).toBe('halted');
     expect(events).not.toContain('A1:finalize');
   }, 20_000);
@@ -1050,7 +1068,7 @@ describe('durable halt resolution and recovery', () => {
     const projectId = await registerAndStage(daemon, root, ['A1']);
     await startQueue(daemon, projectId);
     await coordinator.waitForCompletion();
-    const refused = await resolve(daemon, { action: 'approve', note: 'ship it' });
+    const refused = await resolve(daemon, projectId, { action: 'approve', note: 'ship it' });
     expect(refused.statusCode).toBe(409);
     expect(refused.json().error.message).toContain('review halt');
     expect(new DrainRunStore(daemon.db.getDatabase()).latest()!.resolutions).toEqual([]);
@@ -1137,7 +1155,7 @@ describe('durable halt resolution and recovery', () => {
 
     await fs.rm(flag);
     const second = await build();
-    const retried = await resolve(second.daemon, { action: 'retry' });
+    const retried = await resolve(second.daemon, projectId, { action: 'retry' });
     expect(retried.statusCode).toBe(200);
     expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
     const subjects = git(remote, ['log', '--format=%s', 'main']).trim().split('\n');
@@ -1167,7 +1185,7 @@ describe('durable halt resolution and recovery', () => {
     await fs.rm(flag);
     const second = await build();
     const status = (
-      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+      await second.daemon.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run/halt` })
     ).json().data;
     expect(status).toMatchObject({ isHalted: true, projectId, runId });
     expect(status.currentHalt).toMatchObject({ projectId, runId });
@@ -1179,7 +1197,7 @@ describe('durable halt resolution and recovery', () => {
       frames.push(frame);
       return broadcast(frame as Parameters<typeof broadcast>[0]);
     }) as typeof multiplexer.broadcast);
-    expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await resolve(second.daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
     expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
     expect(frames.find((frame) => frame.type === 'task:resumed')).toMatchObject({
       projectId,
@@ -1220,7 +1238,7 @@ describe('durable halt resolution and recovery', () => {
     await fs.rm(slow);
     const second = await build();
     expect(second.coordinator.getStatus().haltReason).toBe('DAEMON_STOPPED');
-    expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await resolve(second.daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
     expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
     const subjects = git(remote, ['log', '--format=%s', 'main']).trim().split('\n');
     expect(subjects.filter((subject) => subject.startsWith('task:'))).toHaveLength(1);
@@ -1236,7 +1254,7 @@ describe('durable halt resolution and recovery', () => {
     await waitFor(async () => (await fs.stat(pushing).catch(() => null)) !== null, 10_000);
 
     const aborting = Date.now();
-    const aborted = await resolve(daemon, { action: 'abort' });
+    const aborted = await resolve(daemon, projectId, { action: 'abort' });
     expect(aborted.statusCode).toBe(200);
     expect(aborted.json().data.run.state).toBe('aborted');
     expect(Date.now() - aborting).toBeLessThan(3_000);
@@ -1256,19 +1274,19 @@ describe('durable halt resolution and recovery', () => {
     await startQueue(daemon, projectId);
     await coordinator.waitForCompletion();
 
-    const mismatch = await resolve(daemon, { action: 'retry', taskId: 'B9' });
+    const mismatch = await resolve(daemon, projectId, { action: 'retry', taskId: 'B9' });
     expect(mismatch.statusCode).toBe(409);
     expect(mismatch.json().error.message).toContain('The halted task is A1, not B9');
 
     await fs.writeFile(path.join(root, 'foreign.txt'), 'not part of the task');
-    const foreign = await resolve(daemon, { action: 'retry' });
+    const foreign = await resolve(daemon, projectId, { action: 'retry' });
     expect(foreign.statusCode).toBe(409);
     expect(foreign.json().error.message).toContain('foreign.txt');
     await fs.rm(path.join(root, 'foreign.txt'));
 
     const [first, second] = await Promise.all([
-      resolve(daemon, { action: 'retry' }),
-      resolve(daemon, { action: 'retry' }),
+      resolve(daemon, projectId, { action: 'retry' }),
+      resolve(daemon, projectId, { action: 'retry' }),
     ]);
     expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
     expect([first, second].find((r) => r.statusCode === 409)!.json().error.message).toContain(
@@ -1280,7 +1298,7 @@ describe('durable halt resolution and recovery', () => {
       (await daemon.app.inject({ method: 'DELETE', url: `/api/queue?projectId=${projectId}` }))
         .statusCode,
     ).toBe(200);
-    const unqueued = await resolve(daemon, { action: 'retry' });
+    const unqueued = await resolve(daemon, projectId, { action: 'retry' });
     expect(unqueued.statusCode).toBe(409);
     expect(unqueued.json().error.message).toContain('Halted task A1 is no longer queued');
   }, 20_000);
@@ -1296,7 +1314,7 @@ describe('durable halt resolution and recovery', () => {
     const projectId = await registerAndStage(daemon, root, ['A1']);
     await startQueue(daemon, projectId);
     await coordinator.waitForCompletion();
-    const short = await resolve(daemon, { action: 'clarify', answers: ['SQLite'] });
+    const short = await resolve(daemon, projectId, { action: 'clarify', answers: ['SQLite'] });
     expect(short.statusCode).toBe(400);
     expect(await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8')).toContain(
       '<!-- CLARIFY',
@@ -1381,7 +1399,9 @@ describe('durable halt resolution and recovery', () => {
     fail = false;
     const second = await daemonFor(dbPath, root, harness, events);
     expect(second.coordinator.getStatus().skippedTaskIds).toEqual([]);
-    expect((await resolve(second.daemon, { action: 'retry', taskId: 'A1' })).statusCode).toBe(200);
+    expect(
+      (await resolve(second.daemon, projectId, { action: 'retry', taskId: 'A1' })).statusCode,
+    ).toBe(200);
     expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
     expect(events.filter((event) => event === 'A1:refine')).toHaveLength(2);
     expect(events).toContain('A1:finalize');
@@ -1443,7 +1463,7 @@ describe('durable halt resolution and recovery', () => {
     const projectId = await registerAndStage(daemon, root, ['A1']);
     expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
     await waitFor(() => coordinator.processSupervisor.getActiveProcesses().length > 0);
-    expect((await resolve(daemon, { action: 'abort' })).statusCode).toBe(200);
+    expect((await resolve(daemon, projectId, { action: 'abort' })).statusCode).toBe(200);
 
     block = false;
     expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
@@ -1549,17 +1569,17 @@ describe('durable halt resolution and recovery', () => {
       events,
     );
     const halt = (
-      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/halt-status' })
+      await second.daemon.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run/halt` })
     ).json().data;
     expect(halt.currentHalt.reason).toBe('DAEMON_STOPPED');
     expect(halt.currentHalt.taskId).toBe('A1');
     const execution = (
-      await second.daemon.app.inject({ method: 'GET', url: '/api/queue/execution' })
+      await second.daemon.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run` })
     ).json().data;
     expect(execution.state).toBe('halted');
     expect(execution.haltReason).toBe('DAEMON_STOPPED');
     expect(execution.runId).toBe(halted.runId);
-    expect((await resolve(second.daemon, { action: 'retry' })).statusCode).toBe(200);
+    expect((await resolve(second.daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
     expect((await second.coordinator.waitForCompletion()).state).toBe('completed');
   }, 20_000);
 
@@ -1582,7 +1602,7 @@ describe('durable halt resolution and recovery', () => {
     crashDb.close();
 
     const second = await daemonFor(dbPath, root, async () => OK, []);
-    const skipped = await resolve(second.daemon, { action: 'skip' });
+    const skipped = await resolve(second.daemon, projectId, { action: 'skip' });
     expect(skipped.statusCode).toBe(409);
     expect(skipped.json().error.message).toContain('not tied to a task');
     expect(second.coordinator.getStatus().skippedTaskIds).toEqual([]);
@@ -1663,7 +1683,7 @@ describe('durable halt resolution and recovery', () => {
       const [harness] = coordinator.processSupervisor.getActiveProcesses();
       expect(['claude', 'codex', 'opencode']).toContain(harness.command);
 
-      const aborted = await resolve(daemon, { action: 'abort' });
+      const aborted = await resolve(daemon, projectId, { action: 'abort' });
       expect(aborted.statusCode).toBe(200);
       expect(isProcessAlive(harness.pid!)).toBe(false);
     }

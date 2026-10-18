@@ -177,7 +177,7 @@ describe('planning another project during a live drain', () => {
     const activate = (projectId: string) =>
       api.inject({ method: 'POST', url: `/api/projects/${projectId}/activate` });
     const execution = async () =>
-      (await api.inject({ method: 'GET', url: '/api/queue/execution' })).json().data as {
+      (await api.inject({ method: 'GET', url: `/api/projects/${projectA}/run` })).json().data as {
         state: string;
         projectId: string | null;
         runId: string | null;
@@ -197,8 +197,7 @@ describe('planning another project during a live drain', () => {
       (
         await api.inject({
           method: 'POST',
-          url: '/api/queue/start',
-          payload: { projectId: projectA },
+          url: `/api/projects/${projectA}/run/start`,
         })
       ).statusCode,
     ).toBe(202);
@@ -230,8 +229,9 @@ describe('planning another project during a live drain', () => {
       runId,
       taskId: 'A·2',
     });
-    const haltStatus = (await api.inject({ method: 'GET', url: '/api/queue/halt-status' })).json()
-      .data;
+    const haltStatus = (
+      await api.inject({ method: 'GET', url: `/api/projects/${projectA}/run/halt` })
+    ).json().data;
     expect(haltStatus).toMatchObject({ isHalted: true, projectId: projectA, runId });
     expect(haltStatus.currentHalt).toMatchObject({
       reason: 'STATUS_UNCHANGED',
@@ -256,7 +256,7 @@ describe('planning another project during a live drain', () => {
       (
         await api.inject({
           method: 'POST',
-          url: '/api/queue/resolve',
+          url: `/api/projects/${projectA}/run/resolve`,
           payload: { action: 'retry', taskId: 'A·2' },
         })
       ).statusCode,

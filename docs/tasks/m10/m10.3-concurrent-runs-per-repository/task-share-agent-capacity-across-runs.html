@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: two runs share home-lab servers and account limits without overloading them.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M10.3·5</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -26,26 +26,67 @@
   <h2>Summary</h2>
   <p>Runs in different projects use the same Claude account and the same home-lab servers. Two runs
      use an account's usage allowance about twice as fast, and two phases on the same home-lab model either
-     overload it or slow each other down.</p>
+     overload it or slow each other down.
+     <b>Outcome:</b> each home-lab server has a number of phases it runs at once (default 1), shared by every run in
+     the daemon; a phase that finds no free slot waits and its run status says so. A harness that fails because its
+     account reached a usage limit halts its own run with the new reason <code>USAGE_LIMIT_REACHED</code>, and other runs go on.</p>
 
   <h2>Details</h2>
   <ul>
-    <li><b>Area touched</b> — <code>src/db/homeLabServers.ts</code> (with a new migration beside 022), <code>src/supervisor/adapters/homelab.ts</code>, the coordinator's dispatch, and the halt reasons in <code>src/orchestrator/types.ts</code>.</li>
-    <li><b>Home lab</b> — each server has a number of phases it runs at once. A phase that finds no free slot waits, and the run status says it is waiting.</li>
-    <li><b>Usage limits</b> — when an agent fails because the account reached its usage limit, only that run halts, with a reason that names the limit. Refinement checks how such a failure shows today.</li>
-    <li><b>Constraint</b> — with the limit on running projects at 1, nothing changes.</li>
+    <li><b>Area touched</b> — <code>src/db/homeLabServers.ts</code> (with a new migration <code>src/db/migrations/029_home_lab_server_slots.ts</code>, registered in
+      <code>src/db/migrations/index.ts</code> beside 028), <code>src/server/routes/harnesses.ts</code> (<code>saveServer</code>, lines 86–103),
+      a new <code>src/orchestrator/homeLabSlots.ts</code>, <code>src/orchestrator/runManager.ts</code> (owns the one shared limiter),
+      <code>src/server/app.ts</code> (passes it to each coordinator), the coordinator's dispatch in <code>src/orchestrator/drainCoordinator.ts</code>
+      (the phase wrapper around <code>adapter.execute</code>, ~line 1999, and <code>DrainRunStatus</code>, line 106), a new
+      <code>src/orchestrator/usageLimit.ts</code>, the halt reasons in <code>src/orchestrator/types.ts</code> (line 6), the five runners' non-zero-exit branches,
+      <code>ui/src/components/HaltModal.tsx</code> (<code>formatHaltReasonLabel</code>), and <code>README.md</code>.
+      <br/><b>The set (usage limit):</b> <code>grep -n "exitCode !== 0" src/orchestrator/phases/*.ts</code> → <code>refine.ts:256</code>, <code>implement.ts:171</code>,
+      <code>review.ts:158</code>, <code>rework.ts:173</code>, <code>reply.ts:152</code> (plus <code>finalize.ts:290</code>, a test command, not a harness — excluded). All five harness branches get the classification.</li>
+    <li><b>Home lab — capacity</b> — migration 029 adds <code>max_concurrent_phases INTEGER NOT NULL DEFAULT 1</code> to <code>home_lab_servers</code>.
+      <code>HomeLabServerRecord</code> gains <code>maxConcurrentPhases</code>; <code>POST/PUT /api/homelab/servers</code> accept an optional integer
+      <code>maxConcurrentPhases</code> from 1 to 16 (<code>400</code> otherwise; omitted on a PUT keeps the stored value, on a POST is 1).</li>
+    <li><b>Home lab — slots</b> — <code>HomeLabSlots</code> (one instance per daemon, held by <code>RunManager</code> and passed to every coordinator it makes,
+      also to a caller's single coordinator) hands out slots per server key, first come first served: <code>acquire(key, limit, signal)</code> resolves to a release
+      function. The key is the stage's <code>server</code> parameter, else its normalized endpoint URL — the same rule
+      <code>resolveHarnessAdapter</code> (<code>src/orchestrator/phases/refine.ts</code> lines 80–90) uses to pick <code>HomeLabAdapter</code>; the limit is that server's
+      <code>maxConcurrentPhases</code>, or 1 for an endpoint with no saved server. Only home-lab stages take a slot; Claude, Codex, Antigravity and plain
+      OpenCode stages never wait. A reply turn on a home-lab execution takes a slot too.</li>
+    <li><b>Home lab — waiting</b> — the slot is taken just before <code>adapter.execute</code> and released when it returns or throws. While a phase waits,
+      <code>DrainRunStatus</code> carries <code>waitingFor: string | null</code> (e.g. <code>Waiting for a free slot on home-lab server "llm-server" (1 of 1 in use)</code>), not persisted;
+      it is <code>null</code> again once the slot is taken. Waiting does not count toward the phase's time limit and
+      starts no execution record. An abort or a daemon stop cancels the wait (the phase never starts); a pause asked while waiting takes effect as it does during a
+      running phase, at the boundary after that phase.</li>
+    <li><b>Usage limits — today</b> — such a failure halts as <code>HARNESS_EXECUTION_FAILED</code>, with the CLI's own text in the message
+      (<code>Harness process failed with exit code N: &lt;harnessFailureText&gt;</code>). Nothing in <code>src/</code> recognises it:
+      <code>grep -rniE "usage limit|rate.?limit|quota|limit reached" src</code> finds only the 429 discovery message in <code>src/supervisor/claudeConnections.ts</code>.
+      Since #M10.3·2 each run has its own halt supervisor, so the halt already stops only that run; what is missing is a reason that names the limit.</li>
+    <li><b>Usage limits — approach</b> — add <code>USAGE_LIMIT_REACHED</code> to <code>HaltReason</code>. <code>src/orchestrator/usageLimit.ts</code> exports
+      <code>USAGE_LIMIT_PATTERNS</code> (case-insensitive; starting set: <code>usage limit</code>, <code>limit reached</code>, <code>rate limit</code>/<code>rate-limited</code>, <code>quota</code>)
+      and <code>usageLimitText(result)</code>, which returns the first line of <code>harnessFailureText(result)</code> that matches, or <code>null</code>. In each of the five
+      branches, a non-zero exit (not a time-out) whose text matches halts with <code>USAGE_LIMIT_REACHED</code> and the message
+      <code>The &lt;harness&gt; account reached a usage limit: &lt;matched line&gt;</code>; anything else keeps <code>HARNESS_EXECUTION_FAILED</code>. The exact wording each CLI
+      prints is not in the repository, so the patterns live in that one constant for the owner to extend. It is resolved with retry, skip or abort; it is not one of
+      the reasons a <code>reply</code> answers. <code>formatHaltReasonLabel</code> shows it as <code>Usage Limit Reached</code>.</li>
+    <li><b>Constraint</b> — with the limit on running projects at 1 nothing changes for a run: one run dispatches one phase at a time, so a default-capacity
+      server never makes it wait. Existing halt reasons, messages and the reply rules are unchanged for every failure the patterns do not match.</li>
+    <li><b>Not here</b> — showing <code>waitingFor</code> in the cockpit or the run chip (the UI for several runs is #M10.3·6, show every running project); a
+      setting UI field for <code>maxConcurrentPhases</code> beyond the API (the Settings tab's home-lab editor may add it if trivial; not required).</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Two runs on a home-lab server that runs one phase at a time: the second phase waits until the first ends, and its run status says it is waiting.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A usage-limit failure in one run halts that run with a reason naming the limit; the other run goes on.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover both with fake adapters.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Two runs on a home-lab server that runs one phase at a time: the second phase waits until the first ends, and its run status says it is waiting (<code>waitingFor</code> names the server) — verified with fake adapters that record start and end order, and by mutating the limiter to always grant a slot and watching the test fail.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">With <code>maxConcurrentPhases</code> 2 on that server, both phases run at once; an abort of the waiting run cancels its wait and its phase never starts.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A usage-limit failure in one run halts that run with <code>USAGE_LIMIT_REACHED</code> and a message naming the limit; the other run goes on to complete — verified with fake adapters; a non-matching non-zero exit still halts as <code>HARNESS_EXECUTION_FAILED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Each of the five runners (refine, implement, review, rework, reply) classifies a matching failure; a time-out with matching text stays <code>HARNESS_EXECUTION_FAILED</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Migration 029 applies to an existing database (servers get 1), and <code>POST/PUT /api/homelab/servers</code> accept, keep and validate <code>maxConcurrentPhases</code>.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">README documents server capacity, the waiting status and <code>USAGE_LIMIT_REACHED</code>; <code>npm run ci</code> passes.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>#M10.3·3.</li>
+    <li>#M10.3·3 (one queue per repository; <code>RunManager</code>). Done.</li>
+    <li>#M10.3·4 (project-addressed run controls). Done.</li>
     <li>M5.1 (home-lab adapter). Done.</li>
   </ul>
 
@@ -56,6 +97,7 @@
       <li>Tests added or updated where applicable.</li>
       <li>Docs / runbook updated if behavior changed.</li>
       <li>No regression in the signals we care about.</li>
+      <li>README documents home-lab server capacity and <code>USAGE_LIMIT_REACHED</code>.</li>
     </ul>
   </div>
 

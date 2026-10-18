@@ -12,6 +12,14 @@ import { DrainRunStore, type DrainRunResolution } from '../db/drainRuns.js';
 import { ExecutionStore, type ExecutionRecord } from '../db/executions.js';
 import { SkillStore } from '../db/skills.js';
 import { getAgentsHomeDir, getTranscriptsDir } from '../db/paths.js';
+import { HomeLabServerStore } from '../db/homeLabServers.js';
+import { HomeLabSlots } from './homeLabSlots.js';
+import { parseStageParameters } from './stageParameters.js';
+import {
+  effectiveHomeLabEndpoint,
+  homeLabEndpointsMatch,
+  normalizeEndpointUrl,
+} from '../types/homeLabRoute.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
 import { assertHomeLabPipelineAvailable } from '../supervisor/homelabProbe.js';
@@ -116,6 +124,8 @@ export interface DrainRunStatus {
   skippedTaskIds: string[];
   /** Reason of the halt holding the run, when it is halted. */
   haltReason: string | null;
+  /** Set while the run's next phase waits for a free slot on its home-lab server. */
+  waitingFor?: string | null;
 }
 
 export interface DrainCoordinatorOptions {
@@ -134,6 +144,11 @@ export interface DrainCoordinatorOptions {
   ) => HarnessAdapter;
   /** Local route check before task start; fixtures with an adapterFactory opt in explicitly. */
   homeLabProbe?: HomeLabProbeOptions | null;
+  /**
+   * The home-lab slots every run of the daemon shares. Unset, the coordinator counts its own, so a
+   * caller's single coordinator still waits on a busy server.
+   */
+  homeLabSlots?: HomeLabSlots;
   /** Trusted connections; fake adapter tests opt in explicitly. */
   claudeConnections?: ClaudeConnectionRegistry | null;
   finalize?: (taskFilePath: string, repositoryPath: string) => Promise<void>;
@@ -389,6 +404,9 @@ export class DrainCoordinator {
   private stopped = false;
   /** Every harness process the coordinator launches runs under this supervisor. */
   readonly processSupervisor = new ProcessSupervisor();
+  /** Why the run's next phase has not started yet: it waits for a home-lab slot. */
+  private waitingFor: string | null = null;
+  private readonly homeLabSlots: HomeLabSlots;
 
   /** The halt supervisor of this coordinator's runs: their halts and halt history. */
   readonly haltSupervisor: HaltSupervisor;
@@ -396,6 +414,7 @@ export class DrainCoordinator {
   constructor(private readonly options: DrainCoordinatorOptions) {
     this.haltSupervisor =
       options.haltSupervisor ?? new HaltSupervisor({ multiplexer: options.multiplexer });
+    this.homeLabSlots = options.homeLabSlots ?? new HomeLabSlots();
     // A harness spawned in the gap between the loop's last check and an interruption is killed
     // as soon as it appears, so abort and stop never wait on it.
     this.processSupervisor.on('spawn', (info: { kill: (signal?: NodeJS.Signals) => boolean }) => {
@@ -444,6 +463,7 @@ export class DrainCoordinator {
       skippedTaskIds: [...this.status.skippedTaskIds],
       haltReason:
         this.status.state === 'halted' && this.haltEvent ? String(this.haltEvent.reason) : null,
+      waitingFor: this.isActive() ? this.waitingFor : null,
     };
   }
 
@@ -1974,98 +1994,157 @@ export class DrainCoordinator {
       outputSchemaAs: adapter.outputSchemaAs,
       resumesSessions: adapter.resumesSessions,
       reportsSessionUsage: adapter.reportsSessionUsage,
-      execute: async (prompt, cwd, options) => {
-        const started = Date.now();
-        let connection: ClaudeConnectionBinding | undefined;
-        const finish = (result?: HarnessExecutionResult) =>
-          this.writeExecution(executionId, (store) =>
-            store.finish(executionId, {
-              // An adapter that reports no process exit code (a test fake) reported the real one.
-              exitCode:
-                result?.processExitCode !== undefined
-                  ? result.processExitCode
-                  : (result?.exitCode ?? null),
-              signal: result?.signal ?? null,
-              timedOut: result?.timedOut === true,
-              durationMs: result?.durationMs ?? Date.now() - started,
-              // Only a run that was asked for a report can have given one.
-              reportedCostUsd: result?.reportedCostUsd,
-              report: options?.outputSchema ? parseOutcomeReport(result?.structuredOutput) : null,
-            }),
-          );
-        // Counted before the review runs, so a heading it adds can be told from an older one.
-        const reviewBefore = phase === 'review' ? await this.reviewState(taskFilePath) : null;
-        try {
-          const result = await adapter.execute(prompt, cwd, {
-            ...options,
-            onInvocation: (invocation) => {
-              connection = invocation.connection;
-              this.writeExecution(executionId, (store) =>
-                store.start({
-                  id: executionId,
-                  runId,
-                  projectId,
-                  queueId: item.queueId,
-                  taskId: item.id,
-                  taskFile,
-                  phase,
-                  harness: stageConfig.harness,
-                  model: stageConfig.model,
-                  effort: stageConfig.effort,
-                  sandbox: stageConfig.sandbox,
-                  ...this.skillStarted(store, phase, stageConfig, continuesExecutionId),
-                  continuesExecutionId,
-                  connection,
-                  command: invocation.command,
-                  args: invocation.args,
-                  cwd: invocation.cwd,
-                  env: invocation.env,
-                }),
-              );
-            },
-            onEvent: (event) => {
-              // Written as it arrives, so a run cut off mid-phase still leaves its session ID. A
-              // turn that was to continue a session stores only that session: one that another
-              // session answered must leave nothing a later reply could continue.
-              if (
-                event.kind === 'session' &&
-                (!options?.resumeSessionId || event.sessionId === options.resumeSessionId)
-              ) {
+      // A home-lab stage first takes a slot of its server, shared with every run of the daemon.
+      execute: (prompt, cwd, options) =>
+        this.withHomeLabSlot(stageConfig, async () => {
+          const started = Date.now();
+          let connection: ClaudeConnectionBinding | undefined;
+          const finish = (result?: HarnessExecutionResult) =>
+            this.writeExecution(executionId, (store) =>
+              store.finish(executionId, {
+                // An adapter that reports no process exit code (a test fake) reported the real one.
+                exitCode:
+                  result?.processExitCode !== undefined
+                    ? result.processExitCode
+                    : (result?.exitCode ?? null),
+                signal: result?.signal ?? null,
+                timedOut: result?.timedOut === true,
+                durationMs: result?.durationMs ?? Date.now() - started,
+                // Only a run that was asked for a report can have given one.
+                reportedCostUsd: result?.reportedCostUsd,
+                report: options?.outputSchema ? parseOutcomeReport(result?.structuredOutput) : null,
+              }),
+            );
+          // Counted before the review runs, so a heading it adds can be told from an older one.
+          const reviewBefore = phase === 'review' ? await this.reviewState(taskFilePath) : null;
+          try {
+            const result = await adapter.execute(prompt, cwd, {
+              ...options,
+              onInvocation: (invocation) => {
+                connection = invocation.connection;
                 this.writeExecution(executionId, (store) =>
-                  store.setSessionId(executionId, event.sessionId),
+                  store.start({
+                    id: executionId,
+                    runId,
+                    projectId,
+                    queueId: item.queueId,
+                    taskId: item.id,
+                    taskFile,
+                    phase,
+                    harness: stageConfig.harness,
+                    model: stageConfig.model,
+                    effort: stageConfig.effort,
+                    sandbox: stageConfig.sandbox,
+                    ...this.skillStarted(store, phase, stageConfig, continuesExecutionId),
+                    continuesExecutionId,
+                    connection,
+                    command: invocation.command,
+                    args: invocation.args,
+                    cwd: invocation.cwd,
+                    env: invocation.env,
+                  }),
                 );
-              }
-              output.event(event);
-              options?.onEvent?.(event);
-            },
-          });
-          // A CLI that reports a continued session's total is recorded with this turn's part.
-          reported.usage =
-            result?.usage && continuesExecutionId && adapter.reportsSessionUsage
-              ? this.turnUsage(result.usage, continuesExecutionId)
-              : result?.usage;
-          reported.renderedFromEvents = result?.renderedFromEvents;
-          reported.billingMode = connection?.billingMode;
-          if (connection?.billingMode === 'api' && result?.reportedCostUsd !== undefined) {
-            const previous = continuesExecutionId
-              ? new ExecutionStore(this.options.db.getDatabase()).get(continuesExecutionId)
-                  ?.reportedCostUsd
-              : 0;
-            if (previous !== undefined && previous !== null && result.reportedCostUsd >= previous)
-              reported.reportedApiCostUsd = result.reportedCostUsd - previous;
+              },
+              onEvent: (event) => {
+                // Written as it arrives, so a run cut off mid-phase still leaves its session ID. A
+                // turn that was to continue a session stores only that session: one that another
+                // session answered must leave nothing a later reply could continue.
+                if (
+                  event.kind === 'session' &&
+                  (!options?.resumeSessionId || event.sessionId === options.resumeSessionId)
+                ) {
+                  this.writeExecution(executionId, (store) =>
+                    store.setSessionId(executionId, event.sessionId),
+                  );
+                }
+                output.event(event);
+                options?.onEvent?.(event);
+              },
+            });
+            // A CLI that reports a continued session's total is recorded with this turn's part.
+            reported.usage =
+              result?.usage && continuesExecutionId && adapter.reportsSessionUsage
+                ? this.turnUsage(result.usage, continuesExecutionId)
+                : result?.usage;
+            reported.renderedFromEvents = result?.renderedFromEvents;
+            reported.billingMode = connection?.billingMode;
+            if (connection?.billingMode === 'api' && result?.reportedCostUsd !== undefined) {
+              const previous = continuesExecutionId
+                ? new ExecutionStore(this.options.db.getDatabase()).get(continuesExecutionId)
+                    ?.reportedCostUsd
+                : 0;
+              if (previous !== undefined && previous !== null && result.reportedCostUsd >= previous)
+                reported.reportedApiCostUsd = result.reportedCostUsd - previous;
+            }
+            finish(result);
+            await this.recordReviewVerdict(executionId, taskFilePath, reviewBefore);
+            return result;
+          } catch (error) {
+            finish();
+            await this.recordReviewVerdict(executionId, taskFilePath, reviewBefore);
+            throw error;
+          } finally {
+            output.close();
           }
-          finish(result);
-          await this.recordReviewVerdict(executionId, taskFilePath, reviewBefore);
-          return result;
-        } catch (error) {
-          finish();
-          await this.recordReviewVerdict(executionId, taskFilePath, reviewBefore);
-          throw error;
-        } finally {
-          output.close();
-        }
-      },
+        }),
     };
+  }
+
+  /**
+   * The home-lab server a stage runs on, as the key its slots are counted by, with the number it
+   * runs at once; null for a stage that is not a home-lab one. The rule that picks the server is
+   * the one `resolveHarnessAdapter` uses to pick the home-lab adapter.
+   */
+  private homeLabSlotFor(
+    stageConfig: PipelineStageConfig,
+  ): { key: string; label: string; limit: number } | null {
+    const harness = stageConfig.harness.toLowerCase();
+    if (harness !== 'homelab' && harness !== 'opencode') return null;
+    const params = parseStageParameters(stageConfig.parameters);
+    const endpoint = effectiveHomeLabEndpoint(params);
+    if (harness === 'opencode' && !params.server && !endpoint) return null;
+    const servers = new HomeLabServerStore(this.options.db.getDatabase()).list();
+    const server = params.server
+      ? servers.find((candidate) => candidate.id === params.server)
+      : servers.find((candidate) => homeLabEndpointsMatch(candidate.url, endpoint));
+    let key = params.server ?? server?.id;
+    if (!key) {
+      try {
+        key = endpoint ? normalizeEndpointUrl(endpoint) : 'homelab';
+      } catch {
+        key = endpoint ?? 'homelab';
+      }
+    }
+    return { key, label: server?.name ?? key, limit: server?.maxConcurrentPhases ?? 1 };
+  }
+
+  /**
+   * Runs a phase's process once its home-lab server has a free slot, and gives the slot back when
+   * it ends. While it waits the run status says so; an abort or a daemon stop ends the wait, and
+   * the phase never starts. Other stages run at once.
+   */
+  private async withHomeLabSlot<T>(
+    stageConfig: PipelineStageConfig,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const slot = this.homeLabSlotFor(stageConfig);
+    if (!slot) return run();
+    let release: () => void;
+    try {
+      release = await this.homeLabSlots.acquire(slot.key, slot.limit, {
+        signal: this.interruptController.signal,
+        onWait: (busy, limit) => {
+          this.waitingFor = `Waiting for a free slot on home-lab server "${slot.label}" (${busy} of ${limit} in use)`;
+        },
+      });
+    } finally {
+      this.waitingFor = null;
+    }
+    try {
+      return await run();
+    } finally {
+      release();
+    }
   }
 
   /**

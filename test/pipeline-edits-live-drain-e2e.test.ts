@@ -184,7 +184,7 @@ describe('pipeline edits during a live drain', () => {
     const initialOrigin = git(remote, ['rev-parse', 'main']);
 
     expect(
-      (await api.inject({ method: 'POST', url: '/api/queue/start', payload: { projectId } }))
+      (await api.inject({ method: 'POST', url: `/api/projects/${projectId}/run/start` }))
         .statusCode,
     ).toBe(202);
 
@@ -209,10 +209,12 @@ describe('pipeline edits during a live drain', () => {
     await waitFor(
       async () =>
         !['running', 'idle'].includes(
-          (await api.inject({ method: 'GET', url: '/api/queue/execution' })).json().data.state,
+          (await api.inject({ method: 'GET', url: `/api/projects/${projectId}/run` })).json().data
+            .state,
         ),
     );
-    const run = (await api.inject({ method: 'GET', url: '/api/queue/execution' })).json().data;
+    const run = (await api.inject({ method: 'GET', url: `/api/projects/${projectId}/run` })).json()
+      .data;
     expect(run).toMatchObject({ state: 'completed', haltReason: null });
 
     // Stage events: T1 reviewed twice on gpt-6.1-sol (one failed round, under its limit of 3),

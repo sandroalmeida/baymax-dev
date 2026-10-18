@@ -15,6 +15,8 @@ export interface ServerRunStatus {
   message: string | null;
   skippedTaskIds?: string[];
   haltReason?: string | null;
+  /** Set while the run's next phase waits for a free slot on its home-lab server. */
+  waitingFor?: string | null;
 }
 
 /** `GET /api/projects/:id/run/halt`: the halt holding the run, if any. */
@@ -47,6 +49,8 @@ export interface ServerRunSnapshot {
    * when it has one under way, else the first other.
    */
   underWay: { run: ServerRunStatus; halt: ServerHalt | null } | null;
+  /** Every run under way, each with its halt, in the daemon's order: one chip each. */
+  runsUnderWay: Array<{ run: ServerRunStatus; halt: ServerHalt | null }>;
 }
 
 /** The run routes of one project. */
@@ -132,7 +136,7 @@ export async function fetchRunSnapshot(
   ).data;
   const active = all.filter((entry) => UNDER_WAY.has(entry.run.state));
   const underWay = active.find((entry) => entry.run.projectId === projectId) ?? active[0] ?? null;
-  return { run, halt, underWay };
+  return { run, halt, underWay, runsUnderWay: active };
 }
 
 /**
@@ -179,4 +183,48 @@ export async function requestServerStart(
       message: `Start request failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
+}
+
+/** `GET /api/projects/:id/run/availability`: whether a start would be refused now, and why. */
+export interface StartAvailability {
+  canStart: boolean;
+  reason: string | null;
+}
+
+/** Reads whether the project's queue could start now; null when the daemon cannot say. */
+export async function fetchStartAvailability(
+  projectId: string,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<StartAvailability | null> {
+  try {
+    const response = await fetchImpl(projectRunPath(projectId, 'availability'), { signal });
+    if (!response.ok) return null;
+    return ((await response.json()) as { data: StartAvailability }).data;
+  } catch {
+    return null;
+  }
+}
+
+/** `GET /api/settings`: the limit on projects with a run under way at once. */
+export async function fetchMaxRunningProjects(fetchImpl: typeof fetch): Promise<number> {
+  const response = await fetchImpl('/api/settings');
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return ((await response.json()) as { data: { maxRunningProjects: number } }).data
+    .maxRunningProjects;
+}
+
+/** `PUT /api/settings`: saves the limit; the daemon's refusal comes back as the error. */
+export async function saveMaxRunningProjects(
+  maxRunningProjects: number,
+  fetchImpl: typeof fetch,
+): Promise<number> {
+  const response = await fetchImpl('/api/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ maxRunningProjects }),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return ((await response.json()) as { data: { maxRunningProjects: number } }).data
+    .maxRunningProjects;
 }

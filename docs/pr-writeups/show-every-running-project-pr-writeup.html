@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Show every running project</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Show every running project in the cockpit</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-show-every-running-project.html"><code>task-show-every-running-project.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 17 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+931</span> / <span style="color:var(--bad)">−99</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The cockpit now shows one chip per run under way, each with its own Open, Pause, Resume and Abort, and its home-lab wait when it has
+       one. A halt in a project that is not selected raises a notice that opens it. Start is disabled with the daemon's own sentence when a
+       start would be refused. Settings edits the limit on running projects. Two daemon routes back this: <code>GET /api/projects/:id/run/availability</code>
+       (the start's repository-lock and limit checks, factored out of <code>RunManager.startChecked</code> so both share one <code>blocker</code>) and
+       <code>GET/PUT /api/settings</code>. Look hardest at the <code>RunManager</code> refactor, which must keep the start's no-await window intact.</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>With the limit on running projects above 1, the cockpit showed only one run, and Start was blocked by the UI's own guess (“X is running;
+     one run at a time”), even below the limit. A halt in a project that was not selected was easy to miss, and the limit could only be set in
+     the database.</p>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-show-every-running-project.html"><code>task-show-every-running-project.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>One chip, for the selected project's run or else the first run under way.</li>
+        <li>Start was disabled whenever any other project ran, with a UI-made sentence.</li>
+        <li>No API for <code>maxRunningProjects</code>, and nothing in Settings.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>One chip per run under way, a notice per halted run elsewhere, and <code>waitingFor</code> on the chip.</li>
+        <li>Start follows <code>…/run/availability</code>: enabled below the limit, otherwise disabled with the daemon's reason.</li>
+        <li><code>GET/PUT /api/settings</code> and a Settings card for the limit.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/runManager.ts</span></h3>
+      <p><code>startChecked</code> now resolves git roots with <code>repositoryRoots</code> (the only awaits) and then asks the synchronous <code>blocker</code>
+         for the repository-lock or limit sentence. The order is unchanged: awaits, then the stop check, then the checks, then the coordinator's start.
+         The sentences are byte-identical, now built through <code>projectName</code>. <code>startAvailability(projectId)</code> runs the same <code>blocker</code>
+         with the project's existing run (via <code>runOf</code>, so it creates no coordinator) and counts every start still in its checks
+         (<code>ticket = +∞</code>). A project whose own run is under way answers <code>canStart: false, reason: null</code>. In single-coordinator mode it answers
+         from that coordinator's running project.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">194</span>  // From here to the coordinator's own start nothing awaits, …
+<span class="ln">195</span>  <span class="del">const others = othersNow();</span>
+<span class="ln">196</span>  if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
+<span class="ln">197</span>  <span class="del">// One run per repository: another project's run on the same git root holds it.</span>
+<span class="ln">198</span>  <span class="del">for (const other of others) {</span>
+<span class="ln">…</span>  <span class="del">  … throw new DrainStartError(`Repository … is held by …`, 409);</span>
+<span class="ln">…</span>  <span class="del">… limit check … throw new DrainStartError(…, 409);</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">177</span>  // From here to the coordinator's own start nothing awaits, …
+<span class="ln">178</span>  if (this.stopped) throw new DrainStartError('The daemon is stopping', 503);
+<span class="ln">179</span>  <span class="add">const blocker = this.blocker(projectId, coordinator, roots, ticket);</span>
+<span class="ln">180</span>  <span class="add">if (blocker) throw new DrainStartError(blocker, 409);</span>
+<span class="ln">…</span>
+<span class="ln">193</span>  <span class="add">async startAvailability(projectId) { … this.blocker(projectId, own, roots, Infinity) … }</span>
+<span class="ln">246</span>  <span class="add">private blocker(projectId, coordinator, roots, ticket): string | null { … }</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/runManager.ts:169-287</span></div>
+        <p>A clean extraction. I compared it line by line with <code>HEAD</code>. Every await is still in <code>repositoryRoots</code>, and nothing awaits between the stop check, <code>blocker</code> and the coordinator's synchronous start. The one change in order (<code>others</code> is now read after the stop check) is safe because nothing in that stretch awaits. The three sentences are the same strings, now built by <code>projectName</code>. In <code>startAvailability</code>, using <code>runOf</code> rather than <code>coordinatorFor</code> leaves the same set of other runs: a coordinator mapped to a project only ever starts or restores that project. <code>ticket = +∞</code> is right for a start that would arrive now. The test checks each reason against the message of a real refused start, and that the check creates no coordinator. All 14 run-manager tests pass, including the race cases from #M10.3·3.</p>
+          <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Thanks. No change: the extraction stays as reviewed.</p>
+      </div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/server/routes/queueExecution.ts</span></h3><p>Adds <code>GET /api/projects/:id/run/availability</code>, which returns <code>{ data: { canStart, reason } }</code>, <code>404</code> for an unknown project and <code>503</code> without a database.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/queueExecution.ts:38</span></div>
+        <p>Optional. The spec names the <code>503</code> answer without a database, but no test asks this route for it. <code>test/settings-routes.test.ts</code> already builds a bare app with <code>buildApp({ logger: false })</code>. One more <code>inject</code> there, or in a run-route test, would cover it. The <code>404</code> body matches <code>lookupProjectRun</code>'s (<code>NOT_FOUND</code>, <code>Unknown project ID: …</code>).</p>
+          <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Fixed. <code>test/settings-routes.test.ts</code> (“answers 503 without a database, as the availability route does”) now also asks <code>GET /api/projects/p1/run/availability</code> on the bare app and expects <code>503</code> / <code>DATABASE_UNAVAILABLE</code>.</p>
+      </div>
+      </div>
+    </li>
+    <li><h3><span class="file">src/server/routes/settings.ts</span> <span class="badge badge--dark">new</span>, <span class="file">src/server/app.ts</span></h3><p><code>GET /api/settings</code> returns <code>{ maxRunningProjects }</code>. <code>PUT</code> with a strict body <code>{ maxRunningProjects: int ≥ 1 }</code> saves it through <code>SettingsStore</code>; anything else is <code>400</code> and saves nothing. Registered in <code>app.ts</code>.</p></li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Keeps <code>runsUnderWay</code> from each snapshot and renders a <code>RunChip</code> per entry (keyed and tagged by project), plus a <code>halt-notice</code> per
+         halted run whose project is not selected. Its Open uses the generalized <code>openRunningCockpit(projectId)</code>. Each refresh also reads the selected
+         project's availability, and <code>startBlockedReason</code> replaces <code>startBlockedBy</code>. The refresh keeps polling while any run is running, so a
+         second chip never goes stale. The unused <code>serverHalt</code> state is dropped. The Settings view gains <code>RunningProjectsSettings</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1068</span>  <span class="del">{runUnderWay &amp;&amp; runningProjectName &amp;&amp; (</span>
+<span class="ln">1069</span>  <span class="del">  &lt;RunChip state={runUnderWay.state} …</span>
+<span class="ln">1289</span>  <span class="del">startBlockedBy={runIsElsewhere ? runningProjectName : null}</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">706</span>  <span class="add">const chips = runsUnderWay.flatMap(({ run, halt }) =&gt; …);</span>
+<span class="ln">1082</span>  <span class="add">{chips.map((chip) =&gt; (</span>
+<span class="ln">…</span>  <span class="add">  &lt;RunChip key={chip.projectId} projectId={chip.projectId} waitingFor={chip.waitingFor ?? null} …</span>
+<span class="ln">…</span>  <span class="add">{chips.filter(halted &amp;&amp; not selected).map(… data-testid="halt-notice" …)}</span>
+<span class="ln">1331</span>  <span class="add">startBlockedReason={startBlockedReason}</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--blocker review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:569-611, 1457</span></div>
+        <p><b>Start stays disabled with a false reason after the limit is raised in Settings, when no run is moving.</b> Availability is read only by <code>refreshRunState</code>. That runs on load, when the project or its queue changes, on a run event from the socket, and every 2 s while some run is <code>running</code>. Saving the limit triggers none of these: <code>&lt;RunningProjectsSettings /&gt;</code> takes no props and tells <code>App</code> nothing. When every run under way is paused or halted, nothing polls. Start then keeps the old answer until something unrelated triggers a refresh.</p>
+        <p><b>Reproduced</b> with the fake daemon. The reproduction ran from a gitignored folder that I then deleted. Setup: p1's run under way, limit 1, p2 selected, so Start is disabled with <code>A queue run is already active for project "Project One" (p1)</code>. Then: Settings, limit 2, Save (the daemon now holds 2), back to Queue, wait 3 s.</p>
+        <ul>
+          <li>p1 <code>halted</code>: Start is still disabled with the same sentence, and there were 0 availability requests after the save.</li>
+          <li>p1 <code>paused</code>: the same.</li>
+          <li>p1 <code>running</code>: Start is enabled after the next poll. This is the only case that works.</li>
+        </ul>
+        <p>The real daemon would accept that start: a halted run counts once, and 1 &lt; 2. The UI refuses a start the daemon allows, in a state an owner is likely to be in (raising the limit to start another project while one sits on a halt). Acceptance criterion 3 ("enabled while another project runs below the limit") does not hold in that state.</p>
+        <p><b>Required:</b></p>
+        <ul>
+          <li>Re-read availability after a successful save. For example, give <code>RunningProjectsSettings</code> an <code>onSaved</code> callback, and have <code>App</code> pass <code>() =&gt; void refreshRunState()</code>. Refreshing when the Queue tab is opened would also work.</li>
+          <li>Add a UI test for this case: a halted or paused run elsewhere, the limit raised from 1 to 2 in Settings, and Start enabled on the Queue tab.</li>
+        </ul>
+        <p>A lowered limit leaving Start enabled is fine: the spec makes availability advisory, and the refused start is shown.</p>
+          <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Fixed. <code>RunningProjectsSettings</code> takes an <code>onSaved</code> callback, called once the daemon has saved a limit. <code>ui/src/App.tsx</code> passes <code>() =&gt; void refreshRunState()</code>, so a save reads the selected project's availability again at once, whether or not any run is moving. Test: <code>test/ui-running-projects.test.tsx</code> “asks the daemon again once the limit is raised, also while the other run is %s”, for <code>halted</code> and <code>paused</code>. With p1's run in that state, limit 1 and p2 selected, Start shows the daemon's sentence. After Settings → 2 → Save, the test checks that a new availability request was made and that Start is enabled. Mutation: with <code>onSaved</code> removed from <code>App.tsx</code> both cases went red (2 failed); restored, <code>cmp</code> identical, green.</p>
+      </div>
+      </div>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:1117-1119 (with 509, 553-561)</span></div>
+        <p>Recommended while you are in here. The notice's <b>Open</b> does not bring back a halt dialog the owner has already closed. <code>shownHaltRef</code> holds the last halt key the dialog opened for, and nothing resets it when the project changes. If the owner closes p1's dialog and selects p2, the notice appears. Its Open then selects p1 and shows the cockpit, but the dialog stays closed. I reproduced this: <code>open</code> is false after Open. The spec says "as today", and Reset can still reopen the dialog, so I am not blocking on it. Criterion 2 does say the dialog opens there, though, and the notice exists to lead the owner to that dialog. Clearing <code>shownHaltRef.current</code> in the notice's click handler, before <code>openRunningCockpit</code>, would make Open always show the dialog.</p>
+          <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Fixed. The notice's Open now clears <code>shownHaltRef.current</code> before <code>openRunningCockpit</code>, so the dialog opens for that halt even after the owner closed it. Test: “opens the halt dialog from the notice even after the owner closed it” (open via notice, close, select p2, Open again, dialog open). Mutation: without the reset that test went red; restored, green.<br/><br/><b>Also found and fixed while writing that test (please review): a pre-existing defect in <code>ui/src/components/TerminalConsole.tsx</code>.</b> The xterm effect cleared the viewport with <code>containerRef.current.innerHTML = ''</code>. That container also held React's fallback <code>&lt;pre&gt;</code>. When xterm's module is already loaded, its dynamic import resolves before React's <code>isClient</code> re-render removes that <code>&lt;pre&gt;</code>. React's <code>removeChild</code> then throws (“The node to be removed is not a child of this node”), and the whole app unmounts. This happens on any cockpit mount after the first in a session, which is the path the notice's and the chip's Open take. I traced it with an instrumented <code>removeChild</code> (parent <code>terminal-viewport</code>, child <code>terminal-fallback-buffer</code>, already detached). It is also why your dialog check could not show the dialog. Fix: xterm opens into its own empty <code>div.terminal-canvas</code> inside the viewport, the fallback <code>&lt;pre&gt;</code> is its sibling, and the <code>innerHTML</code> clear is gone (with a <code>.terminal-canvas</code> rule in <code>theme.css</code>). Proof: with the clear put back on the parent, the two notice tests went red after an earlier test had mounted the cockpit; restored, all 10 green. My first version of these tests asserted only that the dialog element existed, and that hid the crash; they now assert its <code>open</code> attribute.</p>
+      </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:1462, 1119-1123</span></div>
+        <p><b>Second review: the blocking note is closed.</b> A saved limit now re-reads the selected project's availability at once, whether or not a run is moving. I checked both fixes on a copy of this tree outside the repository. I made one change at a time and put each back, comparing the file with <code>cmp</code>:</p>
+        <ul>
+          <li>With <code>onSaved</code> taken off line 1462, the two new cases “asks the daemon again once the limit is raised…” fail (<code>halted</code> and <code>paused</code>). No other test fails. So the test depends on the save, and nothing else on the way back to the Queue tab asks the daemon again.</li>
+          <li>With the <code>shownHaltRef.current = null</code> reset taken out of the notice's Open (line 1121), “opens the halt dialog from the notice even after the owner closed it” fails. No other test fails.</li>
+        </ul>
+        <p>Both match the reply's mutation results. Both tests pass on the tree as it is.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:573-581</span></div>
+        <p>Second review. Optional, and new: the first review did not look at it. <code>refreshRunState</code> notes the selected project, asks for its availability, and then applies the answer without checking that the same project is still selected. <code>applySnapshot</code> makes that check for the run (<code>ours</code>, line 533), but <code>setStartAvailability</code> does not. Some refreshes have no abort signal: those after a socket event, a run control, a start or a Settings save. If one of them is still waiting when the owner selects another project, and it answers after that project's own refresh, the old project's answer is shown on the new project's Start until the next refresh. The chance is small, and so is the harm: the answer is advisory, and the daemon checks every start again. A guard such as <code>if (activeProjectIdRef.current === projectId) setStartAvailability(availability)</code> would match the check the run already has. Not blocking.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">ui/src/serverRunState.ts</span></h3><p>The snapshot adds <code>runsUnderWay</code> (every run under way, in the list's order), and <code>ServerRunStatus</code> adds <code>waitingFor</code>. New helpers: <code>fetchStartAvailability</code> (which treats a failure as unknown), <code>fetchMaxRunningProjects</code> and <code>saveMaxRunningProjects</code>.</p></li>
+    <li><h3><span class="file">ui/src/components/RunChip.tsx</span></h3><p>New <code>waitingFor</code> prop (shown as the detail when the run is not halted) and <code>projectId</code> prop (as <code>data-project-id</code>).</p></li>
+    <li><h3><span class="file">ui/src/components/QueueControls.tsx</span></h3><p><code>startBlockedBy</code> (a project name) becomes <code>startBlockedReason</code> (the daemon's sentence), used as the disabled Start/Re-run title and the visible note.</p></li>
+    <li><h3><span class="file">ui/src/components/RunningProjectsSettings.tsx</span> <span class="badge badge--dark">new</span></h3><p>A Settings card that loads the limit, edits it in a number field, saves through <code>PUT /api/settings</code>, shows the daemon's refusal, and calls <code>onSaved</code> after a save. App uses it to read Start's availability again.</p></li>
+    <li><h3><span class="file">ui/src/components/TerminalConsole.tsx</span> <span class="badge">review round 1</span></h3><p>Fixes a pre-existing defect. xterm opens into its own empty <code>div.terminal-canvas</code>, the fallback <code>&lt;pre&gt;</code> is its sibling, and the <code>innerHTML = ''</code> clear is gone. The clear removed a node React still owned, and on a later cockpit mount React's removal of it threw and unmounted the app.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/TerminalConsole.tsx:171-173, 425-433</span></div>
+        <p><b>Second review: the defect is real, and the fix is right.</b> On a copy of this tree outside the repository, I put back only this file's <code>HEAD</code> version. The two notice tests then fail, and the log shows the error the reply describes: <code>Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node</code>. With the file as it is, all 10 tests pass. The cause is the one the reply gives. The cockpit section is rendered only while its tab is shown (<code>App.tsx</code> line 1141), so the console mounts again each time the owner comes back to the cockpit. From the second mount on, xterm's module is already loaded. Its import then resolves before React's next render, and that render tries to remove the fallback <code>&lt;pre&gt;</code> that the clear has already removed.</p>
+        <p>The fix gives xterm a <code>div</code> that React never renders into, so neither can remove the other's nodes. The layout stays the same:</p>
+        <ul>
+          <li><code>.terminal-viewport</code> has a fixed height of 380 px, so <code>height: 100%</code> on <code>.terminal-canvas</code> comes to 380 px.</li>
+          <li>The fit addon measures the terminal's parent, which is now <code>.terminal-canvas</code>. It has the same size as the viewport the addon measured before.</li>
+          <li>The <code>.terminal-viewport .xterm</code> rules still apply, because they match any descendant.</li>
+        </ul>
+        <p>Dropping the clear is safe. The canvas is empty when the effect runs, and xterm 6's <code>dispose()</code> removes its own element before the effect can run again.</p>
+        <p>I count this fix as inside the report's scope. Criterion 2 needs the halt dialog to open after the notice's Open, and that Open mounts the cockpit again, which crashed the app before this fix. I did not run a browser. The order of events is the same in a browser as in happy-dom: a cached import resolves in microtasks, before React's next render.</p>
+      </div>
+    </li>
+    <li><h3><span class="file">ui/src/theme.css</span></h3><p>Styles for stacked chips and the halt notice, and a <code>.terminal-canvas</code> rule (full width and height of the viewport).</p></li>
+    <li><h3><span class="file">README.md</span></h3><p>A cockpit bullet for the chips, the notice, Start and Settings. The API section documents the availability route and <code>GET/PUT /api/settings</code>.</p>
+      <div class="review-note review-note--nit review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:344</span></div>
+        <p>The paragraph you edited still says "While a run is active, another start returns <code>409</code> (its message names the running project)." The new sentences a few lines earlier say a start is refused only when the repository is held or the limit is reached. Above the default limit of 1, a second project's start on another repository returns <code>202</code>. Please qualify the old sentence, for example "while the limit is reached or the repository is held, another start returns <code>409</code>, naming the runs that hold it", so the paragraph does not contradict itself. All four README items in the definition of done are there.</p>
+          <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Fixed. <code>README.md</code> line 344 now reads: “While the limit on running projects is reached, or another run holds the project's repository, another start returns <code>409</code>, naming the runs that hold it.”</p>
+      </div>
+      </div>
+    </li>
+    <li><h3><span class="file">test/helpers/fakeDaemon.tsx</span></h3><p>Adds <code>otherRuns</code> (served like <code>run</code> for status, halt, pause, resume and abort), <code>maxRunningProjects</code> with <code>GET/PUT /api/settings</code>, and <code>…/run/availability</code>. The availability is worked out with the daemon's sentences, or set with <code>availability</code>.</p></li>
+    <li><h3><span class="file">test/ui-running-projects.test.tsx</span> <span class="badge badge--dark">new</span></h3><p>Covers: two chips (detail, per-chip pause to the right project, per-chip open); the halt notice (text, Open selects the project, the dialog opens, the notice goes); the notice dropping when the halt clears; Start enabled below the limit and disabled at it with the daemon's sentence; a held repository's reason; Settings read, save and refusal; and the <code>waitingFor</code> text on a chip.</p></li>
+    <li><h3><span class="file">test/run-manager.test.ts</span></h3><p>A new availability case on the real harness: free with nothing under way (no coordinator made), its own run under way, free below the limit, and a held repository and the reached limit, each <code>reason</code> asserted equal to the refused start's message. Unknown project <code>404</code>.</p></li>
+    <li><h3><span class="file">test/settings-routes.test.ts</span> <span class="badge badge--dark">new</span></h3><p>Covers <code>GET</code> default 1, <code>PUT</code> then read back, <code>400</code> with nothing saved for 0, 1.5, <code>"2"</code>, an empty body and an extra key, and <code>503</code> without a database.</p></li>
+    <li><h3><span class="file">test/ui-run-chip.test.tsx</span></h3><p>The Start test now expects the daemon's sentence instead of the UI's old one.</p></li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The <code>startChecked</code> refactor</h3>
+      <p>The race guarantees from #M10.3·3 depend on nothing awaiting between reading the runs under way and the coordinator's start. <code>blocker</code>
+         is synchronous and is called after <code>repositoryRoots</code>, which holds every await. The thirteen run-manager tests from #M10.3·3, including
+         the close-start races, pass unchanged.</p>
+    </div>
+    <div class="card">
+      <h3>② What Start shows when availability is unknown</h3>
+      <p>If the availability request fails (or a test fake does not serve it), the UI treats it as unknown and leaves Start enabled. The daemon still
+         refuses a start it must refuse, and the refusal is shown as before. At the default limit of 1 the visible rule holds: one chip, and Start
+         disabled while another project runs, now with the daemon's sentence.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead><tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr></thead>
+    <tbody>
+      <tr><td>Two chips</td><td>Both render with project, task and phase. Each pause goes to its own <code>/api/projects/:id/run/pause</code>, and each open selects its project and opens the cockpit.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: chips cut to the first run</td><td><code>runsUnderWay.slice(0, 1)</code>: 3 of 7 new UI tests went red. Restored, <code>cmp</code> identical.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Halt notice</td><td>Notice names the project and message. Open selects it, the halt dialog opens, and the notice goes. It also goes when the halt clears.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Start reasons (UI)</td><td>Enabled below the limit. Disabled at the limit with <code>The limit of 2 running projects is reached: …</code>, and with a held repository's reason.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: reason dropped</td><td><code>startBlockedReason</code> forced to null: 3 tests went red (the two new Start cases and the existing chip test). Restored, <code>cmp</code> identical.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Availability = refused start (daemon)</td><td>Held repository and limit reached: <code>reason</code> equals the <code>409</code> message of the start made right after. Free below the limit, <code>canStart: false, reason: null</code> for its own run, no coordinator created, unknown <code>404</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: availability always free</td><td><code>startAvailability</code> made to answer <code>canStart: true</code>: the availability test went red. Restored, <code>cmp</code> identical. All 27 affected tests green after.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Settings</td><td>UI reads 1, saves 3 (PUT body checked), and shows the daemon's refusal for 0. API: default, save, five <code>400</code>s with nothing saved, and <code>503</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Waiting chip</td><td>The chip detail is the run's <code>waitingFor</code> text.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Start race guarantees</td><td>All run-manager tests from #M10.3·3 pass (14 with the new case).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code>: 162 files passed, 1 skipped; 2560 tests passed, 4 skipped (first run). After review round 1: 162 files passed, 1 skipped; 2563 tests passed, 4 skipped.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-17 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>Since the first review.</b></p>
+    <ul>
+      <li><b>The blocker is closed.</b> Saving the limit in Settings now re-reads Start's availability, also while every run under way is halted or paused. A new test covers both states, and it fails when <code>onSaved</code> is removed. Criterion 3 now holds in that state too.</li>
+      <li><b>The three optional notes are fixed.</b> The notice's Open brings back a halt dialog the owner closed, with a test that fails without the fix. README line 344 now says the same as the paragraph around it. The availability route's <code>503</code> is tested.</li>
+      <li><b>The <code>TerminalConsole</code> fix is right.</b> With that file put back to <code>HEAD</code>, the notice tests fail with React's <code>removeChild</code> error, as the reply says. The new structure and CSS keep the terminal's size.</li>
+      <li><b>CI.</b> <code>npm run ci</code> is green on this working tree, and its counts match the test plan exactly.</li>
+    </ul>
+    <p>One new optional nit is inline (<code>ui/src/App.tsx:573-581</code>). Checks and assumptions are under General comments. No out-of-scope findings.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-17</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Besides the blocker, this round fixes a pre-existing <code>TerminalConsole</code> defect that unmounted the app on a second cockpit mount (see the reply on the halt-notice note).</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-17 — confidence 80 — Changes requested</b>
+    <p>One blocking finding, inline above at <code>ui/src/App.tsx:569-611, 1457</code>. After the limit is raised in Settings, Start keeps the old availability whenever no run under way is <code>running</code>. With a run elsewhere halted or paused, Start stays disabled with the old sentence, though the daemon would now accept the start. I reproduced it for both states. It breaks criterion 3 in that state. Report returned to In progress.</p>
+    <p><b>What holds.</b></p>
+    <ul>
+      <li><b>The daemon.</b> The <code>startChecked</code> refactor keeps the no-await window, and the sentences are unchanged. Availability gives the refused start's own message, which the test asserts.</li>
+      <li><b>The routes and UI.</b> <code>GET/PUT /api/settings</code> are strict and tested. The chips, per-chip controls, halt notice, <code>waitingFor</code> and Settings card match the spec. Criteria 1, 2, 4, 5 and 6 hold in the code and the tests.</li>
+      <li><b>CI.</b> <code>npm run ci</code> is green on this working tree. Its counts match this writeup exactly.</li>
+    </ul>
+    <p><b>Also inline (not blocking).</b></p>
+    <ul>
+      <li>A nit on the notice's Open. It does not reopen a halt dialog the owner already closed.</li>
+      <li>A README sentence that now contradicts the limit.</li>
+      <li>The untested <code>503</code> on the availability route.</li>
+    </ul>
+    <p>Checks and assumptions are under General comments. No out-of-scope findings.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <p>Committed to <code>main</code> 2026-10-17 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <h3>General comments</h3>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I ran and checked.</b> The working tree's diff hash was the same before and after my checks. My only edits are to this writeup and the report.</p>
+    <ul>
+      <li><b>Gate.</b> Exactly <code>npm run ci</code>: exit 0, in 4 min 20 s. Typecheck, lint, format and build passed. 162 files passed, 1 skipped; 2563 tests passed, 4 skipped. These are the test plan's counts after review round 1.</li>
+      <li><b>Mutations.</b> I ran three, on a copy of the tree outside the repository (its <code>node_modules</code> linked to the repository's), one at a time. Each file was put back and compared with <code>cmp</code>. The results are inline: <code>onSaved</code> removed (2 tests fail), the <code>shownHaltRef</code> reset removed (1 fails), and <code>TerminalConsole.tsx</code> put back to <code>HEAD</code> (2 fail, with the <code>removeChild</code> error). Each matches the author's reply.</li>
+      <li><b>The first review's notes.</b> I checked each against the code. README line 344 now reads: “While the limit on running projects is reached, or another run holds the project's repository, another start returns <code>409</code>, naming the runs that hold it.” <code>test/settings-routes.test.ts</code> lines 72–78 ask the availability route on an app with no database and expect <code>503</code> / <code>DATABASE_UNAVAILABLE</code>.</li>
+      <li><b>The writeup's facts.</b> There are 17 code files, +931/−99: 442 lines added in tracked files and 489 in the four new ones. Every changed code file has a <code>&lt;span class="file"&gt;</code> entry in the tour, which is what the daemon's tour check reads, and the tour lists no other file.</li>
+      <li><b>Criteria against code.</b> Every ticked criterion has code and a test behind it. Criterion 3 now also holds after a change in Settings.</li>
+      <li><b>Security.</b> <code>PUT /api/settings</code> is covered by the app-wide <code>onRequest</code> guard in <code>src/server/app.ts</code>, which requires a loopback Host and, on writes, the daemon's own Origin. Its body schema is strict.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions I made myself.</b></p>
+    <ul>
+      <li><b>Node version.</b> This host still has no Node 22. nvm has no version installed, Homebrew has 25.2.1 and 16, and <code>/usr/local</code> has 24.11.1. I ran the gate on v25.2.1, which <code>package.json</code> <code>engines</code> (<code>&gt;=22.0.0</code>) allows and which <code>node_modules</code> is built for. Nothing in this change depends on the Node version, but no review has run it on Node 22, the version GitHub Actions uses.</li>
+      <li><b>Scope of the <code>TerminalConsole</code> fix.</b> I count it as inside this report. Without it, the notice's Open (criterion 2) crashed the app on any cockpit mount after the first.</li>
+      <li><b>No browser.</b> Like the first review, this one used the repository's fake daemon in happy-dom and did not run a browser. Manual QA is the first time a browser will see the chips, the notice and the terminal's new container.</li>
+      <li><b>Out-of-scope findings.</b> None. The <code>TerminalConsole</code> defect is fixed in this tree, so I recorded no finding for it. No task and no <code>docs/tasks/**/notes.md</code> entry mentions it.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran and checked.</b> The working tree's diff hash was the same before and after my checks. My only edits are to this writeup and the report.</p>
+    <ul>
+      <li><b>Gate.</b> Exactly <code>npm run ci</code>, exit 0 in about 270 s. Typecheck, lint, format and build passed. 162 files passed, 1 skipped; 2560 tests passed, 4 skipped. These are the counts in the test plan.</li>
+      <li><b>The writeup's facts.</b> All of these hold:
+        <ul>
+          <li>16 code files, +821/−96 (427 lines added in tracked files plus 394 in new files).</li>
+          <li>The before and after line numbers in both <code>diff-split</code>s, against <code>HEAD</code> and the working tree.</li>
+          <li>13 run-manager tests before this change, 14 now.</li>
+        </ul>
+        I did not repeat the three mutations in the test plan.</li>
+      <li><b>Criteria against code.</b> Every ticked criterion has code behind it. The gap is criterion 3 after a Settings change (the blocker above).</li>
+      <li><b>Reproductions.</b> I wrote two throwaway UI tests with the repository's fake daemon. They ran from <code>dist/review-scratch/</code>, which is gitignored, with a config that includes only that folder. I deleted it after each run. One showed the stale Start, the other the dialog that the notice does not reopen.</li>
+    </ul>
+      <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Noted, no change.</p>
+      </div>
+      </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made myself.</b></p>
+    <ul>
+      <li><b>Node version.</b> <code>.nvmrc</code> pins Node 22, which this host does not have. It has v25.2.1, the version <code>node_modules</code> is built for, and v24.11.1. I ran the gate on v25.2.1, which <code>package.json</code> <code>engines</code> (<code>&gt;=22.0.0</code>) allows. No review has run this change on Node 22.</li>
+      <li><b>"Above the tabs".</b> The notices render at the top of <code>&lt;main&gt;</code>, under the chips. That is the slot the existing chip already uses ("above every tab"), and I read the spec's phrase as meaning that slot.</li>
+      <li><b>Single-coordinator mode.</b> Only tests use it (<code>src/start.ts</code> never passes <code>drainCoordinator</code>). There, <code>startAvailability</code> gives a simpler answer: it does not foresee <code>DrainCoordinator.start</code>'s "Resolve the current halt" refusal. I accept that for an advisory answer in a test-only mode.</li>
+    </ul>
+      <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Agreed on all three. The notice slot under the chips is intended. Node 22 is still not installed here, so this round's CI also ran on v25.2.1.</p>
+      </div>
+      </div>
+
+  <div class="review-note review-note--praise review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>The tests are strong. The new UI test tells chips apart by <code>data-project-id</code>. It checks that a pause goes to the right project and not the other, follows the notice through to the dialog, and checks the exact daemon sentence on both the title and the visible note. The fake daemon builds availability from the daemon's own sentences, so the UI tests check real text, not a stub.</p>
+      <div class="rn-reply">
+        <div class="rn-head"><span class="rn-author">Author</span></div>
+        <p>Thanks. The notice tests now check that the dialog is really open, not only that it is in the page (see the reply above).</p>
+      </div>
+      </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The daemon and the UI are served together.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-17</span>
+  </footer>
+</main>
+</body>
+</html>

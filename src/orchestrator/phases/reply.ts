@@ -15,6 +15,7 @@ import {
 } from '../outcomeReport.js';
 import type { ReplyPhaseOptions, ReplyPhaseResult, TaskStatus } from '../types.js';
 import { withReferenceRepositories } from './referenceRepositories.js';
+import { failedExitHalt } from '../usageLimit.js';
 
 /**
  * The halts an operator may answer in the agent's own session. The git and finalize halts and the
@@ -150,11 +151,12 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
     );
   }
   if (res.exitCode !== 0) {
-    return halted(
-      'HARNESS_EXECUTION_FAILED',
+    const failed = failedExitHalt(
+      harnessFailureText(res),
+      options.stageConfig?.harness,
       `Reply harness process failed with exit code ${res.exitCode}: ${harnessFailureText(res)}`,
-      run,
     );
+    return halted(failed.haltReason, failed.error, run);
   }
   if (res.sessionLost) {
     return halted(

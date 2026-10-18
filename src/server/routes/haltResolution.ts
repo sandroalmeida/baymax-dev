@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { HaltSupervisor } from '../../orchestrator/haltSupervisor.js';
+import { lookupProjectRun } from '../runLookup.js';
 import { DrainResolveError } from '../../orchestrator/drainCoordinator.js';
 import type { HaltResolutionAction } from '../../orchestrator/types.js';
 
@@ -7,25 +7,22 @@ interface ResolveRequestBody {
   action: unknown;
   taskId?: unknown;
   note?: unknown;
-  force?: unknown;
   answers?: unknown;
   reply?: unknown;
 }
 
-export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
-  // Ensure a HaltSupervisor instance exists on the app if not already decorated
-  let supervisor = app.haltSupervisor;
-  if (!supervisor) {
-    supervisor = new HaltSupervisor({ multiplexer: app.multiplexer });
-    app.decorate('haltSupervisor', supervisor);
-  }
+type ProjectRequest<Body = unknown> = FastifyRequest<{ Params: { id: string }; Body: Body }>;
 
+export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
   /**
-   * GET /api/queue/halt-status
-   * Returns current halt condition, details of the active halt (if any), and total halt count.
+   * GET /api/projects/:id/run/halt
+   * The halt condition of the named project's run: its active halt (if any) and its halt history.
    */
-  app.get('/api/queue/halt-status', async (_request: FastifyRequest, reply: FastifyReply) => {
-    const haltSup = app.drainCoordinator?.haltSupervisor ?? app.haltSupervisor ?? supervisor;
+  app.get('/api/projects/:id/run/halt', async (request: ProjectRequest, reply: FastifyReply) => {
+    const found = lookupProjectRun(app, request.params.id, 404);
+    if ('refusal' in found)
+      return reply.status(found.refusal.statusCode).send({ error: found.refusal });
+    const haltSup = found.coordinator.haltSupervisor;
     const currentHalt = haltSup.currentHalt ?? null;
     return reply.status(200).send({
       data: {
@@ -41,19 +38,12 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
   });
 
   /**
-   * POST /api/queue/resolve
-   * Resolves a halted state with an explicit developer action: retry, skip, or abort.
+   * POST /api/projects/:id/run/resolve
+   * Resolves the named project's halted run with an explicit developer action.
    */
   app.post(
-    '/api/queue/resolve',
-    async (
-      request: FastifyRequest<{
-        Body: ResolveRequestBody;
-      }>,
-      reply: FastifyReply,
-    ) => {
-      // The supervisor of the run being resolved: with a coordinator, its own.
-      const haltSup = app.drainCoordinator?.haltSupervisor ?? app.haltSupervisor ?? supervisor;
+    '/api/projects/:id/run/resolve',
+    async (request: ProjectRequest<ResolveRequestBody>, reply: FastifyReply) => {
       const body = request.body;
 
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -66,7 +56,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
-      const { action, taskId, note, force, answers, reply: replyText } = body;
+      const { action, taskId, note, answers, reply: replyText } = body;
 
       const validActions: HaltResolutionAction[] = [
         'retry',
@@ -135,113 +125,53 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
       }
 
       const resolutionAction = action as HaltResolutionAction;
-      const isForce = Boolean(force);
-
-      // With a queue coordinator, the run is the authority: it records the action, applies it,
-      // and refuses what it cannot apply. The response reports what actually happened.
-      if (app.drainCoordinator) {
-        try {
-          const outcome = await app.drainCoordinator.resolve({
-            action: resolutionAction,
-            taskId: typeof taskId === 'string' ? taskId.trim() || undefined : undefined,
-            note: typeof note === 'string' ? note.trim() || undefined : undefined,
-            answers: answers as string[] | undefined,
-            reply: typeof replyText === 'string' ? replyText : undefined,
-          });
-          return reply.status(200).send({
-            data: {
-              action: outcome.action,
-              resolved: true,
-              timestamp: new Date().toISOString(),
-              taskId: outcome.previousHalt?.taskId,
-              note: typeof note === 'string' ? note.trim() : undefined,
-              message: outcome.message,
-              // On a clarify only: whether the refine session that asked was continued.
-              session: outcome.session,
-              previousHalt: outcome.previousHalt,
-              run: outcome.status,
-            },
-          });
-        } catch (error) {
-          const statusCode = error instanceof DrainResolveError ? error.statusCode : 500;
-          return reply.status(statusCode).send({
-            error: {
-              code:
-                statusCode === 400
-                  ? 'BAD_REQUEST'
-                  : statusCode === 409
-                    ? 'CONFLICT'
-                    : statusCode === 503
-                      ? 'SERVICE_UNAVAILABLE'
-                      : 'INTERNAL_SERVER_ERROR',
-              message: error instanceof Error ? error.message : String(error),
-              statusCode,
-              // A resolution refused over skills lists them, as a refused start does.
-              ...(error instanceof DrainResolveError && error.skills
-                ? { skills: error.skills }
-                : {}),
-              ...(error instanceof DrainResolveError && error.stages
-                ? { stages: error.stages }
-                : {}),
-            },
-          });
-        }
-      }
-
-      if (
-        resolutionAction === 'clarify' ||
-        resolutionAction === 'approve' ||
-        resolutionAction === 'reply'
-      ) {
-        return reply.status(409).send({
+      // The named project's run is the authority: it records the action, applies it, and refuses
+      // what it cannot apply. The response reports what actually happened.
+      const found = lookupProjectRun(app, request.params.id, 409);
+      if ('refusal' in found)
+        return reply.status(found.refusal.statusCode).send({ error: found.refusal });
+      try {
+        const outcome = await found.coordinator.resolve({
+          action: resolutionAction,
+          taskId: typeof taskId === 'string' ? taskId.trim() || undefined : undefined,
+          note: typeof note === 'string' ? note.trim() || undefined : undefined,
+          answers: answers as string[] | undefined,
+          reply: typeof replyText === 'string' ? replyText : undefined,
+        });
+        return reply.status(200).send({
+          data: {
+            action: outcome.action,
+            resolved: true,
+            timestamp: new Date().toISOString(),
+            taskId: outcome.previousHalt?.taskId,
+            note: typeof note === 'string' ? note.trim() : undefined,
+            message: outcome.message,
+            // On a clarify only: whether the refine session that asked was continued.
+            session: outcome.session,
+            previousHalt: outcome.previousHalt,
+            run: outcome.status,
+          },
+        });
+      } catch (error) {
+        const statusCode = error instanceof DrainResolveError ? error.statusCode : 500;
+        return reply.status(statusCode).send({
           error: {
-            code: 'CONFLICT',
-            message:
-              resolutionAction === 'approve'
-                ? 'Approval needs a queue run to record it and a report to write it to.'
-                : resolutionAction === 'reply'
-                  ? 'A reply needs a queue run whose session it continues.'
-                  : 'Clarification needs a queue run to write the answers to.',
-            statusCode: 409,
+            code:
+              statusCode === 400
+                ? 'BAD_REQUEST'
+                : statusCode === 409
+                  ? 'CONFLICT'
+                  : statusCode === 503
+                    ? 'SERVICE_UNAVAILABLE'
+                    : 'INTERNAL_SERVER_ERROR',
+            message: error instanceof Error ? error.message : String(error),
+            statusCode,
+            // A resolution refused over skills lists them, as a refused start does.
+            ...(error instanceof DrainResolveError && error.skills ? { skills: error.skills } : {}),
+            ...(error instanceof DrainResolveError && error.stages ? { stages: error.stages } : {}),
           },
         });
       }
-
-      // Check halt state: retry and skip require an active halt unless force is true
-      if (!haltSup.isHalted && !isForce && resolutionAction !== 'abort') {
-        return reply.status(409).send({
-          error: {
-            code: 'NOT_HALTED',
-            message: 'Cannot resolve queue halt: supervisor is not currently halted.',
-            statusCode: 409,
-          },
-        });
-      }
-
-      // If action is abort, terminate any active subprocesses running under process supervisor
-      if (resolutionAction === 'abort') {
-        if (app.supervisor) {
-          app.supervisor.killAll('SIGTERM');
-        }
-      }
-
-      const result = haltSup.resolve({
-        action: resolutionAction,
-        taskId: typeof taskId === 'string' ? taskId.trim() : undefined,
-        note: typeof note === 'string' ? note.trim() : undefined,
-      });
-
-      return reply.status(200).send({
-        data: {
-          action: result.action,
-          resolved: result.resolved,
-          timestamp: result.timestamp,
-          taskId: result.taskId,
-          note: result.note,
-          message: result.message,
-          previousHalt: result.previousHalt ?? null,
-        },
-      });
     },
   );
 };

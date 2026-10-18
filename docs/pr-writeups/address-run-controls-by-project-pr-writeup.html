@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Address run controls by project</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Address run controls by project</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-address-run-controls-by-project.html"><code>task-address-run-controls-by-project.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 33 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1227</span> / <span style="color:var(--bad)">−896</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Every run control now names its project: <code>GET /api/projects/:id/run</code>, <code>…/run/halt</code>,
+       <code>POST …/run/start|pause|resume|resolve</code>, plus a read-only <code>GET /api/runs</code> list for the run chip.
+       Each looks the run up with a new <code>RunManager.runOf(projectId)</code>, which never creates a coordinator,
+       so no control can fall back to <code>RunManager.current()</code>. The six project-free <code>/api/queue/…</code> run routes
+       are removed, as is the no-database halt-resolve fallback. The UI, the README and 24 test files move to the new
+       paths, and a new two-project test shows each control reaching only its own project's run. Look hardest at the
+       UI's choice of project for each control (cockpit vs run chip vs halt dialog).</p>
+  </div>
+
+  <h2>Why</h2>
+  <p>After #M10.3·3 the daemon holds one coordinator per project, but the status, pause, resume, halt-status and resolve
+     routes still acted on <code>RunManager.current()</code>: the run under way, or the most recently updated one when there
+     are several. With two runs under way, a pause or a retry could reach the wrong project's run.</p>
+  <ul>
+    <li><code>src/server/app.ts</code> said so: the <code>drainCoordinator</code> decorator's comment pointed at M10.3·4.</li>
+    <li>Aliases that answer “while exactly one run is active” would still pick an implied run, and would change what they
+        mean when no run is under way, so the old routes are removed.</li>
+    <li>This unblocks #M10.3·5 (a chip per running project, controls on the selected project's run) and #M10.3·6.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m10/m10.3-concurrent-runs-per-repository/task-address-run-controls-by-project.html"><code>task-address-run-controls-by-project.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li><code>/api/queue/execution|halt-status|pause|resume|resolve</code> acted on <code>current()</code>.</li>
+        <li>With two runs under way, the run a control reached depended on which run's record changed last.</li>
+        <li>Without a database, <code>/api/queue/resolve</code> resolved a bare <code>HaltSupervisor</code> and called <code>killAll</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Every control is under <code>/api/projects/:id/run</code> and acts on that project's coordinator only.</li>
+        <li>A project with no run: reads <code>404</code>, actions <code>409</code>, each naming the project. Unknown project: <code>404</code>. No coordinator is created.</li>
+        <li><code>GET /api/runs</code> lists each project's run with its halt; the old routes return <code>404</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/runManager.ts</span></h3>
+      <p>Adds <code>runOf(projectId)</code>: the coordinator whose status names the project, or <code>null</code>. It never creates one, unlike
+         <code>coordinatorFor</code>. In single-coordinator mode it returns that coordinator only when its status names the project. Also adds
+         <code>runs()</code>, one coordinator per project that has a run, for <code>GET /api/runs</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— no lookup that leaves coordinators alone; routes used current() —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">86</span>  <span class="add">runOf(projectId: string): DrainCoordinator | null {</span>
+<span class="ln">87</span>  <span class="add">  const holds = (coordinator: DrainCoordinator | undefined): coordinator is DrainCoordinator =&gt;</span>
+<span class="ln">88</span>  <span class="add">    coordinator?.getStatus().projectId === projectId;</span>
+<span class="ln">89</span>  <span class="add">  if (this.options.single) return holds(this.options.single) ? this.options.single : null;</span>
+<span class="ln">90</span>  <span class="add">  const mapped = this.byProject.get(projectId);</span>
+<span class="ln">91</span>  <span class="add">  if (holds(mapped)) return mapped;</span>
+<span class="ln">92</span>  <span class="add">  return this.coordinators.find(holds) ?? null;</span>
+<span class="ln">93</span>  <span class="add">}</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/runLookup.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>lookupProjectRun(app, projectId, noRun)</code> gives each route the named project's coordinator, or the refusal it sends:
+         <code>503</code> without a database, <code>404 Unknown project ID</code>, and for a project with no run <code>404</code> (reads) or <code>409</code> (actions)
+         with <code>Project "&lt;name&gt;" (&lt;id&gt;) has no queue run</code>.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/runLookup.ts:13–44, src/orchestrator/runManager.ts:86–103</span></div>
+        <p>All five project-addressed routes get their refusals from one helper, in one order: 503, then unknown project, then no run. <code>runOf</code> and
+           <code>runs()</code> only read <code>byProject</code> and the coordinators' statuses and never call <code>coordinatorFor</code>. That leaves
+           <code>start</code> as the only path that can make a coordinator, which is what the spec asks for. I also checked that no route in
+           <code>queueExecution.ts</code> or <code>haltResolution.ts</code> reads <code>app.drainCoordinator</code>, <code>app.haltSupervisor</code>
+           or <code>current()</code>.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/queueExecution.ts</span></h3>
+      <p>Status, start, pause and resume move under <code>/api/projects/:id/run</code>. Start keeps its refusal bodies (<code>skills</code>, <code>stages</code>)
+         and takes the project from the path, with no body. Adds <code>GET /api/runs</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">67</span>  for (const action of ['pause', 'resume'] as const) {
+<span class="ln">68</span>  <span class="del">  app.post(`/api/queue/${action}`, async (_request, reply) =&gt; {</span>
+<span class="ln">69</span>  <span class="del">    if (!app.drainCoordinator) {</span>
+<span class="ln">…</span>
+<span class="ln">80</span>  <span class="del">        action === 'pause' ? app.drainCoordinator.pause() : app.drainCoordinator.resume();</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">67</span>  for (const action of ['pause', 'resume'] as const) {
+<span class="ln">68</span>  <span class="add">  app.post(`/api/projects/:id/run/${action}`, async (request: ProjectRequest, reply) =&gt; {</span>
+<span class="ln">69</span>  <span class="add">    const found = lookupProjectRun(app, request.params.id, 409);</span>
+<span class="ln">70</span>  <span class="add">    if ('refusal' in found)</span>
+<span class="ln">71</span>  <span class="add">      return reply.status(found.refusal.statusCode).send({ error: found.refusal });</span>
+<span class="ln">72</span>      try {
+<span class="ln">73</span>  <span class="add">      const status = action === 'pause' ? found.coordinator.pause() : found.coordinator.resume();</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/routes/haltResolution.ts</span></h3>
+      <p>Halt status and resolve move to <code>/api/projects/:id/run/halt</code> and <code>…/run/resolve</code>. The body checks still run first, so a
+         malformed body is <code>400</code> whatever the project. The run is then looked up and resolves through its own coordinator. The no-database fallback
+         (bare <code>HaltSupervisor</code>, <code>force</code>, <code>supervisor.killAll</code>) and the plugin's own <code>haltSupervisor</code> decoration are removed.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">140</span>  <span class="del">// With a queue coordinator, the run is the authority: it records the action, applies it,</span>
+<span class="ln">141</span>  <span class="del">// and refuses what it cannot apply. The response reports what actually happened.</span>
+<span class="ln">142</span>  <span class="del">if (app.drainCoordinator) {</span>
+<span class="ln">143</span>  <span class="del">  try {</span>
+<span class="ln">144</span>  <span class="del">    const outcome = await app.drainCoordinator.resolve({</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">128</span>  <span class="add">// The named project's run is the authority: it records the action, applies it, and refuses</span>
+<span class="ln">129</span>  <span class="add">// what it cannot apply. The response reports what actually happened.</span>
+<span class="ln">130</span>  <span class="add">const found = lookupProjectRun(app, request.params.id, 409);</span>
+<span class="ln">131</span>  <span class="add">if ('refusal' in found)</span>
+<span class="ln">132</span>  <span class="add">  return reply.status(found.refusal.statusCode).send({ error: found.refusal });</span>
+<span class="ln">133</span>  <span class="add">try {</span>
+<span class="ln">134</span>  <span class="add">  const outcome = await found.coordinator.resolve({</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>Comments only: the <code>drainCoordinator</code> and <code>haltSupervisor</code> decorators (still on <code>current()</code>) now say they serve
+         non-control readers, not run controls.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/serverRunState.ts</span></h3>
+      <p><code>fetchRunSnapshot(fetch, projectId)</code> reads the selected project's <code>run</code> and <code>run/halt</code>. A <code>404</code> there means no run yet,
+         shown as idle. It also reads <code>GET /api/runs</code> and returns <code>underWay</code>: the selected project's run when it is under way, else the first
+         other. Adds <code>projectRunPath</code>. <code>requestServerStart</code> posts to <code>…/run/start</code> with no body.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/haltResolution.ts</span></h3>
+      <p><code>submitHaltResolution(projectId, request, fetch)</code> posts to that project's <code>…/run/resolve</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>The run chip shows <code>underWay</code> (from <code>/api/runs</code>), so the M10.2·4 behaviour holds while another project is selected. Pause,
+         resume and Emergency Halt in the cockpit go to the selected project. On the chip they go to the running project. The halt dialog's
+         resolution goes to the project whose halt it opened for (<code>haltProjectRef</code>, set when the dialog opens). The run details reply goes
+         to the selected project.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:552, 971</span></div>
+        <p>Optional. No UI test has the halt dialog's project differ from the selected one. Every resolve the UI tests assert goes to <code>p1</code>, which is
+           both the selected project and the halted one. So a change from <code>haltProjectRef</code> back to the selected project would still pass every test.
+           I traced the flows by hand and the code is right. The dialog opens with <code>showModal()</code>, so the selection cannot change while it is
+           open. And <code>applySnapshot</code> sets the ref together with <code>haltModalData</code> each time it opens the dialog for a new halt, so the two
+           never disagree. Focus area ① still makes a claim that no test checks. If you want it pinned, write a <code>fakeDaemon</code> test: open the
+           dialog on a halt of p1, change the selector to p2, resolve, and assert <code>POST /api/projects/p1/run/resolve</code>.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The API section, the cockpit bullets, the skill-alignment paragraph and the WebSocket note now name only the new routes. The API section
+         also documents the 404/409 answers and <code>GET /api/runs</code>.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">test/project-run-controls.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Uses the M10.3·3 harness (real git repositories, test harnesses), at limit 2. A is held in refine, and B fails its first phase and halts.
+         Each control is checked against both projects: status, halt, <code>/api/runs</code>, pause and resume (A moves, B's halt stays; B's own pause and
+         resume are <code>409</code>), and resolve (A's retry <code>409</code>, B's abort ends B alone, A goes on to complete). Also: a project with no run and an
+         unknown project get the stated refusals, the coordinator count is unchanged, and the six old routes return <code>404</code>.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/project-run-controls.test.ts:155–241</span></div>
+        <p>The assertions in this test can tell the projects apart. I reran the AC 1 mutation in a scratch copy of the tree; the working tree was not
+           touched. With <code>runOf</code> returning <code>this.current()</code>, the test failed: 2 failed, 1 passed, and A's status came back as B's
+           halted run. That first failure is a read, so I also tried a second mutation that sends only the actions (the 409 lookups) to
+           <code>current()</code>. That one went red too: A's pause reached B's halted run and got 409 where 200 was expected. The unmutated copy passed
+           3/3. Two checks are worth keeping. B's <code>resume</code> must answer 409 while A is paused, because a misrouted resume would succeed. A's
+           <code>retry</code> must answer 409 while B is halted.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/halt-resolution-routes.test.ts</span></h3>
+      <p>This file tested the no-database fallback. Its validation cases stay (still <code>400</code>, now on <code>/api/projects/p1/run/resolve</code>). The
+         fallback's action cases are replaced by one check: every valid action answers <code>503</code>, the supervisor stays halted, and <code>killAll</code> is
+         not called. The <code>HaltSupervisor</code> unit tests are unchanged.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/halt-resolution-routes.test.ts:41–87</span></div>
+        <p>This departs from the spec, and the writeup does not say so. The report's Details bullet says this file "moves to a database-backed app with
+           a registered project". It still builds an app with no database. Its validation cases post to <code>/api/projects/p1/run/resolve</code> on that
+           app and still get 400, because the body checks run before <code>lookupProjectRun</code>. Not blocking, because the coverage is the same
+           either way. Both harnesses prove that validation comes before the run lookup: if the order changed, you would get 503 here, or 409 "no
+           queue run" on a database-backed app. The new 503 cases also cover the spec's "Without a database the project routes answer 503", and
+           <code>test/project-run-controls.test.ts</code> runs resolve on a real registered project. Your call: mention the departure in this entry, or
+           move the validation cases as specified.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/helpers/fakeDaemon.tsx</span>, <span class="file">test/ui-*.test.*</span> (5 files)</h3>
+      <p>The fake daemon serves <code>/api/runs</code> and the project routes. Its one run belongs to the project <code>daemon.run</code> names, and another
+         project gets <code>404</code>/<code>409</code>. The UI tests assert the new URLs. <code>ui-server-run-state</code>'s own fake does the same.</p>
+    </li>
+
+    <li>
+      <h3><span class="file">16 server test files</span></h3>
+      <p><code>run-manager</code>, <code>serial-drain-coordinator-integration</code>, <code>release-gate-e2e</code>, <code>halt-recovery-integration</code>,
+         <code>execution-records-drain</code>, <code>transcript-drain</code>, <code>harness-events-drain</code>, <code>pipeline-edits-live-drain-e2e</code>,
+         <code>pipeline-snapshot-drain</code>, <code>planning-during-live-drain-e2e</code>, <code>project-switch-during-run</code>,
+         <code>queue-edits-during-run</code>, <code>halt-supervisor-per-run</code>, <code>skill-start-check</code>, <code>stage-sandbox-drain</code>,
+         <code>write-mode-check</code>: each call moves to the route of the project the test acts on. The meaning changes in only one place.
+         <code>halt-supervisor-per-run</code> now reads each project's own <code>/run/halt</code>, and a resolve addressed to the project whose run the daemon does
+         not hold answers <code>409</code> and leaves that run as it was.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Which project each UI control addresses</h3>
+      <p>The cockpit acts on the selected project and the chip on the running project. The halt dialog acts on the project it opened for. If the
+         owner switches project with the dialog open, the resolution still goes to the halted project's run, not the newly selected one. The
+         coordinator also refuses a <code>taskId</code> that is not its halted task.</p>
+    </div>
+    <div class="card">
+      <h3>② Removing the old routes and the no-database fallback</h3>
+      <p>The spec chose removal over aliases. Without a database the daemon has no project, so the routes answer <code>503</code>. The production daemon
+         always has a database. <code>current()</code> still backs the decorators for the transcripts directory, the skills fallback and the
+         <code>index.ts</code> getters. No route reads it.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Each control acts only on the project it names (two runs, limit 2)</td><td><code>test/project-run-controls.test.ts</code> first case: status, halt, list, pause, resume and resolve reach only the named project's run.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation: lookup pointed at <code>current()</code></td><td><code>runOf</code> temporarily made to return <code>this.current()</code>: <code>test/project-run-controls.test.ts</code> went red (2 failed, 1 passed). Restored from a saved copy, <code>cmp</code> byte-identical, and green again (3 passed).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No run / unknown project, no coordinator made</td><td>Reads <code>404</code>, actions <code>409</code>, with <code>Project "repo-a" (&lt;id&gt;) has no queue run</code>. Unknown ID <code>404</code> on all six. <code>runManager.coordinators.length</code> unchanged. <code>/api/runs</code> empty.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Old routes</td><td>All six project-free routes answer <code>404</code> (with a database, and without one for halt-status/resolve).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>GET /api/runs</code> lists both runs</td><td>Both entries, each with its own project, state and halt.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>UI uses only project-addressed controls</td><td><code>grep -rnE "api/queue/(execution|start|pause|resume|halt-status|resolve)" ui/src src</code> finds nothing. The spec's second alternation, <code>api/queue/\$\{</code>, matches only the two queue-edit calls in <code>ui/src/App.tsx</code> (<code>/api/queue/${queueId}/pipeline</code> and <code>DELETE /api/queue/${queueId}</code>). The spec keeps those routes, so the alternation was too wide. The UI tests assert the new URLs.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Run chip with a run elsewhere (M10.2·4)</td><td><code>test/ui-run-chip.test.tsx</code>: the chip shows, and pause, resume and abort post to <code>/api/projects/p1/run/…</code> while p2 is selected.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>README</td><td><code>test/readme.test.ts</code> passes. No old route is named in <code>README.md</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI</td><td><code>npm run ci</code> (typecheck, lint, format, build, test): 158 files passed, 1 skipped; 2531 tests passed, 4 skipped. The first full run had one failure in <code>test/homelab-adapter.test.ts</code> (“accounts for endpoint discovery in the phase deadline even if fetch ignores abort”). That file and <code>src/supervisor/adapters/homelab.ts</code> are untouched by this change. It passed 3/3 run alone and in the clean full re-run, so it is load-induced flakiness, not part of this change.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ===================== Review ===================== -->
+  <!-- /implement-report leaves the verdict callout as "Awaiting review".
+       /review-report fills the verdict + general comments below and drops
+       inline review-notes into the tour above.
+       /address-report-review appends replies and a resolution line. -->
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-17 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Two optional nits are inline above: <code>test/halt-resolution-routes.test.ts</code> stays on a no-database app, which departs from the spec's Details,
+       and no test checks which project the halt dialog resolves. Three neutral notes are under General comments, including how I resolved AC 5's
+       grep, which contradicts the spec's own Details. No out-of-scope findings recorded.</p>
+  </div>
+
+  <!-- review-report replaces the callout above with one of: -->
+  <!--
+  <div class="callout callout--good">
+    <b>Review YYYY-MM-DD — confidence NN — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before commit-push-task.</p>
+  </div>
+  -->
+  <!--
+  <div class="callout callout--bad">
+    <b>Review YYYY-MM-DD — confidence NN — Changes requested</b>
+    <p>Blocking findings below and inline above. Report returned to In progress.</p>
+  </div>
+  -->
+
+  <p>Committed to <code>main</code> 2026-10-17 after review (manual QA waived by drain-task-catalog loop policy).</p>
+
+  <h3>General comments</h3>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I read the report, this writeup, the full code diff and both new files, then checked each acceptance criterion against the
+       code and its tests.</p>
+    <ul>
+      <li><b>Local CI:</b> I ran <code>npm run ci</code> on the working tree before writing anything. Typecheck, lint, format and build were clean.
+          158 files passed and 1 was skipped; 2531 tests passed and 4 were skipped, the counts the Test plan gives. This machine has no Node 22:
+          <code>.nvmrc</code> pins 22, <code>engines</code> is <code>&gt;=22.0.0</code>, and the hosted workflow reads <code>.nvmrc</code>. So it ran on
+          Node 25.2.1, as earlier reviews in this repo did. <code>git status</code> was the same before and after.</li>
+      <li><b>AC 1:</b> holds. My two mutation runs are in the inline note on <code>test/project-run-controls.test.ts</code>.</li>
+      <li><b>AC 2–4:</b> hold. The second and third tests check the 404 and 409 bodies, the <code>Unknown project ID</code> 404 on all six routes, the
+          unchanged <code>runManager.coordinators.length</code>, and the six old routes. <code>halt-resolution-routes</code> checks the old routes
+          again with no database.</li>
+      <li><b>AC 5:</b> holds in intent. See the assumption below.</li>
+      <li><b>AC 6:</b> holds. <code>ui-run-chip</code> renders the chip for p1 while p2 is selected. p2's own run routes answer 404 there, so the chip can
+          only appear if a 404 is read as "no run" and not as an error.</li>
+      <li><b>AC 7:</b> holds. <code>README.md</code> names no old route. The edits are on lines 180, 244, 247, 249, 343, 345, 366 and 377.
+          <code>test/readme.test.ts</code> does not read routes, so on this criterion it only shows that the edit kept the strings it checks.</li>
+      <li><b>The spec's set:</b> at <code>HEAD</code>, the spec's grep matches 27 files and 177 lines, and all 27 are in this diff. Outside
+          <code>docs/</code>, the only tracked files that still name the old routes are tests asserting they return 404. <code>docs/architecture.html</code>
+          still names them, and the spec leaves that to #M10.4·1.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: AC 5's grep.</b> Taken literally, the AC fails. Its second alternation, <code>api/queue/\$\{</code>, matches
+       <code>ui/src/App.tsx:889</code> (<code>/api/queue/${…}/pipeline</code>) and <code>:914</code> (<code>DELETE /api/queue/${…}</code>). Both calls
+       were already at <code>HEAD</code>, on lines 873 and 898. They are queue-edit routes, which the same report's Details says "are not run controls
+       and stay". The spec contradicts itself, and I resolved it in favour of the explicit Details bullet. The alternation was written for the
+       run-control call at old line 597 (<code>/api/queue/${action}</code>), and that call is gone. The first alternation finds nothing in
+       <code>ui/src</code> or <code>src</code>. The Test plan already says this. Consider narrowing the AC text before commit so the ticked box matches
+       its own command.</p>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption: remaining readers of <code>current()</code>.</b> One reader of <code>app.drainCoordinator</code> is missing from the spec's list of
+       allowed non-control readers: the queue-edit <code>preHandler</code> in <code>src/server/routes/queue.ts:133–134</code>. This diff does not change
+       it. It is a guard on queue edits, not a run control. It only takes a coordinator whose <code>runningProjectId</code> equals the project being
+       edited, so it never acts on another project's run. It also sits behind <code>runManager.runningCoordinatorFor</code>, which already finds that
+       coordinator, so with a database it can no longer matter. I read the spec's list as examples rather than a complete list, so this does not
+       breach the "no control resolves an implicit run" constraint. No finding recorded.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The daemon and the UI are served together, so the API change ships in one step; any
+     script calling the old <code>/api/queue/…</code> run routes must move to <code>/api/projects/:id/run…</code>.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-17</span>
+  </footer>
+</main>
+</body>
+</html>

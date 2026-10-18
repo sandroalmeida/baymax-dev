@@ -310,7 +310,7 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     const daemon = installFakeDaemon({ items: stagedItems(2), run: running });
     await renderLiveApp(daemon, { initialTab: 'cockpit' });
     act(() => FakeWebSocket.latest()!.open());
-    const before = daemon.calls.filter((call) => call === 'GET /api/queue/execution').length;
+    const before = daemon.calls.filter((call) => call === 'GET /api/runs').length;
     daemon.run = { ...running, taskId: 'M4.2·2', phase: 'review' };
     act(() => FakeWebSocket.latest()!.drop());
     await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1), {
@@ -318,9 +318,9 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     });
     act(() => FakeWebSocket.latest()!.open());
     await waitFor(() =>
-      expect(
-        daemon.calls.filter((call) => call === 'GET /api/queue/execution').length,
-      ).toBeGreaterThan(before),
+      expect(daemon.calls.filter((call) => call === 'GET /api/runs').length).toBeGreaterThan(
+        before,
+      ),
     );
     await waitFor(() =>
       expect(screen.getByTestId('cockpit-task-id').textContent).toContain('M4.2·2'),
@@ -333,11 +333,11 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     await waitFor(() => expect(screen.getByTestId('emergency-pause-btn')).toBeTruthy());
 
     fireEvent.click(screen.getByTestId('emergency-pause-btn'));
-    await waitFor(() => expect(daemon.calls).toContain('POST /api/queue/pause'));
+    await waitFor(() => expect(daemon.calls).toContain('POST /api/projects/p1/run/pause'));
     await waitFor(() => expect(screen.getByTestId('emergency-pill-paused')).toBeTruthy());
 
     fireEvent.click(screen.getByTestId('emergency-resume-btn'));
-    await waitFor(() => expect(daemon.calls).toContain('POST /api/queue/resume'));
+    await waitFor(() => expect(daemon.calls).toContain('POST /api/projects/p1/run/resume'));
     await waitFor(() => expect(screen.getByTestId('emergency-pill-running')).toBeTruthy());
   });
 
@@ -345,17 +345,17 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     const daemon = installFakeDaemon({ items: stagedItems(1), run: running });
     await renderLiveApp(daemon, { initialTab: 'queue' });
     await waitFor(() => expect(screen.getByTestId('queue-pause-btn')).toBeTruthy());
-    daemon.hold('/api/queue/pause');
+    daemon.hold('/api/projects/p1/run/pause');
     fireEvent.click(screen.getByTestId('queue-pause-btn'));
-    await waitFor(() => expect(daemon.calls).toContain('POST /api/queue/pause'));
+    await waitFor(() => expect(daemon.calls).toContain('POST /api/projects/p1/run/pause'));
     // Not paused until the daemon answers.
     expect(screen.getByTestId('queue-status-badge').textContent).toContain('Running');
-    daemon.release('/api/queue/pause');
+    daemon.release('/api/projects/p1/run/pause');
     await waitFor(() =>
       expect(screen.getByTestId('queue-status-badge').textContent).toBe('Paused'),
     );
     fireEvent.click(screen.getByTestId('queue-resume-btn'));
-    await waitFor(() => expect(daemon.calls).toContain('POST /api/queue/resume'));
+    await waitFor(() => expect(daemon.calls).toContain('POST /api/projects/p1/run/resume'));
     await waitFor(() =>
       expect(screen.getByTestId('queue-status-badge').textContent).toContain('Running'),
     );
@@ -432,13 +432,13 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     );
     fireEvent.click(screen.getByTestId('nav-tab-queue'));
     await waitFor(() => expect(screen.getByTestId('queue-reset-halt-btn')).toBeTruthy());
-    const before = daemon.calls.filter((call) => call === 'GET /api/queue/execution').length;
+    const before = daemon.calls.filter((call) => call === 'GET /api/runs').length;
     fireEvent.click(screen.getByTestId('queue-reset-halt-btn'));
     await waitFor(() => expect(screen.getByTestId('view-cockpit')).toBeTruthy());
     await waitFor(() =>
-      expect(
-        daemon.calls.filter((call) => call === 'GET /api/queue/execution').length,
-      ).toBeGreaterThan(before),
+      expect(daemon.calls.filter((call) => call === 'GET /api/runs').length).toBeGreaterThan(
+        before,
+      ),
     );
     await waitFor(() =>
       expect(screen.getByTestId('halt-modal-dialog').hasAttribute('open')).toBe(true),
@@ -468,7 +468,7 @@ describe('cockpit terminal and controls against the daemon (#M6.3·3)', () => {
     fireEvent.click(screen.getByTestId('emergency-halt-btn'));
     const confirm = screen.queryByTestId('emergency-halt-confirm-btn');
     if (confirm) fireEvent.click(confirm);
-    await waitFor(() => expect(daemon.calls).toContain('POST /api/queue/resolve'));
+    await waitFor(() => expect(daemon.calls).toContain('POST /api/projects/p1/run/resolve'));
     await waitFor(() => expect(screen.getByTestId('emergency-pill-idle')).toBeTruthy());
     expect(screen.queryByText('REWORK_LIMIT_EXCEEDED')).toBeNull();
     expect(screen.getByTestId('halt-modal-dialog').hasAttribute('open')).toBe(false);

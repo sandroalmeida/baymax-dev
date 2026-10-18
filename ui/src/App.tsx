@@ -42,6 +42,7 @@ import { MAX_TERMINAL_FRAMES, useTerminalSocket } from './hooks/useTerminalSocke
 import {
   RUN_POLL_INTERVAL_MS,
   fetchRunSnapshot,
+  projectRunPath,
   requestServerStart,
   toCockpitPhase,
   toQueueState,
@@ -510,16 +511,18 @@ export function App({
   // first snapshot (props-only renders keep their initial task).
   const [serverTaskId, setServerTaskId] = useState<string | null | undefined>(undefined);
   const [runStateError, setRunStateError] = useState<string | null>(null);
-  // The daemon's run and halt as reported, whichever project they are for: the run chip shows
-  // them on every tab, while the cockpit below keeps to the selected project's run.
+  // A run under way in any project, and its halt, from the daemon's list of runs: the run chip
+  // shows them on every tab, while the cockpit below keeps to the selected project's run.
   const [serverRun, setServerRun] = useState<ServerRunStatus | null>(null);
   const [serverHalt, setServerHalt] = useState<ServerHalt | null>(null);
+  // The project whose halt the halt dialog shows: its resolution goes to that project's run.
+  const haltProjectRef = React.useRef<string | null>(null);
 
   /** Applies a server snapshot: run state, active task, phase and halt all come from the daemon. */
   const applySnapshot = React.useCallback(
-    ({ run, halt }: ServerRunSnapshot) => {
-      setServerRun(run);
-      setServerHalt(halt);
+    ({ run, halt, underWay }: ServerRunSnapshot) => {
+      setServerRun(underWay?.run ?? run);
+      setServerHalt(underWay ? underWay.halt : halt);
       // A run for another project is not this cockpit's run.
       const ours = run.projectId === null || run.projectId === activeProjectIdRef.current;
       const state = ours ? toQueueState(run.state) : 'idle';
@@ -546,6 +549,7 @@ export function App({
         const key = `${halt.timestamp ?? ''}|${halt.reason}|${halt.taskId ?? ''}`;
         if (shownHaltRef.current !== key) {
           shownHaltRef.current = key;
+          haltProjectRef.current = run.projectId ?? activeProjectIdRef.current;
           setHaltModalData({ ...halt });
           setIsHaltModalOpen(true);
         }
@@ -560,7 +564,9 @@ export function App({
     async (signal?: AbortSignal) => {
       if (typeof window === 'undefined' || typeof window.fetch !== 'function') return;
       try {
-        applySnapshot(await fetchRunSnapshot(window.fetch.bind(window), signal));
+        applySnapshot(
+          await fetchRunSnapshot(window.fetch.bind(window), activeProjectIdRef.current, signal),
+        );
         setRunStateError(null);
       } catch (error) {
         if (!signal?.aborted)
@@ -590,11 +596,21 @@ export function App({
     };
   }, [queueState, serverRunning, refreshRunState]);
 
-  /** Posts pause or resume, then shows the run as the daemon reports it. */
-  const sendRunControl = async (action: 'pause' | 'resume'): Promise<boolean> => {
+  /**
+   * Posts pause or resume to a project's run (the selected project's unless another is named), then
+   * shows the run as the daemon reports it.
+   */
+  const sendRunControl = async (
+    action: 'pause' | 'resume',
+    projectId: string | null = activeProjectIdRef.current,
+  ): Promise<boolean> => {
     if (typeof window === 'undefined' || typeof window.fetch !== 'function') return false;
+    if (!projectId) {
+      setRunStateError(`Select a repository before you ${action} its run.`);
+      return false;
+    }
     try {
-      const response = await window.fetch(`/api/queue/${action}`, { method: 'POST' });
+      const response = await window.fetch(projectRunPath(projectId, action), { method: 'POST' });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
         // A refused control means the cockpit was out of date: catch up with the daemon first,
@@ -915,11 +931,19 @@ export function App({
   const handleResume = () => sendRunControl('resume');
 
   // Emergency Halt aborts the daemon's run; the cockpit shows whatever state the daemon reports.
-  const handleHalt = async (reason?: string) => {
+  /** Aborts a project's run: the selected project's unless another is named (the run chip's). */
+  const handleHalt = async (
+    reason?: string,
+    projectId: string | null = activeProjectIdRef.current,
+  ) => {
     const haltMsg = reason || 'Emergency halt executed by user';
     const outcome =
-      typeof window !== 'undefined' && typeof window.fetch === 'function'
-        ? await submitHaltResolution({ action: 'abort', note: haltMsg }, window.fetch.bind(window))
+      typeof window !== 'undefined' && typeof window.fetch === 'function' && projectId
+        ? await submitHaltResolution(
+            projectId,
+            { action: 'abort', note: haltMsg },
+            window.fetch.bind(window),
+          )
         : { ok: false as const, message: 'The daemon is unreachable from this page.' };
     if (!outcome.ok) {
       setRunStateError(outcome.message);
@@ -935,19 +959,24 @@ export function App({
     return true;
   };
 
-  /** Posts a resolution of the current halt and, when the daemon applied it, follows the run. */
+  /**
+   * Posts a resolution of the current halt to its project's run and, when the daemon applied it,
+   * follows the run.
+   */
   const resolveHalt = async (
     action: HaltResolutionAction,
     note?: string,
     answers?: string[],
     reply?: string,
+    projectId: string | null = haltProjectRef.current ?? activeProjectIdRef.current,
   ): Promise<HaltResolutionOutcome> => {
     const activeTaskId = haltModalData?.taskId || stagedTasks[activeTaskIndex]?.id;
 
     // The server run is the authority: a refused resolution leaves the halt as it is.
     const outcome =
-      typeof window !== 'undefined' && typeof window.fetch === 'function'
+      typeof window !== 'undefined' && typeof window.fetch === 'function' && projectId
         ? await submitHaltResolution(
+            projectId,
             { action, taskId: haltModalData?.taskId, note, answers, reply },
             window.fetch.bind(window),
           )
@@ -997,7 +1026,14 @@ export function App({
 
   /** The run details page's reply: the same request as the modal's, with the refusal handed back. */
   const handleReplyFromRunDetails = async (text: string) => {
-    const outcome = await resolveHalt('reply', undefined, undefined, text);
+    // The run details page shows a task of the selected project.
+    const outcome = await resolveHalt(
+      'reply',
+      undefined,
+      undefined,
+      text,
+      activeProjectIdRef.current,
+    );
     return outcome.ok ? { ok: true as const } : { ok: false as const, message: outcome.message };
   };
 
@@ -1039,9 +1075,9 @@ export function App({
           haltMessage={runUnderWay.state === 'halted' ? (serverHalt?.message ?? null) : null}
           busy={projectBusy}
           onOpen={() => void openRunningCockpit()}
-          onPause={() => void handlePause()}
-          onResume={() => void handleResume()}
-          onAbort={() => void handleHalt('Aborted from the run chip')}
+          onPause={() => void sendRunControl('pause', runUnderWay.projectId)}
+          onResume={() => void sendRunControl('resume', runUnderWay.projectId)}
+          onAbort={() => void handleHalt('Aborted from the run chip', runUnderWay.projectId)}
         />
       )}
       {runDetailsTask && (

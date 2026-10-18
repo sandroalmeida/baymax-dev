@@ -5,6 +5,8 @@ import { HaltSupervisor } from '../src/orchestrator/haltSupervisor.js';
 import { ProcessSupervisor } from '../src/supervisor/supervisor.js';
 import type { TerminalFrame } from '../src/server/types.js';
 
+const RESOLVE = '/api/projects/p1/run/resolve';
+
 describe('Halt Resolution REST Endpoints & Controls', () => {
   let app: FastifyInstance;
   let haltSupervisor: HaltSupervisor;
@@ -34,52 +36,60 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
     await app.close();
   });
 
-  describe('GET /api/queue/halt-status', () => {
-    it('returns unhalted state when no halt has occurred', async () => {
-      const res = await app.inject({
-        method: 'GET',
-        url: '/api/queue/halt-status',
-      });
-
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.payload);
-      expect(body.data).toBeDefined();
-      expect(body.data.isHalted).toBe(false);
-      expect(body.data.currentHalt).toBeNull();
-      expect(body.data.haltCount).toBe(0);
-      expect(Array.isArray(body.data.history)).toBe(true);
-      expect(body.data.history).toHaveLength(0);
+  // No project, no run: the routes act only on a named project's run, and without a database
+  // there is none. The bare supervisor is never resolved through them (M10.3·4).
+  describe('without a database', () => {
+    it('answers 503 for the halt status of a project', async () => {
+      const res = await app.inject({ method: 'GET', url: '/api/projects/p1/run/halt' });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.code).toBe('DATABASE_UNAVAILABLE');
     });
 
-    it('returns active halt details when supervisor is halted', async () => {
+    it('answers 503 to every valid action and resolves nothing', async () => {
       haltSupervisor.triggerHalt({
-        taskId: 'M3.3·2',
-        reason: 'REWORK_CAP_EXCEEDED',
-        message: 'Review rework cap reached 3 failed attempts.',
-        failedRounds: 3,
+        taskId: 'M3.3·3',
+        reason: 'HARNESS_EXECUTION_FAILED',
+        message: 'CLI exited with 127',
       });
+      const procSupervisor = new ProcessSupervisor();
+      const killAllSpy = vi.spyOn(procSupervisor, 'killAll');
+      const customApp = buildApp({ haltSupervisor, supervisor: procSupervisor, logger: false });
+      await customApp.ready();
 
-      const res = await app.inject({
-        method: 'GET',
-        url: '/api/queue/halt-status',
-      });
+      for (const payload of [
+        { action: 'retry' },
+        { action: 'skip', taskId: 'M3.3·3' },
+        { action: 'abort', note: 'Operator aborted execution' },
+        { action: 'clarify', answers: ['SQLite'] },
+      ]) {
+        const res = await customApp.inject({ method: 'POST', url: RESOLVE, payload });
+        expect(res.statusCode).toBe(503);
+      }
+      expect(haltSupervisor.isHalted).toBe(true);
+      expect(killAllSpy).not.toHaveBeenCalled();
+      expect(broadcastFrames.filter((frame) => !frame.type.startsWith('task:halt'))).toEqual([]);
 
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.payload);
-      expect(body.data.isHalted).toBe(true);
-      expect(body.data.currentHalt).toBeDefined();
-      expect(body.data.currentHalt.taskId).toBe('M3.3·2');
-      expect(body.data.currentHalt.reason).toBe('REWORK_CAP_EXCEEDED');
-      expect(body.data.haltCount).toBe(1);
-      expect(body.data.history).toHaveLength(1);
+      await customApp.close();
+      procSupervisor.dispose();
+    });
+
+    it('no longer serves the project-free routes', async () => {
+      for (const [method, url] of [
+        ['GET', '/api/queue/halt-status'],
+        ['POST', '/api/queue/resolve'],
+      ] as const) {
+        expect((await app.inject({ method, url, payload: { action: 'retry' } })).statusCode).toBe(
+          404,
+        );
+      }
     });
   });
 
-  describe('POST /api/queue/resolve - Validation', () => {
+  describe('POST /api/projects/:id/run/resolve - validation, before any run is looked up', () => {
     it('returns 400 Bad Request if body is missing or invalid', async () => {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: RESOLVE,
         headers: { 'content-type': 'application/json' },
         body: 'not-json',
       });
@@ -92,7 +102,7 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
     it('returns 400 Bad Request if action is missing or unsupported', async () => {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: RESOLVE,
         payload: {
           action: 'invalid_action',
         },
@@ -109,7 +119,7 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
     it('returns 400 Bad Request if taskId is not a string', async () => {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: RESOLVE,
         payload: {
           action: 'retry',
           taskId: 12345,
@@ -126,7 +136,7 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       for (const answers of ['x', [1], ['ok', null]]) {
         const res = await app.inject({
           method: 'POST',
-          url: '/api/queue/resolve',
+          url: RESOLVE,
           payload: { action: 'clarify', answers },
         });
         expect(res.statusCode).toBe(400);
@@ -134,50 +144,38 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       }
     });
 
-    it('takes reply as an action, and refuses a reply that is not text or has no queue run (M8.4·1)', async () => {
+    it('takes reply as an action, and refuses a reply that is not text or has no run (M8.4·1)', async () => {
       const notText = await app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: RESOLVE,
         payload: { action: 'reply', reply: ['Go on.'] },
       });
       expect(notText.statusCode).toBe(400);
       expect(notText.json().error.message).toContain('"reply" must be a string');
 
-      // Without a queue run there is no session a reply could continue.
+      // A valid reply still needs a project's run: without a database there is none to address.
       haltSupervisor.triggerHalt({ reason: 'NEEDS_OWNER_DECISION', message: 'Which table?' });
       const noRun = await app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: RESOLVE,
         payload: { action: 'reply', reply: 'The executions table.' },
       });
-      expect(noRun.statusCode).toBe(409);
-      expect(noRun.json().error.message).toContain('needs a queue run');
+      expect(noRun.statusCode).toBe(503);
       expect(haltSupervisor.isHalted).toBe(true);
 
       const unknown = await app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: RESOLVE,
         payload: { action: 'answer' },
       });
       expect(unknown.statusCode).toBe(400);
       expect(unknown.json().error.message).toContain("or 'reply'");
     });
 
-    it('refuses clarify with 409 when there is no queue run to write answers to', async () => {
-      haltSupervisor.triggerHalt({ reason: 'NEEDS_CLARIFICATION', message: 'Which database?' });
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/queue/resolve',
-        payload: { action: 'clarify', answers: ['SQLite'] },
-      });
-      expect(res.statusCode).toBe(409);
-      expect(haltSupervisor.isHalted).toBe(true);
-    });
-
     it('returns 400 Bad Request if note is not a string', async () => {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/queue/resolve',
+        url: RESOLVE,
         payload: {
           action: 'retry',
           note: { invalid: true },
@@ -188,195 +186,6 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       const body = JSON.parse(res.payload);
       expect(body.error.code).toBe('BAD_REQUEST');
       expect(body.error.message).toContain('note');
-    });
-
-    it('returns 409 Conflict if attempting to retry when not halted', async () => {
-      expect(haltSupervisor.isHalted).toBe(false);
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/queue/resolve',
-        payload: {
-          action: 'retry',
-        },
-      });
-
-      expect(res.statusCode).toBe(409);
-      const body = JSON.parse(res.payload);
-      expect(body.error.code).toBe('NOT_HALTED');
-      expect(body.error.message).toContain('not currently halted');
-    });
-
-    it('returns 409 Conflict if attempting to skip when not halted', async () => {
-      expect(haltSupervisor.isHalted).toBe(false);
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/queue/resolve',
-        payload: {
-          action: 'skip',
-          taskId: 'M3.3·3',
-        },
-      });
-
-      expect(res.statusCode).toBe(409);
-      const body = JSON.parse(res.payload);
-      expect(body.error.code).toBe('NOT_HALTED');
-    });
-
-    it('allows retry when force: true even if not currently halted', async () => {
-      expect(haltSupervisor.isHalted).toBe(false);
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/queue/resolve',
-        payload: {
-          action: 'retry',
-          force: true,
-          note: 'Forced restart',
-        },
-      });
-
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.payload);
-      expect(body.data.action).toBe('retry');
-      expect(body.data.resolved).toBe(true);
-    });
-  });
-
-  describe('POST /api/queue/resolve - Actions', () => {
-    it('successfully resolves halted state with retry', async () => {
-      haltSupervisor.triggerHalt({
-        taskId: 'M3.3·1',
-        reason: 'NEEDS_CLARIFICATION',
-        message: 'Waiting for clarification',
-      });
-      expect(haltSupervisor.isHalted).toBe(true);
-
-      const onResolve = vi.fn();
-      const onRetry = vi.fn();
-      const onResume = vi.fn();
-      haltSupervisor.on('resolve', onResolve);
-      haltSupervisor.on('retry', onRetry);
-      haltSupervisor.on('resume', onResume);
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/queue/resolve',
-        payload: {
-          action: 'retry',
-          note: 'Clarification addressed in report',
-        },
-      });
-
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.payload);
-      expect(body.data.action).toBe('retry');
-      expect(body.data.resolved).toBe(true);
-      expect(body.data.taskId).toBe('M3.3·1');
-      expect(body.data.note).toBe('Clarification addressed in report');
-      expect(body.data.previousHalt.reason).toBe('NEEDS_CLARIFICATION');
-
-      expect(haltSupervisor.isHalted).toBe(false);
-      expect(haltSupervisor.currentHalt).toBeUndefined();
-
-      expect(onResolve).toHaveBeenCalledOnce();
-      expect(onRetry).toHaveBeenCalledOnce();
-      expect(onResume).toHaveBeenCalledOnce();
-
-      // Check WebSocket frame
-      const frame = broadcastFrames.find((f) => f.type === 'task:resumed');
-      expect(frame).toBeDefined();
-      expect(frame?.taskId).toBe('M3.3·1');
-    });
-
-    it('successfully resolves halted state with skip', async () => {
-      haltSupervisor.triggerHalt({
-        taskId: 'M3.3·2',
-        reason: 'FOREIGN_GIT_CONFLICT',
-        message: 'Uncommitted foreign files detected',
-      });
-      expect(haltSupervisor.isHalted).toBe(true);
-
-      const onResolve = vi.fn();
-      const onSkip = vi.fn();
-      haltSupervisor.on('resolve', onResolve);
-      haltSupervisor.on('skip', onSkip);
-
-      const res = await app.inject({
-        method: 'POST',
-        url: '/api/queue/resolve',
-        payload: {
-          action: 'skip',
-          taskId: 'M3.3·2',
-          note: 'Skipped until working tree is cleaned up',
-        },
-      });
-
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.payload);
-      expect(body.data.action).toBe('skip');
-      expect(body.data.resolved).toBe(true);
-      expect(body.data.taskId).toBe('M3.3·2');
-      expect(body.data.note).toBe('Skipped until working tree is cleaned up');
-
-      expect(haltSupervisor.isHalted).toBe(false);
-      expect(onResolve).toHaveBeenCalledOnce();
-      expect(onSkip).toHaveBeenCalledOnce();
-
-      // Check WebSocket frame
-      const frame = broadcastFrames.find((f) => f.type === 'task:skipped');
-      expect(frame).toBeDefined();
-      expect(frame?.taskId).toBe('M3.3·2');
-    });
-
-    it('successfully resolves with abort and signals process supervisor killAll', async () => {
-      haltSupervisor.triggerHalt({
-        taskId: 'M3.3·3',
-        reason: 'HARNESS_EXECUTION_FAILED',
-        message: 'CLI exited with 127',
-      });
-
-      const procSupervisor = new ProcessSupervisor();
-      const killAllSpy = vi.spyOn(procSupervisor, 'killAll');
-
-      const customApp = buildApp({
-        haltSupervisor,
-        supervisor: procSupervisor,
-        logger: false,
-      });
-      await customApp.ready();
-
-      const onResolve = vi.fn();
-      const onAbort = vi.fn();
-      haltSupervisor.on('resolve', onResolve);
-      haltSupervisor.on('abort', onAbort);
-
-      const res = await customApp.inject({
-        method: 'POST',
-        url: '/api/queue/resolve',
-        payload: {
-          action: 'abort',
-          note: 'Operator aborted execution',
-        },
-      });
-
-      expect(res.statusCode).toBe(200);
-      const body = JSON.parse(res.payload);
-      expect(body.data.action).toBe('abort');
-      expect(body.data.resolved).toBe(true);
-
-      expect(haltSupervisor.isHalted).toBe(false);
-      expect(killAllSpy).toHaveBeenCalledWith('SIGTERM');
-      expect(onResolve).toHaveBeenCalledOnce();
-      expect(onAbort).toHaveBeenCalledOnce();
-
-      // Check WebSocket frame
-      const frame = broadcastFrames.find((f) => f.type === 'queue:aborted');
-      expect(frame).toBeDefined();
-
-      await customApp.close();
-      procSupervisor.dispose();
     });
   });
 

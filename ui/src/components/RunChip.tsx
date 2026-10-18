@@ -12,6 +12,10 @@ export interface RunChipProps {
   phase?: string | null;
   /** The halt holding the run, when it is halted. */
   haltMessage?: string | null;
+  /** Why the run's next phase has not started: it waits for a home-lab slot. */
+  waitingFor?: string | null;
+  /** The running project's ID, so several chips can be told apart. */
+  projectId?: string;
   busy?: boolean;
   /** Opens the running project's cockpit. */
   onOpen: () => void;
@@ -27,8 +31,9 @@ const STATE_LABEL: Record<RunChipProps['state'], string> = {
 };
 
 /**
- * The run under way, shown above every tab: which project runs, its task and phase, or the halt
- * holding it. Its controls act on the run whichever project is selected.
+ * A run under way, shown above every tab (one chip per running project): which project runs, its
+ * task and phase, what it waits for, or the halt holding it. Its controls act on its own run
+ * whichever project is selected.
  */
 export function RunChip({
   state,
@@ -37,6 +42,8 @@ export function RunChip({
   taskId,
   phase,
   haltMessage,
+  waitingFor,
+  projectId,
   busy = false,
   onOpen,
   onPause,
@@ -48,13 +55,16 @@ export function RunChip({
   const detail =
     state === 'halted'
       ? (haltMessage ?? 'Waiting for a resolution')
-      : [taskId ? displayTaskId(taskId) : null, phase].filter(Boolean).join(' · ') || 'Starting';
+      : waitingFor
+        ? waitingFor
+        : [taskId ? displayTaskId(taskId) : null, phase].filter(Boolean).join(' · ') || 'Starting';
   return (
     <div
       className={`run-chip run-chip--${state}`}
       role="status"
       aria-label={`${STATE_LABEL[state]} queue run: ${projectName}`}
       data-testid="run-chip"
+      data-project-id={projectId}
     >
       <button
         type="button"

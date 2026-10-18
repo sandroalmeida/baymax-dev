@@ -313,8 +313,11 @@ export interface QueueControlsProps {
   onClear?: () => void;
   onStageTasks?: () => void;
   activeTaskId?: string;
-  /** The project whose queue is running elsewhere: Start and Re-run wait for it to end. */
-  startBlockedBy?: string | null;
+  /**
+   * Why the daemon would refuse a start now (another run holds the repository, or the limit on
+   * running projects is reached), in its own words: Start and Re-run stay disabled while it is set.
+   */
+  startBlockedReason?: string | null;
   className?: string;
 }
 
@@ -328,10 +331,10 @@ export function QueueControls(props: QueueControlsProps) {
     onClear,
     onStageTasks,
     activeTaskId,
-    startBlockedBy,
+    startBlockedReason,
     className,
   } = props;
-  const blockedTitle = startBlockedBy ? `${startBlockedBy} is running; one run at a time` : null;
+  const blockedTitle = startBlockedReason || null;
 
   const internalManager = useMemo(
     () =>
@@ -580,7 +583,7 @@ export function QueueControls(props: QueueControlsProps) {
                 className="baymax-btn baymax-btn--secondary"
                 data-testid="queue-restart-btn"
                 onClick={() => manager.start()}
-                disabled={Boolean(startBlockedBy)}
+                disabled={Boolean(blockedTitle)}
                 title={blockedTitle ?? undefined}
               >
                 ↺ Re-run Queue
@@ -591,7 +594,7 @@ export function QueueControls(props: QueueControlsProps) {
                 className="baymax-btn baymax-btn--primary"
                 data-testid="queue-start-btn"
                 onClick={() => manager.start()}
-                disabled={isEmpty || Boolean(startBlockedBy)}
+                disabled={isEmpty || Boolean(blockedTitle)}
                 title={
                   blockedTitle ??
                   (isEmpty ? 'Stage tasks from catalog to run' : 'Start serial queue run')
@@ -602,9 +605,9 @@ export function QueueControls(props: QueueControlsProps) {
             )}
           </div>
         )}
-        {startBlockedBy && (
+        {blockedTitle && (
           <p className="queue-start-blocked" data-testid="queue-start-blocked">
-            {startBlockedBy} is running. Start waits until that run ends.
+            {blockedTitle}
           </p>
         )}
       </div>

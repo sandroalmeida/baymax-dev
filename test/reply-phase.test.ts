@@ -312,6 +312,17 @@ ${extra}</main></body></html>`,
     });
   });
 
+  it('halts a reply turn on a usage limit with USAGE_LIMIT_REACHED (M10.3·5)', async () => {
+    const limited = await reply('refine', ['Open'], {
+      leaves: ['Open'],
+      result: { exitCode: 1, stderr: 'Claude AI usage limit reached' },
+    });
+    expect(limited.result).toMatchObject({ success: false, haltReason: 'USAGE_LIMIT_REACHED' });
+    expect(limited.result.error).toBe(
+      'The claude account reached a usage limit: Claude AI usage limit reached',
+    );
+  });
+
   it('keeps a halt read from the report whatever the agent reports', async () => {
     const clarify = await reply('refine', ['Open'], {
       leaves: ['Needs clarification', '<!-- CLARIFY\n 1. Which database?\n-->'],

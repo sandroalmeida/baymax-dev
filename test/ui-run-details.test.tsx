@@ -1172,9 +1172,11 @@ describe('replying to a halted agent from the run details page (M8.4·2)', () =>
         target: { value: 'Drop it.' },
       });
       fireEvent.click(screen.getByTestId('run-reply-send'));
-      await waitFor(() => expect(daemon.bodies['POST /api/queue/resolve']).toHaveLength(1));
+      await waitFor(() =>
+        expect(daemon.bodies['POST /api/projects/p1/run/resolve']).toHaveLength(1),
+      );
       // The same request the modal sends.
-      expect(daemon.bodies['POST /api/queue/resolve']![0]).toEqual({
+      expect(daemon.bodies['POST /api/projects/p1/run/resolve']![0]).toEqual({
         action: 'reply',
         taskId: TASK,
         reply: 'Drop it.',
@@ -1238,7 +1240,7 @@ describe('replying to a halted agent from the run details page (M8.4·2)', () =>
       fireEvent.click(screen.getByTestId('run-reply-send'));
       expect((await screen.findByTestId('run-reply-error')).textContent).toBe(refusal);
       expect(field().value).toBe('Drop it.');
-      expect(daemon.bodies['POST /api/queue/resolve']).toHaveLength(1);
+      expect(daemon.bodies['POST /api/projects/p1/run/resolve']).toHaveLength(1);
     });
 
     it('keeps the text when the daemon does not answer the send', async () => {

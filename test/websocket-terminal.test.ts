@@ -327,6 +327,54 @@ describe('WebSocket Terminal Multiplexer (M1.3·4)', () => {
     expect(pong.type).toBe('pong');
   });
 
+  it("keeps one project's (or one run's) frames when two projects share a task ID (M10.3·7)", async () => {
+    const client = await connectWs('/ws/terminal');
+    await client.waitForFrame((f) => f.type === 'terminal:connected');
+    const multiplexer = app.multiplexer!;
+    const send = (projectId: string, runId: string, chunk: string) =>
+      multiplexer.broadcast({
+        type: 'task:stdout',
+        timestamp: new Date().toISOString(),
+        taskId: 'M1.0·1',
+        projectId,
+        runId,
+        chunk,
+      });
+    /** True when a frame with this chunk arrives within a short wait. */
+    const arrives = (chunk: string) =>
+      client
+        .waitForFrame((f) => f.chunk === chunk, 200)
+        .then(
+          () => true,
+          () => false,
+        );
+
+    client.send({ action: 'subscribe', taskId: 'M1.0·1', projectId: 'p1' });
+    const ack = await client.waitForFrame((f) => f.type === 'terminal:subscribed');
+    expect(ack).toMatchObject({ taskId: 'M1.0·1', projectId: 'p1' });
+    send('p2', 'run-p2', 'from-p2');
+    send('p1', 'run-p1', 'from-p1');
+    expect(await arrives('from-p1')).toBe(true);
+    expect(await arrives('from-p2')).toBe(false);
+
+    // A run filter keeps one run of that project.
+    client.send({ action: 'subscribe', projectId: 'p1', runId: 'run-p1' });
+    expect(await client.waitForFrame((f) => f.type === 'terminal:subscribed')).toMatchObject({
+      projectId: 'p1',
+      runId: 'run-p1',
+    });
+    send('p1', 'run-old', 'from-old-run');
+    send('p1', 'run-p1', 'from-this-run');
+    expect(await arrives('from-this-run')).toBe(true);
+    expect(await arrives('from-old-run')).toBe(false);
+
+    // Unsubscribe clears both.
+    client.send({ action: 'unsubscribe' });
+    await client.waitForFrame((f) => f.type === 'terminal:unsubscribed');
+    send('p2', 'run-p2', 'p2-again');
+    expect(await arrives('p2-again')).toBe(true);
+  });
+
   it('handles broadcast when no clients are connected', () => {
     const multiplexer = app.multiplexer;
     expect(multiplexer).toBeDefined();

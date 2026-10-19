@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Record a fingerprint of the change each review judged</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Record a fingerprint of the change each review judged</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.2-verdict-integrity/task-record-fingerprint-of-reviewed-change.html"><code>task-record-fingerprint-of-reviewed-change.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 11 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+450</span> / <span style="color:var(--bad)">−5</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>When <code>recordReviewVerdict</code> records a review's verdict, Baymax now also computes and stores a
+       fingerprint of the change that review judged (<code>executions.review_fingerprint</code>, migration 030,
+       <code>reviewFingerprint</code> in the executions API). The fingerprint is a SHA-256 over every path that differs
+       from <code>HEAD</code>, untracked included, hashing each path's working-tree bytes and executable bit, so staging
+       does not move it. It leaves out the report, its writeup, every catalog page and every <code>notes.md</code> under
+       <code>docs/tasks/</code> — the files review and finalize write themselves. Nothing halts: a Git failure records the
+       verdict with a null fingerprint and logs it. Refusing on a mismatch is M9.2·2. Look hardest at the left-out list
+       and the hash recipe.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>A review's verdict and confidence were stored (migration 017) but not which change they were for. Between a
+        passing review and the commit, a reply turn, an edit during an open halt or a formatter can still change the tree.</li>
+    <li>M9.2·2 needs a recorded fingerprint to compare against at finalize; this task records it.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.2-verdict-integrity/task-record-fingerprint-of-reviewed-change.html"><code>task-record-fingerprint-of-reviewed-change.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>A review record held <code>reviewVerdict</code> and <code>reviewConfidence</code> only.</li>
+        <li>Nothing tied a verdict to the bytes it was given for.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A review record that holds a verdict also holds <code>reviewFingerprint</code>, a 64-hex SHA-256.</li>
+        <li>Same tree → same fingerprint, staged or not; one changed byte, an untracked file, a deletion or a mode change → a different one.</li>
+        <li>Other phases, older rows and Git failures hold <code>null</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/catalog/reviewFingerprint.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>computeReviewFingerprint(repoRoot, { taskFile, writeupFile })</code> runs
+         <code>git status --porcelain=v1 -z -uall</code>, takes both sides of renames and copies
+         (<code>parseChangedPaths</code>), drops the left-out paths (<code>isLeftOutOfReviewFingerprint</code>: the two
+         named files, <code>^docs/tasks/(.+/)?index.html$</code>, <code>^docs/tasks/(.+/)?notes.md$</code>), sorts the
+         rest bytewise and hashes, per path, its name and then <code>link</code> + target, <code>file</code> /
+         <code>executable</code> + length + bytes, <code>deleted</code>, or <code>other</code> (a submodule). Named files
+         resolve through their nearest existing parent's real path, so a writeup whose folder does not exist yet, or a
+         repository under a symlinked temp directory, is still matched.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">  const root = await fs.realpath(repoRoot);</span>
+<span class="add">  const { stdout } = await execGit(['status', '--porcelain=v1', '-z', '-uall'], { cwd: root });</span>
+<span class="add">  const leftOut = new Set([</span>
+<span class="add">    await repositoryRelative(root, files.taskFile),</span>
+<span class="add">    await repositoryRelative(root, files.writeupFile),</span>
+<span class="add">  ]);</span>
+<span class="add">  const paths = [...new Set(parseChangedPaths(stdout))]</span>
+<span class="add">    .filter((relativePath) =&gt; !isLeftOutOfReviewFingerprint(relativePath, leftOut))</span>
+<span class="add">    .map((relativePath) =&gt; Buffer.from(relativePath, 'utf8'))</span>
+<span class="add">    .sort(Buffer.compare);</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/reviewFingerprint.ts:80</span></div>
+        <p>Optional. <code>git status</code> also lists a path whose index differs from <code>HEAD</code> when the file
+           itself is back to <code>HEAD</code>'s bytes (<code>MM</code>: a change staged, then undone in the file without
+           unstaging it). I checked this in a temporary repository. The same working tree gives one fingerprint with that
+           stale stage and another without it. A <code>git mv a b</code> followed by re-creating <code>a</code> does the same.
+           The code follows the spec's recipe as written (“take every path … <code>git status --porcelain=v1 -uall</code>”) and
+           the notion of a change that the coordinator's <code>dirtyPaths</code> already uses. It can only make two fingerprints
+           differ; it never hides a change. But it does not quite meet the Details' “the same change gives the same
+           fingerprint whether or not anything is staged”. It would matter in M9.2·2: if finalize recomputes after it stages,
+           such a path drops out and the run halts for no reason. There are two ways to close it. Take the tracked paths from
+           <code>git diff HEAD --name-only -z --no-renames</code> plus the <code>??</code> entries; on Git 2.46 that leaves the
+           reverted <code>MM</code> path out and keeps an intent-to-add file. Or have M9.2·2 recompute before anything is staged.
+           Not blocking: it takes an index that no longer matches the working tree.</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/reviewFingerprint.ts:90</span></div>
+        <p>The hash recipe is sound. Names are framed by NUL and each file's bytes follow its length. A link counts by its
+           target and is never followed. Anything that is neither a file nor a link counts by name and kind only and is never
+           read. Both sides of a rename or copy are kept, so rename detection settings cannot change the path set. In
+           temporary repositories I checked the following cases, and each behaves as the spec says: a staged rename;
+           <code>status.renames=copies</code>; an intent-to-add file; a deletion, staged and unstaged; a retargeted symlink;
+           names with a space, a non-ASCII letter and a newline; an ignored build folder; and a repository reached through a
+           symlinked root.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>recordReviewVerdict</code> computes the fingerprint only when it records a verdict, and stores it in the
+         same write. The new private <code>reviewFingerprint</code> finds the repository from the report's folder, derives
+         the writeup with the existing <code>resolveCompanionWriteupPath</code>, and on any error logs
+         <code>[baymax] review fingerprint could not be computed (…)</code> and returns <code>null</code>.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">2361</span>    const confidence = headings.length &gt; before.headings ? (headings[0]?.confidence ?? null) : null;
+<span class="ln">2362</span>    this.writeExecution(executionId, (store) =&gt;
+<span class="ln">2363</span>  <span class="del">    store.setReviewVerdict(executionId, verdict, confidence),</span>
+<span class="ln">2364</span>    );</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">2362</span>    const confidence = headings.length &gt; before.headings ? (headings[0]?.confidence ?? null) : null;
+<span class="ln">2363</span>  <span class="add">  const fingerprint = await this.reviewFingerprint(taskFilePath);</span>
+<span class="ln">2364</span>    this.writeExecution(executionId, (store) =&gt;
+<span class="ln">2365</span>  <span class="add">    store.setReviewVerdict(executionId, verdict, confidence, fingerprint),</span>
+<span class="ln">2366</span>    );</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:2363</span></div>
+        <p>The fingerprint is taken only after the existing verdict guard. A reply turn that leaves the badge where it was
+           still records nothing, and other phases never reach this line. <code>reviewFingerprint</code> catches everything
+           from <code>findGitRoot</code> to the last file read, and logs it as <code>recordedFailedReviews</code> does. I ran
+           four one-line changes in a scratch copy and each turns one drain test red: passing <code>null</code>; passing the
+           writeup as the task file, so the report is no longer left out; logging with <code>console.log</code>; and
+           rethrowing the error.</p>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/db/migrations/030_review_fingerprint.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Adds nullable <code>review_fingerprint TEXT</code> to <code>executions</code>; <code>down</code> drops it.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers <code>migration030</code> in <code>DEFAULT_MIGRATIONS</code> and the export list.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>ExecutionRecord.reviewFingerprint</code>, the row field and mapping, and
+         <code>setReviewVerdict(id, verdict, confidence, fingerprint = null)</code> writing all three in one
+         <code>UPDATE</code>. The executions routes return the record as stored, so the API gains the field with no route change.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/index.ts</span></h3>
+      <p>Re-exports the helper from the catalog barrel.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The executions API paragraph describes <code>reviewFingerprint</code>, what it covers and leaves out, and when it is null.</p>
+    </li>
+    <li>
+      <h3><span class="file">docs/architecture.html</span></h3>
+      <p>The <code>executions</code> schema sketch gains <code>review_fingerprint</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/review-fingerprint.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Against temporary Git repositories: stable across two reads; independent of staging (tracked and untracked);
+         changes with one byte, an untracked file, a deletion and a mode change; unchanged by the report, the writeup,
+         both catalog pages and a <code>notes.md</code>, changed by <code>docs/implementation-plan.html</code>; empty-input
+         SHA-256 when nothing differs from <code>HEAD</code>; a writeup whose folder does not exist yet stays left out;
+         rename parsing.</p>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/review-fingerprint.test.ts:58</span></div>
+        <p>Optional. No test pins the bytewise sort. <code>git status</code> already lists tracked changes in path order and
+           puts untracked files after them. The staging test's new file, <code>src/new.ts</code>, sorts after
+           <code>src/app.ts</code>, so the order is the same staged or not. When I removed <code>.sort(Buffer.compare)</code>,
+           all seven tests stayed green. If that file is named <code>src/a-new.ts</code>, which sorts before
+           <code>src/app.ts</code>, the same removal turns the staging test red, and the suite as written stays green. I checked
+           both in a scratch copy. Without the sort, “Stable” fails whenever an untracked file sorts before a tracked change.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-records-drain.test.ts</span></h3>
+      <p>Through a real queue run: the review record's fingerprint equals the one computed on the tree the review left
+         (a source file changed by implement, so not the empty hash); implement and refine hold none. And a review whose
+         report sits outside any repository records <code>promoted</code> / 95 with a null fingerprint and logs the error.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span></h3>
+      <p>The store keeps the fingerprint with the verdict and lists it; migration 030 down/up keeps rows and verdicts and
+         leaves older rows null; 030 directly follows 029; the 011 column list gains the column.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/executions-routes.test.ts</span></h3>
+      <p><code>GET /api/executions/:id</code> and the list return <code>reviewFingerprint</code>, null where none was recorded.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① The left-out list</h3>
+      <p>It is exactly what Baymax's review and finalize write (<code>doneMutator</code>: report, writeup, catalog rows
+         and hub tallies) plus <code>notes.md</code>, which the drain skills write. Catalog pages and notes are left out
+         by pattern for every milestone, not only the report's own — finalize's tally refresh touches the hub. The plan is
+         deliberately not left out: Baymax's finalize does not write it, and an unreviewed plan edit should count.</p>
+    </div>
+    <div class="card">
+      <h3>② Working-tree bytes, not diff text</h3>
+      <p>Hashing contents per path rather than <code>git diff</code> output makes it independent of the index, diff
+         options and Git version. The <code>deleted</code> marker is defensive only: a deletion already changes the path
+         set, so dropping the marker does not change any test outcome (see the mutation table).</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Review record holds a fingerprint; other phases none</td><td><code>execution-records-drain</code> M9.2·1 test.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unchanged tree, two reviews</td><td>Same fingerprint.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>One byte / untracked file</td><td>Different fingerprint (also deletion and mode).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Report badge / writeup notes only</td><td>Same fingerprint.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Catalog page / <code>notes.md</code> vs plan</td><td>Same vs different.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Git failure</td><td>Verdict recorded, fingerprint null, error logged, no halt.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Helper, migration up/down, API field</td><td>Covered as listed in the tour.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check</td><td>Each mutation applied alone, the named suite run, then the source restored (<code>cmp</code> byte-identical): <code>-uall</code>→<code>-uno</code> (2 red); catalog pattern removed (1 red); notes pattern removed (1 red); <code>leftOut.has</code> removed (2 red); executable bit ignored (1 red); nearest-parent resolution made to throw (1 red); coordinator passes <code>null</code> instead of the fingerprint (1 red); store writes <code>null</code> instead of the fingerprint (2 red); the failure path's <code>console.error</code>→<code>console.log</code> (1 red); its <code>return null</code>→<code>'x'</code> (1 red). Survived, as expected: removing the <code>deleted</code> marker (the path set already changes). The nearest-parent case was found by the drain test: before the fix, a missing <code>docs/pr-writeups/</code> made the helper throw, which in production would have recorded a null fingerprint.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>Typecheck, lint, format and build pass. Tests: 2573 passed, 8 failed, 4 skipped. The 8 are the pre-existing environmental failures in <code>test/run-manager.test.ts</code> (7) and <code>test/project-run-controls.test.ts</code> (1): they run the real <code>claude auth status</code> preflight and halt before any task where Claude is not signed in (recorded as an M9.1·2 finding, <code>docs/tasks/m9/notes.md</code>); they fail identically on clean <code>HEAD</code> and reach no review, so no fingerprint code runs in them.</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-19 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p><b>What holds.</b> All seven acceptance criteria hold in the code and in the tests. I ran <code>npm run ci</code> on
+       this tree. Typecheck, lint, format and build are clean, and the tests give 2,573 passed, 8 failed and 4 skipped, the
+       counts in the Test plan. The 8 are the known environmental failures in <code>test/run-manager.test.ts</code> and
+       <code>test/project-run-controls.test.ts</code>, and the same 8 fail on a clean export of <code>HEAD</code>. I made 25
+       one-line mutations in a scratch copy and 22 turn tests red. They include the Test plan's ten, with its counts, and one
+       for each assertion that its table leaves out. I also checked renames, copies, intent-to-add, symlinks, odd file names, a symlinked root and ignored
+       files in temporary repositories, and each behaves as the spec says.</p>
+    <p><b>What I add.</b> Two optional notes inline. On <code>src/catalog/reviewFingerprint.ts</code>: a change that was
+       staged and then undone in the file still counts. That follows the recipe as written but not quite the Details'
+       “Stable”. On <code>test/review-fingerprint.test.ts</code>: no test pins the bytewise sort, and renaming one file in a
+       test would fix that. There are also two praise notes. Under General comments: what I checked, my assumptions, and one
+       <code>FINDING</code>, <code>[ADJACENT]</code>: one digest per review cannot give M9.2·2 the changed paths its halt
+       must name. Migration 030 is not committed yet, so that is cheapest to decide before <code>/commit-push-task</code>.</p>
+    <p><b>For your QA.</b> No real agent ran a review here; every run used the stand-in CLIs. The suite ran on Node 25.2.1,
+       because Node 22, the <code>.nvmrc</code> pin, is not installed on this machine.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-19 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the code diff and the three new
+       files. I checked each acceptance criterion against the code and its tests, and I ran my own mutations and probes on top
+       of the Test plan.</p>
+    <ul>
+      <li><b>Local CI:</b> I ran <code>npm run ci</code> on the working tree before I wrote anything. Typecheck, lint, format
+          and build are clean. Across 166 test files, 2,573 tests passed, 8 failed and 4 skipped. The 8 are the
+          <code>claude auth status</code> preflight failures already recorded in <code>docs/tasks/m9/notes.md</code>. On a
+          clean <code>git archive HEAD</code> export, run in a scratch directory, the same 8 tests fail and the 9 others in
+          those two files pass.</li>
+      <li><b>AC 1:</b> holds. The fingerprint is taken only past the verdict guard, and <code>before</code> is null for every
+          other phase. The drain test compares the review record with the helper's value on the tree the review left, and
+          checks that implement and refine hold <code>null</code>.</li>
+      <li><b>AC 2:</b> holds. Two reads match, and a hash salted with the clock turns 5 tests red.</li>
+      <li><b>AC 3:</b> holds. If the file bytes are not hashed (the length still is), the one-byte assertion goes red;
+          <code>-uno</code> turns the untracked-file assertion red.</li>
+      <li><b>AC 4 and AC 5:</b> hold. Removing <code>leftOut.has</code> (2 red), the catalog pattern (1) or the notes pattern
+          (1) turns tests red. Leaving all of <code>docs/</code> out turns the plan assertion red.</li>
+      <li><b>AC 6:</b> holds. The test uses a report outside any repository: the verdict is recorded as <code>promoted</code>
+          / 95 with a <code>null</code> fingerprint, and the error is logged. Rethrowing, or logging with
+          <code>console.log</code>, turns it red. <code>reviewFingerprint</code> cannot throw, so the run goes on.</li>
+      <li><b>AC 7:</b> holds in substance. The helper, the migration (a no-op <code>down</code> goes red) and the API field
+          (dropping it from the row mapping turns 2 red) are tested. I repeated all ten of the Test plan's mutations and got its
+          counts; the store one gives 2 in the store and route suites and also turns the drain test red. The table does not
+          show a failing mutation for every assertion, though: missing are the one-byte change, the staged tracked file, the
+          plan, the empty-change hash, the rename parsing and the stability half of the first test. I ran a mutation for each
+          and each turns its test red, so this note completes the record. Three of my 25 mutations survive.
+          The first is the deletion marker, as the Test plan says. The second is the bytewise sort; see the inline note on the
+          test file. The third hashes a deleted path's marker but not its name: no test deletes two different files, so which
+          file was deleted is not pinned. The code does hash the name, so this is a gap in the tests only.</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the 12 files the tour names and
+          nothing else. Beyond the report's Area touched list, the diff adds the catalog barrel's re-export, the drain test,
+          and the two docs that the Definition of done asks for. All of these are in scope. The header says 11 files and
+          +450; the count is 12 files, +451 / −5 (cosmetic).</li>
+      <li><b>Security and risk:</b> Git runs through <code>execFile</code> with fixed arguments, so no path reaches a shell.
+          Migration 030 adds one nullable column: older rows read <code>null</code>, and <code>down</code> drops it as 017 and
+          029 do. Each review adds one <code>git status</code> and one read of each changed file. A file too large to read
+          ends as a logged <code>null</code>, not a halt.</li>
+      <li><b>Docs:</b> the executions paragraph in <code>README.md</code> and the schema sketch in
+          <code>docs/architecture.html</code> match what the code does, including when the field is
+          <code>null</code>.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>Node.</b> Everything ran on Node 25.2.1, which is what <code>better-sqlite3</code> is built for here. Node 22,
+          the <code>.nvmrc</code> pin, is not installed on this machine. Nothing in this change depends on the Node
+          version.</li>
+      <li><b>The staged-then-undone case</b> is judged against the recipe the spec spells out (<code>git status</code>),
+          which the code follows to the letter. It only errs toward a mismatch, so I left it as an optional note rather than a
+          blocker.</li>
+      <li><b>The mutation record.</b> Criterion 7 asks that each assertion be shown to fail and that the record be in this
+          writeup. The table is partial, but every assertion does fail under a mutation, so I completed the record here
+          instead of sending the bundle back for it.</li>
+      <li><b>No real agent.</b> The drain tests use the stand-in CLIs. What a real review leaves on disk is not shown here
+          beyond the report and the writeup, which are both left out.</li>
+      <li><b>What I touched.</b> My mutations ran in a scratch copy and my probes in temporary repositories. The checksums of
+          the 12 changed files are the same after the review as before it. Only the report and this writeup were
+          edited.</li>
+    </ul>
+  </div>
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] One digest per review cannot give M9.2·2 the changed paths its halt must name
+       (<code>executions.review_fingerprint</code> and <code>computeReviewFingerprint</code>,
+       <code>src/catalog/reviewFingerprint.ts</code>; <code>docs/tasks/m9/m9.2-verdict-integrity/task-refuse-to-finalize-unreviewed-change.html</code>).</b><br>
+       M9.2·2 (Open) says that when the fingerprints differ the run halts “with a new reason that names the paths that
+       changed”, and its first criterion asks the halt to name them. As its spec asks, this task stores one SHA-256 over the
+       whole change. At finalize, Baymax can therefore tell that the change moved but not which paths moved. It can only list
+       every path of the current change, and an edit to a file already in the change looks like any other path. That kind of
+       edit is exactly M9.2·2's case: a reply turn, a hand edit during a halt, a formatter. To name the paths, finalize needs
+       a digest per path from review time, for example a JSON list of path and digest next to the aggregate; the helper
+       already visits each path in its loop. Migration 030 is not committed yet, so adding a column now is one more line in
+       it; after the commit it means a migration 031. A smaller, related point: a <code>null</code> fingerprint now means
+       either “reviewed before M9.2·1” or “Git could not be read”. M9.2·2's Constraint lets the first kind finalize unchecked.
+       Telling the two apart takes <code>_migrations.applied_at</code> or an explicit marker. It is your call whether to
+       widen this report now or leave both points to M9.2·2's refinement. I searched <code>docs/tasks</code> (the
+       <code>.html</code> reports and every <code>notes.md</code>) for <code>review_fingerprint</code>,
+       <code>reviewFingerprint</code>, <code>computeReviewFingerprint</code> and <code>reviewFingerprint.ts</code>; only
+       this report names them.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 030 adds one nullable column; existing rows read as null.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-19</span>
+  </footer>
+</main>
+</body>
+</html>

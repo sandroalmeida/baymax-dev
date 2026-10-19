@@ -11,6 +11,7 @@ export const HUMAN_APPROVABLE_HALT_REASONS: readonly HaltReason[] = [
   'REVIEW_GATE_FAILED',
   'MISSING_CONFIDENCE_SCORE',
   'INVALID_CONFIDENCE_SCORE',
+  'REVIEWED_CHANGE_DIFFERS',
 ];
 
 export function isHumanApprovableHalt(reason: string | undefined): boolean {

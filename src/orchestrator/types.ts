@@ -31,7 +31,9 @@ export type HaltReason =
   | 'INVALID_OUTCOME_REPORT'
   | 'SESSION_LOST'
   // A harness failed because its account reached a usage limit; only that run halts.
-  | 'USAGE_LIMIT_REACHED';
+  | 'USAGE_LIMIT_REACHED'
+  // The tree to be committed is not the one the passing review (or the approval) judged.
+  | 'REVIEWED_CHANGE_DIFFERS';
 
 export interface DispatchPhaseDecision {
   action: 'dispatch';

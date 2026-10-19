@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: a rework round fixes what the review blocked on and leaves out-of-scope findings alone.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.1·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — S</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -26,7 +26,7 @@
   <h2>Summary</h2>
   <p><code>address-report-review</code> tells the agent to fix or rebut every
      <code>review-note</code> in the writeup: &ldquo;No note can go silent&rdquo;
-     (<code>src/db/seeds/skillTexts/addressReportReview.ts</code>, lines 88 and 162).
+     (<code>src/db/seeds/skillTexts/addressReportReview.ts</code>: step 2 &ldquo;For each <code>review-note</code> in the writeup&rdquo;, line 90, and the guardrail at line 164).
      <code>review-report</code> writes two kinds of note into the same writeup that ask for no change: an
      out-of-scope finding, whose text starts with <code>FINDING:</code> (its &sect;2b), and praise
      (<code>review-note--praise</code>). Nothing tells rework to leave those alone, so a rework round can
@@ -48,7 +48,18 @@
   <p>The rework skill says what it does with each kind of note. Only a blocker has to end in
      a fix or a rebuttal.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/db/seeds/skillTexts/addressReportReview.ts</code> (step 2 and the guardrails). <code>src/db/seeds/skillTexts/reviewReport.ts</code> &sect;2b changes only if its wording about who reads a finding needs to match. Prepare the corresponding database changes for the follow-up after the whole list is done.</li>
+    <li><b>Area touched</b> — <code>src/db/seeds/skillTexts/addressReportReview.ts</code>, every place that tells rework what to do with a note, not only step 2:
+      <ul>
+        <li>the intro paragraph (line 24, &ldquo;address every review note in the working tree, reply to each&rdquo;);</li>
+        <li>&sect;1 Load full context (line 69, &ldquo;every <code>review-note</code> &hellip; is a thread to address&rdquo;);</li>
+        <li>&sect;1b When no note asks for a code change (line 79, &ldquo;Read every <code>review-note</code> &hellip; ask of each one: does it ask for a change&rdquo;) &mdash; a <code>FINDING:</code> note must not count as a note that asks for a change, or a review whose only change request is out of scope would skip the &sect;1b stop and send rework into the finding;</li>
+        <li>&sect;2 Address every review note (line 90) &mdash; where the four kinds and their handling are written down;</li>
+        <li>the Output contract tally (&ldquo;Count of notes fixed vs. responded without change&rdquo;) &mdash; findings and praise are not counted as responded;</li>
+        <li>the Guardrail (line 164, &ldquo;Address every review note &hellip; No note can go silent&rdquo;).</li>
+      </ul>
+      <code>src/db/seeds/skillTexts/reviewReport.ts</code> &sect;2b changes only if its wording about who reads a finding needs to match (it currently says a finding is for the human to decide from the note alone, which already agrees). <code>test/skill-seeds.test.ts</code> gains the test. Prepare the corresponding database changes for the follow-up after the whole list is done.</li>
+    <li><b>Scope check</b> — <code>grep -rln "No note can go silent" --exclude-dir=node_modules --exclude-dir=.git .</code> finds the rule in exactly one source file, <code>src/db/seeds/skillTexts/addressReportReview.ts</code> (other hits are this report, the M8.5 PR writeup and stale <code>.claude/worktrees/*</code> checkouts, none of which ship). <code>seedDefaultSkills</code> in <code>src/db/seeds/skills.ts</code> seeds once by key (&ldquo;a built-in the owner edited keeps its edit&rdquo;), so changing the bundled text does not touch an existing live database &mdash; the live-database constraint below holds without any extra guard.</li>
+    <li><b>Approach</b> &mdash; (1) In &sect;2, replace &ldquo;For each <code>review-note</code>&rdquo; with a short table or list of the four kinds (blocker, nit / neutral question, finding, praise) and what rework does with each, keeping the existing fix / rebuttal HTML for blockers. (2) Say in &sect;1 and &sect;1b that <code>FINDING:</code> and praise notes are not threads to address and do not count as asking for a change. (3) Narrow the guardrail to &ldquo;No blocker can go silent&rdquo; (nits and neutral questions get a reply), and add a guardrail that a <code>FINDING:</code> note is never implemented in rework. (4) Add a test in <code>test/skill-seeds.test.ts</code> beside &ldquo;tells the rework agent to stop when no review note asks for a code change&rdquo; asserting the new rules, and prove each assertion bites by deleting the asserted phrase and watching the test fail.</li>
     <li><b>Live database follow-up</b> — do not save skill changes to the database used by the running Baymax daemon during this report or while any active M9 report is unfinished. Document the affected keys and instruction changes in the PR writeup. After the whole list reaches Done, merge all accumulated M9 changes for each key with the then-current live skill, preserve unrelated owner edits, and save through the existing versioned skill API. Preserve readable history, verify the saved instructions through the API, and record the returned live keys and versions in the final handoff. A single-report run leaves this follow-up pending.</li>
     <li><b>Validation</b> — prove the updated instructions with the bundled text and isolated test databases or agent homes. Completing this report does not require updating live skills or activating the new instructions in the harnesses used by the drain.</li>
     <li><b>Harness alignment</b> — leave Align to the owner through the application, including after the database follow-up. Do not invoke Align, call its apply API, or write to the real agents' skill folders.</li>
@@ -66,7 +77,8 @@
     <li><label><input type="checkbox" /> <span class="label-text">&ldquo;No note can go silent&rdquo; is limited to the notes that need an answer.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The implementation updates the bundled default, including any companion <code>review-report</code> instruction change, and validates it in isolation. The live database skill definitions remain unchanged during the drain.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The PR writeup lists the pending database skill keys and instruction changes, with the requirement to apply them together only after all eight active M9 reports reach Done. The follow-up preserves version history, unrelated owner edits and all accumulated M9 changes, then verifies the saved instructions and records the returned versions. This report may reach Done before that follow-up; harness alignment is left to the owner and no real agent skill folder is changed.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>test/skill-seeds.test.ts</code> covers the new rule in the seeded text.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">&sect;1b states that a <code>FINDING:</code> or praise note does not count as a note that asks for a change.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>test/skill-seeds.test.ts</code> covers the new rules in the seeded text, and each new assertion is shown to fail when its phrase is removed from the seed (mutation check recorded in the PR writeup).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

@@ -27,6 +27,8 @@ describe('human approval of a review halt', () => {
       'REVIEW_GATE_FAILED',
       'MISSING_CONFIDENCE_SCORE',
       'INVALID_CONFIDENCE_SCORE',
+      // A change after review: the tree as it stands may be approved (M9.2·2).
+      'REVIEWED_CHANGE_DIFFERS',
     ]) {
       expect(isHumanApprovableHalt(reason)).toBe(true);
     }

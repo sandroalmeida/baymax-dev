@@ -73,6 +73,11 @@ export interface ExecutionRecord {
    */
   reviewFingerprint: string | null;
   /**
+   * The digest of each path in that fingerprint, path to SHA-256, so a later change can be named
+   * path by path. Null wherever the fingerprint is, and for reviews from before it was kept.
+   */
+  reviewFingerprintPaths: Record<string, string> | null;
+  /**
    * The execution this one continues: a reply turn resumes that execution's session. Null for an
    * execution that started its own session.
    */
@@ -172,6 +177,7 @@ interface ExecutionRow {
   review_verdict: ReviewVerdict | null;
   review_confidence: number | null;
   review_fingerprint: string | null;
+  review_fingerprint_paths: string | null;
   continues_execution_id: string | null;
   /** From the cost ledger row with the same ID, when there is one. */
   cost_id: string | null;
@@ -229,6 +235,9 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     reviewVerdict: row.review_verdict ?? null,
     reviewConfidence: row.review_confidence ?? null,
     reviewFingerprint: row.review_fingerprint ?? null,
+    reviewFingerprintPaths: row.review_fingerprint_paths
+      ? (JSON.parse(row.review_fingerprint_paths) as Record<string, string>)
+      : null,
     continuesExecutionId: row.continues_execution_id ?? null,
     tokens: row.cost_id
       ? {
@@ -345,12 +354,20 @@ export class ExecutionStore {
     verdict: ReviewVerdict,
     confidence: number | null,
     fingerprint: string | null = null,
+    fingerprintPaths: Record<string, string> | null = null,
   ): void {
     this.db
       .prepare(
-        'UPDATE executions SET review_verdict = ?, review_confidence = ?, review_fingerprint = ? WHERE id = ?',
+        `UPDATE executions SET review_verdict = ?, review_confidence = ?, review_fingerprint = ?,
+           review_fingerprint_paths = ? WHERE id = ?`,
       )
-      .run(verdict, confidence, fingerprint, id);
+      .run(
+        verdict,
+        confidence,
+        fingerprint,
+        fingerprintPaths ? JSON.stringify(fingerprintPaths) : null,
+        id,
+      );
   }
 
   /**
@@ -408,6 +425,21 @@ export class ExecutionStore {
       )
       .get(queueId) as { failed: number };
     return row.failed;
+  }
+
+  /**
+   * The newest review of a queue item that promoted its report to QA: the one whose fingerprint
+   * finalize compares the tree with. Null when none did.
+   */
+  latestPromotedReview(queueId: string): ExecutionRecord | null {
+    const row = this.db
+      .prepare(
+        `${SELECT_EXECUTIONS} WHERE e.queue_id = ? AND e.phase = 'review'
+           AND e.review_verdict = 'promoted'
+         ORDER BY COALESCE(e.ended_at, e.started_at) DESC, e.started_at DESC, e.rowid DESC LIMIT 1`,
+      )
+      .get(queueId) as ExecutionRow | undefined;
+    return row ? mapRow(row) : null;
   }
 
   /** The newest execution of a queue item: the one a reply to its halt continues. */

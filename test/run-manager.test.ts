@@ -77,6 +77,8 @@ describe('one queue run per repository (M10.3·3)', () => {
     const coordinatorOptions: Partial<DrainCoordinatorOptions> = {
       // Skills are not this test's subject: the start's skill check stays off.
       skillAlignment: null,
+      // Nor is Claude sign-in: the start never asks the real CLI for its auth status.
+      claudeConnections: null,
       adapterFactory: (phase): HarnessAdapter => ({
         kind: 'codex',
         name: 'test harness',

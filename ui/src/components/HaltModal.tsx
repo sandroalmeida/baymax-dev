@@ -16,6 +16,7 @@ const APPROVABLE_HALT_REASONS = [
   'REVIEW_GATE_FAILED',
   'MISSING_CONFIDENCE_SCORE',
   'INVALID_CONFIDENCE_SCORE',
+  'REVIEWED_CHANGE_DIFFERS',
 ];
 
 export function isApprovableHalt(reason?: string): boolean {
@@ -86,6 +87,8 @@ export function formatHaltReasonLabel(reason?: string): string {
       return 'Rework Cap Exceeded';
     case 'REVIEW_GATE_FAILED':
       return 'Review Gate Failed';
+    case 'REVIEWED_CHANGE_DIFFERS':
+      return 'Changed After Review';
     case 'PROCESS_CRASH':
       return 'CLI Subprocess Crash';
     case 'NON_ZERO_EXIT':

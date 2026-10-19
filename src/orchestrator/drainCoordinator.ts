@@ -22,6 +22,7 @@ import {
 } from '../types/homeLabRoute.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
+import { computeReviewFingerprint } from '../catalog/reviewFingerprint.js';
 import { assertHomeLabPipelineAvailable } from '../supervisor/homelabProbe.js';
 import type { HomeLabProbeOptions } from '../supervisor/types.js';
 import type { HarnessAdapter, HarnessExecutionResult } from '../supervisor/types.js';
@@ -2359,9 +2360,30 @@ export class DrainCoordinator {
     const headings = extractReviewVerdictHeadings(content);
     // Only a heading this review added carries this review's score.
     const confidence = headings.length > before.headings ? (headings[0]?.confidence ?? null) : null;
+    const fingerprint = await this.reviewFingerprint(taskFilePath);
     this.writeExecution(executionId, (store) =>
-      store.setReviewVerdict(executionId, verdict, confidence),
+      store.setReviewVerdict(executionId, verdict, confidence, fingerprint),
     );
+  }
+
+  /**
+   * The fingerprint of the change a review judged, taken as its verdict is recorded. A Git read
+   * that fails is logged and records none: the verdict still counts, and nothing halts.
+   */
+  private async reviewFingerprint(taskFilePath: string): Promise<string | null> {
+    try {
+      const repoRoot = await findGitRoot(path.dirname(taskFilePath));
+      return await computeReviewFingerprint(repoRoot, {
+        taskFile: taskFilePath,
+        writeupFile: resolveCompanionWriteupPath(taskFilePath, repoRoot),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(
+        `[baymax] review fingerprint could not be computed (${taskFilePath}): ${message}`,
+      );
+      return null;
+    }
   }
 
   /**

@@ -165,7 +165,7 @@
 
   <div class="callout callout--tldr">
     <h3>System purpose &amp; interface architecture</h3>
-    <p>Baymax is a local multi-harness development cockpit and queue orchestrator. It manages projects, catalogs, saved multi-agent execution pipelines, and forward-planned task queues while executing the strictly serial on-main <code>drain-task-catalog</code> lifecycle across Claude Code, Codex, Antigravity, OpenCode, and local home-lab endpoints. This document specifies the 7 core features, their UI mockups, API contracts, and cross-cutting behaviors.</p>
+    <p>Baymax is a local multi-harness development cockpit and queue orchestrator. It manages projects, catalogs, saved multi-agent execution pipelines, and forward-planned task queues while executing the <code>drain-task-catalog</code> lifecycle, strictly serial on each project's repository's <code>main</code>, across Claude Code, Codex, Antigravity, OpenCode, and local home-lab endpoints. This document specifies the 7 core features, their UI mockups, API contracts, and cross-cutting behaviors.</p>
   </div>
 
   <nav class="toc">
@@ -210,7 +210,7 @@
       </tr>
       <tr>
         <td><a href="#f3">3. Planning &amp; Execution Queue</a></td>
-        <td>Stage tasks across catalogs, reorder execution sequence, assign pipeline presets, trigger serial runs.</td>
+        <td>Stage tasks across catalogs, reorder execution sequence, assign pipeline presets, trigger serial runs per project (several projects side by side within a limit).</td>
         <td><span class="badge badge--bad">High</span></td>
         <td><span class="badge badge--slate">Draft</span></td>
       </tr>
@@ -255,6 +255,7 @@
       <li><label><input type="checkbox" /> <span class="label-text">Given no registered project, when Baymax starts from any directory, then no repository is inferred from the daemon working directory.</span></label></li>
       <li><label><input type="checkbox" /> <span class="label-text">Given a registered project, when the task hub is scanned, then all linked milestone catalog pages (e.g. <code>m1</code>, <code>m2</code>, <code>m4</code>) are discovered with individual task counts and statuses read from disk.</span></label></li>
       <li><label><input type="checkbox" /> <span class="label-text">Given a project with non-standard catalog locations, when custom paths are entered, then Baymax links and monitors those task pages directly.</span></label></li>
+      <li><label><input type="checkbox" /> <span class="label-text">Given a run under way, when the owner selects another project, then the selection changes what the owner sees only: no run stops or moves, and each run keeps the project and repository it started with. (M10.)</span></label></li>
     </ul>
 
     <h3>States &amp; edge cases</h3>
@@ -366,22 +367,24 @@
   <!-- ========================= FEATURE 3 ========================= -->
   <section class="feature" id="f3">
     <h2>Feature 3 — Visual Planning &amp; Execution Queue</h2>
-    <p class="tagline">Curate, order, and assign execution pipelines to tasks for autonomous serial delivery.</p>
+    <p class="tagline">Curate, order, and assign execution pipelines to tasks for autonomous serial delivery, one queue per project.</p>
 
     <h3>Description</h3>
-    <p>Provides a central queue management surface where developers select tasks from any project milestone catalog and stage them into an active queue. Developers can reorder task execution sequence, assign specific saved pipelines to each task, and initiate unattended runs that process tasks strictly serially.</p>
+    <p>Provides a central queue management surface where developers select tasks from any project milestone catalog and stage them into an active queue. Developers can reorder task execution sequence, assign specific saved pipelines to each task, and initiate unattended runs that process a project's tasks strictly serially on its repository's <code>main</code>. Each project has its own queue and run. Queues of different projects, each on its own repository, can run side by side, up to a limit the owner sets in Settings (one by default). While a run goes on, the owner can browse and plan any project, and can stage, reorder or remove tasks in the running queue too.</p>
 
     <h3>Acceptance criteria</h3>
     <ul class="checklist">
       <li><label><input type="checkbox" /> <span class="label-text">Given tasks selected in a catalog, when clicked "Add to Queue", then they appear in the Execution Queue with their current disk badge status.</span></label></li>
       <li><label><input type="checkbox" /> <span class="label-text">Given queued tasks, when dragged or reordered, then the execution queue priority updates in SQLite and governs drain dispatch order.</span></label></li>
       <li><label><input type="checkbox" /> <span class="label-text">Given a task in the queue, when a pipeline dropdown is changed, then only that specific task uses the selected pipeline preset during its lifecycle.</span></label></li>
+      <li><label><input type="checkbox" /> <span class="label-text">Given a running queue, when a task is staged or moved in it, then the run reads the queue again before its next task and runs it in queue order; only the task the run is on is held in place. (M10.)</span></label></li>
+      <li><label><input type="checkbox" /> <span class="label-text">Given the limit on running projects is above one, when queues of projects on different repositories are started, then they run side by side, each strictly serial; a start over the limit, or on a repository another run holds, is refused with the reason. (M10.)</span></label></li>
     </ul>
 
     <h3>States &amp; edge cases</h3>
     <div class="states">
       <div class="state"><b>Empty Queue</b><p>No tasks staged; prompts user to import from catalog explorer.</p></div>
-      <div class="state"><b>Active Run</b><p>Queue is actively running; order is locked for the in-flight item.</p></div>
+      <div class="state"><b>Active Run</b><p>Queue is actively running; the in-flight item is held in place, and the rest of the queue can still be edited.</p></div>
       <div class="state"><b>Halted Queue</b><p>A task halted on review or clarification; queue pauses automatically.</p></div>
     </div>
 
@@ -440,7 +443,7 @@
     <p class="tagline">Real-time terminal streaming, stage progression tracker, and interactive halt resolution.</p>
 
     <h3>Description</h3>
-    <p>The operational cockpit when a task is executing. Streams live stdout/stderr from the active headless agent CLI over WebSockets, displays the current phase in flight (Refine, Implement, Review, Rework, QA), provides Pause/Stop controls, and renders an immediate modal whenever an agent halts on <code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code>. Since M8 the modal also opens when an agent on Claude Code, Codex or Antigravity itself ends a phase by asking the owner or by saying it stopped; it then shows the agent's summary and questions and offers a reply when native session continuation is supported: Claude Code, Codex, OpenCode and home-lab, with the same newest-execution and halt checks. Antigravity continuation is unsupported. The console shows output only and takes no keyboard input.</p>
+    <p>The operational cockpit when a task is executing. Streams live stdout/stderr from the active headless agent CLI over WebSockets, displays the current phase in flight (Refine, Implement, Review, Rework, QA), provides Pause/Stop controls, and renders an immediate modal whenever an agent halts on <code>&lt;!-- CLARIFY --&gt;</code> or <code>Needs human input</code>. Since M8 the modal also opens when an agent on Claude Code, Codex or Antigravity itself ends a phase by asking the owner or by saying it stopped; it then shows the agent's summary and questions and offers a reply when native session continuation is supported: Claude Code, Codex, OpenCode and home-lab, with the same newest-execution and halt checks. Antigravity continuation is unsupported. The console shows output only and takes no keyboard input. Since M10 the cockpit shows the selected project's run, and its console only that run's output. A chip for each running project, on every tab, gives its task and phase or its halt and opens its cockpit. A halt in a project that is not selected shows a notice that opens it.</p>
 
     <h3>Acceptance criteria</h3>
     <ul class="checklist">

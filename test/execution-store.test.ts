@@ -10,6 +10,7 @@ import {
   migration018,
   migration029,
   migration030,
+  migration031,
   MigrationRunner,
   type StartExecutionInput,
 } from '../src/db/index.js';
@@ -138,6 +139,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'connection_json',
       'reported_cost_usd',
       'review_fingerprint',
+      'review_fingerprint_paths',
     ]);
 
     migration011.down(db);
@@ -370,7 +372,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(1);
 
     migration030.up(db);
-    expect(columns().slice(-1)).toEqual(['review_fingerprint']);
+    expect(columns()).toContain('review_fingerprint');
     // A row from before the column existed keeps its verdict and holds no fingerprint.
     expect(store.get('r1')).toMatchObject({
       reviewVerdict: 'promoted',
@@ -379,6 +381,62 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     });
     expect(DEFAULT_MIGRATIONS.indexOf(migration030)).toBe(
       DEFAULT_MIGRATIONS.indexOf(migration029) + 1,
+    );
+  });
+
+  it('keeps each path’s digest with the fingerprint, and finds a queue item’s newest promoting review (M9.2·2)', () => {
+    const db = dbManager.getDatabase();
+    const review = (id: string, endedAt: string, queueId = 'q1') => {
+      store.start(input(id, { phase: 'review', queueId }));
+      db.prepare('UPDATE executions SET ended_at = ? WHERE id = ?').run(endedAt, id);
+    };
+    review('old', '2026-10-19T10:00:00.000Z');
+    review('failed', '2026-10-19T11:00:00.000Z');
+    review('new', '2026-10-19T12:00:00.000Z');
+    review('other-item', '2026-10-19T13:00:00.000Z', 'q2');
+    expect(store.latestPromotedReview('q1')).toBeNull();
+
+    store.setReviewVerdict('old', 'promoted', 93, 'a'.repeat(64), { 'src/a.ts': 'd1' });
+    store.setReviewVerdict('failed', 'failed', 70, 'b'.repeat(64), { 'src/a.ts': 'd2' });
+    store.setReviewVerdict('new', 'promoted', 95, 'c'.repeat(64), {
+      'src/a.ts': 'd3',
+      'b.ts': 'd4',
+    });
+    store.setReviewVerdict('other-item', 'promoted', 99, 'e'.repeat(64), {});
+
+    // The newest promoting review of this item: not the failed one, not another item's.
+    expect(store.latestPromotedReview('q1')).toMatchObject({
+      id: 'new',
+      reviewFingerprint: 'c'.repeat(64),
+      reviewFingerprintPaths: { 'src/a.ts': 'd3', 'b.ts': 'd4' },
+    });
+    expect(store.get('old')).toMatchObject({ reviewFingerprintPaths: { 'src/a.ts': 'd1' } });
+    // A verdict recorded without digests holds none.
+    store.setReviewVerdict('old', 'promoted', 93, 'a'.repeat(64));
+    expect(store.get('old')).toMatchObject({ reviewFingerprintPaths: null });
+  });
+
+  it('031 drops the per-path digests on down, keeps the fingerprint, and adds them again on up', () => {
+    const db = dbManager.getDatabase();
+    const columns = () =>
+      (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+        (column) => column.name,
+      );
+    store.start(input('r1', { phase: 'review' }));
+    store.setReviewVerdict('r1', 'promoted', 95, 'b'.repeat(64), { 'a.ts': 'd' });
+
+    migration031.down(db);
+    expect(columns()).not.toContain('review_fingerprint_paths');
+    expect(columns()).toContain('review_fingerprint');
+
+    migration031.up(db);
+    expect(columns().slice(-1)).toEqual(['review_fingerprint_paths']);
+    expect(store.get('r1')).toMatchObject({
+      reviewFingerprint: 'b'.repeat(64),
+      reviewFingerprintPaths: null,
+    });
+    expect(DEFAULT_MIGRATIONS.indexOf(migration031)).toBe(
+      DEFAULT_MIGRATIONS.indexOf(migration030) + 1,
     );
   });
 

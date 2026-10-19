@@ -1,9 +1,15 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { computeReviewFingerprint, parseChangedPaths } from '../src/catalog/index.js';
+import {
+  changedFingerprintPaths,
+  computeReviewFingerprint,
+  computeReviewFingerprintDetail,
+  parseChangedPaths,
+} from '../src/catalog/index.js';
 
 describe('Review fingerprint (#M9.2·1)', () => {
   let root: string;
@@ -106,6 +112,38 @@ describe('Review fingerprint (#M9.2·1)', () => {
     const before = await fingerprint();
     await write(writeup, '<div>written after the fingerprint</div>\n');
     expect(await fingerprint()).toBe(before);
+  });
+
+  it('gives each path its digest, with the same fingerprint as before (M9.2·2)', async () => {
+    const detail = await computeReviewFingerprintDetail(root, {
+      taskFile: path.join(root, task),
+      writeupFile: path.join(root, writeup),
+    });
+    expect(detail.fingerprint).toBe(await fingerprint());
+    // The report and the writeup are left out; the source change is in.
+    expect(Object.keys(detail.paths)).toEqual(['src/app.ts']);
+    expect(detail.paths['src/app.ts']).toMatch(/^[0-9a-f]{64}$/);
+    // The digest is of what the path adds after its name: its kind, length and bytes.
+    const content = 'export const a = 2;\n';
+    expect(detail.paths['src/app.ts']).toBe(
+      createHash('sha256').update(`file\0${content.length}\0${content}`).digest('hex'),
+    );
+    // The fingerprint is the M9.2·1 recipe over the same bytes, unchanged by the digests.
+    expect(detail.fingerprint).toBe(
+      createHash('sha256').update(`src/app.ts\0file\0${content.length}\0${content}`).digest('hex'),
+    );
+  });
+
+  it('names the paths whose digest differs or that one side lacks (M9.2·2)', () => {
+    expect(
+      changedFingerprintPaths(
+        { 'a.ts': '1', 'b.ts': '2', 'gone.ts': '3' },
+        { 'a.ts': '1', 'b.ts': 'x', 'new.ts': '4' },
+      ),
+    ).toEqual(['b.ts', 'gone.ts', 'new.ts']);
+    expect(changedFingerprintPaths({ 'a.ts': '1' }, { 'a.ts': '1' })).toEqual([]);
+    // Without the reviewed side's digests: every path of the current change.
+    expect(changedFingerprintPaths(null, { 'z.ts': '1', 'a.ts': '2' })).toEqual(['a.ts', 'z.ts']);
   });
 
   it('names both sides of a rename', () => {

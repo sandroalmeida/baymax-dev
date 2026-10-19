@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: a verdict names the exact change it was given for.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.2·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -33,11 +33,19 @@
   <h2>Details</h2>
   <p>This task only records the fingerprint. Refusing to commit on a mismatch is M9.2·2.</p>
   <ul>
-    <li><b>Area touched</b> — a new migration in <code>src/db/migrations/</code>, <code>src/db/executions.ts</code>, <code>recordReviewVerdict</code> in <code>src/orchestrator/drainCoordinator.ts</code>, and a helper beside <code>src/catalog/git.ts</code>.</li>
-    <li><b>Fingerprint</b> — a hash of the working-tree change against HEAD, untracked files included. Baymax computes it when the review process ends; the agent never reports it.</li>
-    <li><b>Left out</b> — the files the review and finalize write themselves: the task report, its PR writeup, the catalog and the findings notes. Refinement fixes the exact list.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/db/migrations/030_review_fingerprint.ts</code> (new): adds a nullable <code>review_fingerprint TEXT</code> column to <code>executions</code>; <code>down</code> removes it. Registered in <code>src/db/migrations/index.ts</code> (<code>DEFAULT_MIGRATIONS</code>, both lists that name <code>migration029</code>).</li>
+        <li><code>src/db/executions.ts</code>: <code>ExecutionRecord.reviewFingerprint: string | null</code>, the row mapping, and <code>setReviewVerdict(id, verdict, confidence, fingerprint)</code> writing all three in one <code>UPDATE</code>. The executions API (<code>src/server/routes/executions.ts</code>) returns the record as stored, so the field appears there without a route change.</li>
+        <li><code>src/orchestrator/drainCoordinator.ts</code> <code>recordReviewVerdict</code> (line 2344): when it records a verdict, it computes the fingerprint of the repository that holds <code>taskFilePath</code> and stores it with the verdict.</li>
+        <li><code>src/catalog/reviewFingerprint.ts</code> (new, beside <code>src/catalog/git.ts</code>, using <code>execGit</code>): <code>computeReviewFingerprint(repoRoot, { taskFile })</code>.</li>
+        <li>Tests: <code>test/review-fingerprint.test.ts</code> (new, helper against temporary Git repositories), a migration up/down case, <code>test/execution-store.test.ts</code> and <code>test/executions-routes.test.ts</code> for the field.</li>
+      </ul></li>
+    <li><b>Fingerprint</b> — SHA-256 over the working-tree change against <code>HEAD</code>, untracked files included, computed by Baymax when the review process ends; the agent never reports it. Recipe: take every path that differs from <code>HEAD</code> (<code>git status --porcelain=v1 -uall</code>, rename both sides, ignored files excluded as Git excludes them), drop the left-out paths below, sort them bytewise, and hash for each path its repository-relative name, then either its working-tree bytes and executable bit, or a deletion marker. Hashing working-tree contents rather than <code>git diff</code> output makes it independent of the index, of diff options and of Git version.</li>
+    <li><b>Left out</b> — the files a review and Baymax's finalize write themselves, from <code>src/orchestrator/doneMutator.ts</code> and the review skill: (1) the task report (<code>taskFile</code>); (2) its PR writeup, <code>docs/pr-writeups/&lt;slug&gt;-pr-writeup.html</code>, the path <code>src/orchestrator/phases/finalize.ts</code> derives; (3) every catalog page, <code>docs/tasks/**/index.html</code> (finalize mirrors Done on the row and refreshes tallies on the hub); (4) findings notes, <code>docs/tasks/**/notes.md</code> (the drain skills record findings there). Nothing else is left out: <code>docs/implementation-plan.html</code> and any other doc the implementation changed are part of the fingerprint.</li>
     <li><b>Stable</b> — the same change gives the same fingerprint whether or not anything is staged.</li>
-    <li><b>Constraint</b> — nothing halts in this task. Rows from before the migration, and rows of other phases, hold no fingerprint.</li>
+    <li><b>Failure</b> — if Git cannot be read when the verdict is recorded, the verdict is still recorded with a null fingerprint and the error is logged (<code>[baymax] review fingerprint could not be computed …</code>), as <code>recordedFailedReviews</code> logs its read failures.</li>
+    <li><b>Constraint</b> — nothing halts in this task. Rows from before the migration, and rows of other phases, hold no fingerprint. A reply turn that does not move the badge records no verdict and so no fingerprint (unchanged <code>recordReviewVerdict</code> rule).</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
@@ -46,7 +54,9 @@
     <li><label><input type="checkbox" /> <span class="label-text">Two reviews of an unchanged tree record the same fingerprint.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Changing one byte of a source file, or adding an untracked file, changes the fingerprint.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">Changing only the report's Status badge or the writeup's review notes does not change it.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the helper, the migration's up/down and the executions API field.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Changing a catalog page or a <code>notes.md</code> under <code>docs/tasks/</code> does not change it; changing <code>docs/implementation-plan.html</code> does.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A Git failure while computing it records the verdict with a null fingerprint and logs the error; the run does not halt.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the helper, the migration's up/down and the executions API field, and each fingerprint assertion is shown to fail under a mutation of the helper (for example, dropping untracked files or the exclusion list), recorded in the PR writeup.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

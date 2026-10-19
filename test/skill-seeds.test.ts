@@ -144,7 +144,38 @@ describe('Built-in skill seeding (#M8.5·1)', () => {
     expect(rule).toContain('say that no review note asks for a code change');
     expect(rule).toContain('the outcome is `needs_owner_decision`');
     // The rule is read before any note is addressed.
-    expect(body.indexOf('### 1b)')).toBeLessThan(body.indexOf('### 2) Address every review note'));
+    expect(body.indexOf('### 1b)')).toBeLessThan(
+      body.indexOf('### 2) Address each review note by its kind'),
+    );
     expect(section(body, '## Guardrails')).toContain('**No code change asked for, no re-review.**');
+  });
+
+  it('limits rework to the review notes that ask for a change (#M9.1·2)', () => {
+    const body = bodyOf('address-report-review');
+    const rule = section(body, '### 2) Address each review note by its kind');
+    // The four kinds of note, each with what rework does with it.
+    expect(rule).toContain(
+      '| **Blocker** | `review-note--blocker` | Fix it, or reply with a specific technical rebuttal. Never leave it silent. |',
+    );
+    expect(rule).toContain(
+      "| **Nit or neutral question** | `review-note--nit`, or the base `review-note` when its text does not start with `FINDING:` | Reply. Change code only when the change is inside the report's scope. |",
+    );
+    expect(rule).toContain(
+      '| **Finding** | text starts with `FINDING:` | **Never implemented in rework.** It stays in the writeup exactly as written, for the owner to decide on; neither edit nor answer it. |',
+    );
+    // A valid nit or question outside the report's scope gets a reply, not a change.
+    expect(rule).toContain(
+      "for a nit or a question, only when the change is inside the report's scope; otherwise reply without a change",
+    );
+    expect(rule).toContain('| **Praise** | `review-note--praise` | No reply, no change. |');
+    // A finding or praise never counts as asking for a change, so it cannot keep §1b's stop away.
+    expect(section(body, '### 1b) When no note asks for a code change — stop')).toContain(
+      'A `FINDING:` note and a `review-note--praise` never count as asking for a change',
+    );
+    // "No note can go silent" now covers only the notes that need an answer.
+    const guardrails = section(body, '## Guardrails');
+    expect(body).not.toContain('No note can go silent');
+    expect(guardrails).toContain('No blocker can go silent');
+    expect(guardrails).toContain('**Never implement a `FINDING:` note in rework.**');
   });
 });

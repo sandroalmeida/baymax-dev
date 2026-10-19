@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Refuse to finalize a change that differs from the one reviewed</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Refuse to finalize a change that differs from the one reviewed</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.2-verdict-integrity/task-refuse-to-finalize-unreviewed-change.html"><code>task-refuse-to-finalize-unreviewed-change.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 16 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+813</span> / <span style="color:var(--bad)">−46</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>Before every finalize, Baymax now fingerprints the tree and compares it with the newer of the task's newest
+       promoting review (M9.2·1's <code>review_fingerprint</code>) and the run's newest approval of the task. If they
+       differ, nothing is committed: the run halts as the new <code>REVIEWED_CHANGE_DIFFERS</code>, the message names
+       exactly the paths that moved (from per-path digests, new migration 031), and the report goes back from
+       <code>QA</code> to <code>In Review</code> so a retry re-reviews. <b>Approve as is</b> is offered for the new halt,
+       and every approval now records the fingerprint of the tree it approved. A review with no fingerprint finalizes as
+       before. Look hardest at the reference choice (review vs approval) and the badge flip.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>A passing review authorized a commit of whatever the tree held at finalize. A reply turn, a hand edit during a
+        halt or a formatter could put unreviewed bytes into the commit under the review's verdict.</li>
+    <li>M9.2·1 records what each review judged; this task enforces it. M9.2·1's review finding (one digest cannot name
+        paths; null is ambiguous) is resolved here by per-path digests and the stated null rule.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.2-verdict-integrity/task-refuse-to-finalize-unreviewed-change.html"><code>task-refuse-to-finalize-unreviewed-change.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>Finalize checked the review gate and forbidden files, then committed the tree as it stood.</li>
+        <li>An approval approved &ldquo;the work&rdquo;, with no record of which tree.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Finalize commits only the tree that passed review or was approved; otherwise <code>REVIEWED_CHANGE_DIFFERS</code>, named paths, report back In Review.</li>
+        <li>Retry re-reviews; approve takes the tree as it stands and records its fingerprint.</li>
+        <li>Reviews from before fingerprints finalize as before.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>Right after the review gate in the finalize dispatch block (so it is re-run after a pause, like the gate),
+         <code>changedSinceReview</code> compares the tree with <code>approvedFingerprint(item)</code>: the newest
+         <code>approve</code> resolution of the task that holds a fingerprint when it is at least as new as the newest
+         promoting review's end, else that review's fingerprint, else nothing (finalize as before). On a mismatch it names
+         <code>changedFingerprintPaths(reference, current)</code> (at most 20, then &ldquo;and N more&rdquo;), writes
+         <code>In Review</code> to the report badge and the run halts. A Git failure during the check halts with the same
+         reason and leaves the badge alone. The approve branch fingerprints the tree before the action is recorded
+         (<code>409</code> if it cannot) and stores it in the resolution. Recorded reviews now store per-path digests
+         too; the fingerprint code moved into <code>treeFingerprint</code>, shared by review, approval and finalize.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">1672</span>          if (!gate.authorized) {
+<span class="ln">1673</span>            this.halt(gate.message, gate.haltReason ?? 'REVIEW_GATE_FAILED', item.id, {
+<span class="ln">1674</span>              latestReview: gate.latestReview,
+<span class="ln">1675</span>            });
+<span class="ln">1676</span>            return;
+<span class="ln">1677</span>          }
+<span class="ln">1678</span>        }</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">1690</span>          if (!gate.authorized) {
+<span class="ln">…</span>             …
+<span class="ln">1695</span>          }
+<span class="ln">1696</span>  <span class="add">        // And the bytes to be committed must be the bytes that passed.</span>
+<span class="ln">1697</span>  <span class="add">        let changed: string | null;</span>
+<span class="ln">1698</span>  <span class="add">        try {</span>
+<span class="ln">1699</span>  <span class="add">          changed = await this.changedSinceReview(item, taskFilePath);</span>
+<span class="ln">1700</span>  <span class="add">        } catch (error) {</span>
+<span class="ln">1701</span>  <span class="add">          // Unverified is not unchanged: nothing is committed until the tree can be compared.</span>
+<span class="ln">…</span>  <span class="add">          …</span>
+<span class="ln">1705</span>  <span class="add">        }</span>
+<span class="ln">1706</span>  <span class="add">        if (changed) {</span>
+<span class="ln">1707</span>  <span class="add">          this.halt(changed, 'REVIEWED_CHANGE_DIFFERS', item.id);</span>
+<span class="ln">1708</span>  <span class="add">          return;</span>
+<span class="ln">1709</span>  <span class="add">        }</span>
+<span class="ln">1710</span>        }</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:1696</span></div>
+        <p><b>The check also runs when finalize resumes after its own task commit, and it blocks that resume.</b>
+           <code>finalize()</code> (line 2761) skips the commit when this coordinator's <code>finalizeProgress</code> already
+           holds a task commit for the report. The README documents that recovery in several places: after a failed push
+           (&ldquo;the next queue run pushes them without a new commit&rdquo;), after a failed Done step (&ldquo;the next run
+           retries the Done step&rdquo;), after a push made by hand, and after a daemon stop (&ldquo;A retry resumes from the
+           recorded finalize state&rdquo;). In each case the bundle is already in <code>HEAD</code>, the tree is clean and the
+           report still reads <code>QA</code>, so the run reaches this block again. <code>changedSinceReview</code> then
+           compares the empty change with the review's (or the approval's) fingerprint of the real change. The run halts
+           <code>REVIEWED_CHANGE_DIFFERS</code>, names every reviewed path as changed, and writes <code>In Review</code> into a
+           report whose task commit is already published. The push or the Done step never resumes. A retry then reviews an
+           empty change, and an approve adds a second approval to a task that is already published.</p>
+        <p><b>Reproduced.</b> I copied the working tree to a scratch directory and changed one thing in the
+           <code>finalize publishing against origin</code> block of <code>test/serial-drain-coordinator-integration.test.ts</code>:
+           its fake reviewer now calls <code>options.onInvocation</code>, as every real adapter does, so the review's execution
+           row and fingerprint exist. On this tree, three resume tests fail: &ldquo;pushes the existing task commit on the next
+           run after a push failure&rdquo;, &ldquo;finishes the Done step after the failed task push was pushed by hand&rdquo;
+           and &ldquo;keeps the report in QA when the Done commit fails and retries only the Done step&rdquo;. The resumed run
+           ends <code>halted</code>, <code>REVIEWED_CHANGE_DIFFERS</code>, with &ldquo;The tree changed after the passing review,
+           so it is not the change that passed: src.txt. Nothing was committed; the report is back In Review…&rdquo;, while
+           <code>src.txt</code> is already committed and pushed. The badge reads <code>In Review</code> and
+           <code>git status</code> shows <code>M docs/tasks/A1.html</code>. On a <code>git archive HEAD</code> export the same
+           file passes 10 of 10: the resumed run is <code>completed</code>, the badge reads <code>Done</code> and the tree is
+           clean. The suite in the repository stays green only because its fake never starts an execution row, so no review
+           fingerprint exists there (see the FINDING under General comments).</p>
+        <p><b>Required.</b> Skip the comparison when <code>finalizeProgress</code> for this repository already records a
+           task commit for this report. In that case finalize commits nothing new, and the commit it made was checked before
+           it was made. Add a regression test with a review that records its execution, resuming once after a failed task
+           push and once after a failed Done step.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>changedSinceReview</code> now takes the repository and returns no change when <code>finalizeProgress</code> already records a task commit for this report: that commit holds the bundle this check let through, and the resumed finalize commits no new bundle. Regression coverage: the fake reviewer in <code>test/serial-drain-coordinator-integration.test.ts</code>&rsquo;s &ldquo;finalize publishing against origin&rdquo; suite now calls <code>onInvocation</code> as real adapters do, so its review rows and fingerprints exist. With the skip removed, its three resume cases go red (&ldquo;pushes the existing task commit on the next run after a push failure&rdquo;, &ldquo;finishes the Done step after the failed task push was pushed by hand&rdquo;, &ldquo;keeps the report in QA when the Done commit fails and retries only the Done step&rdquo;); with it, 35/35 pass. README states the rule.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:2493</span></div>
+        <p><b>Optional: failure handling in <code>changedSinceReview</code>.</b> The badge write sits inside the
+           <code>try</code> whose <code>catch</code> reports &ldquo;The tree could not be compared… retry once Git can be
+           read&rdquo;. A failed write after a comparison that did find a change is therefore reported as a Git read failure.
+           Separately, a failed read of the promoted review (<code>approvedFingerprint</code>, line 2447) is logged and treated
+           as no review, so finalize goes on as before, while a failed Git read halts. Both cases are rare. Writing the badge
+           outside the <code>try</code>, and treating an unreadable review like an unreadable tree, would match the comment
+           &ldquo;Unverified is not unchanged&rdquo;.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>First half fixed: the comparison now returns what changed, and the dispatch block writes the badge in its own <code>try</code>. A failed badge write is logged and the halt says the report could not be set back to In Review, instead of reporting a Git failure. Second half kept, with a rebuttal: an unreadable run record is logged and stands for none, as every record read in the coordinator does. README states that &ldquo;a failed record write is logged without stopping the run&rdquo;, and <code>test/execution-records-drain.test.ts</code> &ldquo;logs a failed record write and reaches the same outcome&rdquo; pins it (I tried halting there; that test went red). A run whose records cannot be read never wrote a fingerprint either, so it is the &ldquo;no fingerprint&rdquo; case, which the spec finalizes as before.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:2509</span></div>
+        <p><b>The resume skip covers only a task commit Baymax recorded. If the commit exists without a record, the check
+           still fires on a published change.</b> The skip reads <code>finalizeProgress</code>, but a task commit can reach
+           <code>HEAD</code> with no record. Three cases do it:</p>
+        <ul>
+          <li>A stop during a commit hook longer than 10 s. This repository's own finding M6.2·3, still open in
+              <code>docs/tasks/m6/notes.md</code>, records the result: the commit is made with no
+              <code>finalize_progress</code> row, and &ldquo;after a manual push the next retry halts
+              NOTHING_TO_COMMIT&rdquo;.</li>
+          <li>A task commit published by hand.</li>
+          <li>A task commit amended after a failed push. <code>reconcileFinalizeProgress</code> then clears the record,
+              because the recorded SHA is on neither branch, and &ldquo;the next retry or start follows the normal
+              rules&rdquo;.</li>
+        </ul>
+        <p>In each case <code>finalize()</code> has nothing to commit. On <code>HEAD</code> it halts
+           <code>NOTHING_TO_COMMIT</code> (&ldquo;if its task commit was already published, mark the report Done by
+           hand&rdquo;) and leaves the tree clean. On this tree the check runs first. It compares the empty change with the
+           review's fingerprint, halts <code>REVIEWED_CHANGE_DIFFERS</code>, names the published paths as changed, and writes
+           <code>In Review</code> into the published report. Its advice does not help either: a retry runs a review of an
+           empty change, and both a retry and an approval end at the same <code>NOTHING_TO_COMMIT</code>. This is round 1's
+           blocker 1 in the instance the fix does not reach. The README sentence added this round says a finalize that
+           resumes after &ldquo;a stop&rdquo; &ldquo;is not compared again&rdquo;, and this path contradicts it.</p>
+        <p><b>Reproduced.</b> I added one scratch case to the publishing suite in two places: a copy of this tree and a
+           <code>git archive HEAD</code> export. The case fails the push, pushes the commit by hand, aborts the run, clears
+           the finalize record (as if Baymax never recorded the commit), and starts a new run.</p>
+        <ul>
+          <li>On <code>HEAD</code>: the run is <code>halted</code> with <code>NOTHING_TO_COMMIT</code>, and the tree is
+              clean.</li>
+          <li>On this tree: the run is <code>halted</code> with <code>REVIEWED_CHANGE_DIFFERS</code> and the message
+              &ldquo;The tree changed after the passing review, so it is not the change that passed: src.txt. Nothing was
+              committed; the report is back In Review…&rdquo;. <code>git status</code> shows
+              <code>M docs/tasks/A1.html</code>, while <code>task: Task A1</code> is already on origin.</li>
+        </ul>
+        <p><b>Required.</b> Compare only when <code>finalize()</code> will commit a bundle:</p>
+        <ul>
+          <li>Keep the record skip. Also return no change when nothing in the working tree differs from <code>HEAD</code>,
+              the report and the writeup included, so that <code>finalize()</code>'s own <code>NOTHING_TO_COMMIT</code>
+              halt speaks as before.</li>
+          <li>Keep the halt when only the report and the writeup are dirty and the reviewed code is gone. Finalize would
+              otherwise make a task commit with no code, so that catch is right.</li>
+          <li>Add the case above as a regression test. It should expect <code>NOTHING_TO_COMMIT</code>, a clean tree and a
+              report still at <code>QA</code>.</li>
+          <li>Correct the README sentence to match.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. <code>changedSinceReview</code> also returns no change when nothing at all in the tree differs from <code>HEAD</code>, the report included (<code>dirtyPaths</code>), so finalize&rsquo;s own <code>NOTHING_TO_COMMIT</code> speaks as before. A tree where only the report or writeup differs and the reviewed code is gone is still compared and halts. Regression tests: &ldquo;leaves a task commit made without a record to finalize, which finds nothing to commit&rdquo; in the publishing suite (your repro: failed push, push by hand, abort, record cleared, new run → <code>NOTHING_TO_COMMIT</code>, clean tree) and &ldquo;still halts when only the report differs and the reviewed code is gone from the tree&rdquo; (the reviewed <code>app.ts</code> deleted by hand → halt naming it). Removing the skip turns the first red; widening it to &ldquo;one dirty path&rdquo; turns the second red. The README sentence now names both cases.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:2527</span></div>
+        <p><b>Optional: two message branches have no test.</b></p>
+        <ul>
+          <li>No test names more than two paths, so the cap of 20 and its &ldquo;and N more&rdquo; (the spec's Rule) are
+              never reached. A case with 21 changed files would pin the cap.</li>
+          <li>No test makes the badge write fail, so the &ldquo;could not be set back to In Review&rdquo; wording from
+              round 1's nit is never checked.</li>
+        </ul>
+        <p>I found both by searching the tests for the message text. Both branches change only message text, so neither
+           blocks.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. &ldquo;names at most 20 paths, and says when the report could not be set back&rdquo; calls the message builder with 21 paths and with an unwritten badge. Mutating the cap&rsquo;s comparison, its slice, or the badge branch each turns it red. The badge write itself was already outside the comparison&rsquo;s <code>try</code>; the message is now a separate method so both branches can be pinned.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/drainCoordinator.ts:2509</span></div>
+        <p><b>Round 3: round 1's fix has lost its regression test.</b> Line 2509 skips the comparison when the finalize
+           record holds this report's task commit. Round 1 made three resume cases of the publishing suite its regression
+           tests: a push failure, a push made by hand and a failed Done step. Round 2 put the clean-tree skip (line 2514)
+           right after it. All three cases resume with a clean tree, so line 2514 now returns for them too. I deleted line
+           2509 in a scratch copy:</p>
+        <ul>
+          <li>All 60 tests of <code>execution-records-drain</code> and <code>serial-drain-coordinator-integration</code>
+              still pass.</li>
+          <li>The full suite fails only the known eight and three load timeouts. Those three pass when their files run
+              alone with the same deletion.</li>
+          <li>Deleting both skips turns the three resume cases red again, together with the unrecorded-commit case.</li>
+        </ul>
+        <p>So the Test plan's row &ldquo;Rework round 1: mutation check&rdquo; (&ldquo;resume skip removed (3 red in the
+           publishing suite)&rdquo;) no longer holds on this tree.</p>
+        <p><b>Line 2509 still matters.</b> It is the only guard when a file of the bundle is dirty after a recorded task
+           commit, for example a line added to the writeup, or a QA note added to the report, during a push-failure halt.
+           Both files are left out of the fingerprint, so the comparison sees an empty change against the reviewed one. I
+           added one scratch case to the publishing suite: the push fails, a line is appended to the writeup during the
+           halt, and the run is retried.</p>
+        <ul>
+          <li>On <code>HEAD</code> and on this tree: the retry publishes <code>task: Task A1</code>, then halts
+              <code>FOREIGN_GIT_CONFLICT</code> at the post-push safety check, which names the writeup. The badge stays
+              <code>QA</code>.</li>
+          <li>With line 2509 deleted: <code>run()</code> still publishes the task commit first (line 1520). The comparison
+              then halts <code>REVIEWED_CHANGE_DIFFERS</code> with &ldquo;…so it is not the change that passed: src.txt.
+              Nothing was committed; the report is back In Review…&rdquo;. Meanwhile <code>task: Task A1</code> is on
+              origin, and the badge reads <code>In Review</code>. That is round 1's blocker 1 again.</li>
+        </ul>
+        <p>Next to line 2514, line 2509 now looks redundant, and the suite agrees. A later cleanup could delete it and stay
+           green.</p>
+        <p><b>Required.</b> No code change is needed.</p>
+        <ul>
+          <li>Add this case as a regression test, or the same case with the report edited instead. It should expect the
+              task commit on origin once, a halt other than <code>REVIEWED_CHANGE_DIFFERS</code> (today
+              <code>FOREIGN_GIT_CONFLICT</code>), and the badge at <code>QA</code>.</li>
+          <li>Show that deleting line 2509 turns it red.</li>
+          <li>Correct the Test plan's round-1 row.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed after the run halted at the rework cap, on the owner&rsquo;s instruction (not re-reviewed). New case in the publishing suite, &ldquo;resumes a recorded task commit without comparing again, though a bundle file changed during the halt&rdquo;: push fails, a line is added to the writeup during the halt, retry. With line 2509 the task commit is published and the run halts <code>FOREIGN_GIT_CONFLICT</code> with the report at <code>QA</code>, as on <code>HEAD</code>; with line 2509 deleted the case goes red (1 failed). Restored byte-identical; both integration suites 61/61. The Test plan&rsquo;s round-1 mutation row is corrected.</p>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">src/catalog/reviewFingerprint.ts</span></h3>
+      <p><code>computeReviewFingerprintDetail</code> returns the M9.2·1 aggregate (same bytes, same order, so recorded
+         fingerprints still match) plus each path's digest of what that path adds after its name.
+         <code>computeReviewFingerprint</code> wraps it. <code>changedFingerprintPaths</code> names paths whose digest
+         differs or that one side lacks; with no reviewed digests, every current path.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/reviewFingerprint.ts:76</span></div>
+        <p><code>pathEntry</code> builds each path's bytes once and the loop feeds the same chunks to both hashes, so the
+           aggregate stays byte-for-byte M9.2·1's. The new test checks it against the recipe itself
+           (<code>src/app.ts\0file\0…</code>), not only against the old function, so fingerprints that are already recorded
+           keep matching. The approval's fingerprint is also taken before the action is recorded, so a <code>409</code>
+           leaves no trace. Both are worth keeping.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/031_review_fingerprint_paths.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Nullable <code>review_fingerprint_paths TEXT</code> (JSON) on <code>executions</code>; down drops it.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers migration 031.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>reviewFingerprintPaths</code> on the record, <code>setReviewVerdict(…, fingerprint, fingerprintPaths)</code>,
+         and <code>latestPromotedReview(queueId)</code>: the newest <code>promoted</code> review of a queue item by end time.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/drainRuns.ts</span></h3>
+      <p><code>DrainRunResolution</code> gains optional <code>fingerprint</code> and <code>fingerprintPaths</code>; resolutions
+         are stored as JSON, so no migration.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/types.ts</span></h3>
+      <p>New <code>HaltReason</code> <code>REVIEWED_CHANGE_DIFFERS</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/humanApproval.ts</span></h3>
+      <p>The new reason is approvable.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/HaltModal.tsx</span></h3>
+      <p>The UI's mirrored approvable list gains the reason, and it is labelled &ldquo;Changed After Review&rdquo;.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The <code>approve</code> paragraph describes the finalize comparison, the new halt, its resolution and the null
+         rule; the executions paragraph gains <code>reviewFingerprintPaths</code>.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:307</span></div>
+        <p><b>Two README sentences no longer match the code.</b></p>
+        <ul>
+          <li>README.md:307 still says &ldquo;Two things only are read from them to decide what runs&rdquo;. Finalize now
+              reads a third: the newest promoting review's <code>reviewFingerprint</code> and
+              <code>reviewFingerprintPaths</code>, and they decide whether it commits or halts. Anyone pruning the
+              <code>executions</code> table needs to know this. Without those records the check finds no reference, and
+              finalize goes on unchecked.</li>
+          <li>README.md:349 says &ldquo;see <code>reviewFingerprint</code> below&rdquo;, but that description is above it,
+              at line 307.</li>
+        </ul>
+        <p>Each is a one-line fix. The &ldquo;a stop&rdquo; claim on line 349 is part of the blocker on
+           <code>drainCoordinator.ts:2509</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Line 307 now says three things are read to decide what runs, naming the promoting review&rsquo;s <code>reviewFingerprint</code> / <code>reviewFingerprintPaths</code>, and that without those records finalize commits unchecked. Line 349 now says &ldquo;above&rdquo;.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">docs/architecture.html</span></h3>
+      <p>The <code>executions</code> sketch gains <code>review_fingerprint_paths</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-records-drain.test.ts</span></h3>
+      <p>A disposable repository driven by the real coordinator and a fake CLI. A hook on
+         <code>ExecutionStore.prototype.setReviewVerdict</code> changes the tree just after the passing review's verdict is
+         stored, which is the window between review and finalize. Cases: unchanged tree commits; a change after review
+         halts naming only <code>late.ts</code> (not the reviewed <code>app.ts</code>, not a catalog page), commits nothing,
+         leaves the badge <code>In Review</code>, and a retry re-reviews and commits; approve as is commits the approved tree,
+         records its fingerprint and digests, and a change after an approval is named; a review recorded with no fingerprint
+         finalizes as today; the Git-failure path halts without a commit. The fake CLI's badge regex now accepts a
+         modifier class, because Baymax's own badge writer adds one.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:673</span></div>
+        <p><b>Half of the reference rule has no test.</b> The spec takes as reference the newer of the newest promoting
+           review and the run's newest approval, and Focus area ① asks reviewers to look hardest at that choice. Only
+           &ldquo;the approval wins when it is newer&rdquo; is tested. I changed <code>approvedFingerprint</code> in a scratch
+           copy so that any approval always wins (<code>if (approval) {</code>). All 112 tests of
+           <code>execution-records-drain</code>, <code>halt-recovery-integration</code>, <code>skill-start-check</code> and
+           <code>human-approval</code> still pass, including the five M9.2·2 cases. Every existing approve flow goes halt,
+           approve, finalize, so none has a passing review after an approval. If that ordering broke, a task would loop:
+           approve, a later change halts, retry, a new passing review, and finalize still compares with the stale approval and
+           halts again.</p>
+        <p><b>Required.</b> Add a drain case with this sequence: an approval, then a change, the halt, a retry, and a newer
+           passing review that commits. The same case would cover AC 5's &ldquo;a further change after the approval halts
+           again&rdquo; through a real finalize. The current test shows that only by calling the private
+           <code>changedSinceReview</code> after the run ended, with a made-up queue ID and an approval entry edited by
+           hand.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. New case &ldquo;compares with a passing review that is newer than an approval, not with the approval&rdquo;: a change after review halts; the approval is taken; the tree changes again right after the approval fingerprints it (an edit to <code>late.ts</code>, a file of the task&rsquo;s own change); a real finalize halts naming <code>late.ts</code> &ldquo;after the approval&rdquo;; a retry re-reviews (the stand-in heads its second verdict above the approval, as a real reviewer does); the newer passing review is the reference and the run commits. Mutating the rule to &ldquo;any approval wins&rdquo; turns this case red. It also covers AC 5&rsquo;s further change after an approval through a real finalize.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:654</span></div>
+        <p><b>Optional: the &ldquo;predates per-path digests&rdquo; halt has no positive test.</b> The Constraint says what
+           happens on a mismatch against a review that has a fingerprint but no digests: the halt names every path of the
+           current change and says the review predates per-path digests. Dropping that sentence from
+           <code>changedSinceReview</code> leaves all five M9.2·2 cases green, because the only assertion about it is a
+           <code>not.toContain</code>. A case that keeps the fingerprint but records <code>fingerprintPaths</code> as
+           <code>null</code>, using the same <code>setReviewVerdict</code> spy as the no-fingerprint case, would pin it.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. New case &ldquo;names every path of the change when the passing review predates per-path digests&rdquo;: the review is recorded with a fingerprint and no digests; the halt names <code>app.ts, late.ts</code> and carries the predates sentence. Dropping the sentence turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:722</span></div>
+        <p>The new case properly closes round 1's blocker 2. I traced it step by step:</p>
+        <ul>
+          <li>The approval is newer than review 1.</li>
+          <li>A change made just after the approval fingerprints the tree halts against the approval, through a real
+              finalize.</li>
+          <li>Review 2 is newer than the approval. The run commits only because finalize compares with review 2.</li>
+        </ul>
+        <p>Mutations confirm it:</p>
+        <ul>
+          <li>&ldquo;Any approval wins&rdquo; makes it fail at its final <code>completed</code> (1 red).</li>
+          <li>&ldquo;Approval never preferred&rdquo; makes it fail together with the older approve case (2 red).</li>
+          <li>Dropping the predates sentence turns the predates case red (1 red).</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/serial-drain-coordinator-integration.test.ts</span></h3>
+      <p>After the rework cap: adds &ldquo;resumes a recorded task commit without comparing again, though a bundle file changed during the halt&rdquo;, the regression test for the record skip. Rework round 2: adds &ldquo;leaves a task commit made without a record to finalize, which finds nothing to commit&rdquo; (failed push, push by hand, abort, record cleared, new run). Rework round 1: the &ldquo;finalize publishing against origin&rdquo; suite&rsquo;s fake reviewer calls
+         <code>onInvocation</code>, as real adapters do, so its reviews record fingerprints. Its push-failure, push-by-hand
+         and failed-Done resume cases are then the regression tests for a finalize that resumes after its task commit.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/serial-drain-coordinator-integration.test.ts:793</span></div>
+        <p>This one line turns three existing resume tests into real regression tests for blocker 1.</p>
+        <ul>
+          <li>With the skip removed, all three go red (3 of 35). The resumed run halts
+              <code>REVIEWED_CHANGE_DIFFERS</code> on the already-pushed <code>src.txt</code> and leaves
+              <code>M docs/tasks/A1.html</code>, exactly as round 1 reported.</li>
+          <li>The suite's first finalize now runs against a recorded fingerprint, with a real commit and push. That covers
+              AC 2's push half.</li>
+        </ul>
+        <p>The remaining gap is a commit with no finalize record, which this suite cannot reach (see the blocker on
+           <code>drainCoordinator.ts:2509</code>).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/serial-drain-coordinator-integration.test.ts:973</span></div>
+        <p>Round 3: &ldquo;leaves a task commit made without a record to finalize&rdquo; follows round 2's reproduction
+           step for step, and it pins the clean-tree skip. Deleting line 2514 of the coordinator turns this case red and
+           no other test in the two suites. Its partner in <code>execution-records-drain</code>, &ldquo;still halts when
+           only the report differs and the reviewed code is gone from the tree&rdquo;, catches the dangerous way to widen
+           that skip: I made it ignore the report and the writeup, and that case went red together with the Git-failure
+           case. Both are worth keeping.</p>
+        <p>The round-2 praise above calls the three resume cases &ldquo;real regression tests for blocker 1&rdquo;. On
+           this tree they no longer pin line 2509 on their own (see the round-3 blocker on
+           <code>drainCoordinator.ts:2509</code>).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span></h3>
+      <p>Per-path digests stored and read; <code>latestPromotedReview</code> picks the newest promoting review of the item;
+         migration 031 down/up; column lists.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/review-fingerprint.test.ts</span></h3>
+      <p>Per-path digest values, the aggregate pinned to the M9.2·1 recipe, and <code>changedFingerprintPaths</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/human-approval.test.ts</span></h3>
+      <p>The new reason is approvable.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-halt-modal.test.ts</span></h3>
+      <p>The halt modal offers approval for the new reason and shows its label.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Which fingerprint finalize compares with</h3>
+      <p>The newest approval wins when it is at least as new as the newest promoting review's end; a newer passing review
+         wins over an older approval. Approvals are read from this run's resolutions (persisted with the run), so a
+         restored run keeps them. A review with no fingerprint and no approval finalizes as before.</p>
+    </div>
+    <div class="card">
+      <h3>② Flipping the badge to In Review</h3>
+      <p>The report is left out of the fingerprint, so the flip does not move it. It makes <code>retry</code> mean
+         &ldquo;review again&rdquo; with no new retry mode, and the review skill already handles an <code>In Review</code>
+         report with its bundle in the tree. On a Git failure the badge stays <code>QA</code>, so a retry only re-runs the check.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Change after a passing review</td><td>Halts <code>REVIEWED_CHANGE_DIFFERS</code>, names only the changed path, no commit.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unchanged tree</td><td>Commits as before.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Retry after the halt</td><td>Badge <code>In Review</code>; review runs again; commit follows.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Approve as is</td><td>Commits the approved tree; approval holds fingerprint and digests; a later change is named.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Review without a fingerprint</td><td>Finalizes as before.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Integration against a disposable repository</td><td><code>execution-records-drain</code> M9.2·2 cases.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check</td><td>Each applied alone; the Git-failure branch made to return no halt (1 red), the named suite run, then the source restored (<code>cmp</code> byte-identical). Coordinator: equal-fingerprint check made to always pass (2 red); badge flip removed (1 red); approval never preferred (1 red); approval stored without fingerprint (1 red); null review fingerprint treated as one (1 red); per-path digests not recorded for reviews (1 red: <code>app.ts</code> named); halt reason swapped (2 red). Helper: <code>changedFingerprintPaths</code> filter made always true (1 red); per-path digest not fed (1 red). Store: <code>latestPromotedReview</code> ordering reversed (1 red); verdict filter removed (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 1: mutation check</td><td>Each applied alone, then restored (<code>cmp</code> byte-identical): resume skip removed (3 red in the publishing suite at round 1; since round 2&rsquo;s clean-tree skip those three resume with a clean tree and no longer pin it, see the after-cap row below); approval always wins (1 red: the newer-review case); predates sentence dropped (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Resume after a task commit</td><td>Push failure, push by hand and failed Done step resume to completion with fingerprints recorded.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Newer passing review after an approval</td><td>Finalize compares with the review, not the approval, and commits.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 2: task commit made without a record</td><td>Finalize halts <code>NOTHING_TO_COMMIT</code> as before; tree stays clean.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 2: reviewed code gone, only the report dirty</td><td>Still halts <code>REVIEWED_CHANGE_DIFFERS</code>, naming the discarded path.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 2: mutation check</td><td>Clean-tree skip removed (1 red, publishing suite); skip widened to one dirty path (1 red); cap comparison, cap slice and badge branch each mutated (1 red each).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>After the rework cap: recorded task commit with a dirty bundle file</td><td>Owner-instructed fix for the round-3 blocker, not re-reviewed. Push fails, the writeup is edited during the halt, retry: the commit is published and the run halts <code>FOREIGN_GIT_CONFLICT</code>, report stays <code>QA</code>. Deleting the record skip (<code>drainCoordinator.ts:2509</code>) turns it red (1 failed); restored byte-identical, the two integration suites pass 61/61.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>Rework round 2: typecheck (server and UI), lint, format and build pass; tests 2586 passed, 10 failed: the pre-existing environmental eight, plus two timeouts under full-suite load, &ldquo;freezes API connection identity …&rdquo; (<code>execution-records-drain</code>, 5 s default limit) and &ldquo;accepts a declared change to a file without an extension&rdquo; (<code>serial-drain-coordinator-integration</code>, 15 s). Both files pass alone, 60/60. Round 1: Rework round 1: typecheck (server and UI), lint, format and build pass; tests 2585 passed, 8 failed (the same pre-existing environmental eight). Round 0: Typecheck (server and UI), lint, format and build pass. Tests: 2582 passed, 8 failed, 4 skipped, before the Git-failure case was added (that file then passed 20/20 on its own, with lint and typecheck clean). The 8 are the pre-existing environmental failures in <code>test/run-manager.test.ts</code> and <code>test/project-run-controls.test.ts</code> (real <code>claude auth status</code> preflight; recorded in <code>docs/tasks/m9/notes.md</code>); they halt before any task, so no finalize check runs in them.</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--warn">
+    <b>Shipped by owner instruction after the rework cap 2026-10-19</b>
+    <p>The drain halted after three failed review rounds (60, 85, 88). The owner asked for round 3&rsquo;s blocker (a missing regression test) to be fixed and the task committed by hand. The test was added and shown to fail without the record skip; this final state was not reviewed again. Committed to <code>main</code> 2026-10-19.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 88 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>Round 3: the round-2 blocker is fixed, and I verified it.</b></p>
+    <ul>
+      <li>A task commit made without a record now reaches finalize's own <code>NOTHING_TO_COMMIT</code>, and the tree
+          stays clean. Deleting the clean-tree skip turns the new regression case red.</li>
+      <li>A tree where only the report differs and the reviewed code is gone still halts. A skip widened to ignore the
+          report and the writeup turns that case red.</li>
+      <li>The README sentences and the message-branch test match the code. Seven of my eight mutations are caught.</li>
+      <li>AC 1 to AC 7 hold for the code as it stands.</li>
+    </ul>
+    <p><b>Blocker: round 1's fix has lost its regression test.</b> The three resume cases that pinned the record skip
+       now also pass through the clean-tree skip. With the record skip deleted, the whole suite stays green apart from
+       known failures and load timeouts. The skip still matters when a file of the bundle is dirty after a recorded task
+       commit. Without it, the retry publishes the task commit, halts <code>REVIEWED_CHANGE_DIFFERS</code> saying nothing
+       was committed, and writes <code>In Review</code> into the published report. I reproduced this. See the inline note
+       on <code>drainCoordinator.ts:2509</code>.</p>
+    <p><b>CI.</b> I ran <code>npm run ci</code>. Typecheck, lint, format and build are clean. The tests give 2,588
+       passed, 8 failed and 4 skipped. The eight failures are the known <code>claude auth status</code> failures.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: the blocker (a tree with nothing to commit is left to finalize), the message-branch nit and the README nit. Responded without change: three praise notes, two general notes, and the <code>[SAME-CLASS]</code> <code>FINDING:</code> (recorded only).</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 85 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>Round 2: both round-1 blockers are fixed, and I verified both.</b></p>
+    <ul>
+      <li>Removing the resume skip turns the three resume cases of the publishing suite red. The resumed run halts on the
+          already-pushed <code>src.txt</code>.</li>
+      <li>Letting any approval win turns the new newer-review case red.</li>
+      <li>All ten mutations I ran, each alone, are caught.</li>
+      <li>AC 1 and AC 3 to AC 7 hold. AC 2 holds except for the case below.</li>
+    </ul>
+    <p><b>Blocker: the resume skip covers only a task commit Baymax recorded.</b> Sometimes the task commit exists with
+       no finalize record. That happens after a stop during a long commit hook (M6.2·3, still open), after a commit
+       published by hand, and after an amended commit whose record reconcile cleared. The check then still runs on a clean
+       tree.</p>
+    <ul>
+      <li><code>HEAD</code> halts <code>NOTHING_TO_COMMIT</code>, with the right advice.</li>
+      <li>This tree halts <code>REVIEWED_CHANGE_DIFFERS</code>, names the published paths as changed, and writes
+          <code>In Review</code> into the published report.</li>
+    </ul>
+    <p>I reproduced both outcomes. See the inline note on <code>drainCoordinator.ts:2509</code>.</p>
+    <p><b>CI.</b> I ran <code>npm run ci</code>. Typecheck, lint, format and build are clean. The tests give 2,584
+       passed, 9 failed and 4 skipped:</p>
+    <ul>
+      <li>Eight failures are the known <code>claude auth status</code> failures.</li>
+      <li>The ninth is a 5 s load timeout in <code>harnesses-probing</code>. That file passes 10 of 10 alone.</li>
+    </ul>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: both blockers, the predates nit and the badge-write half of the failure-handling nit. Responded without change: the record-read half of that nit (rebuttal inline), the praise and the three general notes (the <code>FINDING:</code> is recorded only).</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 60 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>Blocker 1: the check blocks finalize's own resume.</b> Sometimes a finalize makes its task commit and then
+       stops: a failed push, a failed Done step, a daemon stop. A retry then reaches the new check with the bundle in
+       <code>HEAD</code> and a clean tree. The empty change differs from the reviewed one, so the run halts
+       <code>REVIEWED_CHANGE_DIFFERS</code>. The halt names every reviewed path, and Baymax writes <code>In Review</code>
+       into a report whose task commit is already published. Once the fake reviewer in
+       <code>serial-drain-coordinator-integration</code> starts an execution row, three of its resume tests fail on this
+       tree. The same tests pass on <code>HEAD</code>. This breaks the push half of AC 2 (&ldquo;commits and pushes as
+       today&rdquo;) wherever a push has to be retried. See the inline note on <code>drainCoordinator.ts:1696</code>.</p>
+    <p><b>Blocker 2: half of the reference rule is untested.</b> If any approval always wins over a newer passing review,
+       all 112 tests of the four suites that drive approvals still pass. See the inline note on the drain test.</p>
+    <p><b>What holds.</b> AC 1, 4, 5 and 6 hold. AC 3 holds where the approval is the newest reference. AC 7 holds as
+       recorded: three of the Test plan's mutation counts, which I repeated, match. Most of the design is careful. The
+       aggregate is byte-for-byte M9.2·1's, the approval's fingerprint is taken before the action is recorded, and a Git
+       failure keeps the commit from happening. I ran <code>npm run ci</code>. Typecheck, lint, format and build are clean.
+       The tests give 2,579 passed, 12 failed and 4 skipped. Eight of the failures are the known
+       <code>claude auth status</code> failures. The other four are load timeouts that pass when re-run alone.</p>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b> I started from the files on disk: the report, this writeup, the code diff and the new
+       migration. I checked each acceptance criterion against the code and its tests. Then I ran the local CI, a
+       reproduction and five mutations in scratch copies.</p>
+    <ul>
+      <li><b>Local CI:</b> I ran <code>npm run ci</code> on the working tree. Typecheck (server and UI), lint, format and
+          build are clean. Of 2,595 tests across 166 files, 2,579 passed, 12 failed and 4 skipped. Eight failures are the
+          <code>claude auth status</code> preflight failures in <code>run-manager</code> (7) and
+          <code>project-run-controls</code> (1), already in <code>docs/tasks/m9/notes.md</code>. The other four timed out
+          under full-suite load (the release-gate file took 488 s). They are the two M8.4·3 clarify cases of
+          <code>release-gate-e2e</code> (a 15 s wait for <code>completed</code>), the boot test of
+          <code>http-websocket-integration</code>, and &ldquo;a refused pause raises no pause toast&rdquo; in
+          <code>ui-terminal-socket-reliability</code>. All four pass when re-run alone on this tree. That includes the
+          release-gate clarify block (25 tests), whose two failing cases take a task through finalize to Done.</li>
+      <li><b>AC 1:</b> holds. The run halts on <code>late.ts</code> only, does not name <code>app.ts</code> or the catalog
+          page, and makes no commit.</li>
+      <li><b>AC 2:</b> holds for a first finalize. It does not hold for a finalize that resumes after its task commit
+          (blocker 1). The M9.2·2 cases use the injected <code>finalize</code> hook, so no real push runs in them.</li>
+      <li><b>AC 3:</b> holds where the approval is the newest reference. The other half of the rule has no test
+          (blocker 2).</li>
+      <li><b>AC 4:</b> holds. After the halt the badge reads <code>In Review</code>, and a retry runs a second review that
+          commits. Removing the badge flip turns 1 test red, as the Test plan says.</li>
+      <li><b>AC 5:</b> holds. The modal offers the approval and labels the halt. The approval stores a 64-hex fingerprint
+          and the digests. &ldquo;Halts again&rdquo; is shown only through the private method (see the blocker on the drain
+          test).</li>
+      <li><b>AC 6:</b> holds. A review recorded without a fingerprint finalizes and commits, even though a file changed
+          after it.</li>
+      <li><b>AC 7:</b> holds as recorded. I repeated three of the Test plan's mutations, each alone in a scratch copy and
+          restored byte for byte afterwards. Approval never preferred, badge flip removed, and the Git-failure branch
+          returning no halt each turn 1 test red, as claimed. Two further mutations of mine survive: the approval always
+          winning (blocker 2), and dropping the &ldquo;predates per-path digests&rdquo; sentence (inline nit).</li>
+      <li><b>Scope:</b> besides the report and this writeup, <code>git status</code> lists the files the tour names and
+          nothing else. Every file is in the report's Area touched, or is a test of it. The header says 15 files and +574 /
+          −44. The count is 16 files and +575 / −44, counting the new migration (cosmetic).</li>
+      <li><b>Security and risk:</b> Git runs through <code>execFile</code> with fixed arguments. Migration 031 adds one
+          nullable column, and <code>down</code> drops it as 030 does. The new halt reason is mirrored in
+          <code>HUMAN_APPROVABLE_HALT_REASONS</code>, the UI's <code>APPROVABLE_HALT_REASONS</code> and
+          <code>formatHaltReasonLabel</code>, and no other list holds halt reasons. Resolutions with digests stay in
+          <code>resolutions_json</code>, and no API returns them. Each finalize now costs one <code>git status</code> and a
+          read of each changed file, as each review already did.</li>
+      <li><b>Docs:</b> the <code>approve</code> paragraph and the executions paragraph in <code>README.md</code>, and the
+          <code>executions</code> sketch in <code>docs/architecture.html</code>, match the code. The exception is the resume
+          case of blocker 1, where the README's &ldquo;A retry resumes from the recorded finalize state&rdquo; no longer
+          holds.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>The fix for blocker 1 needs no owner decision.</b> The spec checks the tree &ldquo;before the commit&rdquo;.
+          A finalize that resumes after its task commit makes no commit of the bundle, so the check has nothing to guard
+          there. I read skipping it in that state as the spec's intent, not as a change to it.</li>
+      <li><b>Node.</b> Everything ran on Node 25.2.1, the version <code>better-sqlite3</code> is built for here. Node 22,
+          the <code>.nvmrc</code> pin, is not installed on this machine. Nothing in this change depends on the Node
+          version.</li>
+      <li><b>Where I worked.</b> The reproduction and the mutations ran in scratch copies, one of the working tree and one
+          <code>git archive HEAD</code> export, never in the repository. <code>git diff HEAD</code> and the untracked
+          migration are byte-identical before and after the review. I edited only the report and this writeup.</li>
+      <li><b>No real agent.</b> All runs used stand-in CLIs or fakes. The resume regression comes from Baymax's own
+          finalize state, so a real agent would not change it.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; the assumption on blocker 1 matches the fix.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[ADJACENT] 15 of the 20 test files that inject <code>adapterFactory</code> use fakes that never call
+       <code>options.onInvocation</code>, so no execution row exists in them and every check that reads execution
+       records is inactive there (<code>recordingAdapter</code>, <code>src/orchestrator/drainCoordinator.ts</code>; e.g.
+       <code>test/serial-drain-coordinator-integration.test.ts</code>, <code>test/halt-recovery-integration.test.ts</code>,
+       <code>test/run-manager.test.ts</code>).</b><br>
+       Only <code>onInvocation</code> starts the execution row. Without it, <code>finish</code>,
+       <code>setReviewVerdict</code> and <code>recordChangedFiles</code> update a row that does not exist. In those suites
+       no review fingerprint is ever recorded, so this report's finalize check never has a reference to compare with. The
+       failed-round counts and changed files that come from the records are empty too. That is why blocker 1 passes in
+       the <code>finalize publishing against origin</code> suite, and any later check that reads the records will be
+       untested there in the same way. To count, I took the 20 files from
+       <code>grep -l adapterFactory test/*.ts test/*.tsx</code>. One of them calls <code>onInvocation</code>
+       (<code>transcript-drain</code>), and four build real adapter classes that call it
+       (<code>execution-records-drain</code>, <code>harness-events-drain</code>, <code>harness-failure-text</code>,
+       <code>stage-sandbox-drain</code>). That leaves 15. A shared fake that calls <code>onInvocation</code> as real
+       adapters do would close the gap. Whether to retrofit the suites is your call. I searched <code>docs/tasks</code>
+       (the <code>.html</code> reports and every <code>notes.md</code>) for <code>onInvocation</code>,
+       <code>adapterFactory</code> and &ldquo;execution row&rdquo;, and nothing records this.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged: recorded only, not implemented in this rework. The publishing suite&rsquo;s fake reviewer now calls <code>onInvocation</code> because blocker 1&rsquo;s regression test needs it, not as the retrofit the finding describes.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: what I checked.</b> I started from the files on disk: the report, this writeup with round 1's notes
+       and the replies, the code diff and migration 031. I checked each acceptance criterion against the code and its
+       tests again. Then I ran the local CI, ten mutations and one reproduction.</p>
+    <ul>
+      <li><b>Local CI.</b> I ran <code>npm run ci</code> on the working tree. Typecheck (server and UI), lint, format and
+          build are clean. Of 2,597 tests in 166 files, 2,584 passed, 9 failed and 4 skipped.
+          <ul>
+            <li>Eight failures are the known <code>claude auth status</code> failures in <code>run-manager</code> (7) and
+                <code>project-run-controls</code> (1). One of them, &ldquo;pushes a project's recorded finalize commit
+                from a coordinator made after start-up&rdquo;, runs finalize, so I checked its halt. It stops on
+                &ldquo;Claude subscription authentication preflight failed&rdquo; (<code>HARNESS_EXECUTION_FAILED</code>),
+                not on this check.</li>
+            <li>The ninth is &ldquo;responds with HTTP 200 and probe array matching schema&rdquo; in
+                <code>harnesses-probing</code>. It took 5.1 s against the 5 s limit under full-suite load. The file
+                passes 10 of 10 alone and does not touch this change.</li>
+          </ul></li>
+      <li><b>Mutations.</b> I applied each one alone to a scratch copy and ran the suite named. Afterwards I restored the
+          file and compared it byte for byte with the repository.
+          <ul>
+            <li>The author's three hold. Removing the resume skip turns 3 tests red in the publishing suite. Letting any
+                approval win turns 1 red. Dropping the predates sentence turns 1 red.</li>
+            <li>My own seven are all caught. Approval never preferred: 2 red. Equal check always passes: 4 red. Approval
+                stored without a fingerprint: 2 red. Badge flip removed: 2 red. Git-failure branch that does not halt:
+                1 red. <code>latestPromotedReview</code> ordering reversed: 1 red, in the store test.</li>
+          </ul></li>
+      <li><b>ACs.</b>
+          <ul>
+            <li>AC 1 holds.</li>
+            <li>AC 2 holds for a first finalize and for Baymax's own resumes. It fails for a task commit that has no
+                finalize record (the blocker).</li>
+            <li>AC 3 holds. Both halves of the reference rule are now tested.</li>
+            <li>AC 4 holds.</li>
+            <li>AC 5 holds, now through a real finalize.</li>
+            <li>AC 6 holds.</li>
+            <li>AC 7 holds, and the Test plan's round-1 counts match mine.</li>
+          </ul></li>
+      <li><b>Round-1 replies.</b> I accept the rebuttal on unreadable run records. Treating one as no record matches
+          every other record read in the coordinator. With better-sqlite3 in the same process, such a read failure means
+          a broken database, not a transient one. The badge write now sits in its own <code>try</code>, as asked.</li>
+      <li><b>Scope, security, migration.</b> Besides the report and this writeup, <code>git status</code> lists only
+          the files in the tour.
+          <ul>
+            <li>Migration 031 adds one nullable column, and its <code>down</code> drops it. <code>SELECT e.*</code>
+                picks the column up.</li>
+            <li>No database constraint or other list holds halt reasons, beyond the two lists this change updates.</li>
+            <li><code>reviewFingerprintPaths</code> reaches <code>/api/executions</code> unfiltered (that route has no
+                response schema), as the README says. The digests in resolutions are only persisted.</li>
+          </ul></li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>The blocker needs no owner decision.</b> The spec says to compare &ldquo;before the commit&rdquo;. Round 1
+          read that as guarding a commit, the author agreed, and the README now says so. A tree with nothing to commit has
+          nothing for the check to guard. So I hold the unrecorded-commit case to the same rule as the recorded one; this
+          is not a change to the spec.</li>
+      <li><b>The reproduction stands in for M6.2·3's path.</b> I cleared the finalize record by hand rather than stopping
+          the daemon during a 13 s commit hook. Both leave the same state: the task commit is in <code>HEAD</code> and
+          on origin, nothing is recorded, and the review's fingerprint is stored. The check reads only that state.</li>
+      <li><b>Node.</b> Everything ran on Node 25.2.1, the version <code>better-sqlite3</code> is built for here. Node 22,
+          which <code>.nvmrc</code> pins, is not installed.</li>
+      <li><b>Where I worked.</b> The mutations and the reproduction ran in scratch copies, never in the repository. The
+          hash of <code>git diff HEAD</code> (code) and of the untracked migration is the same before and after this
+          review. I edited only the report and this writeup.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: <b>[SAME-CLASS] The comparison runs before finalize's own fetch, so an edit to a task file in the next
+       few seconds is committed unchecked (<code>changedSinceReview</code> at
+       <code>src/orchestrator/drainCoordinator.ts:1699</code>, then <code>finalize()</code> to
+       <code>executeAtomicCommitAndPush</code> at <code>:2820</code>).</b><br>
+       The check sits in the dispatch block, where the spec puts it. After it passes, <code>finalize()</code> fetches
+       origin (<code>assertRemoteState</code>, up to 30 s by <code>START_FETCH_TIMEOUT_MS</code>), runs
+       <code>git status</code> and the bundle check, and only then stages and commits the files. Suppose a file of the
+       task's own bundle is edited in that window, by a format-on-save or a hand edit while the run finalizes. It is then
+       committed under the review's verdict. A new file outside the bundle is still refused as foreign. This is one more
+       instance of the defect this report fixes. I counted by reading every <code>await</code> from the comparison to
+       <code>git add</code>. The Done commit is not another instance: it takes only the report, the writeup and catalog
+       pages, which are left out of the fingerprint. It is worth narrowing, but not urgent, and it need not block this
+       report, since the spec chose the placement. Running the comparison again inside <code>finalize()</code>, just
+       before <code>executeAtomicCommitAndPush</code>, shrinks the window from seconds to milliseconds. Closing it fully
+       would mean comparing the staged blobs. I searched <code>docs/tasks</code> (the <code>.html</code> reports and every
+       <code>notes.md</code>) for <code>changedSinceReview</code>, <code>executeAtomicCommitAndPush</code> and
+       <code>assertRemoteState</code>. Nothing records this window.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged: recorded only, not implemented in this rework, as the note says it need not block.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: what I checked.</b> I started from the files on disk: the report, this writeup with rounds 1 and 2
+       and the replies, the code diff and migration 031. I checked each acceptance criterion against the code and its
+       tests again. Then I ran the local CI, eight mutations, one reproduction on three trees, and the full suite once
+       with the record skip deleted.</p>
+    <ul>
+      <li><b>Local CI.</b> I ran <code>npm run ci</code> on the working tree. Typecheck (server and UI), lint, format and
+          build are clean. Of 2,600 tests in 166 files, 2,588 passed, 8 failed and 4 skipped. The eight are the known
+          <code>claude auth status</code> failures in <code>run-manager</code> (7) and <code>project-run-controls</code>
+          (1). One of them, &ldquo;pushes a project's recorded finalize commit from a coordinator made after
+          start-up&rdquo;, runs finalize. I printed its run status in scratch copies of this tree and of
+          <code>HEAD</code>: both halt on &ldquo;Claude subscription authentication preflight failed&rdquo;, not on this
+          check.</li>
+      <li><b>Mutations.</b> I applied each one alone to a scratch copy and ran <code>execution-records-drain</code> and
+          <code>serial-drain-coordinator-integration</code> (60 tests). Afterwards I restored the file and compared it
+          byte for byte with the repository.
+          <ul>
+            <li>Record skip deleted (line 2509): 0 red. This is the blocker. The full suite with the same deletion fails
+                the known eight and three load timeouts (6.0 s against 5 s, 15.7 s and 18.0 s against 15 s). All three
+                pass in the targeted run.</li>
+            <li>Clean-tree skip deleted (line 2514): 1 red, the unrecorded-commit case, as the Test plan says.</li>
+            <li>Clean-tree skip widened to ignore the report and the writeup: 2 red, the reviewed-code-gone case and the
+                Git-failure case.</li>
+            <li>Both skips deleted: 4 red, the three resume cases and the unrecorded-commit case.</li>
+            <li>Equal check always passes: 5 red. Approval always wins: 1 red, the newer-review case. Cap slice at 21:
+                1 red. Badge flip deleted: 2 red.</li>
+          </ul></li>
+      <li><b>Round-2 replies.</b> I accept all three.
+          <ul>
+            <li>The clean-tree skip reads the same <code>dirtyPaths</code> that finalize's bundle check returns. So it
+                skips exactly when that check would find nothing to commit.</li>
+            <li>README line 307 now says &ldquo;Three things&rdquo;, the reference says &ldquo;above&rdquo;, and the
+                resume sentence on line 349 names both skips. All three match the code.</li>
+            <li>The message builder test pins the cap and the badge wording.</li>
+          </ul></li>
+      <li><b>ACs.</b> AC 1 to AC 7 hold for the code as it stands. AC 2 now also holds for a task commit with no
+          finalize record. The blocker concerns the regression test of round 1's fix, not today's behavior.</li>
+      <li><b>Scope.</b> Besides the report and this writeup, <code>git status</code> lists only the files in the tour.
+          The header's 16 files and +787 / &minus;46 match: +770 / &minus;46 of code diff plus the 17 lines of the new
+          migration.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: assumptions I made, recorded so you can check them.</b></p>
+    <ul>
+      <li><b>The blocker needs no owner decision.</b> The README already states the rule: a finalize that resumes after
+          its own recorded task commit is not compared. The required change is a test that pins it, plus a correction
+          to the Test plan.</li>
+      <li><b>The reproduction stands in for a QA note.</b> I appended a line to the writeup. A note added to the report
+          leaves the same state for the check, because both files are part of the bundle and both are left out of the
+          fingerprint. I ran only the writeup variant.</li>
+      <li><b>No new finding.</b> The window between the comparison and the commit is the round-2
+          <code>[SAME-CLASS]</code> note. The clean-tree skip reads the tree in that same window, so it is not a new
+          instance. The post-push <code>FOREIGN_GIT_CONFLICT</code> in my reproduction is <code>HEAD</code>'s behavior
+          and fails safe.</li>
+      <li><b>Node.</b> Everything ran on Node 25.2.1, the version <code>better-sqlite3</code> is built for here. Node 22,
+          which <code>.nvmrc</code> pins, is not installed.</li>
+      <li><b>Where I worked.</b> The mutations and the reproduction ran in scratch copies: two of the working tree and
+          one <code>git archive HEAD</code> export. None ran in the repository. The hash of <code>git diff HEAD</code>
+          (code) and of the untracked migration is the same before and after this review. I edited only the report and
+          this writeup.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 031 adds one nullable column.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-19</span>
+  </footer>
+</main>
+</body>
+</html>

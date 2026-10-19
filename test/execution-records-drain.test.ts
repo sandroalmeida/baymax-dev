@@ -1,8 +1,12 @@
 import { ClaudeConnectionRegistry } from '../src/supervisor/claudeConnections.js';
-import { computeReviewFingerprint } from '../src/catalog/reviewFingerprint.js';
+import {
+  computeReviewFingerprint,
+  computeReviewFingerprintDetail,
+} from '../src/catalog/reviewFingerprint.js';
 import { QueueStore } from '../src/db/queue.js';
 import { OUTCOME_INSTRUCTION, OUTCOME_REPORT_SCHEMA } from '../src/orchestrator/outcomeReport.js';
 import { execFileSync } from 'node:child_process';
+import { rmSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -71,7 +75,7 @@ const next =
     ? 'In progress'
     : { refine: 'Ready', implement: 'In Review', review: 'QA', rework: 'In Review' }[phase];
 let report = fs.readFileSync(reportPath, 'utf8');
-report = report.replace(/(<b>Status<\\/b> <span class="badge">)[^<]*/, '$1' + next);
+report = report.replace(/(<b>Status<\\/b> <span class="badge[^"]*">)[^<]*/, '$1' + next);
 if (next === 'QA') report = report.replace('<!--verdict-->', ${JSON.stringify(PASSING_REVIEW)});
 fs.writeFileSync(reportPath, report);
 if (control.invalid === phase) {
@@ -566,6 +570,339 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       await fs.rm(outside, { recursive: true, force: true });
     }
   }, 20_000);
+
+  describe('refuses to finalize a change that differs from the one reviewed (M9.2·2)', () => {
+    /** An adapter that runs `after` once a phase of this kind has ended. */
+    const after =
+      (phase: string, then: (cwd: string, round: number) => Promise<void>) =>
+      (adapter: HarnessAdapter): HarnessAdapter => {
+        let round = 0;
+        return {
+          kind: adapter.kind,
+          name: adapter.name,
+          outputSchemaAs: adapter.outputSchemaAs,
+          readsEvents: adapter.readsEvents,
+          execute: async (prompt, cwd, options) => {
+            const result = await adapter.execute(prompt, cwd, options);
+            if (prompt.startsWith(`/${phase}-report`)) await then(cwd, ++round);
+            return result;
+          },
+        };
+      };
+    const resolve = (projectId: string, payload: Record<string, unknown>) =>
+      daemon!.app.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/run/resolve`,
+        payload,
+      });
+    const commits = (root: string) =>
+      git(root, ['log', '--oneline']).toString().trim().split('\n').length;
+    const badge = async (root: string) =>
+      /<b>Status<\/b> <span class="badge[^"]*">([^<]*)/.exec(
+        await fs.readFile(path.join(root, 'docs', 'tasks', 'A1.html'), 'utf8'),
+      )![1];
+
+    it('finalizes an unchanged tree as before', async () => {
+      const { root, run } = await setup(
+        {},
+        after('implement', async (cwd) => {
+          await fs.writeFile(path.join(cwd, 'app.ts'), 'export const a = 1;\n');
+        }),
+      );
+      const { final } = await run();
+      expect(final.state).toBe('completed');
+      expect(commits(root)).toBe(2);
+    }, 20_000);
+
+    /**
+     * Runs `then` each time a review's verdict has been recorded, with its fingerprint: the
+     * moment between a passing review and the finalize that follows it.
+     */
+    const afterVerdict = (then: (round: number) => void) => {
+      const original = ExecutionStore.prototype.setReviewVerdict;
+      let round = 0;
+      return vi.spyOn(ExecutionStore.prototype, 'setReviewVerdict').mockImplementation(function (
+        this: ExecutionStore,
+        ...args
+      ) {
+        original.apply(this, args);
+        then(++round);
+      });
+    };
+
+    it('halts when the tree changed after a passing review, names the paths, commits nothing, and a retry reviews it again', async () => {
+      const { root, projectId, run, records } = await setup(
+        {},
+        after('implement', async (cwd) => {
+          await fs.writeFile(path.join(cwd, 'app.ts'), 'export const a = 1;\n');
+        }),
+      );
+      // After the first passing review only: a formatter, a hand edit, a reply turn.
+      const spy = afterVerdict((round) => {
+        if (round !== 1) return;
+        writeFileSync(path.join(root, 'late.ts'), 'export const late = true;\n');
+        writeFileSync(path.join(root, 'docs', 'tasks', 'index.html'), '<html>Tallies</html>');
+      });
+      try {
+        const { final } = await run();
+        expect(final).toMatchObject({ state: 'halted', haltReason: 'REVIEWED_CHANGE_DIFFERS' });
+        // Only what changed after the review is named: not the implementation it judged, and not
+        // a catalog page, which is not part of the change.
+        expect(final.message).toContain('so it is not the change that passed: late.ts.');
+        expect(final.message).not.toContain('app.ts');
+        expect(final.message).not.toContain('index.html');
+        expect(final.message).not.toContain('predates per-path digests');
+        expect(commits(root)).toBe(1);
+        // Back In Review, so a retry dispatches review, not finalize.
+        expect(await badge(root)).toBe('In Review');
+
+        const retried = await resolve(projectId, { action: 'retry' });
+        expect(retried.statusCode, retried.body).toBe(200);
+        const resumed = await coordinator!.waitForCompletion();
+        expect(resumed.state).toBe('completed');
+        expect(commits(root)).toBe(2);
+        const reviews = (await records()).filter((record) => record.phase === 'review');
+        expect(reviews).toHaveLength(2);
+        // The second review judged the tree with the late file in it.
+        expect(reviews[0].reviewFingerprint).not.toBe(reviews[1].reviewFingerprint);
+      } finally {
+        spy.mockRestore();
+      }
+    }, 30_000);
+
+    it('approves the tree as it stands, and halts again on a change after the approval', async () => {
+      const { root, projectId, run } = await setup();
+      const spy = afterVerdict(() =>
+        writeFileSync(path.join(root, 'late.ts'), 'export const late = true;\n'),
+      );
+      try {
+        const { final } = await run();
+        expect(final.haltReason).toBe('REVIEWED_CHANGE_DIFFERS');
+      } finally {
+        spy.mockRestore();
+      }
+      const coordinatorWith = coordinator as unknown as {
+        changedSinceReview(
+          item: unknown,
+          file: string,
+          repositoryPath: string,
+        ): Promise<{ paths: string[]; source: string } | null>;
+        resolutions: Array<{ action: string; fingerprint?: string; fingerprintPaths?: object }>;
+      };
+      const approved = await resolve(projectId, {
+        action: 'approve',
+        note: 'the late file is fine',
+      });
+      expect(approved.statusCode, approved.body).toBe(200);
+      const done = await coordinator!.waitForCompletion();
+      // The tree equals the approved one: it is committed.
+      expect(done.state).toBe('completed');
+      expect(commits(root)).toBe(2);
+      const approval = coordinatorWith.resolutions.find((entry) => entry.action === 'approve')!;
+      expect(approval.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      expect(Object.keys(approval.fingerprintPaths!)).toEqual(['late.ts']);
+
+      // An approval of the committed, clean tree; then a change after it is named.
+      const report = path.join(root, 'docs', 'tasks', 'A1.html');
+      const clean = await computeReviewFingerprintDetail(root, {
+        taskFile: report,
+        writeupFile: path.join(root, 'docs', 'pr-writeups', 'A1-pr-writeup.html'),
+      });
+      approval.fingerprint = clean.fingerprint;
+      approval.fingerprintPaths = clean.paths;
+      const item = { queueId: 'no-reviews', id: 'A1' };
+      expect(await coordinatorWith.changedSinceReview(item, report, root)).toBeNull();
+      await fs.writeFile(path.join(root, 'after-approval.ts'), 'export {};\n');
+      expect(await coordinatorWith.changedSinceReview(item, report, root)).toMatchObject({
+        paths: ['after-approval.ts'],
+        source: 'the approval',
+      });
+    }, 30_000);
+
+    it('compares with a passing review that is newer than an approval, not with the approval', async () => {
+      // A real reviewer heads each round's verdict above the older ones; the stand-in writes its
+      // verdict once, so the second review adds its own.
+      let reviewRounds = 0;
+      const { root, projectId, run } = await setup(
+        {},
+        after('review', async (cwd) => {
+          // Each phase gets a new adapter, so the rounds are counted here.
+          if (++reviewRounds !== 2) return;
+          const file = path.join(cwd, 'docs', 'tasks', 'A1.html');
+          const content = await fs.readFile(file, 'utf8');
+          await fs.writeFile(
+            file,
+            content.replace(
+              '<h1>Task A1</h1>',
+              '<h1>Task A1</h1><div class="callout callout--good"><b>Review 2026-10-20 — confidence 96 — promoted to QA</b></div>',
+            ),
+          );
+        }),
+      );
+      const verdicts = afterVerdict((round) => {
+        if (round === 1) writeFileSync(path.join(root, 'late.ts'), 'export const late = true;\n');
+      });
+      const internals = coordinator as unknown as {
+        treeFingerprint(file: string): Promise<unknown>;
+      };
+      const original = internals.treeFingerprint.bind(coordinator);
+      let approving = false;
+      // Just after the approval fingerprints the tree, the tree changes again.
+      const fingerprints = vi
+        .spyOn(internals, 'treeFingerprint')
+        .mockImplementation(async (file) => {
+          const result = await original(file);
+          if (approving) {
+            approving = false;
+            // A file of the task's own change, edited again: not a foreign change.
+            writeFileSync(path.join(root, 'late.ts'), 'export const late = false;\n');
+          }
+          return result;
+        });
+      try {
+        expect((await run()).final.haltReason).toBe('REVIEWED_CHANGE_DIFFERS');
+        approving = true;
+        const approved = await resolve(projectId, { action: 'approve', note: 'late is fine' });
+        expect(approved.statusCode, approved.body).toBe(200);
+        // The change after the approval halts again, named against the approval.
+        const halted = await coordinator!.waitForCompletion();
+        expect(halted).toMatchObject({ state: 'halted', haltReason: 'REVIEWED_CHANGE_DIFFERS' });
+        expect(halted.message).toContain(
+          'changed after the approval, so it is not the change that passed: late.ts.',
+        );
+        expect(commits(root)).toBe(1);
+
+        // A retry reviews again; that newer passing review, not the approval, is what finalize
+        // compares with, so the run commits.
+        const retried = await resolve(projectId, { action: 'retry' });
+        expect(retried.statusCode, retried.body).toBe(200);
+        const done = await coordinator!.waitForCompletion();
+        expect(done.state).toBe('completed');
+        expect(commits(root)).toBe(2);
+      } finally {
+        fingerprints.mockRestore();
+        verdicts.mockRestore();
+      }
+    }, 30_000);
+
+    it('names every path of the change when the passing review predates per-path digests', async () => {
+      const { root, run } = await setup(
+        {},
+        after('implement', async (cwd) => {
+          await fs.writeFile(path.join(cwd, 'app.ts'), 'export const a = 1;\n');
+        }),
+      );
+      // One spy, since a second would replace it: a review recorded between M9.2·1 and M9.2·2
+      // (a fingerprint, no digests), then a change after it.
+      const original = ExecutionStore.prototype.setReviewVerdict;
+      const verdicts = vi
+        .spyOn(ExecutionStore.prototype, 'setReviewVerdict')
+        .mockImplementation(function (this: ExecutionStore, id, verdict, confidence, fingerprint) {
+          original.call(this, id, verdict, confidence, fingerprint, null);
+          writeFileSync(path.join(root, 'late.ts'), 'export const late = true;\n');
+        });
+      try {
+        const { final } = await run();
+        expect(final.haltReason).toBe('REVIEWED_CHANGE_DIFFERS');
+        expect(final.message).toContain('so it is not the change that passed: app.ts, late.ts.');
+        expect(final.message).toContain(
+          'The review predates per-path digests, so every path of the current change is named.',
+        );
+      } finally {
+        verdicts.mockRestore();
+      }
+    }, 20_000);
+
+    it('still halts when only the report differs and the reviewed code is gone from the tree', async () => {
+      const { root, run } = await setup(
+        {},
+        after('implement', async (cwd) => {
+          await fs.writeFile(path.join(cwd, 'app.ts'), 'export const a = 1;\n');
+        }),
+      );
+      // The reviewed code is discarded by hand; the QA report is the only change left.
+      const spy = afterVerdict(() => rmSync(path.join(root, 'app.ts')));
+      try {
+        const { final } = await run();
+        expect(final).toMatchObject({ state: 'halted', haltReason: 'REVIEWED_CHANGE_DIFFERS' });
+        expect(final.message).toContain('so it is not the change that passed: app.ts.');
+      } finally {
+        spy.mockRestore();
+      }
+    }, 20_000);
+
+    it('names at most 20 paths, and says when the report could not be set back', async () => {
+      await setup();
+      const message = (
+        coordinator as unknown as {
+          changedSinceReviewMessage(
+            changed: { paths: string[]; source: string; perPath: boolean },
+            badgeWritten: boolean,
+          ): string;
+        }
+      ).changedSinceReviewMessage.bind(coordinator);
+      const paths = Array.from(
+        { length: 21 },
+        (_, index) => `f${String(index).padStart(2, '0')}.ts`,
+      );
+      const many = message({ paths, source: 'the passing review', perPath: true }, true);
+      expect(many).toContain(`${paths.slice(0, 20).join(', ')} and 1 more.`);
+      expect(many).not.toContain('f20.ts');
+      expect(many).toContain('the report is back In Review');
+      const unwritten = message({ paths: ['a.ts'], source: 'the approval', perPath: true }, false);
+      expect(unwritten).toContain('the report could not be set back to In Review');
+      expect(unwritten).not.toContain('the report is back In Review');
+    }, 20_000);
+
+    it('halts without a commit when the tree cannot be compared at finalize, leaving the badge at QA', async () => {
+      const { root, run } = await setup();
+      const internals = coordinator as unknown as {
+        treeFingerprint(file: string): Promise<unknown>;
+      };
+      const original = internals.treeFingerprint.bind(coordinator);
+      let calls = 0;
+      // The review records its fingerprint; the read at finalize fails.
+      const spy = vi.spyOn(internals, 'treeFingerprint').mockImplementation(async (file) => {
+        if (++calls === 1) return original(file);
+        throw new Error('git unavailable');
+      });
+      try {
+        const { final } = await run();
+        expect(final).toMatchObject({ state: 'halted', haltReason: 'REVIEWED_CHANGE_DIFFERS' });
+        expect(final.message).toContain('could not be compared');
+        expect(final.message).toContain('git unavailable');
+        expect(commits(root)).toBe(1);
+        expect(await badge(root)).toBe('QA');
+      } finally {
+        spy.mockRestore();
+      }
+    }, 20_000);
+
+    it('finalizes as today when the passing review holds no fingerprint', async () => {
+      // Reviews recorded as before fingerprints were kept: the verdict without one.
+      const original = ExecutionStore.prototype.setReviewVerdict;
+      const spy = vi
+        .spyOn(ExecutionStore.prototype, 'setReviewVerdict')
+        .mockImplementation(function (this: ExecutionStore, id, verdict, confidence) {
+          original.call(this, id, verdict, confidence, null, null);
+        });
+      try {
+        const { root, run, records } = await setup(
+          {},
+          after('review', async (cwd) => {
+            await fs.writeFile(path.join(cwd, 'late.ts'), 'export const late = true;\n');
+          }),
+        );
+        const { final } = await run();
+        expect(final.state).toBe('completed');
+        expect(commits(root)).toBe(2);
+        const [review] = (await records()).filter((record) => record.phase === 'review');
+        expect(review).toMatchObject({ reviewVerdict: 'promoted', reviewFingerprint: null });
+      } finally {
+        spy.mockRestore();
+      }
+    }, 20_000);
+  });
 
   it('stores no verdict for a review that ended before it touched the badge (M8.3·2)', async () => {
     const { records, run } = await setup({ fail: 'review' });

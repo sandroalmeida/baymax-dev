@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the bytes that are committed are the bytes that passed review.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.2·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -32,11 +32,22 @@
   <p>Before the commit, Baymax computes the fingerprint again and compares it with the one of
      the review that promoted the task.</p>
   <ul>
-    <li><b>Area touched</b> — the finalize path in <code>src/orchestrator/drainCoordinator.ts</code> and <code>src/orchestrator/phases/finalize.ts</code>, the halt reasons in <code>src/orchestrator/types.ts</code>, <code>src/orchestrator/humanApproval.ts</code> and <code>ui/src/components/HaltModal.tsx</code>.</li>
-    <li><b>Rule</b> — when the fingerprints differ, the run halts with a new reason that names the paths that changed. Nothing is committed.</li>
-    <li><b>Resolving the halt</b> — the task goes back to review, and a new passing review records a new fingerprint. A retry today would read the QA badge and finalize again, so refinement decides how the task is sent back.</li>
-    <li><b>Human approval</b> — approving a review halt as is approves the tree as it stands at that moment. The approval records its fingerprint, and finalize compares against that.</li>
-    <li><b>Constraint</b> — a task whose passing review has no fingerprint (it ran before M9.2·1) finalizes as it does today.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/catalog/reviewFingerprint.ts</code>: <code>computeReviewFingerprint</code> also returns each path's digest (the helper already visits every path), as <code>{ fingerprint, paths: Record&lt;path, digest&gt; }</code> or a sibling function; the aggregate stays byte-for-byte what M9.2·1 stores, so recorded fingerprints keep matching.</li>
+        <li><code>src/db/migrations/031_review_fingerprint_paths.ts</code> (new): nullable <code>review_fingerprint_paths TEXT</code> (JSON object of path → digest) on <code>executions</code>; registered in <code>src/db/migrations/index.ts</code>. <code>src/db/executions.ts</code>: the field, <code>setReviewVerdict</code> writing it, and a query for the newest <code>promoted</code> review of a queue item (by <code>ended_at</code>, then <code>started_at</code>).</li>
+        <li><code>src/orchestrator/drainCoordinator.ts</code>: <code>reviewFingerprint</code>/<code>recordReviewVerdict</code> store the per-path digests; a new check in the finalize dispatch block, right after the <code>evaluateReportReviewGate</code> check (line ~1665), so it is re-run after a pause like the gate; the <code>approve</code> branch of the halt resolution (line ~957) records the approved tree's fingerprint and digests in its resolution entry.</li>
+        <li><code>src/db/drainRuns.ts</code>: <code>DrainRunResolution</code> gains optional <code>fingerprint</code> and <code>fingerprintPaths</code> (it is persisted as JSON in <code>resolutions_json</code>, so no migration).</li>
+        <li><code>src/orchestrator/types.ts</code>: new <code>HaltReason</code> <code>REVIEWED_CHANGE_DIFFERS</code>. <code>src/orchestrator/humanApproval.ts</code> and <code>ui/src/components/HaltModal.tsx</code> (<code>APPROVABLE_HALT_REASONS</code>, which mirrors the server list, and <code>formatHaltReasonLabel</code>): the new reason is approvable and labelled &ldquo;Changed After Review&rdquo;.</li>
+        <li><code>README.md</code> (halt reasons and execution record fields) and the <code>executions</code> sketch in <code>docs/architecture.html</code>.</li>
+        <li><code>src/orchestrator/phases/finalize.ts</code> is <b>not</b> changed: the comparison needs the execution store and the run's resolutions, which only the coordinator holds. It runs before <code>finalize()</code> and so before <code>runFinalizeVerification</code>.</li>
+      </ul></li>
+    <li><b>Reference fingerprint</b> — the newer of (a) the newest <code>promoted</code> review execution of this queue item and (b) the newest <code>approve</code> resolution for this task in the run that recorded a fingerprint, compared by their end / resolution timestamps.</li>
+    <li><b>Rule</b> — before the finalize step, Baymax computes the fingerprint of the tree now and compares it with the reference. Equal → finalize as today. Different → the run halts with <code>REVIEWED_CHANGE_DIFFERS</code>, a message that names the changed paths (paths whose digest differs, plus paths present on only one side, sorted; at most 20 named, then &ldquo;and N more&rdquo;), and nothing is committed or pushed.</li>
+    <li><b>Resolving the halt</b> — when it halts, Baymax sets the report's Status badge from <code>QA</code> back to <code>In Review</code> (the report is left out of the fingerprint, so this does not move it). A <b>retry</b> then dispatches review as for any <code>In Review</code> report, and a new passing review records a new fingerprint. <b>Approve as is</b> is also offered for this halt: it approves the tree as it stands at that moment, exactly as for the existing approvable halts below.</li>
+    <li><b>Human approval</b> — approving any approvable halt (<code>REWORK_CAP_EXCEEDED</code>, <code>REVIEW_GATE_FAILED</code>, <code>MISSING_CONFIDENCE_SCORE</code>, <code>INVALID_CONFIDENCE_SCORE</code>, and now <code>REVIEWED_CHANGE_DIFFERS</code>) records the fingerprint and digests of the tree at that moment in the resolution entry, and finalize compares against that. If Git cannot be read at approval time the approval is refused (409), as an approval the report cannot carry is today.</li>
+    <li><b>Constraint</b> — a reference with no fingerprint finalizes as it does today. That covers a review from before M9.2·1 and a review whose fingerprint could not be computed (logged when it was recorded; M9.2·1 left the two indistinguishable, and finalize's own Git checks still run). A reference with a fingerprint but no per-path digests (a review recorded between M9.2·1 and this task) is still compared; on a mismatch the halt names every path of the current change and says the review predates per-path digests.</li>
+    <li><b>Injected finalize</b> — the check runs in the dispatch block, so it also guards the injected <code>options.finalize</code> hook the tests use. Existing tests whose fake review changes only the report keep finalizing.</li>
   </ul>
 
   <h2>Acceptance criteria</h2>
@@ -44,12 +55,15 @@
     <li><label><input type="checkbox" /> <span class="label-text">A tree changed after a passing review halts at finalize; the halt names the changed paths and no commit is made.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">An unchanged tree commits and pushes as today.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A task approved by the owner finalizes when the tree equals the approved one, and halts when it does not.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">An integration test drives a pass, a change and the halt against a disposable repository.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">After the halt the report's badge is <code>In Review</code>; a retry dispatches review, and a new passing review lets finalize commit.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text"><code>REVIEWED_CHANGE_DIFFERS</code> can be approved as is from the halt modal; the approval records the tree's fingerprint, and a further change after the approval halts again.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">A promoted review with no fingerprint finalizes as today.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">An integration test drives a pass, a change and the halt against a disposable repository, and each new assertion is shown to fail under a mutation of the check (recorded in the PR writeup).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M9.2·1.</li>
+    <li>M9.2·1 (Done). Its review finding — one digest cannot name the changed paths, and a null fingerprint is ambiguous — is resolved here by the per-path digests and the Constraint above.</li>
   </ul>
 
   <h2>Definition of done</h2>

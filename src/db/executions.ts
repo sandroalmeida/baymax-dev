@@ -67,6 +67,12 @@ export interface ExecutionRecord {
   /** The confidence of the verdict heading the review added; null when it added none readable. */
   reviewConfidence: number | null;
   /**
+   * The fingerprint of the change the review judged, computed by Baymax when its verdict was
+   * recorded. Null for every other phase, for executions from before it was recorded, and when
+   * Git could not be read.
+   */
+  reviewFingerprint: string | null;
+  /**
    * The execution this one continues: a reply turn resumes that execution's session. Null for an
    * execution that started its own session.
    */
@@ -165,6 +171,7 @@ interface ExecutionRow {
   reported: number | null;
   review_verdict: ReviewVerdict | null;
   review_confidence: number | null;
+  review_fingerprint: string | null;
   continues_execution_id: string | null;
   /** From the cost ledger row with the same ID, when there is one. */
   cost_id: string | null;
@@ -221,6 +228,7 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     reported: row.reported === null || row.reported === undefined ? null : row.reported === 1,
     reviewVerdict: row.review_verdict ?? null,
     reviewConfidence: row.review_confidence ?? null,
+    reviewFingerprint: row.review_fingerprint ?? null,
     continuesExecutionId: row.continues_execution_id ?? null,
     tokens: row.cost_id
       ? {
@@ -332,10 +340,17 @@ export class ExecutionStore {
   }
 
   /** Written when a review's process ends, from the report as the review left it. */
-  setReviewVerdict(id: string, verdict: ReviewVerdict, confidence: number | null): void {
+  setReviewVerdict(
+    id: string,
+    verdict: ReviewVerdict,
+    confidence: number | null,
+    fingerprint: string | null = null,
+  ): void {
     this.db
-      .prepare('UPDATE executions SET review_verdict = ?, review_confidence = ? WHERE id = ?')
-      .run(verdict, confidence, id);
+      .prepare(
+        'UPDATE executions SET review_verdict = ?, review_confidence = ?, review_fingerprint = ? WHERE id = ?',
+      )
+      .run(verdict, confidence, fingerprint, id);
   }
 
   /**

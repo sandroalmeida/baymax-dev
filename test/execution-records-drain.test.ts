@@ -1,4 +1,5 @@
 import { ClaudeConnectionRegistry } from '../src/supervisor/claudeConnections.js';
+import { computeReviewFingerprint } from '../src/catalog/reviewFingerprint.js';
 import { QueueStore } from '../src/db/queue.js';
 import { OUTCOME_INSTRUCTION, OUTCOME_REPORT_SCHEMA } from '../src/orchestrator/outcomeReport.js';
 import { execFileSync } from 'node:child_process';
@@ -475,6 +476,95 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
       reviewConfidence: null,
     });
     expect(refine).toMatchObject({ phase: 'refine', reviewVerdict: null, reviewConfidence: null });
+  }, 20_000);
+
+  it('records the fingerprint of the change a review judged, and none for other phases (M9.2·1)', async () => {
+    let judged: string | undefined;
+    const { records, run } = await setup({}, (adapter) => ({
+      kind: adapter.kind,
+      name: adapter.name,
+      outputSchemaAs: adapter.outputSchemaAs,
+      readsEvents: adapter.readsEvents,
+      execute: async (prompt, cwd, options) => {
+        const result = await adapter.execute(prompt, cwd, options);
+        const taskFile = prompt.split('\n')[0].split(' ')[1];
+        // The implementation changes a source file, so the change is not empty.
+        if (prompt.startsWith('/implement-report')) {
+          await fs.mkdir(path.join(cwd, 'src'), { recursive: true });
+          await fs.writeFile(path.join(cwd, 'src', 'app.ts'), 'export const a = 1;\n');
+        }
+        // The tree as the review left it, which is what its verdict is recorded against.
+        if (prompt.startsWith('/review-report')) {
+          judged = await computeReviewFingerprint(cwd, {
+            taskFile,
+            writeupFile: path.join(cwd, 'docs', 'pr-writeups', 'A1-pr-writeup.html'),
+          });
+        }
+        return result;
+      },
+    }));
+    const { final } = await run();
+    expect(final.state).toBe('completed');
+
+    const [review, implement, refine] = await records();
+    expect(judged).toMatch(/^[0-9a-f]{64}$/);
+    // Not the fingerprint of no change: the source file is in it, the report is not.
+    expect(judged).not.toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    expect(review).toMatchObject({
+      phase: 'review',
+      reviewVerdict: 'promoted',
+      reviewFingerprint: judged,
+    });
+    expect(implement).toMatchObject({ phase: 'implement', reviewFingerprint: null });
+    expect(refine).toMatchObject({ phase: 'refine', reviewFingerprint: null });
+  }, 20_000);
+
+  it('records a verdict with no fingerprint, and logs it, when Git cannot be read (M9.2·1)', async () => {
+    await setup();
+    const db = (
+      coordinator as unknown as { options: { db: ReturnType<typeof createDatabaseManager> } }
+    ).options.db;
+    const store = new ExecutionStore(db.getDatabase());
+    // A report outside any repository: the badge is readable, Git is not.
+    const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'baymax-no-git-')));
+    const taskFile = path.join(outside, 'A1.html');
+    await fs.writeFile(taskFile, report('A1', 'QA').replace('<!--verdict-->', PASSING_REVIEW));
+    store.start({
+      id: 'review-outside',
+      projectId: 'p',
+      taskId: 'A1',
+      taskFile,
+      phase: 'review',
+      harness: 'codex',
+      model: 'm',
+      command: 'codex',
+      args: [],
+      cwd: outside,
+      env: {},
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await (
+        coordinator as unknown as {
+          recordReviewVerdict(
+            id: string,
+            file: string,
+            before: { badge: string; headings: number },
+          ): Promise<void>;
+        }
+      ).recordReviewVerdict('review-outside', taskFile, { badge: 'In Review', headings: 0 });
+      expect(store.get('review-outside')).toMatchObject({
+        reviewVerdict: 'promoted',
+        reviewConfidence: 95,
+        reviewFingerprint: null,
+      });
+      expect(errors.mock.calls.map((call) => String(call[0]))).toContainEqual(
+        expect.stringContaining('[baymax] review fingerprint could not be computed'),
+      );
+    } finally {
+      errors.mockRestore();
+      await fs.rm(outside, { recursive: true, force: true });
+    }
   }, 20_000);
 
   it('stores no verdict for a review that ended before it touched the badge (M8.3·2)', async () => {

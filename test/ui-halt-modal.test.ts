@@ -529,6 +529,22 @@ describe('Approve as is on a review halt', () => {
     expect(html).not.toContain('data-testid="halt-modal-approval-confirm"');
   });
 
+  it('offers the approval on a change after review, labelled as one (M9.2·2)', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, {
+        isOpen: true,
+        haltData: {
+          taskId: 'M9.2·2',
+          reason: 'REVIEWED_CHANGE_DIFFERS',
+          message:
+            'The tree changed after the passing review, so it is not the change that passed: late.ts.',
+        },
+      }),
+    );
+    expect(html).toContain('data-testid="halt-resolve-approve-btn"');
+    expect(html).toContain('Changed After Review');
+  });
+
   it('does not offer the approval on any other halt, or without a task', () => {
     for (const haltData of [
       { taskId: 'A1', reason: 'STATUS_UNCHANGED', message: 'm' },

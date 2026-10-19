@@ -8,6 +8,8 @@ import {
   migration016,
   migration017,
   migration018,
+  migration029,
+  migration030,
   MigrationRunner,
   type StartExecutionInput,
 } from '../src/db/index.js';
@@ -135,6 +137,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'skill_version',
       'connection_json',
       'reported_cost_usd',
+      'review_fingerprint',
     ]);
 
     migration011.down(db);
@@ -327,6 +330,55 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     expect(store.countFailedReviews('q1')).toBe(0);
     expect(DEFAULT_MIGRATIONS.indexOf(migration017)).toBe(
       DEFAULT_MIGRATIONS.indexOf(migration016) + 1,
+    );
+  });
+
+  it('stores the fingerprint a review was judged against with its verdict (M9.2·1)', () => {
+    store.start(input('r1', { phase: 'review' }));
+    store.start(input('r2', { phase: 'review' }));
+    store.start(input('implement'));
+    expect(store.get('r1')).toMatchObject({ reviewFingerprint: null });
+
+    store.setReviewVerdict('r1', 'promoted', 95, 'a'.repeat(64));
+    // A verdict whose fingerprint could not be computed holds none.
+    store.setReviewVerdict('r2', 'failed', 70, null);
+
+    expect(store.get('r1')).toMatchObject({
+      reviewVerdict: 'promoted',
+      reviewConfidence: 95,
+      reviewFingerprint: 'a'.repeat(64),
+    });
+    expect(store.get('r2')).toMatchObject({ reviewVerdict: 'failed', reviewFingerprint: null });
+    expect(store.get('implement')).toMatchObject({ reviewFingerprint: null });
+    expect(store.list().find((record) => record.id === 'r1')!.reviewFingerprint).toBe(
+      'a'.repeat(64),
+    );
+  });
+
+  it('030 drops the fingerprint column on down, keeps the rows and verdicts, and adds it again on up', () => {
+    const db = dbManager.getDatabase();
+    const columns = () =>
+      (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+        (column) => column.name,
+      );
+    store.start(input('r1', { phase: 'review' }));
+    store.setReviewVerdict('r1', 'promoted', 95, 'b'.repeat(64));
+
+    migration030.down(db);
+    expect(columns()).not.toContain('review_fingerprint');
+    expect(columns()).toContain('review_verdict');
+    expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(1);
+
+    migration030.up(db);
+    expect(columns().slice(-1)).toEqual(['review_fingerprint']);
+    // A row from before the column existed keeps its verdict and holds no fingerprint.
+    expect(store.get('r1')).toMatchObject({
+      reviewVerdict: 'promoted',
+      reviewConfidence: 95,
+      reviewFingerprint: null,
+    });
+    expect(DEFAULT_MIGRATIONS.indexOf(migration030)).toBe(
+      DEFAULT_MIGRATIONS.indexOf(migration029) + 1,
     );
   });
 

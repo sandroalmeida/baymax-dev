@@ -93,6 +93,17 @@ describe('GET /api/executions (M8.1·1)', () => {
     });
   });
 
+  it('returns the fingerprint a review was judged against, and null where none was recorded (M9.2·1)', async () => {
+    store.setReviewVerdict('e1', 'promoted', 95, 'c'.repeat(64));
+    const one = await app.inject({ method: 'GET', url: '/api/executions/e1' });
+    expect(one.json().data).toMatchObject({
+      reviewVerdict: 'promoted',
+      reviewFingerprint: 'c'.repeat(64),
+    });
+    const list = await app.inject({ method: 'GET', url: '/api/executions?taskId=T2' });
+    expect(list.json().data[0]).toMatchObject({ id: 'e2', reviewFingerprint: null });
+  });
+
   it('answers 404 with the standard error payload for an unknown ID', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/executions/nope' });
 

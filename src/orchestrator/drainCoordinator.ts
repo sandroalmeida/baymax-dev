@@ -22,7 +22,12 @@ import {
 } from '../types/homeLabRoute.js';
 import { execGit, findGitRoot, assertMainBranch, getRemoteDivergence } from '../catalog/git.js';
 import { getWorkingTreeStatus } from '../catalog/cleanliness.js';
-import { computeReviewFingerprint } from '../catalog/reviewFingerprint.js';
+import {
+  changedFingerprintPaths,
+  computeReviewFingerprintDetail,
+  type ReviewFingerprintDetail,
+} from '../catalog/reviewFingerprint.js';
+import { updateStatusBadge } from '../catalog/mutator.js';
 import { assertHomeLabPipelineAvailable } from '../supervisor/homelabProbe.js';
 import type { HomeLabProbeOptions } from '../supervisor/types.js';
 import type { HarnessAdapter, HarnessExecutionResult } from '../supervisor/types.js';
@@ -869,10 +874,11 @@ export class DrainCoordinator {
         );
       }
 
+      let approvedTree: ReviewFingerprintDetail | null = null;
       if (input.action === 'approve') {
         if (!isHumanApprovableHalt(this.haltEvent?.reason) || !taskFilePath) {
           throw new DrainResolveError(
-            'Only a review halt (rework cap or review gate) can be approved as is',
+            'Only a review halt (rework cap, review gate, or a change after review) can be approved as is',
             409,
           );
         }
@@ -888,6 +894,15 @@ export class DrainCoordinator {
         } catch (error) {
           throw new DrainResolveError(
             `The report cannot record an approval: ${error instanceof Error ? error.message : String(error)}`,
+            409,
+          );
+        }
+        // The tree approved is the tree as it stands now; finalize compares with it.
+        try {
+          approvedTree = await this.treeFingerprint(taskFilePath);
+        } catch (error) {
+          throw new DrainResolveError(
+            `The tree to approve cannot be fingerprinted: ${error instanceof Error ? error.message : String(error)}`,
             409,
           );
         }
@@ -932,6 +947,9 @@ export class DrainCoordinator {
         reply: reply?.text,
         haltReason: previousHalt ? String(previousHalt.reason) : undefined,
         haltTimestamp: previousHalt?.timestamp,
+        ...(approvedTree
+          ? { fingerprint: approvedTree.fingerprint, fingerprintPaths: approvedTree.paths }
+          : {}),
         timestamp: new Date().toISOString(),
       });
       // The audit entry stays even if the stop fence below refuses; run state changes only after it.
@@ -1675,6 +1693,39 @@ export class DrainCoordinator {
             });
             return;
           }
+          // And the bytes to be committed must be the bytes that passed.
+          let changed: Awaited<ReturnType<DrainCoordinator['changedSinceReview']>>;
+          try {
+            changed = await this.changedSinceReview(item, taskFilePath, repositoryPath);
+          } catch (error) {
+            // Unverified is not unchanged: nothing is committed until the tree can be compared.
+            this.halt(
+              'The tree could not be compared with the one that passed review: ' +
+                `${error instanceof Error ? error.message : String(error)}. Nothing was committed;` +
+                ' retry once Git can read the tree.',
+              'REVIEWED_CHANGE_DIFFERS',
+              item.id,
+            );
+            return;
+          }
+          if (changed) {
+            // Back In Review, so a retry reviews the tree again.
+            let badgeWritten = true;
+            try {
+              const content = await fs.readFile(taskFilePath, 'utf8');
+              await fs.writeFile(taskFilePath, updateStatusBadge(content, 'In Review'), 'utf8');
+            } catch (error) {
+              badgeWritten = false;
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`[baymax] report could not be set back to In Review: ${message}`);
+            }
+            this.halt(
+              this.changedSinceReviewMessage(changed, badgeWritten),
+              'REVIEWED_CHANGE_DIFFERS',
+              item.id,
+            );
+            return;
+          }
         }
         // The checks above ran before the pause; after a real wait, run the iteration again so
         // HEAD, the tree, the decision and the review gate are re-checked before any dispatch.
@@ -2362,7 +2413,13 @@ export class DrainCoordinator {
     const confidence = headings.length > before.headings ? (headings[0]?.confidence ?? null) : null;
     const fingerprint = await this.reviewFingerprint(taskFilePath);
     this.writeExecution(executionId, (store) =>
-      store.setReviewVerdict(executionId, verdict, confidence, fingerprint),
+      store.setReviewVerdict(
+        executionId,
+        verdict,
+        confidence,
+        fingerprint?.fingerprint ?? null,
+        fingerprint?.paths ?? null,
+      ),
     );
   }
 
@@ -2370,13 +2427,9 @@ export class DrainCoordinator {
    * The fingerprint of the change a review judged, taken as its verdict is recorded. A Git read
    * that fails is logged and records none: the verdict still counts, and nothing halts.
    */
-  private async reviewFingerprint(taskFilePath: string): Promise<string | null> {
+  private async reviewFingerprint(taskFilePath: string): Promise<ReviewFingerprintDetail | null> {
     try {
-      const repoRoot = await findGitRoot(path.dirname(taskFilePath));
-      return await computeReviewFingerprint(repoRoot, {
-        taskFile: taskFilePath,
-        writeupFile: resolveCompanionWriteupPath(taskFilePath, repoRoot),
-      });
+      return await this.treeFingerprint(taskFilePath);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(
@@ -2384,6 +2437,110 @@ export class DrainCoordinator {
       );
       return null;
     }
+  }
+
+  /** The fingerprint of the tree that holds this report, as a review would record it. */
+  private async treeFingerprint(taskFilePath: string): Promise<ReviewFingerprintDetail> {
+    const repoRoot = await findGitRoot(path.dirname(taskFilePath));
+    return computeReviewFingerprintDetail(repoRoot, {
+      taskFile: taskFilePath,
+      writeupFile: resolveCompanionWriteupPath(taskFilePath, repoRoot),
+    });
+  }
+
+  /**
+   * What finalize compares the tree with: the newer of the queue item's newest promoting review
+   * and the newest approval of the task in this run that recorded a fingerprint. Null when neither
+   * holds a fingerprint (a review from before fingerprints, or one whose Git read failed), which
+   * finalizes as it always did.
+   */
+  private approvedFingerprint(
+    item: QueueItemRecord,
+  ): { fingerprint: string; paths: Record<string, string> | null; source: string } | null {
+    // Run records that cannot be read are logged and stand for none, as every record read does: a
+    // run whose records fail never wrote a fingerprint either, and finalizes as it always did.
+    let review: ExecutionRecord | null = null;
+    try {
+      review = new ExecutionStore(this.options.db.getDatabase()).latestPromotedReview(item.queueId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(
+        `[baymax] reviewed fingerprint could not be read (${item.queueId}): ${message}`,
+      );
+    }
+    const approval = [...this.resolutions]
+      .reverse()
+      .find(
+        (resolution) =>
+          resolution.action === 'approve' &&
+          resolution.taskId === item.id &&
+          resolution.fingerprint,
+      );
+    const reviewedAt = review ? (review.endedAt ?? review.startedAt) : null;
+    if (approval && (!reviewedAt || approval.timestamp >= reviewedAt)) {
+      return {
+        fingerprint: approval.fingerprint!,
+        paths: approval.fingerprintPaths ?? null,
+        source: 'the approval',
+      };
+    }
+    if (review?.reviewFingerprint) {
+      return {
+        fingerprint: review.reviewFingerprint,
+        paths: review.reviewFingerprintPaths,
+        source: 'the passing review',
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Before a finalize: the tree must be the one the passing review or the approval judged.
+   * Returns what changed, or null when finalize may go on. A finalize that commits no bundle has
+   * nothing to compare: one that resumes after its own recorded task commit (a failed push or
+   * Done step, a stop), and one that finds nothing at all to commit.
+   */
+  private async changedSinceReview(
+    item: QueueItemRecord,
+    taskFilePath: string,
+    repositoryPath: string,
+  ): Promise<{ paths: string[]; source: string; perPath: boolean } | null> {
+    const progress = this.finalizeProgress.get(repositoryPath);
+    if (progress?.taskFilePath === taskFilePath && progress.taskCommitSha) return null;
+    // Nothing at all differs from HEAD, the report included: the task commit was made without a
+    // record (a stop during a long commit hook, a commit published or amended by hand). Finalize
+    // has no bundle to commit and says so itself (NOTHING_TO_COMMIT). A tree where only the report
+    // or the writeup still differs, with the reviewed code gone, is still compared and halts.
+    if ((await this.dirtyPaths(repositoryPath)).size === 0) return null;
+    const approved = this.approvedFingerprint(item);
+    if (!approved) return null;
+    const current = await this.treeFingerprint(taskFilePath);
+    if (current.fingerprint === approved.fingerprint) return null;
+    return {
+      paths: changedFingerprintPaths(approved.paths, current.paths),
+      source: approved.source,
+      perPath: approved.paths !== null,
+    };
+  }
+
+  /** The halt message for a tree that changed after review, naming at most 20 paths. */
+  private changedSinceReviewMessage(
+    changed: { paths: string[]; source: string; perPath: boolean },
+    badgeWritten: boolean,
+  ): string {
+    const named = changed.paths.slice(0, 20).join(', ');
+    const more = changed.paths.length > 20 ? ` and ${changed.paths.length - 20} more` : '';
+    return (
+      `The tree changed after ${changed.source}, so it is not the change that passed: ` +
+      `${changed.paths.length > 0 ? `${named}${more}` : 'no path is named'}.` +
+      (changed.perPath
+        ? ''
+        : ' The review predates per-path digests, so every path of the current change is named.') +
+      ' Nothing was committed; ' +
+      (badgeWritten
+        ? 'the report is back In Review. Retry to review it again, or approve the tree as it stands.'
+        : 'the report could not be set back to In Review, so set it by hand before a retry, or approve the tree as it stands.')
+    );
   }
 
   /**

@@ -787,7 +787,10 @@ describe('serial drain coordinator API', () => {
         adapterFactory: (): HarnessAdapter => ({
           kind: 'codex',
           name: 'test reviewer',
-          async execute(prompt) {
+          async execute(prompt, cwd, options) {
+            // As every real adapter does: the execution row starts, so the review's verdict and
+            // fingerprint are recorded and finalize compares the tree with them.
+            options?.onInvocation?.({ command: 'codex', args: ['exec', prompt], cwd, env: {} });
             const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
             const writeups = path.join(root, 'docs', 'pr-writeups');
             await fs.mkdir(writeups, { recursive: true });
@@ -844,7 +847,7 @@ describe('serial drain coordinator API', () => {
       };
       const subjects = (repo: string) =>
         git(repo, ['log', '--format=%s', 'main']).toString().trim().split('\n');
-      return { root, remote, tasks, flag, start, subjects, haltSupervisor };
+      return { root, remote, tasks, flag, start, subjects, haltSupervisor, projectId };
     }
 
     it('pushes the existing task commit on the next run after a push failure', async () => {
@@ -966,6 +969,59 @@ describe('serial drain coordinator API', () => {
       expect(haltSupervisor.currentHalt?.reason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
       expect(subjects(remote)).toEqual(['initial']);
     }, 15_000);
+
+    it('resumes a recorded task commit without comparing again, though a bundle file changed during the halt (M9.2·2)', async () => {
+      const { root, remote, tasks, flag, start, subjects, haltSupervisor } = await publishing();
+      await hook(path.join(remote, 'hooks', 'pre-receive'), `[ -f "${flag}" ] && exit 1\nexit 0`);
+      await fs.writeFile(flag, '');
+      expect((await start()).final.state).toBe('halted');
+      expect(haltSupervisor.currentHalt?.reason).toBe('GIT_PUSH_FAILED');
+      // During the halt a file of the task's own bundle changes, so the tree is not clean.
+      await fs.appendFile(
+        path.join(root, 'docs', 'pr-writeups', 'A1-pr-writeup.html'),
+        '<p>note</p>',
+      );
+
+      await fs.rm(flag);
+      const resumed = await start();
+      // The recorded task commit is published, and the change after it is the bundle check's to
+      // refuse, not a reviewed change that differs: the report stays QA.
+      expect(subjects(remote)).toContain('task: Task A1');
+      expect(haltSupervisor.currentHalt?.reason).toBe('FOREIGN_GIT_CONFLICT');
+      expect(resumed.final.message).not.toContain('not the change that passed');
+      expect(
+        /<b>Status<\/b> <span class="badge[^"]*">([^<]*)/.exec(
+          await fs.readFile(path.join(tasks, 'A1.html'), 'utf8'),
+        )![1],
+      ).toBe('QA');
+    }, 30_000);
+
+    it('leaves a task commit made without a record to finalize, which finds nothing to commit (M9.2·2)', async () => {
+      const { root, remote, flag, start, projectId } = await publishing();
+      await hook(path.join(remote, 'hooks', 'pre-receive'), `[ -f "${flag}" ] && exit 1\nexit 0`);
+      await fs.writeFile(flag, '');
+      expect((await start()).final.state).toBe('halted');
+      // The task commit reaches origin by hand, and the run is abandoned with no record of it:
+      // the state a stop during a long commit hook leaves.
+      await fs.rm(flag);
+      git(root, ['push', '-q', 'origin', 'main']);
+      const aborted = await daemon!.app.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/run/resolve`,
+        payload: { action: 'abort' },
+      });
+      expect(aborted.statusCode).toBe(200);
+      const internals = coordinator as unknown as {
+        setFinalizeProgress(repositoryPath: string, progress: null): void;
+      };
+      internals.setFinalizeProgress(root, null);
+      internals.setFinalizeProgress(await fs.realpath(root), null);
+
+      const again = await start();
+      // Finalize's own halt, as before the comparison existed, and the published report untouched.
+      expect(again.final).toMatchObject({ state: 'halted', haltReason: 'NOTHING_TO_COMMIT' });
+      expect(git(root, ['status', '--porcelain']).toString()).toBe('');
+    }, 30_000);
 
     it('keeps the report in QA when the Done commit fails and retries only the Done step', async () => {
       const { root, remote, tasks, flag, start, subjects, haltSupervisor } = await publishing();

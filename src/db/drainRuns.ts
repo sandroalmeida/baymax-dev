@@ -13,6 +13,12 @@ export interface DrainRunResolution {
   /** The halt this action answered: its reason and when it was raised. */
   haltReason?: string;
   haltTimestamp?: string;
+  /**
+   * For an `approve`: the fingerprint of the tree as it stood when the operator approved it, and
+   * each path's digest. Finalize compares the tree with these, as it does with a review's.
+   */
+  fingerprint?: string;
+  fingerprintPaths?: Record<string, string>;
   timestamp: string;
 }
 

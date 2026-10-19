@@ -15,13 +15,74 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: the bytes that are committed are the bytes that passed review.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.2·2</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--warn">
+    <b>Shipped 2026-10-19 by owner instruction after the rework cap.</b> The drain-task-catalog run halted after three failed reviews (60, 85, 88). The owner asked for round 3&rsquo;s only blocker (a regression test for the recorded-commit skip) to be added and the task committed by hand; the test was added and shown to fail without the skip. This final state was not reviewed again.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/refuse-to-finalize-unreviewed-change-pr-writeup.html"><code>pr-writeups/refuse-to-finalize-unreviewed-change-pr-writeup.html</code></a>
+  </div>
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 88</b>
+    <ul>
+      <li>Round 1's fix has lost its regression test. The three resume cases that pinned the record skip in
+          <code>changedSinceReview</code> now also pass through round 2's clean-tree skip, because they resume with a
+          clean tree. With the record skip deleted, the whole suite stays green apart from the known failures and load
+          timeouts. The skip still matters when a file of the bundle is dirty after a recorded task commit, such as a line
+          added to the writeup during a push-failure halt. I reproduced that case. Without the skip, the retry publishes
+          the task commit, halts <code>REVIEWED_CHANGE_DIFFERS</code> saying nothing was committed, and writes
+          <code>In Review</code> into the published report. Add that case as a regression test, show that deleting the
+          skip turns it red, and correct the Test plan's round-1 row. No code change is needed.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 85</b>
+    <ul>
+      <li>The resume skip covers only a task commit Baymax recorded. Sometimes the task commit exists with no finalize
+          record: after a stop during a long commit hook (M6.2·3, still open), after a commit published by hand, or after
+          an amended commit whose record reconcile cleared. Finalize then has nothing to commit, but the check still runs
+          on the clean tree. It halts <code>REVIEWED_CHANGE_DIFFERS</code>, names the published paths as changed, and
+          writes <code>In Review</code> into the published report. <code>HEAD</code> halts <code>NOTHING_TO_COMMIT</code>
+          there instead. I reproduced both outcomes. Return no change when nothing in the tree differs from
+          <code>HEAD</code>, add a regression case, and correct the README's &ldquo;a stop&rdquo; sentence.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 60</b>
+    <ul>
+      <li>The finalize check also runs when finalize resumes after its own task commit: a failed push, a failed Done step,
+          a push made by hand, or a daemon stop. It blocks that resume. The bundle is already in <code>HEAD</code>, so the
+          clean tree differs from the reviewed change. The run halts <code>REVIEWED_CHANGE_DIFFERS</code> and writes
+          <code>In Review</code> into a report whose task commit is already published. Reproduced: three resume tests of
+          <code>serial-drain-coordinator-integration</code> fail on this tree once its fake reviewer starts an execution
+          row, and pass on <code>HEAD</code>. Skip the comparison when the finalize progress already holds this report's
+          task commit, and add a regression test with a review that records its execution.</li>
+      <li>The other half of the reference rule, where a newer passing review wins over an older approval, has no test. If
+          any approval always wins, every suite that drives approvals still passes. Add a drain case with an approval, a
+          later change, the halt, a retry, and a newer passing review that commits.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>Finalize checks the tree for forbidden files and commits what is there
@@ -52,18 +113,25 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">A tree changed after a passing review halts at finalize; the halt names the changed paths and no commit is made.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">An unchanged tree commits and pushes as today.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A task approved by the owner finalizes when the tree equals the approved one, and halts when it does not.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After the halt the report's badge is <code>In Review</code>; a retry dispatches review, and a new passing review lets finalize commit.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>REVIEWED_CHANGE_DIFFERS</code> can be approved as is from the halt modal; the approval records the tree's fingerprint, and a further change after the approval halts again.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">A promoted review with no fingerprint finalizes as today.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">An integration test drives a pass, a change and the halt against a disposable repository, and each new assertion is shown to fail under a mutation of the check (recorded in the PR writeup).</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A tree changed after a passing review halts at finalize; the halt names the changed paths and no commit is made.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">An unchanged tree commits and pushes as today.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A task approved by the owner finalizes when the tree equals the approved one, and halts when it does not.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After the halt the report's badge is <code>In Review</code>; a retry dispatches review, and a new passing review lets finalize commit.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>REVIEWED_CHANGE_DIFFERS</code> can be approved as is from the halt modal; the approval records the tree's fingerprint, and a further change after the approval halts again.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">A promoted review with no fingerprint finalizes as today.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">An integration test drives a pass, a change and the halt against a disposable repository, and each new assertion is shown to fail under a mutation of the check (recorded in the PR writeup).</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>M9.2·1 (Done). Its review finding — one digest cannot name the changed paths, and a null fingerprint is ambiguous — is resolved here by the per-path digests and the Constraint above.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the reviews of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/refuse-to-finalize-unreviewed-change-pr-writeup.html">PR writeup</a>.</p>
+  <ul>
+    <li><b>2026-10-19 · [SAME-CLASS] The comparison runs before finalize's own fetch, so an edit to a bundle file in the next seconds is committed unchecked.</b> <code>changedSinceReview</code> (<code>src/orchestrator/drainCoordinator.ts</code>) runs in the dispatch block, where the spec puts it; <code>finalize()</code> then fetches origin (<code>assertRemoteState</code>, up to 30 s), runs the bundle check and only then stages and commits. A format-on-save or hand edit to a file of the task's own bundle in that window is committed under the review's verdict (a new file outside the bundle is still refused as foreign). Running the comparison again inside <code>finalize()</code> just before <code>executeAtomicCommitAndPush</code> shrinks the window to milliseconds; closing it fully means comparing the staged blobs.</li>
+    <li><b>2026-10-19 · [ADJACENT] 15 of the 20 test files that inject <code>adapterFactory</code> use fakes that never call <code>options.onInvocation</code>.</b> Without it no execution row exists, so every check that reads execution records (failed-round counts, changed files, review fingerprints) is inactive in those suites (e.g. <code>test/halt-recovery-integration.test.ts</code>, <code>test/run-manager.test.ts</code>); that is how round 1's resume regression stayed green. A shared fake that calls <code>onInvocation</code> as real adapters do would close it. The publishing suite of <code>test/serial-drain-coordinator-integration.test.ts</code> was converted in this report.</li>
   </ul>
 
   <h2>Definition of done</h2>

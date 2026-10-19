@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Limit rework to the notes that ask for a change</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Limit rework to the notes that ask for a change</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.1-skill-updates-and-rework-scope/task-limit-rework-to-change-requests.html"><code>task-limit-rework-to-change-requests.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 2 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+54</span> / <span style="color:var(--bad)">−11</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The bundled <code>address-report-review</code> skill told rework to fix or rebut <em>every</em>
+       <code>review-note</code> (&ldquo;No note can go silent&rdquo;), which includes the out-of-scope
+       <code>FINDING:</code> notes and praise that <code>review-report</code> writes into the same writeup.
+       &sect;2 now names the four kinds of note and what rework does with each; &sect;1 and &sect;1b say a
+       finding or praise is not a thread to address and never counts as asking for a change; the guardrail
+       is narrowed to &ldquo;No blocker can go silent&rdquo; plus a new &ldquo;Never implement a
+       <code>FINDING:</code> note in rework.&rdquo; Only the bundled default changes — the live database
+       skill stays untouched (seeding is once-by-key). Look hardest at the &sect;1b interaction.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>A rework round read every note as a thread to close, so it could implement work the review had just
+        declared out of scope — widening the report past what the next review judges.</li>
+    <li>&sect;1b's &ldquo;no note asks for a change → stop&rdquo; rule had the same hole: a review whose only
+        change request was a <code>FINDING:</code> would not trigger the stop and would send rework into the
+        finding.</li>
+    <li>Fixing only the guardrail line would leave the intro, &sect;1, &sect;1b, the tally and the skill
+        description still saying &ldquo;every review note&rdquo;; all of them change together.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.1-skill-updates-and-rework-scope/task-limit-rework-to-change-requests.html"><code>task-limit-rework-to-change-requests.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>&sect;2 &ldquo;For each <code>review-note</code> in the writeup&rdquo;: fix or rebut.</li>
+        <li>Guardrail: &ldquo;Address every review note &hellip; No note can go silent.&rdquo;</li>
+        <li>Nothing distinguishes a blocker from a <code>FINDING:</code> or praise note.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>&sect;2 table: blocker → fix or rebuttal; nit / neutral question → reply, code only in scope;
+            finding → never implemented, neither edited nor answered; praise → nothing.</li>
+        <li>&sect;1 / &sect;1b: finding and praise are not threads and never count as asking for a change.</li>
+        <li>Guardrails: &ldquo;No blocker can go silent&rdquo; and &ldquo;Never implement a
+            <code>FINDING:</code> note in rework.&rdquo;</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+
+    <li>
+      <h3><span class="file">src/db/seeds/skillTexts/addressReportReview.ts</span></h3>
+      <p>The description, intro, &sect;1, &sect;1b, &sect;2, the tally line, the output contract and the
+         guardrails now treat the four note kinds differently. &sect;2's heading becomes &ldquo;Address each
+         review note by its kind&rdquo;; the existing fix / rebuttal HTML for answered notes is unchanged.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">89</span>  <span class="del">'### 2) Address every review note',</span>
+<span class="ln">90</span>  <span class="del">'For each `review-note` in the writeup:',</span>
+<span class="ln">91</span>  <span class="del">'- **If the feedback is valid** → implement the fix in the relevant file(s) in the working tree. Then append …',</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">89</span>  <span class="add">'### 2) Address each review note by its kind',</span>
+<span class="ln">90</span>  <span class="add">'The review writes four kinds of note into the writeup. Only a blocker must end in a fix or a rebuttal:',</span>
+<span class="ln">91</span>  <span class="add">'',</span>
+<span class="ln">92</span>  <span class="add">'| Kind | How to tell | What rework does |',</span>
+<span class="ln">93</span>  <span class="add">'|---|---|---|',</span>
+<span class="ln">94</span>  <span class="add">'| **Blocker** | `review-note--blocker` | Fix it, or reply with a specific technical rebuttal. Never leave it silent. |',</span>
+<span class="ln">95</span>  <span class="add">"| **Nit or neutral question** | `review-note--nit`, or the base `review-note` when its text does not start with `FINDING:` | Reply. Change code only when the change is inside the report's scope. |",</span>
+<span class="ln">96</span>  <span class="add">"| **Finding** | text starts with `FINDING:` | **Never implemented in rework.** It stays in the writeup exactly as written, for the owner to decide on; neither edit nor answer it. |",</span>
+<span class="ln">97</span>  <span class="add">'| **Praise** | `review-note--praise` | No reply, no change. |',</span>
+<span class="ln">98</span>  <span class="add">'',</span>
+<span class="ln">99</span>  <span class="add">'A finding is out-of-scope work the review chose to record rather than block on. …',</span>
+<span class="ln">100</span> <span class="add">'',</span>
+<span class="ln">101</span> <span class="add">'For each blocker, nit and neutral question:',</span>
+<span class="ln">102</span> <span class="add">"- **If the feedback is valid** → implement the fix in the relevant file(s) in the working tree — for a nit or a question, only when the change is inside the report's scope; otherwise reply without a change. Then append …",</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/skillTexts/addressReportReview.ts:96</span></div>
+        <p>The Finding row tells rework something that is not true when rework reads it: &ldquo;It is already
+           recorded in the report's Findings section and the milestone's <code>notes.md</code>.&rdquo; At rework time a
+           <code>FINDING:</code> note exists only in the writeup, in every flow I could find. (1) The drain skills record
+           findings only after Finalize, &ldquo;with the tree clean&rdquo; (<code>drain-single-task</code>: &ldquo;After
+           Finalize: record findings&rdquo;; <code>drain-task-catalog</code>: &ldquo;Between iterations: record
+           findings&rdquo;). Finalize follows a passing review, so it comes after every rework round. (2) Baymax's own
+           finalize (<code>src/orchestrator/phases/finalize.ts</code>, <code>src/orchestrator/doneMutator.ts</code>)
+           records no findings, and no file in <code>src/</code> writes a <code>notes.md</code> or a Findings section.
+           The UI reads findings straight from the writeup (<code>extractReviewComments</code>,
+           <code>src/catalog/reviewParser.ts</code>). (3) <code>docs/tasks/m9/notes.md</code> does not exist, and
+           existing Findings sections were written when their reports reached Done. M8.5&middot;1's arrived in the same
+           commit as its Done status (<code>4a4d486</code>, &ldquo;done, with findings&rdquo;).
+           The rule is right, but the reason given for it is false. That matters because &sect;1 has rework read the
+           report end to end. An agent that finds no Findings section has to make sense of the false premise, and the
+           easy ways to do that are to record the finding itself or to stop trusting the rule. Both are the out-of-round
+           work this report exists to stop. The sentence would also go into the live database in the M9 follow-up and
+           from there into every harness. <b>Required change:</b> replace the clause with one that holds in every flow,
+           for example &ldquo;It stays in the writeup exactly as written, for the owner to decide on; neither edit nor
+           answer it.&rdquo; The sentence comes from the report's Details, but no acceptance criterion depends on it, and
+           the test pins only the row's prefix (<code>test/skill-seeds.test.ts:163</code>), so the fix stays inside every
+           criterion. Note the deviation from the Details wording in this writeup, and consider correcting that Details
+           bullet so the spec and the shipped text agree.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The Finding row in <code>src/db/seeds/skillTexts/addressReportReview.ts</code> (line 96) now reads &ldquo;<b>Never implemented in rework.</b> It stays in the writeup exactly as written, for the owner to decide on; neither edit nor answer it.&rdquo; &mdash; no claim about where else a finding is recorded. <code>test/skill-seeds.test.ts:163</code> now pins the whole row, so the false clause cannot return unnoticed (mutation-checked: changing &ldquo;for the owner to decide on&rdquo; fails line 163). This deviates from the report's original Details wording; the Details bullet for <b>Finding</b> in the report is corrected to match the shipped text.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/skillTexts/addressReportReview.ts:95</span></div>
+        <p>Optional: two wording gaps in &sect;2. (1) The &ldquo;Nit or neutral question&rdquo; row is identified by
+           &ldquo;<code>review-note--nit</code>, or the base <code>review-note</code>&rdquo;. Every finding the review
+           writes is a base <code>review-note</code> (review-report &sect;2b: &ldquo;A <code>review-note</code> under
+           General comments whose text starts with <code>FINDING:</code>&rdquo;), so each finding matches two rows that
+           ask for opposite handling: reply, or no answer. &sect;1, &sect;1b and the guardrail settle it, but the table is
+           where the kinds are defined. &ldquo;the base <code>review-note</code>, unless its text starts with
+           <code>FINDING:</code>&rdquo; would make the rows a partition. (2) Line 102's &ldquo;If the feedback is valid
+           &rarr; implement the fix&rdquo; now covers nits too (line 101). For a valid nit outside the report's scope it
+           contradicts the row's &ldquo;Change code only when the change is inside the report's scope&rdquo;. Qualify the
+           bullet, for example &ldquo;for a nit or a question, only inside the report's scope; otherwise reply without a
+           change&rdquo;.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Both fixed, inside scope. (1) The nit row now identifies &ldquo;the base <code>review-note</code> when its text does not start with <code>FINDING:</code>&rdquo;, so the four rows partition the notes. (2) Line 102 now reads &ldquo;implement the fix &hellip; &mdash; for a nit or a question, only when the change is inside the report's scope; otherwise reply without a change.&rdquo; Both phrases are asserted (lines 160 and 167) and mutation-checked.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/skillTexts/addressReportReview.ts:102</span></div>
+        <p>Round 2. The round-1 fix on this line is missing from the <b>Pending live database follow-up</b> list below, so
+           that list no longer names every instruction change. The seed diff has eight changed hunks (lines 6, 24, 69, 79,
+           89&ndash;102, 115, 164 and 175&ndash;176). The list covers seven of them in full and the &sect;2 hunk only in part.
+           It stops at &ldquo;For each blocker, nit and neutral question:&rdquo; (line 101) and leaves out the qualifier
+           round 1 added to the next bullet: &ldquo;&mdash; for a nit or a question, only when the change is inside the
+           report's scope; otherwise reply without a change.&rdquo; Acceptance criterion 5 is ticked on this list, and the
+           report's Details make this writeup the record of the pending changes (&ldquo;Document the affected keys and
+           instruction changes in the PR writeup&rdquo;). If the M9 follow-up applies the list as written, the live skill
+           keeps the old bullet, &ldquo;If the feedback is valid &rarr; implement the fix&rdquo;, for nits too. That is the
+           contradiction round 1's nit closed: a valid nit outside the report's scope gets implemented, and after Align it
+           would reach every harness. <b>Required change:</b> add the line-102 qualifier to the &ldquo;Instruction
+           changes&rdquo; item. Also name &sect;2's lead-in sentence on its own (line 90, &ldquo;The review writes four kinds
+           of note &hellip; Only a blocker must end in a fix or a rebuttal&rdquo;) instead of leaving it inside
+           &ldquo;four-kind table&rdquo;, so every changed line in &sect;2 is named. This is a writeup-only fix; the code and
+           the test need no change.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed in the writeup. The &ldquo;Instruction changes&rdquo; item of <b>Pending live database follow-up</b> is now a numbered list of all thirteen changed places across the eight hunks (lines 6, 24, 69, 79, 89&ndash;102, 115, 164, 175&ndash;176), checked against <code>git diff -U0 HEAD</code>. It names the line-102 qualifier and &sect;2's lead-in sentence (line 90) on their own lines. No code or test change.</p>
+        </div>
+      </div>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">164</span>  <span class="del">'- **Address every review note** — fix or post a specific technical rebuttal as an `rn-reply`. No note can go silent.',</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">175</span>  <span class="add">'- **Address every blocker** — fix or post a specific technical rebuttal as an `rn-reply`. No blocker can go silent, and every nit and neutral question gets a reply.',</span>
+<span class="ln">176</span>  <span class="add">'- **Never implement a `FINDING:` note in rework.** Findings and praise get no reply and no change (§2).',</span></code></pre>
+        </div>
+      </div>
+    </li>
+
+    <li>
+      <h3><span class="file">test/skill-seeds.test.ts</span></h3>
+      <p>New test &ldquo;limits rework to the review notes that ask for a change (#M9.1·2)&rdquo; reads the seeded
+         body from an in-memory database and asserts each of the four table rows, the &sect;1b exclusion,
+         that &ldquo;No note can go silent&rdquo; is gone, and both new guardrails. The existing &sect;1b
+         ordering test now points at the renamed &sect;2 heading.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-seeds.test.ts:153</span></div>
+        <p>The assertions are scoped to their own sections through <code>section()</code>, so they pin where each rule
+           lives, not only that its words exist somewhere. I reproduced the mutation check on a scratch copy of the
+           working tree with nine single edits. Each turned the new test red at its own assertion (lines 157, 160, 163,
+           166, 168, 173, 174 and 175), including moving the &sect;1b sentence into &sect;1, which fails line 168. The seed
+           was restored byte-identical after each edit.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks &mdash; kept as is.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-seeds.test.ts:174</span></div>
+        <p>Optional: the test plan's mutation row says &ldquo;seven new assertions&rdquo;, but the test adds eight
+           <code>expect</code> calls. The &ldquo;guardrail reverted to No note can go silent&rdquo; mutation fails line 173
+           (<code>not.toContain</code>) first, so line 174 (<code>No blocker can go silent</code>) never ran in it and was
+           not shown red on its own. It does bite: changing the phrase to &ldquo;No blocker may stay silent&rdquo; fails
+           line 174. Correct the row to eight assertions and add that mutation, so the record matches acceptance
+           criterion 7.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The test now has nine assertions (two added this round), and the test-plan row lists nine single mutations, each red at its own line, including &ldquo;No blocker may stay silent&rdquo; failing line 178 on its own.</p>
+        </div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① &sect;1b and findings</h3>
+      <p>&sect;1b now discounts findings and praise before asking &ldquo;does any note ask for a change?&rdquo;.
+         A review that fails with only a <code>FINDING:</code> as its change request now hits the
+         <code>needs_owner_decision</code> stop instead of rework implementing the finding. That is the intended
+         outcome: such a review blocked on something out of scope.</p>
+    </div>
+    <div class="card">
+      <h3>② Live database untouched</h3>
+      <p><code>seedDefaultSkills</code> (<code>src/db/seeds/skills.ts</code>) seeds once by key, so an existing
+         database keeps its stored <code>address-report-review</code>. No migration, no startup sync, no Align,
+         no write to any agent skill folder. <code>reviewReport.ts</code> &sect;2b is unchanged: it already says
+         a finding is for the human to decide from the note alone.</p>
+    </div>
+  </div>
+
+  <h2>Pending live database follow-up</h2>
+  <div class="callout callout--warn">
+    <b>Deferred until all eight active M9 reports are Done</b>
+    <ul>
+      <li><b>Key:</b> <code>address-report-review</code> (only this key; <code>review-report</code> unchanged by this report).</li>
+      <li><b>Instruction changes</b> — every changed hunk of <code>src/db/seeds/skillTexts/addressReportReview.ts</code>, by working-tree line:
+        <ol>
+          <li>Line 6, description: &ldquo;answers every blocker, nit and question in the writeup (a blocker with a fix or a technical rebuttal) while leaving <code>FINDING:</code> notes and praise alone&rdquo;.</li>
+          <li>Line 24, Overview: &ldquo;address each review note that asks for an answer, by its kind (&sect;2), reply in the writeup&rdquo;.</li>
+          <li>Line 69, &sect;1 second bullet: blockers, nits and neutral questions are threads to address; a <code>FINDING:</code> note and a <code>review-note--praise</code> are not.</li>
+          <li>Line 79, &sect;1b first paragraph: &ldquo;A <code>FINDING:</code> note and a <code>review-note--praise</code> never count as asking for a change &hellip; If <b>none</b> of the rest does&rdquo;.</li>
+          <li>Line 89, &sect;2 heading: &ldquo;### 2) Address each review note by its kind&rdquo;.</li>
+          <li>Line 90, &sect;2 lead-in: &ldquo;The review writes four kinds of note into the writeup. Only a blocker must end in a fix or a rebuttal:&rdquo;.</li>
+          <li>Lines 92&ndash;97, the four-kind table (blocker; nit or neutral question, identified as <code>review-note--nit</code> or the base <code>review-note</code> when its text does not start with <code>FINDING:</code>; finding, &ldquo;Never implemented in rework. It stays in the writeup exactly as written, for the owner to decide on; neither edit nor answer it.&rdquo;; praise).</li>
+          <li>Line 99, the finding rationale paragraph.</li>
+          <li>Line 101, &ldquo;For each blocker, nit and neutral question:&rdquo; (replaces &ldquo;For each <code>review-note</code> in the writeup:&rdquo;).</li>
+          <li>Line 102, the qualifier on &ldquo;If the feedback is valid &rarr; implement the fix in the relevant file(s) in the working tree&rdquo;: &ldquo;&mdash; for a nit or a question, only when the change is inside the report's scope; otherwise reply without a change.&rdquo;</li>
+          <li>Line 115, tally line: &ldquo;Findings and praise are not in it.&rdquo;</li>
+          <li>Line 164, output contract: &ldquo;(findings and praise not counted)&rdquo;.</li>
+          <li>Lines 175&ndash;176, guardrails: &ldquo;Address every blocker &hellip; No blocker can go silent, and every nit and neutral question gets a reply.&rdquo; and the new &ldquo;Never implement a <code>FINDING:</code> note in rework. Findings and praise get no reply and no change (&sect;2).&rdquo;</li>
+        </ol>
+        The authoritative text is the seed file itself; this list names where each change sits so the follow-up can merge them one by one.</li>
+      <li><b>How:</b> after the whole list is Done, merge these with the accumulated M9 changes for the same key and the
+          then-current live skill, preserving unrelated owner edits; save through the existing versioned skill API;
+          verify the saved instructions through the API and record the returned key and version in the final
+          handoff. Harness alignment stays the owner's manual action through the application.</li>
+    </ul>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Four kinds named with their handling</td><td>New test asserts each table row in &sect;2.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>FINDING:</code> never implemented</td><td>Finding row and new guardrail asserted.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>&ldquo;No note can go silent&rdquo; narrowed</td><td>Old phrase absent from the body; &ldquo;No blocker can go silent&rdquo; in Guardrails.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>&sect;1b excludes findings and praise</td><td>Sentence asserted inside the &sect;1b section.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check (9 mutations, round 2)</td><td>The new test has nine <code>expect</code> calls. Each asserted phrase was edited in the seed on its own and the test went <b>red at that assertion's own line</b>: blocker row (157), nit row's &ldquo;when its text does not start with&rdquo; (160), finding row's &ldquo;for the owner to decide on&rdquo; (163), nit qualifier on &ldquo;If the feedback is valid&rdquo; (167), praise row (170), &sect;1b exclusion (172), guardrail reverted to &ldquo;No note can go silent&rdquo; (177, the <code>not.toContain</code>), &ldquo;No blocker can go silent&rdquo; changed to &ldquo;No blocker may stay silent&rdquo; (178), finding guardrail (179). After each edit the seed was restored from a saved copy (<code>cmp</code> byte-identical) and the suite was green, 11/11.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Isolation</td><td>Validated only through the in-memory database seeded in the test; the live database and agent skill folders were not touched.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>typecheck, lint, format and build pass. Tests: 2561 passed, 8 failed, all in <code>test/run-manager.test.ts</code> (7) and <code>test/project-run-controls.test.ts</code> (1), none touching skill texts. The same failure reproduces on clean <code>HEAD</code> with this change stashed (<code>git stash -u</code>, run, pop). Cause, read from the halted run's status: <code>HARNESS_EXECUTION_FAILED</code>, &ldquo;Claude subscription authentication preflight failed&rdquo; (<code>src/supervisor/claudeConnections.ts:357</code>) &mdash; those tests replace the harness adapter but the coordinator still runs the real <code>claude auth status</code> preflight, so they depend on the host's Claude sign-in in the environment running them. Pre-existing and environmental; not caused by this change.</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+      <tr><td><code>test/skill-seeds.test.ts</code></td><td>11/11, including the new test.</td><td><span class="badge badge--good">Pass</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-19 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>Round 3. The round-2 blocker is fixed. The <b>Pending live database follow-up</b> list now names every changed
+       place in the seed: thirteen places across the eight hunks of <code>git diff -U0 HEAD</code>. They include the
+       line-102 qualifier and the line-90 lead-in, and every quoted phrase matches the seed. All seven acceptance
+       criteria hold on disk, each checked again. Local CI: typecheck, lint, format and build pass, and 2561 tests pass.
+       The 8 failures are the known environmental ones. The same 8, by name and line, fail on a clean <code>HEAD</code>
+       copy. On a scratch copy, 12 of 12 mutations went red at the expected line. The live database and both harness
+       copies are unchanged. One optional README nit and one <code>[ADJACENT]</code> finding are under General
+       comments. I put this section's callouts in newest-first order, the convention of the other multi-round writeups
+       and the order Baymax's history parser reads (see the finding); their text is unchanged.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19 (round 2)</b>
+    <p>Writeup-only fix applied; replies inline above. Ready for re-review. 1 note fixed (the round-2 blocker); 1 responded without change (the round-2 verification note).</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 87 — Changes requested</b>
+    <p>Blocking finding inline above; the verification record is under General comments. Report returned to In progress.</p>
+    <p>Round 2. One blocker: the <b>Pending live database follow-up</b> list leaves out the round-1 instruction change at
+       <code>src/db/seeds/skillTexts/addressReportReview.ts:102</code>, so acceptance criterion 5's record is incomplete.
+       It is a writeup-only fix. The round-1 blocker and all three nits are fixed and verified. Criteria 1&ndash;4, 6 and 7
+       are met and checked independently. Local CI: typecheck, lint, format and build pass, and 2561 tests pass. The 8
+       failures are the known environmental ones, reproduced by name on a clean HEAD copy. All 11 mutations went red at the
+       expected line. The live database and both harness copies are unchanged. The round-1 <code>FINDING:</code> notes stay
+       as they are; this round records no new finding.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. 3 notes fixed (blocker, two nits); 4 responded without change (praise and three general notes, including both <code>FINDING:</code> notes, recorded only).</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 82 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p>One blocker: the Finding row's claim that a finding is already recorded
+       (<code>src/db/seeds/skillTexts/addressReportReview.ts:96</code>). The three nits are optional. The two
+       <code>FINDING:</code> notes below are out of scope for this report. Do not implement them in this rework: the live
+       rework skill still says every note gets an answer, and a one-line acknowledgement is enough. Every acceptance
+       criterion is met in the code, and the live database and harness copies are untouched.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-19 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Assumption, CI and isolation. <code>npm run ci</code> ran in full on the working tree. Typecheck, lint, format
+       and build passed. Tests: 2560 passed, 9 failed, 4 skipped. Eight failures are the ones the test plan names
+       (<code>test/run-manager.test.ts</code> 7, <code>test/project-run-controls.test.ts</code> 1). The same eight fail
+       on a clean <code>git archive HEAD</code> copy. A probe there read the halted run as
+       <code>HARNESS_EXECUTION_FAILED</code>, &ldquo;Claude subscription authentication preflight failed&rdquo;, with no
+       task and no phase started, and <code>claude auth status --json</code> reports <code>loggedIn: false</code> in
+       this review's environment. The ninth, &ldquo;checks unavailable refine local models before a new task
+       starts&rdquo; (<code>test/serial-drain-coordinator-integration.test.ts</code>), timed out at its 5 s limit under
+       full-suite load. That file passes alone (35/35), and the case takes 0.42&ndash;0.47 s. None of the nine can see
+       this change: the first two files reference no skill and halt before any phase, and every test that reads the
+       seeded <code>address-report-review</code> passed. So I scored the review instead of stopping under &sect;2c,
+       because the checks that bear on this change ran and could fail. Isolation, checked read-only: the live
+       <code>~/.baymax/baymax.db</code> still holds <code>address-report-review</code> at version 1 with the old rule, and
+       both installed copies (<code>~/.claude/skills</code>, <code>~/.codex/skills</code>) are unchanged since 2026-10-15.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; no change. The same eight pre-existing failures reproduced in this round's self-check.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [ADJACENT] Eight tests in <code>test/run-manager.test.ts</code> and
+       <code>test/project-run-controls.test.ts</code> depend on the host's real Claude sign-in, so <code>npm run ci</code>
+       is red on clean <code>main</code> wherever Claude is not signed in.</p>
+    <p>Both files build their daemon with <code>createDaemonServer</code>, which gives every coordinator a real
+       <code>ClaudeConnectionRegistry</code> (<code>src/server/app.ts</code>). Their <code>coordinatorOptions</code>
+       replace the adapter, the finalize step and the skill check, but not that registry, and they inject no
+       <code>authRunner</code>, though four other test files do (<code>test/claude-connections.test.ts</code>,
+       <code>test/model-updates.test.ts</code>, <code>test/native-model-discovery.test.ts</code>,
+       <code>test/reference-repositories.test.ts</code>). So for the seeded pipeline's Claude stages
+       (<code>src/db/seeds/pipelines.ts</code>), <code>ClaudeConnectionRegistry.prepare</code>
+       (<code>src/supervisor/claudeConnections.ts</code>) runs the real <code>claude auth status --json</code>. Where
+       that reports no subscription login, as in this review's environment, every run halts as
+       <code>HARNESS_EXECUTION_FAILED</code> before its first task: seven tests time out at 30 s, and the eighth sees
+       <code>halted</code> instead of <code>completed</code>. It reproduces on a clean <code>git archive HEAD</code> copy.
+       Every review in the drain has to triage the same eight failures, and a real regression in those two files would
+       hide among them. A related but different case is already recorded for
+       <code>test/model-verification.test.ts</code> (M10.2&middot;1 Findings, <code>docs/tasks/m10/notes.md</code>).
+       A test-only fix: pass <code>claudeConnections: null</code>, which the coordinator already treats as
+       &ldquo;no preflight&rdquo; (<code>src/orchestrator/drainCoordinator.ts</code>), or a registry with a stub
+       <code>authRunner</code>, in both files' <code>coordinatorOptions</code>. Not part of this report; record only.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged: recorded only, not implemented in this rework (out of scope).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [ADJACENT] A second case in <code>test/serial-drain-coordinator-integration.test.ts</code>,
+       &ldquo;checks unavailable refine local models before a new task starts&rdquo;, can time out under full-suite
+       load.</p>
+    <p>The <code>it.each</code> at line 223 runs under Vitest's default 5 s <code>testTimeout</code>. Alone the four
+       cases take 0.30&ndash;0.47 s (two runs), but in this review's full <code>npm run ci</code> the first one
+       (<code>refine</code>) timed out, reported at 6.78 s (1 of 1 full runs), and turned the suite red with a ninth
+       failure. The same file's 15 s case, &ldquo;keeps a file a harness phase writes in its task's bundle, declared or
+       not&rdquo;, is already recorded as load-sensitive (M10.2&middot;3 Findings, <code>docs/tasks/m10/notes.md</code>).
+       Raising that limit does not cover this one, so a deflake of the file should take both. Not part of this report;
+       record only.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged: recorded only, not implemented in this rework (out of scope).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Round 2: verification record and assumptions. (1) <b>Local CI.</b> <code>npm run ci</code> ran on the working
+       tree. Typecheck, lint, format and build passed. Tests: 2561 passed, 8 failed, 4 skipped. The 8 are the
+       environmental failures recorded in round 1 (<code>test/run-manager.test.ts</code> 7,
+       <code>test/project-run-controls.test.ts</code> 1). The same 8 test names fail on a clean <code>git archive
+       HEAD</code> copy (8 failed, 9 passed), and <code>claude auth status --json</code> reports <code>loggedIn:
+       false</code> here. I scored them as pre-existing rather than stopping under &sect;2c, and did not record them
+       again. Round 1's load timeout did not recur. Assumption: CI ran on Node v25.2.1, not the <code>.nvmrc</code> pin
+       of 22. Switching would mean an <code>npm rebuild better-sqlite3</code> in the shared <code>node_modules</code>,
+       and this diff is a string constant plus a test, which the Node version cannot change. (2) <b>Mutation check,
+       reproduced.</b> On a scratch copy, each of the nine mutations in the test plan went red at its own line (157,
+       160, 163, 167, 170, 172, 177, 178 and 179). Two placement mutations went red too: the &sect;1b sentence moved
+       into &sect;1 fails line 172, and the Finding row moved into Guardrails fails line 163. After each one the seed was
+       restored byte-identical, and the restored copy passes 11/11. (3) <b>Round-1 fixes.</b> The Finding row no longer
+       claims the finding is recorded elsewhere. The four rows now partition the notes. The line-102 qualifier is in
+       place, and the report's Details bullet matches the shipped text. (4) <b>Isolation, checked read-only.</b> The live
+       <code>~/.baymax/baymax.db</code> holds <code>address-report-review</code> at version 1 with the old rule (one
+       version row, hash <code>1562b35c&hellip;</code>). That hash matches the trailer of both installed copies, which
+       have not changed since 2026-10-15. The start gate (<code>src/skills/startCheck.ts</code>) reads the stored skill,
+       and startup seeding is once-by-key, so a daemon restart picks up nothing early. (5) <b>No new findings.</b> A finding
+       note that rework leaves unanswered keeps its <code>finding</code> type in
+       <code>src/catalog/reviewParser.ts</code>, and the review drawer lists general notes with their tag whether or not
+       they are resolved, so the new rule loses nothing in the UI.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged; no change.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Optional, round 3. <code>README.md:359</code> sums up what the seeded skill text adds for unattended runs:
+       &ldquo;a reviewer whose required check cannot run because of the environment stops without scoring, and a rework
+       agent stops when no review note asks for a code change.&rdquo; It does not mention the limit this report adds to
+       the built-in rework skill. Rework never implements a <code>FINDING:</code> note, and a finding or praise never
+       counts as a change request for that stop. One clause would keep the summary whole, for example &ldquo;&hellip; and
+       a rework agent stops when no review note asks for a code change, never counting a <code>FINDING:</code> note or
+       praise as one and never implementing a finding.&rdquo; The sentence describes the seeded text, so the clause
+       would be true now, before the deferred live-database follow-up. The README is not wrong as it stands, so this
+       does not block.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>FINDING: [ADJACENT] Neither phase skill says where a later round's callout goes in the writeup's Review section.
+       When rounds are appended oldest-first, Baymax's review-history summary reports the first round's verdict as the
+       latest.</p>
+    <p>Since ADHOC&middot;8 (<code>docs/tasks/task-correct-review-history-summary-ordering.html</code>),
+       <code>parseReviewHistoryFromHtml</code> has read same-date verdicts newest-first, in source order
+       (<code>src/catalog/reviewParser.ts:317</code>&ndash;325). The skill texts never state that order for the
+       writeup. <code>review-report</code> says only to &ldquo;replace the <code>Awaiting review.</code> callout in the
+       Review section&rdquo; (<code>src/db/seeds/skillTexts/reviewReport.ts:157</code>), and
+       <code>address-report-review</code> &sect;4 says only &ldquo;in the <b>Review</b> section&rdquo;
+       (<code>src/db/seeds/skillTexts/addressReportReview.ts:135</code>). The report is safe, because its callout goes
+       &ldquo;near the top&rdquo;, and the finalize gate (<code>evaluateReportReviewGate</code>) reads the report. I
+       measured the effect with the built parser. Of the 47 writeups in <code>docs/pr-writeups</code> with two or more
+       scored verdicts, 42 are newest-first and 2 are undetermined (both scores passing). The other 3 are oldest-first,
+       and each parses as &ldquo;Changes requested&rdquo; with its first round's confidence although its task passed:
+       <code>amend-vision-and-architecture-docs</code> (74), <code>refuse-to-start-on-skill-drift</code> (85) and this
+       writeup (82, until I reordered it this round). That summary feeds the review drawer's confidence badge
+       (<code>src/server/routes/tasks.ts:215</code>, <code>ui/src/components/ReviewHistoryDrawer.tsx:309</code>). It
+       also feeds the confidence and verdict that the review phase reports on its rework path
+       (<code>src/orchestrator/phases/review.ts:186</code>&ndash;187). One clause in each skill would close it: put
+       the new callout first in the Review section, above earlier rounds. Both keys already have M9 changes pending
+       for the live-database follow-up, and <code>task-report-each-acceptance-criterion-separately.html</code> (M9.4)
+       already changes the callouts <code>review-report</code> writes, so the clause could ride with either.
+       Reordering the two shipped writeups is optional. Not part of this report; record only.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Round 3: verification record and assumptions. (1) <b>Round-2 blocker.</b> <code>git diff -U0 HEAD</code> on
+       the seed shows eight hunks: lines 6, 24, 69, 79, 89&ndash;102, 115, 164 and 175&ndash;176. The follow-up list
+       names all eight in thirteen numbered places, and each quoted phrase matches the seed. That includes the line-102
+       qualifier (item 10) and the line-90 lead-in (item 6). The header's 2 files and +54 / &minus;11 match
+       <code>git diff --numstat</code>. (2) <b>Code unchanged since round 2.</b> The seed and the test were last
+       written at 12:10 and 12:09. That is before the round-2 rework edited the writeup and the report at 12:38. Every
+       line round 2 cites still matches. SHA-256: seed <code>1b53247e&hellip;</code>, test <code>e5ce30ad&hellip;</code>.
+       The report's criteria text differs from <code>HEAD</code> only in the ticks. The only spec edit is the Details
+       <b>Finding</b> bullet that round 1 asked for. (3) <b>Local CI.</b> <code>npm run ci</code> ran on the working
+       tree. Typecheck, lint, format and build pass. Tests: 2561 passed, 8 failed, 4 skipped, in 165 files. The 8 are
+       the environmental failures recorded in round 1. In <code>test/run-manager.test.ts</code>, 7 time out at 30 s.
+       In <code>test/project-run-controls.test.ts</code>, 1 sees <code>halted</code> where it expects
+       <code>completed</code>. On a clean <code>git archive HEAD</code> copy, the same two files fail the same 8 tests at
+       the same lines (8 failed, 9 passed). <code>claude auth status --json</code> reports <code>loggedIn: false</code>
+       here, and neither file references a skill text. Not recorded again. <code>test/skill-seeds.test.ts</code> passes
+       11/11 on the working tree. (4) <b>Mutation check, reproduced</b> on a scratch copy. Each of the nine edits in the
+       test plan turned only the new test red, at its own line: 157, 160, 163, 167, 170, 172, 177, 178 and 179. Three
+       more edits did too: the &sect;1b sentence moved into &sect;1 (172), the Finding row moved into Guardrails (163),
+       and the finding guardrail deleted (179). Removing the &sect;1 sentence or the tally sentence left the suite green,
+       as expected, since no criterion pins them. The seed was restored byte-identical after each edit. (5)
+       <b>Isolation, read-only.</b> I queried a scratch copy of the live <code>~/.baymax/baymax.db</code> and its WAL and
+       never opened the original. <code>address-report-review</code> is at version 1: one version row, hash
+       <code>1562b35c&hellip;</code>, with the old rule and without the new one. Both installed copies
+       (<code>~/.claude/skills</code>, <code>~/.codex/skills</code>) carry that marker and are dated 2026-10-15. Seeding
+       is once by key (<code>src/db/seeds/skills.ts:50</code>). (6) <b>Risk checks.</b> Align writes the longer
+       description, now 560 characters, as a JSON-quoted YAML string (<code>src/skills/render.ts:118</code>), so the colon
+       it now holds cannot break the front matter. The 60-character Codex short description is unchanged.
+       No code gates on a note being resolved, and <code>src/catalog/reviewParser.ts</code> keeps an unanswered finding
+       typed <code>finding</code>. (7) <b>Assumptions.</b> As in round 2, CI ran on Node v25.2.1, not the
+       <code>.nvmrc</code> pin of 22. Switching would mean rebuilding <code>better-sqlite3</code> in the shared
+       <code>node_modules</code>, and this diff is a string constant plus a test. Another project's test suite was
+       loading the machine during the run, and no load timeout appeared. I reordered the Review section's five
+       callouts newest-first, with their text unchanged (the same lines in a different order), so that the parser reads
+       this round as the latest. One new finding, recorded above.</p>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The live skill update is the deferred M9 follow-up above.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-19</span>
+  </footer>
+</main>
+</body>
+</html>

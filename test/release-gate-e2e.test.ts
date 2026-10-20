@@ -15,6 +15,7 @@ import { buildClarificationMessage } from '../src/orchestrator/clarification.js'
 import { OPERATOR_NOTE_LABEL } from '../src/orchestrator/phases/operatorNote.js';
 import {
   OUTCOME_INSTRUCTION,
+  REVIEW_OUTCOME_INSTRUCTION,
   OUTCOME_REPORT_SCHEMA,
   OUTCOME_SCHEMA_FILE,
 } from '../src/orchestrator/outcomeReport.js';
@@ -1683,7 +1684,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         ]);
         const reviewCall = (await calls(controlDir))[2]!;
         expect(reviewCall.at(-1)).toBe(
-          `/${SKILL} ${path.join(root, 'docs', 'tasks', REPORT)}\n\n${OUTCOME_INSTRUCTION}`,
+          `/${SKILL} ${path.join(root, 'docs', 'tasks', REPORT)}\n\n${REVIEW_OUTCOME_INSTRUCTION}`,
         );
 
         // The skill is saved again while the run goes on: the next execution records the new version.
@@ -2223,7 +2224,10 @@ describe('release gate: a disposable end-to-end drain', () => {
         const call = invoked[before]!;
         expect(call[0]).toBe(cli);
         expect(call.at(-1)).toBe(
-          `${command} ${reportFile(root)}\n\n${OPERATOR_NOTE_LABEL} ${NOTE}\n\n${OUTCOME_INSTRUCTION}`,
+          // A review is asked with its own instruction (M9.3·2).
+          `${command} ${reportFile(root)}\n\n${OPERATOR_NOTE_LABEL} ${NOTE}\n\n${
+            phase === 'review' ? REVIEW_OUTCOME_INSTRUCTION : OUTCOME_INSTRUCTION
+          }`,
         );
         // A new session: nothing is resumed.
         expect(await resumes(controlDir)).toEqual([]);

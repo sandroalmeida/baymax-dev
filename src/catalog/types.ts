@@ -234,6 +234,24 @@ export interface ReviewRound {
    * `could-not-run`), from its execution record; absent when none recorded it.
    */
   verification?: string;
+  /**
+   * The review's verdict on each acceptance criterion of the report, in its order, read from the
+   * round's own callout (`ul.review-criteria`). Absent for a round written without them.
+   */
+  criteria?: ReviewCriterion[];
+  /** Work in the change the report did not ask for (`ul.review-unrequested`); absent likewise. */
+  unrequested?: string[];
+}
+
+export type CriterionVerdict = 'met' | 'partly-met' | 'not-met';
+
+export interface ReviewCriterion {
+  /** The criterion as the review quoted it. */
+  text: string;
+  /** Read as `not-met` when the callout gives any other value: an unreadable verdict is no pass. */
+  verdict: CriterionVerdict;
+  /** What shows it: a test, a file, a step of the live check. */
+  evidence: string;
 }
 
 export type ReviewCommentType =

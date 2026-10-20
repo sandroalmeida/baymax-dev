@@ -9,6 +9,7 @@ import {
   SkillStore,
 } from '../src/db/index.js';
 import { OUTCOME_KINDS } from '../src/orchestrator/outcomeReport.js';
+import { extractReviewRounds } from '../src/catalog/reviewParser.js';
 import { PHASE_SKILLS } from '../src/supervisor/smoke.js';
 
 describe('Built-in skill seeding (#M8.5·1)', () => {
@@ -148,6 +149,45 @@ describe('Built-in skill seeding (#M8.5·1)', () => {
       body.indexOf('### 2) Address each review note by its kind'),
     );
     expect(section(body, '## Guardrails')).toContain('**No code change asked for, no re-review.**');
+  });
+
+  it('has the reviewer answer each acceptance criterion apart from the score (#M9.4·1)', () => {
+    const body = bodyOf('review-report');
+    const rule = section(body, '### 2e) Acceptance criteria — one by one');
+    for (const verdict of ['`met`', '`partly-met`', '`not-met`']) expect(rule).toContain(verdict);
+    expect(rule).toContain(
+      'Quote each criterion as the report words it, and name the evidence beside it.',
+    );
+    expect(rule).toContain('anything in the change the report did not ask for');
+    // One verdict per checkbox, in the report's order: N criteria, N lines.
+    expect(rule).toContain(
+      "For each checkbox under **Acceptance criteria**, in the report's order, give one verdict:",
+    );
+    expect(rule).toContain('(one `li.criterion` with `data-verdict` per criterion)');
+    expect(rule).toContain('`ul.review-unrequested` (empty when there is nothing)');
+    expect(section(body, '### 3) Score confidence')).toContain(
+      'The criteria of §2e are not an input to it',
+    );
+    // Goal alignment is scored apart from the criteria, or the criteria would be back in the score.
+    expect(section(body, '### 3) Score confidence')).toContain(
+      'goal alignment apart from the criteria, that is, staying inside scope',
+    );
+    expect(body.indexOf('### 2e)')).toBeLessThan(body.indexOf('### 3) Score confidence'));
+    expect(section(body, '## Guardrails')).toContain(
+      '**Answer every acceptance criterion** (§2e): one `li.criterion` per checkbox of the report',
+    );
+    // Every verdict callout template carries both lists, and the parser reads what they write.
+    const templates = [
+      ...body.matchAll(/<div class="callout callout--(?:good|bad)">[\s\S]*?\n\s*<\/div>/g),
+    ].map((match) => match[0]);
+    expect(templates).toHaveLength(4);
+    for (const template of templates) {
+      const [round] = extractReviewRounds(template);
+      expect(round!.criteria!.map((criterion) => criterion.verdict)).toEqual(['met', 'not-met']);
+      expect(round!.unrequested).toHaveLength(1);
+      // The heading keeps its form: round counting and the gate read it as before.
+      expect(round!.rawHeading).toMatch(/^Review YYYY-MM-DD — confidence NN/);
+    }
   });
 
   it('has the reviewer run the documented live check and report the level (#M9.3·2)', () => {

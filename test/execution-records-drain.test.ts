@@ -966,6 +966,82 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     20_000,
   );
 
+  describe('the criteria gate in a queue run (M9.4·2)', () => {
+    /** After the stand-in review passes, its verdict callout carries these criteria. */
+    const withCriteria =
+      (verdicts: string[] | null) =>
+      (adapter: HarnessAdapter): HarnessAdapter => ({
+        kind: adapter.kind,
+        name: adapter.name,
+        outputSchemaAs: adapter.outputSchemaAs,
+        readsEvents: adapter.readsEvents,
+        execute: async (prompt, cwd, options) => {
+          const result = await adapter.execute(prompt, cwd, options);
+          if (prompt.startsWith('/review-report') && verdicts) {
+            const file = prompt.split('\n')[0].split(' ')[1];
+            const items = verdicts
+              .map(
+                (verdict, index) =>
+                  `<li class="criterion" data-verdict="${verdict}"><span class="criterion-text">Criterion ${index + 1}</span> — <span class="criterion-evidence">e</span></li>`,
+              )
+              .join('');
+            const content = await fs.readFile(file, 'utf8');
+            await fs.writeFile(
+              file,
+              content.replace(
+                'promoted to QA</b>',
+                `promoted to QA</b><ul class="review-criteria">${items}</ul>`,
+              ),
+            );
+          }
+          return result;
+        },
+      });
+
+    it('finalizes a passing review with every criterion met, and records met of total', async () => {
+      const { records, run, root } = await setup({}, withCriteria(['met', 'met']));
+      const { final } = await run();
+      expect(final.state).toBe('completed');
+      expect(git(root, ['log', '--oneline']).toString().trim().split('\n')).toHaveLength(2);
+      const [review] = (await records()).filter((record) => record.phase === 'review');
+      expect(review).toMatchObject({ reviewCriteriaMet: 2, reviewCriteriaTotal: 2 });
+    }, 20_000);
+
+    it('halts a passing score with a criterion not met before finalize, as a review gate failure', async () => {
+      const { records, run, root, projectId } = await setup({}, withCriteria(['met', 'not-met']));
+      const { final } = await run();
+      // At the review phase, before finalize starts.
+      expect(final).toMatchObject({
+        state: 'halted',
+        haltReason: 'REVIEW_GATE_FAILED',
+        phase: 'review',
+      });
+      expect(final.message).toContain('"Criterion 2" (not-met)');
+      // Nothing was committed.
+      expect(git(root, ['log', '--oneline']).toString().trim().split('\n')).toHaveLength(1);
+      const [review] = (await records()).filter((record) => record.phase === 'review');
+      expect(review).toMatchObject({ reviewCriteriaMet: 1, reviewCriteriaTotal: 2 });
+
+      // The owner may approve the halt as is, as for any review gate failure: it then commits.
+      const approved = await daemon!.app.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/run/resolve`,
+        payload: { action: 'approve', note: 'Criterion 2 is covered elsewhere' },
+      });
+      expect(approved.statusCode, approved.body).toBe(200);
+      expect((await coordinator!.waitForCompletion()).state).toBe('completed');
+      expect(git(root, ['log', '--oneline']).toString().trim().split('\n')).toHaveLength(2);
+    }, 20_000);
+
+    it('gates a review with no criteria list on the confidence alone, and records no counts', async () => {
+      const { records, run } = await setup({}, withCriteria(null));
+      const { final } = await run();
+      expect(final.state).toBe('completed');
+      const [review] = (await records()).filter((record) => record.phase === 'review');
+      expect(review).toMatchObject({ reviewCriteriaMet: null, reviewCriteriaTotal: null });
+    }, 20_000);
+  });
+
   it('stores the verdict of a review whose adapter failed after the badge moved (M8.3·2)', async () => {
     const { records, run } = await setup({}, (adapter) => ({
       kind: adapter.kind,

@@ -83,6 +83,13 @@ export interface ExecutionRecord {
    */
   reviewVerification: string | null;
   /**
+   * How many of the report's acceptance criteria the review found met, and how many it judged,
+   * from the verdict callout it added (M9.4·2). Null for every other phase, for a review whose
+   * callout has no criteria list, and for records from before they were kept.
+   */
+  reviewCriteriaMet: number | null;
+  reviewCriteriaTotal: number | null;
+  /**
    * The execution this one continues: a reply turn resumes that execution's session. Null for an
    * execution that started its own session.
    */
@@ -186,6 +193,8 @@ interface ExecutionRow {
   review_fingerprint: string | null;
   review_fingerprint_paths: string | null;
   review_verification: string | null;
+  review_criteria_met: number | null;
+  review_criteria_total: number | null;
   continues_execution_id: string | null;
   /** From the cost ledger row with the same ID, when there is one. */
   cost_id: string | null;
@@ -244,6 +253,8 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     reviewConfidence: row.review_confidence ?? null,
     reviewFingerprint: row.review_fingerprint ?? null,
     reviewVerification: row.review_verification ?? null,
+    reviewCriteriaMet: row.review_criteria_met ?? null,
+    reviewCriteriaTotal: row.review_criteria_total ?? null,
     reviewFingerprintPaths: row.review_fingerprint_paths
       ? (JSON.parse(row.review_fingerprint_paths) as Record<string, string>)
       : null,
@@ -380,6 +391,15 @@ export class ExecutionStore {
         fingerprintPaths ? JSON.stringify(fingerprintPaths) : null,
         id,
       );
+  }
+
+  /** Written with a review's verdict: how many acceptance criteria it found met, of how many. */
+  setReviewCriteria(id: string, met: number | null, total: number | null): void {
+    this.db
+      .prepare(
+        'UPDATE executions SET review_criteria_met = ?, review_criteria_total = ? WHERE id = ?',
+      )
+      .run(met, total, id);
   }
 
   /**

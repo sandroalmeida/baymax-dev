@@ -95,6 +95,30 @@ describe('PR Writeup & Task Review History Parser', () => {
       expect(newer!.unrequested).toEqual(['Extra']);
     });
 
+    it('reads a list closed in any case, or left unclosed, and the verdict only from the item’s tag (#M9.4·2)', () => {
+      const heading = '<b>Review 2026-10-02 — confidence 95 — promoted to QA</b>';
+      const item = (verdict: string, text: string) =>
+        `<li class="criterion" data-verdict="${verdict}"><span class="criterion-text">${text}</span> — <span class="criterion-evidence">e</span></li>`;
+      const upper = extractReviewRounds(
+        `<div class="callout callout--good">${heading}<ul class="review-criteria">${item('met', 'One')}${item('not-met', 'Two')}</UL><ul class="review-unrequested"><li>Extra</li></ul></div>`,
+      );
+      // Closed where it says: the next list's item is not read as a criterion.
+      expect(upper[0]!.criteria!.map((criterion) => criterion.verdict)).toEqual(['met', 'not-met']);
+      expect(upper[0]!.unrequested).toEqual(['Extra']);
+      const unclosed = extractReviewRounds(
+        `<div class="callout callout--good">${heading}<ul class="review-criteria">${item('met', 'One')}${item('not-met', 'Two')}</div>`,
+      );
+      expect(unclosed[0]!.criteria!.map((criterion) => criterion.verdict)).toEqual([
+        'met',
+        'not-met',
+      ]);
+      // A verdict quoted in the evidence is not the item's: no data-verdict on the tag reads not met.
+      const quoted = extractReviewRounds(
+        `<div class="callout callout--good">${heading}<ul class="review-criteria"><li class="criterion"><span class="criterion-text">Q</span> — <span class="criterion-evidence">writes data-verdict="met"</span></li></ul></div>`,
+      );
+      expect(quoted[0]!.criteria![0]!.verdict).toBe('not-met');
+    });
+
     it('counts an item it cannot read as a criterion not met (#M9.4·1)', () => {
       const html = `<div class="callout callout--good"><b>Review 2026-10-02 — confidence 95 — promoted to QA</b>
         <ul class="review-criteria">

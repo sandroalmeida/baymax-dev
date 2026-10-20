@@ -933,6 +933,39 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     });
   }, 20_000);
 
+  it.each(['live', 'ci-only', 'could-not-run'] as const)(
+    'stores the verification level a review reported (%s) on its execution (M9.3·2)',
+    async (level) => {
+      const { records, run } = await setup({}, (adapter) => ({
+        kind: adapter.kind,
+        name: adapter.name,
+        outputSchemaAs: adapter.outputSchemaAs,
+        readsEvents: adapter.readsEvents,
+        execute: async (prompt, cwd, options) => {
+          const result = await adapter.execute(prompt, cwd, options);
+          if (!prompt.startsWith('/review-report')) return result;
+          // The review was asked with its own schema, and answers it.
+          expect(JSON.stringify(options?.outputSchema)).toContain('"verification"');
+          return {
+            ...result,
+            structuredOutput: {
+              outcome: 'completed',
+              summary: 'Reviewed.',
+              questions: [],
+              verification: level,
+            },
+          };
+        },
+      }));
+      const { final } = await run();
+      expect(final.state).toBe('completed');
+      const [review, implement] = await records();
+      expect(review).toMatchObject({ phase: 'review', reviewVerification: level });
+      expect(implement).toMatchObject({ phase: 'implement', reviewVerification: null });
+    },
+    20_000,
+  );
+
   it('stores the verdict of a review whose adapter failed after the badge moved (M8.3·2)', async () => {
     const { records, run } = await setup({}, (adapter) => ({
       kind: adapter.kind,

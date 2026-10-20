@@ -1,0 +1,895 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Add built-in live verification of Baymax</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Add built-in live verification of Baymax</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.3-live-proof/task-script-a-live-daemon-check.html"><code>task-script-a-live-daemon-check.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 8 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+1176</span> / <span style="color:var(--bad)">−0</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>A new runner, <code>runLiveCheck</code> (<code>src/verification/liveCheck.ts</code>), starts the <b>built</b>
+       daemon as its own process in scratch folders (own <code>HOME</code>, <code>BAYMAX_HOME</code>,
+       <code>BAYMAX_AGENTS_HOME</code>, a free loopback port, a <code>PATH</code> with only the stand-in agent), checks
+       it (health, migrations, seeded skills and pipelines), drives one report Open → Done over HTTP through a
+       clarification halt it answers, keeps evidence under <code>$BAYMAX_HOME/live-checks/&lt;id&gt;/</code>, and always
+       stops the daemon and removes the scratch folders. Two entry points share it: the application action
+       <code>POST/GET /api/live-check</code> on the daemon, and <code>npm run live-check</code>. No skill is added, so there
+       are no pending live-database skill changes. Look hardest at isolation (the port and the environment) and cleanup.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>Changes to Baymax were proven only by <code>npm run ci</code>; the release gate drives the server in-process inside
+        the test runner, never the built daemon as it ships.</li>
+    <li>The owner asked for this to be a capability inside Baymax, not a standalone npm script; M9.3·2 (a reviewer runs
+        the live check) needs something it can invoke and read.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.3-live-proof/task-script-a-live-daemon-check.html"><code>task-script-a-live-daemon-check.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>No way to prove the built daemon end to end outside the test runner.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li><code>POST /api/live-check</code> or <code>npm run live-check</code> runs five named steps and returns
+            <code>passed</code>/<code>failed</code>, the failed step and an evidence folder.</li>
+        <li>No model call, no network, nothing of the owner's touched; port 4000 left alone.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/verification/liveCheck.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The runner. <b>launch</b>: builds the scratch tree (shims for <code>claude</code>/<code>codex</code> that exec the
+         stand-in, a control file making refine ask one question and review pass, a repository with one report and a bare
+         <code>origin</code>), reserves a free loopback port, spawns <code>dist/src/start.js</code> with a minimal
+         environment, and waits for its &ldquo;listening at&rdquo; line. <b>doctor</b>: <code>/api/health</code> 200, the
+         scratch database's <code>_migrations</code> count equals <code>DEFAULT_MIGRATIONS.length</code>, the four phase
+         skills and a pipeline exist. <b>drive</b>: Align into the scratch agents home, writing modes for stages that lack
+         one (as the release gate's helper does), register, stage, start, wait for the <code>NEEDS_CLARIFICATION</code>
+         halt, answer it, wait for <code>completed</code>, check the report is <code>Done</code> and origin holds the task
+         and Done commits. <b>evidence</b> (runs after a failure too): requests, report, origin log, transcripts.
+         <b>cleanup</b> (always): SIGTERM then SIGKILL after 15 s, remove the scratch folder. It never throws; a failure is
+         a failed step.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">    const port = await freeLoopbackPort();</span>
+<span class="add">    // Only what the daemon needs: never the caller's database, home, agents or PATH.</span>
+<span class="add">    const env: NodeJS.ProcessEnv = {</span>
+<span class="add">      PATH: `${scratch.bin}:/usr/bin:/bin`,</span>
+<span class="add">      HOME: scratch.home,</span>
+<span class="add">      TMPDIR: os.tmpdir(),</span>
+<span class="add">      LANG: 'C',</span>
+<span class="add">      BAYMAX_HOME: scratch.baymaxHome,</span>
+<span class="add">      BAYMAX_AGENTS_HOME: scratch.agentsHome,</span>
+<span class="add">      BAYMAX_HOST: '127.0.0.1',</span>
+<span class="add">      BAYMAX_PORT: String(port),</span>
+<span class="add">      BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH: '1',</span>
+<span class="add">      BAYMAX_E2E_CONTROL: path.join(scratch.control, 'control.json'),</span>
+<span class="add">    };</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:302-319 · test/live-check.test.ts:112-148</span></div>
+        <p><b>Round 3: the round-2 blocker is fixed. I confirmed it three ways.</b></p>
+        <ul>
+          <li><b>Code:</b> the Git environment is built from nothing (lines 304-310). Every Git call in the runner goes
+              through <code>scratchGit</code>: setup, the origin reads in drive and the log in evidence.</li>
+          <li><b>By hand, on throwaway repositories, with round 2's two reproductions:</b>
+            <ul>
+              <li>With <code>GIT_DIR</code>, <code>GIT_WORK_TREE</code> and <code>GIT_INDEX_FILE</code> naming a caller
+                  repository, <code>node dist/src/liveCheck.js</code> passed. The caller's HEAD, log, status, remotes and
+                  <code>.git/config</code> were unchanged.</li>
+              <li>From a pre-commit hook, which Git gave <code>GIT_INDEX_FILE=…/.git/index.lock</code>, the check passed.
+                  The owner's <code>git commit -a</code> succeeded with the right tree.</li>
+            </ul></li>
+          <li><b>Mutation, in a scratch copy:</b> with <code>{ ...process.env, HOME, GIT_CONFIG_GLOBAL,
+              GIT_CONFIG_NOSYSTEM }</code> back in place, the new test goes red. The scratch <code>git init</code> fails on
+              the inherited <code>GIT_WORK_TREE</code>.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:274-288</span></div>
+        <p><b>The setup Git calls still inherit the variables that tell Git which repository to act on, so the check can
+           write into the caller's repository.</b> <code>gitEnv</code> is <code>{ ...process.env, HOME, GIT_CONFIG_GLOBAL,
+           GIT_CONFIG_NOSYSTEM }</code>. The copy keeps <code>GIT_DIR</code>, <code>GIT_INDEX_FILE</code>,
+           <code>GIT_WORK_TREE</code> and the like. When the caller has one set, <code>git init</code>, <code>config</code>,
+           <code>add</code>, <code>commit</code> and <code>push</code> (lines 280-288) act on the caller's repository, not the
+           scratch one. Git exports these variables to hooks. githooks(5) says &ldquo;Environment variables, such as GIT_DIR,
+           GIT_WORK_TREE, etc., are exported&rdquo;, and that Git commands run in a foreign repository &ldquo;should clear these
+           environment variables&rdquo;. Here, Git 2.46.2 gave a pre-commit hook <code>GIT_INDEX_FILE</code>, an absolute path
+           under <code>git commit -a</code>. I reproduced both cases on a throwaway repository, never a real one:</p>
+        <ul>
+          <li><b><code>GIT_DIR</code> set to its <code>.git</code>, then <code>node dist/src/liveCheck.js</code>.</b> Launch
+              reported <code>ok</code>. The repository's <code>main</code> gained a commit, &ldquo;initial&rdquo; by
+              &ldquo;Baymax live check&rdquo;. That commit's tree held only the two scratch <code>docs/tasks</code> files, so
+              it dropped the repository's own <code>README.md</code> (the file stayed on disk). Its <code>.git/config</code>
+              gained <code>user.name</code>, <code>user.email</code> and <code>commit.gpgsign=false</code>. It also gained an
+              <code>origin</code> pointing at the deleted scratch folder, with <code>main</code> tracking it, and
+              <code>main</code> was pushed there. Only then did the check fail, at drive (&ldquo;registering the project
+              answered 400&rdquo;).</li>
+          <li><b>A pre-commit hook that runs the same command, then <code>git commit -a</code>.</b> The setup's
+              <code>git add</code> wrote the scratch tree into the commit's index (<code>.git/index.lock</code>), and the
+              owner's commit failed: <code>error: invalid object … for 'docs/tasks/index.html'</code> / <code>error: Error
+              building trees</code>. The check failed at drive too (&ldquo;starting the run answered 409&rdquo;).</li>
+        </ul>
+        <p>This breaks AC 4 (&ldquo;leaves the owner's managed repositories … unchanged&rdquo;) and the README's &ldquo;none
+           of the machine's Git configuration&rdquo;. A five-second check is just the kind of command people put in a
+           pre-commit hook. The scratch daemon is not affected, because its environment is built from nothing.
+           Required:</p>
+        <ul>
+          <li>Build <code>gitEnv</code> from nothing, as the daemon's environment is built: <code>PATH</code>, the scratch
+              <code>HOME</code>, <code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code> and
+              <code>LANG=C</code>. At the least, drop every <code>GIT_*</code> variable before adding these.</li>
+          <li>Add a test that stubs <code>GIT_DIR</code> and <code>GIT_INDEX_FILE</code> to a scratch repository
+              (<code>vi.stubEnv</code>). It should assert that the check passes and that the scratch repository's HEAD,
+              index and config are unchanged.</li>
+        </ul>
+        <p>The rest of the suite's Git setup (27 test files) inherits the same variables. That is not this report's to fix.
+           Nothing runs the suite from a hook, so I did not record it as a finding.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The scratch Git environment is now built from nothing, as the daemon&rsquo;s is: <code>PATH</code>, the scratch <code>HOME</code>, <code>LANG</code>, <code>GIT_CONFIG_GLOBAL=/dev/null</code>, <code>GIT_CONFIG_NOSYSTEM=1</code>; no inherited <code>GIT_*</code>. New test &ldquo;never touches a repository named by inherited Git variables, as in a Git hook&rdquo;: a caller repository with one commit, <code>GIT_DIR</code>, <code>GIT_INDEX_FILE</code> and <code>GIT_WORK_TREE</code> pointing at it, a full check &rarr; passed, and the caller&rsquo;s <code>HEAD</code>, <code>.git/config</code>, status and log are unchanged. Restoring <code>...process.env</code> turns it red. README says so.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:515-530 · test/live-check.test.ts:23-27</span></div>
+        <p><b>A stop that cancels a request in flight ends in a SIGKILL that reaches only the scratch daemon, so the abort
+           tests sometimes leave a process running.</b> I measured five stops in all.</p>
+        <ul>
+          <li><b>Four cancelled a request in flight</b>, two with the stand-in that hangs and two with the real one. In every
+              one, the scratch daemon was still running 5 s after SIGTERM, and cleanup SIGKILLed it. Cleanup took
+              5,025&ndash;5,054 ms.</li>
+          <li><b>The one that landed between requests</b> was graceful: 304 ms.</li>
+        </ul>
+        <p>A SIGKILL skips the scratch daemon's own exit handler, so a child it started is left behind with PPID 1. With the
+           test's stand-in, that child is the scratch daemon's <code>claude --version</code> probe, which never exits. It
+           was left running in 2 of 2 direct runs. It was also left in 1 of 5 vitest runs of the two &ldquo;stops…&rdquo;
+           tests: <code>node …/baymax-evidence-J8NMUY/hanging-cli.mjs claude --version</code>, still running after its
+           folder was deleted. I killed each one. The real stand-in prints its events, so an orphaned phase of it dies on
+           EPIPE. I saw no orphan with it in 3 stops, so only the tests leak.</p>
+        <p>Optional fixes:</p>
+        <ul>
+          <li>Spawn the scratch daemon in its own process group (<code>detached: true</code>) and send the SIGKILL to the
+              group, in cleanup and in <code>onExit</code>, as <code>finalize.ts</code> does. That reaches the probes it
+              starts.</li>
+          <li>Or have the test stand-in answer <code>--version</code>, <code>--help</code> and <code>auth status</code>, and
+              hang only inside a phase.</li>
+        </ul>
+        <p>Why the scratch daemon needs more than 5 s to stop after a cancelled request may be worth a look too. That time
+           is added to any stop of the daemon that comes during a check (measured 5.1 s, still inside the limit).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed the leak. The scratch daemon now leads its own process group (<code>detached: true</code>), and both the SIGKILL fallback and a final sweep in cleanup (and the exit hook) kill the whole group, so a probe it started goes with it. The abort test now asserts no process still runs the stand-in; making the group kill fall back to the daemon alone turns it red. The SIGKILL itself remains for a stop that cuts off a start in flight: the scratch daemon is then waiting on its own probe, and five seconds is the budget that keeps a daemon stop inside its 10 s. The hanging test stand-in also exits by itself after a minute, as a backstop.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:129, :138, :534-536, :543</span></div>
+        <p><b>Two edges are still outside the steps.</b></p>
+        <ul>
+          <li><b>The doc comment still says &ldquo;It never throws&rdquo;.</b> But <code>fs.mkdir(evidenceDir)</code> (138)
+              and the <code>result.json</code> write (543) are outside every step. That was the &ldquo;Separately&rdquo; part
+              of the round-1 note on spawn errors, and its reply does not mention it. On the API, such a check vanishes: 202
+              and an ID, then 404. The route's <code>.catch</code> logs it, so nothing crashes. Either catch both, or say in
+              the comment what can throw.</li>
+          <li><b><code>process.off('exit', onExit)</code> (536) comes after the <code>fail()</code> at 534-535.</b> A cleanup
+              that fails, or an <code>fs.rm</code> that throws, leaves one <code>exit</code> listener and its closure on the
+              owner's daemon for good. Moving the <code>off</code> above that check, or into a <code>finally</code>, fixes
+              it.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed both ways. The doc comment now says what is true: a failure inside a step is a failed step, and the runner throws only when its evidence folder or <code>result.json</code> cannot be written. On the API such a check no longer vanishes: the route keeps it in memory as <code>failed</code> with an <code>error</code> (a new optional field on the result), and <code>GET /api/live-check/:id</code> answers it. New test &ldquo;answers a check that failed outside its steps as failed, with the error&rdquo; (an evidence root that is a file); dropping the in-memory fallback turns it red. The exit hook is now removed in a <code>finally</code>, so a failed cleanup does not leave it registered.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:186-211</span></div>
+        <p><b><code>requests.jsonl</code> keeps only the requests that got an answer.</b> A request cancelled by a stop, or
+           one whose connection failed, never reaches the file. The step's message is then only &ldquo;This operation was
+           aborted&rdquo; or &ldquo;fetch failed&rdquo;, and does not say which request it was. In my stop runs the request in
+           flight was missing every time. In the first, for example, the evidence ends at <code>POST /api/queue/stage</code>,
+           and the <code>run/start</code> that followed is not there. The spec asks for &ldquo;each HTTP request to the
+           scratch daemon and its answer&rdquo;. Optional: in <code>api()</code>, catch the error, write <code>{ method, url,
+           body, error }</code>, and rethrow with the method and URL in the message.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. A request that got no answer (a stop, a daemon gone) is written to <code>requests.jsonl</code> with its method, URL, body and <code>error</code>, then rethrown. The abort test asserts such an entry exists; removing the write turns it red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:461-464</span></div>
+        <p><b>The 15-second timer keeps <code>npm run live-check</code> running after the check has ended.</b> Cleanup races
+           the daemon's <code>exit</code> against <code>sleep(15_000)</code> and never clears the timer, so Node stays alive
+           until it fires. Measured: the command printed <code>Live check passed.</code> and the evidence folder at 5.6 s and
+           exited at 20.6 s, 14.9 s after its last line. A failed check waits the same way. M9.3·2's reviewer runs this
+           command for every review, so each run takes about four times as long as the check. In the daemon it only leaves a
+           stray timer. Required: clear the timer once the daemon has exited (or <code>unref()</code> it).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Cleanup races the daemon&rsquo;s exit against a five-second timer and clears it (<code>clearTimeout</code>), then SIGKILLs only if the grace ran out. New test &ldquo;exits the command as soon as the check has ended&rdquo; spawns <code>dist/src/liveCheck.js</code> and requires exit within 3 s of the <code>Evidence:</code> line; without the <code>clearTimeout</code> it goes red (13.1 s run).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:270, :284, :293, :459-470</span></div>
+        <p>Two failures here would end the calling process, which for the application action is the owner's daemon.</p>
+        <ul>
+          <li>The child has no <code>'error'</code> listener. A spawn that fails at run time (EAGAIN, EMFILE) emits
+              <code>'error'</code>, and with no listener that is an uncaught exception. Every other <code>spawn</code> in
+              <code>src/</code> has one (<code>finalize.ts</code>, <code>supervisor.ts</code>, <code>detector.ts</code>).</li>
+          <li><code>void log.write(chunk)</code> leaves each write's promise without a rejection handler. A failed write
+              becomes an unhandled rejection: a full disk, or output that arrives after <code>daemonLog.close()</code>. Node
+              can deliver <code>'data'</code> after <code>'exit'</code>, and cleanup closes the log right after
+              <code>'exit'</code>. I could not make that race happen (0 crashes in 35 runs of a reproduction), so this is
+              hardening.</li>
+        </ul>
+        <p>Suggest: listen for <code>'error'</code>, wait for <code>'close'</code> before closing the log (or pipe into a
+           write stream), and catch the writes. Separately, <code>fs.mkdir(evidenceDir)</code> (line 128) and the final
+           <code>result.json</code> write (line 480) are outside every step, so the runner can throw despite its comment. On
+           the API, such a check would vanish: the caller got 202 and an ID, and later gets 404.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The child has an <code>error</code> listener (a failed spawn fails launch; later errors are logged). The log is a write stream with an <code>error</code> listener, so a failed write loses lines, never the process, and it is ended only after the child&rsquo;s <code>close</code> (its output has ended), not its <code>exit</code>.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:245-253</span></div>
+        <p>The setup <code>git</code> calls run with the caller's environment. The owner's <code>~/.gitconfig</code> applies,
+           and so do any <code>core.hooksPath</code> hooks on the initial commit and push. An <code>init.templateDir</code>
+           with hooks is copied into the scratch repository, and the scratch daemon's own commits run those hooks there. The
+           scratch daemon itself is isolated. The release gate moves <code>HOME</code> before its own <code>git</code> setup.
+           Passing <code>env: { ...process.env, HOME: scratch.home }</code> (or <code>GIT_CONFIG_GLOBAL=/dev/null</code>) to
+           these calls would stop a machine's own Git setup from making the check fail.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Setup and origin reads run Git with the scratch <code>HOME</code>, <code>GIT_CONFIG_GLOBAL=/dev/null</code> and <code>GIT_CONFIG_NOSYSTEM=1</code>; the scratch daemon gets <code>GIT_CONFIG_NOSYSTEM=1</code> too (its <code>HOME</code> is already scratch). README says so.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:409-414</span></div>
+        <p>Drive reads <code>Done</code> from the scratch working copy and counts commits on <code>origin</code> (at least
+           three). The spec asks for the task and Done commits on <code>origin</code>. Reading the report from
+           <code>origin</code>, as the release gate does (<code>git show main:docs/tasks/&lt;report&gt;</code>), proves that
+           directly, where a count is only a stand-in for it. In my runs <code>git-log.txt</code> held exactly
+           <code>task: Live check report</code> and <code>docs(tasks): mark Live check report as done</code>, so the result
+           is right today.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. Drive reads the report from origin (<code>git show main:docs/tasks/&lt;report&gt;</code>) and requires <code>Done</code> there; replacing that read with a QA report turns the passing-scenario test red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/verification/liveCheck.ts:255-268</span></div>
+        <p>The child's environment is built from nothing, not copied, so no <code>BAYMAX_DB_PATH</code>, real
+           <code>PATH</code> or owner home can leak in. You noticed that the daemon reads <code>BAYMAX_PORT=0</code> as 4000,
+           fixed it and pinned it with a listener held on 4000. That closes the worst hole a check like this could have. I
+           confirmed the isolation end to end. The command, and the action on a built daemon in scratch folders, both passed
+           and left the owner's <code>~/.baymax</code> untouched.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/liveCheck.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The application action: <code>POST /api/live-check</code> (202 with the running result; 409 while one runs),
+         <code>GET /api/live-check/:id</code> (the live result, or <code>result.json</code> once finished; 404 for an unknown
+         ID or one that is not a single folder name), <code>GET /api/live-check</code> (20 most recent). A daemon that stops
+         waits for a running check's cleanup (<code>onClose</code>).</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/liveCheck.ts:40-45</span></div>
+        <p><b>Round-1 blocker 1 is fixed. I confirmed it through the real stop path.</b> I re-ran round 1's reproduction:</p>
+        <ul>
+          <li><b>Setup:</b> a built daemon (<code>startServer</code> with <code>stopOnTerminationSignals</code>, the test-only
+              stand-in that hangs, every home in scratch, a random port) got SIGTERM on its PID alone, 1 s into drive.</li>
+          <li><b>Outcome:</b> it exited 143 after 5.1 s, inside the 10 s limit. The scratch daemon was gone, the scratch
+              folder was removed, and <code>result.json</code> said <code>failed</code> at <code>drive</code>.</li>
+          <li><b>Real stand-in:</b> the same stop at three points in drive had the same outcome each time. It took
+              0.5&ndash;5.1 s and left no stand-in process.</li>
+          <li><b>Mutation:</b> with <code>abort?.abort()</code> removed in a scratch copy, the daemon-close test goes red
+              (<code>expected 61149 to be less than 10000</code>), as the Test plan records.</li>
+        </ul>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/liveCheck.ts:39-42</span></div>
+        <p><b>Stopping the daemon during a check can leave the scratch daemon running and the scratch folder behind.</b> The
+           <code>onClose</code> hook waits for the whole check, not just its cleanup, and a check can take minutes: each wait
+           in drive allows 60 s. But <code>stopOnTerminationSignals</code> (<code>src/server/shutdown.ts</code>) exits the
+           process after 10 s whether the stop has finished or not. The scratch daemon is a child in the same process group.
+           Ctrl-C in a terminal therefore stops it too. A signal to the daemon's PID alone does not: <code>kill</code>, a
+           process manager, or M9.3·2's reviewer stopping the &ldquo;daemon built from the change&rdquo; the README tells it
+           to start.</p>
+        <p>Reproduced with the built daemon in scratch folders: <code>start.ts</code> plus the test-only
+           <code>liveCheck.standInCli</code> option, set to a stand-in whose phases hang. I started a check and sent SIGTERM
+           to the daemon's PID 4 s later, during drive. The daemon exited after 10 s with code 143. The scratch daemon kept
+           running with PPID 1, and the <code>baymax-live-check-*</code> folder stayed in the temp folder. The evidence folder
+           has no <code>result.json</code>, so <code>GET /api/live-check/:id</code> answers 404 for it after a restart. The
+           comment above the hook (&ldquo;so no scratch daemon is left&rdquo;), this tour and the TL;DR (&ldquo;always stops
+           the daemon and removes the scratch folders&rdquo;) all say otherwise.</p>
+        <p>Required: when the daemon closes, cut the running check short so its evidence and cleanup steps finish inside the
+           10 s limit. One way is an abort signal passed into <code>runLiveCheck</code> that ends the waits and skips to
+           evidence and cleanup. Cleanup's own SIGTERM grace (15 s) is already longer than that limit. As a last resort,
+           SIGKILL a scratch daemon still alive from a process <code>exit</code> handler, as the supervisors already do for
+           harness groups. Add a test that closes the app while drive waits on a hung stand-in, and asserts that the scratch
+           daemon is gone and the scratch folder removed.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The runner takes an <code>AbortSignal</code>: a stop fails the step under way as stopped (the scratch-daemon <code>fetch</code> carries the signal, and each wait checks it), skips the steps after it, and still runs evidence and cleanup. The route&rsquo;s <code>onClose</code> aborts before it awaits, so a stop takes a few seconds, inside the 10 s the signal handler allows. As a last resort, a synchronous <code>process.on(&#39;exit&#39;)</code> hook SIGKILLs the scratch daemon and removes the scratch folder if the caller exits before cleanup; cleanup removes the hook. New test &ldquo;stops a running check when the daemon closes, within the time a stop allows&rdquo;: a stand-in that never answers, <code>app.close()</code> once doctor passed &rarr; closes in &lt; 10 s, scratch folder gone, <code>result.json</code> written (<code>failed</code> at <code>drive</code>). Without the abort it goes red (61 s). A runner-level test covers the same with an <code>AbortController</code>.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/app.ts</span></h3>
+      <p>Registers the route with the server's <code>liveCheck</code> options.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/server/types.ts</span></h3>
+      <p><code>ServerOptions.liveCheck</code>, so tests point the check at their own folders.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/liveCheck.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>The command-line wrapper: prints each step, the result and the evidence folder; exit 0 or 1.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/liveCheck.ts:13-14 · src/verification/liveCheck.ts:341-346</span></div>
+        <p><b>A terminal hangup during a check leaves the scratch daemon running and its folder behind.</b> The command stops
+           the check on SIGINT and SIGTERM, but not on SIGHUP. The daemon's own <code>stopOnTerminationSignals</code> handles
+           SIGHUP. So a hangup ends the command by the default action, and no exit hook runs. Since round 2, the scratch daemon
+           is spawned with <code>detached: true</code>. It now has a session of its own, so the hangup no longer reaches it
+           either.</p>
+        <p>I reproduced this in scratch folders. I started <code>npm run live-check</code> in a process group of its own. During
+           drive I sent SIGHUP to that group, as closing the terminal or a dropped SSH session does.</p>
+        <ul>
+          <li>npm and the command exited at once (129).</li>
+          <li>35 s later the scratch daemon was still running, with PPID 1, and still listening on its loopback port.</li>
+          <li>The <code>baymax-live-check-*</code> folder was still in the temp folder. The evidence folder held only
+              <code>daemon.log</code>.</li>
+          <li>In a scratch copy with <code>detached: false</code>, the same hangup left no process, only the folder. So round
+              2's change turned a leftover folder into a leftover daemon.</li>
+        </ul>
+        <p>This is round 1's blocker 1 outcome, on the command path. It breaks the cleanup promise in the spec and AC 4, and
+           the TL;DR's &ldquo;always stops the daemon and removes the scratch folders&rdquo;. I killed the daemon by hand.
+           Required:</p>
+        <ul>
+          <li>Handle SIGHUP in the command as SIGINT and SIGTERM are handled, so that evidence and cleanup run.</li>
+          <li>Add a test that spawns the command, sends it SIGHUP once doctor has passed, and asserts that no scratch daemon
+              and no scratch folder remain.</li>
+        </ul>
+        <p>Optional: one README sentence on the limit that remains. A SIGKILL of the command, or of its process group, runs
+           no handler at all. With the scratch daemon detached, that also leaves the daemon running.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed after the run halted at the rework cap, on the owner&rsquo;s instruction (not re-reviewed). The command now stops the check on SIGHUP as on SIGINT and SIGTERM, and ignores write errors on a terminal that is gone, so evidence and cleanup still run. New test &ldquo;stops the command on a hangup (a closed terminal) mid-drive…&rdquo;: the command in its own process group gets SIGHUP once doctor passed; it exits 1 with <code>FAIL drive</code> and <code>ok cleanup</code>, nothing answers on the scratch daemon&rsquo;s port, no scratch folder is left and <code>result.json</code> says failed at drive. Without SIGHUP in the handled signals the test goes red, and that run left a scratch daemon with PPID 1, which I killed and removed by hand.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/liveCheck.ts:5-12</span></div>
+        <p><b>Under <code>npm run live-check</code>, one Ctrl-C usually counts as two, so the evidence is lost.</b> npm 11
+           forwards SIGINT and SIGTERM to the script it runs (<code>@npmcli/run-script</code>, <code>signal-manager.js</code>).
+           A terminal's Ctrl-C goes to the whole foreground process group, so it also reaches the command directly. The command
+           therefore usually gets two signals, and the second one calls <code>process.exit(130)</code> at once (line 9). I sent
+           one SIGINT or SIGTERM to the group during drive, in scratch folders:</p>
+        <ul>
+          <li><b>Under npm:</b> 3 of 4 runs exited 0.06 s after the signal. The output stopped at <code>FAIL drive</code>,
+              with no evidence or cleanup line, no result and no <code>Evidence:</code> line. The evidence folder held
+              <code>daemon.log</code> and <code>requests.jsonl</code>, but no <code>result.json</code>. In the fourth run the
+              two signals merged into one, and the stop was graceful.</li>
+          <li><b>Run directly</b> (<code>node dist/src/liveCheck.js</code>): graceful. It took 5.2 s, wrote
+              <code>result.json</code> (failed at <code>drive</code>) and exited 1.</li>
+        </ul>
+        <p>The exit hook still killed the scratch daemon and removed its folder in every run, so nothing was left behind. But
+           the comment at lines 5-6 and the round-1 reply (&ldquo;evidence and cleanup still run&rdquo;) hold only without
+           npm. Suggest: treat a repeat signal that comes within about a second of the first as part of the same stop.
+           Otherwise, say in the comment and the README that a stop under npm can lose the evidence. The daemon has the same
+           pattern; see the <code>FINDING</code> under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. A second signal within one second of the first is taken as npm&rsquo;s forwarded copy of the same Ctrl-C and ignored; only a later one exits at once (and the exit hook still removes everything). New case of the same test sends SIGINT twice to the group: graceful stop, <code>result.json</code> written. Without the one-second window it goes red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/liveCheck.ts:6-21</span></div>
+        <p>The command has the same gap as the route blocker. Ctrl-C ends it at once, and no evidence or cleanup step runs. I
+           checked this by sending SIGINT to the command's process group after launch. The scratch daemon shares that group,
+           so it got the signal and stopped. But the <code>baymax-live-check-*</code> folder stayed in the temp folder, and
+           the evidence folder held only <code>daemon.log</code>. Whatever abort the route gets for that blocker, the wrapper
+           could fire it on SIGINT and SIGTERM.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The command aborts the check on SIGINT/SIGTERM, so evidence and cleanup still run; a second signal exits at once (130). README says so.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">package.json</span></h3>
+      <p><code>"live-check": "node dist/src/liveCheck.js"</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>New &ldquo;Live check of Baymax itself&rdquo; section (entry points, result shape, steps, isolation, evidence,
+         how M9.3·2's reviewer invokes it) and an Available Scripts row.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:473</span></div>
+        <p><b>Two parts of the new section say more than holds.</b></p>
+        <ul>
+          <li><b>&ldquo;A daemon that stops while a check runs stops the check, which still runs its evidence and cleanup
+              steps before the daemon exits.&rdquo;</b> The README tells the owner to run the daemon with
+              <code>npm start</code>. I started a check on a built daemon run that way, in scratch homes on a free port, and
+              sent one Ctrl-C (SIGINT) or one SIGTERM to its process group. In 3 of 3 runs the daemon exited 0.06&ndash;0.18 s
+              later, and the check kept no <code>result.json</code>. This is the npm double signal from the command's nit,
+              meeting the daemon's existing <code>stopOnTerminationSignals</code>; see the <code>FINDING</code> under General
+              comments. Run directly (<code>node dist/src/start.js</code>), the stop took 5.1 s and wrote
+              <code>result.json</code>. Each time, the check's exit hook still removed the scratch daemon and its folder.</li>
+          <li><b>The result shape leaves out <code>error?</code>.</b> A check that failed outside its steps now carries it
+              (<code>src/verification/liveCheck.ts:43</code>, and the route's in-memory fallback). A caller written from the
+              README, such as M9.3·2, would not look for it.</li>
+        </ul>
+        <p>Suggest: make the first sentence say it holds when the daemon is run directly, unless the shutdown fix lands
+           first. Add <code>error?</code> to the shape.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The README now says a daemon given one stop signal stops the check gracefully, that under <code>npm start</code> one Ctrl-C usually arrives twice and the daemon exits at once (no <code>result.json</code>, but the exit hook still removes the scratch daemon and folder), and the result shape lists <code>error?</code> with when it is set. The daemon-side double signal is your <code>FINDING</code>, recorded as a note.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">README.md:473</span></div>
+        <p>The API wraps the result in <code>data</code>, as every other route does. For example, the 202 answer is
+           <code>{ data: { id, state, startedAt, steps, evidenceDir } }</code>. The README shows the bare object, without
+           <code>startedAt</code>. A caller written from the README, such as M9.3·2, would look for <code>state</code> at
+           the top level. Say that results come under <code>data</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. README now says results come under <code>data</code>, with <code>startedAt</code> in the 202 answer, and that a stopping daemon stops the check and cleans up.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/live-check.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Against the built daemon: a passing check (five steps, Done report, every evidence file, a resolve request, a
+         port other than 4000 with a listener held on 4000 when it is free, scratch folders gone); a stand-in that fails
+         every call (fails at <code>drive</code>, evidence and cleanup still pass, scratch gone); a missing build (fails at
+         <code>launch</code> with &ldquo;run npm run build first&rdquo;). The application action: 202, 409 while running,
+         the finished result, the list, a new check after the last ended, and 404s.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/live-check.test.ts:181-186</span></div>
+        <p>The <code>..</code> and <code>.hidden</code> cases do not test the guard in <code>readResult</code>. With the guard
+           deleted in a scratch copy, this test still passed. No <code>result.json</code> exists at the paths those IDs
+           escape to, so they answer 404 anyway. To pin the guard, put a valid <code>result.json</code> where an escaping ID
+           would find it. For example, nest the evidence root one level down and write one in its parent. I also re-ran the
+           writeup's &ldquo;state always passed&rdquo; mutation: 3 red, as recorded.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The action tests nest the evidence root one level down and put a valid <code>result.json</code> in the folder above and in <code>.hidden/</code>; <code>%2E%2E</code> and <code>.hidden</code> must still answer 404. With the guard deleted the test goes red.</p>
+        </div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Isolation</h3>
+      <p>The daemon reads <code>BAYMAX_PORT=0</code> as unset and takes 4000 (found while implementing: the first run bound
+         4000), so the runner reserves a free port first. The child environment is built from scratch rather than copied, so
+         no <code>BAYMAX_DB_PATH</code> or real <code>PATH</code> leaks in. The stand-in lives in <code>test/helpers</code>
+         and is found from the runner's own module path, so the check needs a checkout, which is where it is meant to run.</p>
+    </div>
+    <div class="card">
+      <h3>② No skill entry point</h3>
+      <p>The refinement chose the application action plus the command. M9.3·2 can call either; adding a skill would mean a
+         pending live-database change for no extra capability. Owner-facing UI (a button) is not part of this report.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Application action runs the check</td><td>202 → running; result passed/failed with steps and evidence folder.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Five steps pass on the built daemon</td><td>Report Done on origin through one answered halt; evidence complete.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Failed step</td><td>Named in <code>failedStep</code>; evidence kept; scratch cleaned; command exits 1.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Isolation</td><td>Own port (4000 held by the test stays up), scratch home and data, scratch folders removed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td><code>npm run live-check</code> by hand</td><td>Passed with exit 0; with <code>dist/src/start.js</code> moved away, failed at launch with exit 1 (restored).</td><td><span class="badge badge--warn">Manual</span></td></tr>
+      <tr><td>Mutation check</td><td>Each applied alone, rebuilt, the suite run, then restored (<code>cmp</code>): port back to <code>BAYMAX_PORT=0</code> (1 red); scratch removal dropped (2 red); transcripts not kept (1 red); state always passed (3 red); clarification answered empty (1 red); route's one-at-a-time guard removed (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 1: stop and timer</td><td>Aborted runner and closed daemon each stop the check mid-drive, keep evidence, remove the scratch folder; the command exits within 3 s of its last line.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 1: mutation check</td><td>Each alone, rebuilt, then restored (<code>cmp</code>): kill timer not cleared (1 red, command-exit test); route abort removed (1 red, daemon-close test); ID guard removed (1 red); Done read replaced with a QA report (1 red). Survived, as expected: the wait loop&rsquo;s own abort check, because the aborted <code>fetch</code> already ends the wait (kept as a second guard for waits with no request in flight).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 2: inherited Git variables</td><td>With <code>GIT_DIR</code>, <code>GIT_INDEX_FILE</code>, <code>GIT_WORK_TREE</code> naming a caller repository, the check passes and the caller repository is unchanged.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 2: mutation check</td><td>Each alone, rebuilt, then restored (<code>cmp</code>): Git environment from <code>...process.env</code> again (1 red); group kill falls back to the daemon alone (1 red, a stand-in left running, killed by hand afterwards); unanswered requests not recorded (1 red); out-of-step failure not kept by the route (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>After the rework cap: hangup and double Ctrl-C</td><td>Owner-instructed fixes, not re-reviewed. The command in its own process group gets SIGHUP, or SIGINT twice, once doctor passed: exit 1, drive failed, cleanup ok, the scratch daemon&rsquo;s port answers nothing, no scratch folder left, <code>result.json</code> written. Without SIGHUP handled, or without the one-second window, each case goes red (1 failed each).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>After the rework cap: typecheck (server and UI), lint, format and build pass; tests 2601 passed, 8 failed (the pre-existing environmental eight); all 12 live-check tests pass; no scratch daemon, stand-in or scratch folder left. Rework round 2: Rework round 2: typecheck (server and UI), lint, format and build pass; tests 2599 passed, 8 failed (the pre-existing environmental eight); all 10 live-check tests pass; no stand-in process or scratch folder left afterwards. Round 1: Rework round 1: typecheck (server and UI), lint, format and build pass; tests 2596 passed, 9 failed: the pre-existing environmental eight plus one 5 s load timeout in <code>test/harness-smoke.test.ts</code> (&ldquo;compares with what the database stores…&rdquo;), which passes alone (10/10); the 8 live-check tests pass. Round 0: Typecheck (server and UI), lint, format and build pass. Tests: 2594 passed, 8 failed, 4 skipped; the 5 live-check tests pass. The 8 are the pre-existing environmental failures in <code>test/run-manager.test.ts</code> and <code>test/project-run-controls.test.ts</code> (real <code>claude auth status</code> preflight; recorded in <code>docs/tasks/m9/notes.md</code>).</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--warn">
+    <b>Shipped by owner instruction after the rework cap 2026-10-19</b>
+    <p>The drain halted after three failed review rounds (80, 82, 86). The owner asked for round 3&rsquo;s blocker (SIGHUP) to be fixed with a test, the cheap nits taken, and the task committed by hand. Both were done and shown red without their fixes; this final state was not reviewed again. Committed to <code>main</code> 2026-10-19.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 86 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>The round-2 blocker and all three nits are fixed, and I confirmed each one.</b> With inherited
+       <code>GIT_*</code> variables, or run from a pre-commit hook, the check now leaves the caller's repository alone. I
+       checked this by hand and by mutation. <code>npm run ci</code> shows only the 8 known failures, and the 10 live-check
+       tests pass.</p>
+    <ul>
+      <li><b>Blocker: a terminal hangup during <code>npm run live-check</code> leaves the scratch daemon running and its
+          folder behind.</b> The command handles SIGINT and SIGTERM, but not SIGHUP. Since round 2, the scratch daemon has a
+          session of its own. I reproduced it: 35 s after the hangup, the scratch daemon still ran with PPID 1 and listened
+          on its port. With <code>detached: false</code>, no process was left
+          (<code>src/liveCheck.ts:13-14</code>).</li>
+    </ul>
+    <p>Nits, inline:</p>
+    <ul>
+      <li>Under npm, one Ctrl-C usually reaches the command twice. It then exits at once and keeps no
+          <code>result.json</code>. Nothing is left behind.</li>
+      <li>The README overstates a daemon stop under <code>npm start</code>, and its result shape leaves out
+          <code>error?</code>.</li>
+    </ul>
+    <p>One <code>FINDING: [ADJACENT]</code> under General comments: the same npm double signal makes one Ctrl-C on
+       <code>npm start</code> skip the daemon's graceful stop.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: the blocker (Git environment from nothing) and all three nits (process-group kill, out-of-step failures and the exit hook, unanswered requests). Responded without change: the praise and three general notes.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 82 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>Both round-1 blockers are fixed, and I confirmed each one.</b> A daemon stopped by its PID during a check now
+       exits inside the 10 s limit. It leaves no scratch daemon or folder, and <code>result.json</code> is written. The
+       command exits as soon as it prints. All six round-1 nits are fixed too. <code>npm run ci</code> shows only the 8
+       known failures.</p>
+    <ul>
+      <li><b>Blocker: the setup Git calls still inherit the caller's repository variables.</b> With <code>GIT_DIR</code> or
+          <code>GIT_INDEX_FILE</code> set, the check's <code>git init</code>, <code>config</code>, <code>add</code>,
+          <code>commit</code> and <code>push</code> act on the caller's repository. Git gives a pre-commit hook
+          <code>GIT_INDEX_FILE</code>. I reproduced this on a throwaway repository. With <code>GIT_DIR</code> set, it got a
+          commit that drops its files, a rewritten local config and a push. Run from a pre-commit hook, the owner's
+          <code>git commit -a</code> failed (<code>src/verification/liveCheck.ts:274-288</code>).</li>
+    </ul>
+    <p>Nits, inline:</p>
+    <ul>
+      <li>A stop that cancels a request in flight ends in a SIGKILL that reaches only the scratch daemon. The abort tests
+          sometimes leave the hanging stand-in's probe running.</li>
+      <li>&ldquo;Never throws&rdquo; still does not hold, and a failed cleanup keeps its <code>exit</code> listener.</li>
+      <li><code>requests.jsonl</code> leaves out a request that got no answer.</li>
+    </ul>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: both blockers and all six nits (the leftover scratch folders removed). Responded without change: the praise and the general notes.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 80 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>The check itself is sound.</b> I ran it, built, through both entry points in scratch folders. It passes, a failure
+       names its step, and the owner's data, home and port 4000 are left alone. <code>npm run ci</code> shows only the 8
+       known failures.</p>
+    <ul>
+      <li><b>Blocker 1: a check that is cut short leaves things behind.</b> Stopping the daemon by its PID while a check is
+          still running past the daemon's 10 s stop limit leaves three things: the scratch daemon running (PPID 1), the
+          scratch folder in the temp folder, and no <code>result.json</code>. I reproduced this. The <code>onClose</code>
+          hook waits for the whole check, so the claim that &ldquo;no scratch daemon is left&rdquo; does not hold
+          (<code>src/server/routes/liveCheck.ts:39-42</code>).</li>
+      <li><b>Blocker 2: <code>npm run live-check</code> exits 15 s after it has finished.</b> Cleanup's
+          <code>sleep(15_000)</code> timer is never cleared. Measured: result at 5.6 s, exit at 20.6 s
+          (<code>src/verification/liveCheck.ts:461-464</code>).</li>
+    </ul>
+    <p>Nits, inline:</p>
+    <ul>
+      <li>A spawn error or a failed log write can end the calling process.</li>
+      <li>The setup <code>git</code> calls use the caller's Git configuration.</li>
+      <li>Done is read from the working copy, not from <code>origin</code>.</li>
+      <li>The README's result shape lacks the <code>data</code> envelope.</li>
+      <li>The ID guard is untested.</li>
+      <li>Ctrl-C on the command skips cleanup.</li>
+    </ul>
+  </div>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: the round-2 items are fixed, but a hangup now leaves the scratch daemon running.</b> Confirmed
+       fixed:</p>
+    <ul>
+      <li><b>Git environment from nothing:</b> both round-2 reproductions by hand, and a mutation (praise inline).</li>
+      <li><b>Process-group kill:</b> the abort test asserts that no stand-in is left. None was left after any of my runs
+          either.</li>
+      <li><b>Out-of-step failures:</b> the route answers them as <code>failed</code> with <code>error</code>, and the
+          mutation turns the test red. The exit hook is removed in a <code>finally</code>.</li>
+      <li><b>Unanswered requests:</b> the cut-off <code>run/start</code> was in <code>requests.jsonl</code> in my stop runs,
+          and the mutation turns the test red.</li>
+    </ul>
+    <p>Left to fix:</p>
+    <ul>
+      <li><b>One blocker</b> (inline at <code>src/liveCheck.ts:13-14</code>): the command has no SIGHUP handler, and the
+          detached scratch daemon outlives a hangup.</li>
+      <li><b>Two nits</b> (inline): the npm double signal, and the README.</li>
+    </ul>
+    <p>AC 1, 2, 3, 5, 6 and 7 hold. AC 4 holds after success, after failure, after an abort, and after a stop of a daemon
+       run directly. It does not hold after a terminal hangup of the command. Confidence 86. The core is sound and CI is at
+       its baseline. But the cleanup promise still has a measured gap, opened by the last round's change.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked in round 3.</b></p>
+    <ul>
+      <li><b><code>npm run ci</code> on the working tree:</b>
+        <ul>
+          <li>Typecheck (server and UI), lint, format and build are clean.</li>
+          <li>Tests: 2,599 passed, 8 failed, 4 skipped. The 8 are the known <code>claude auth status</code> failures in
+              <code>test/run-manager.test.ts</code> (7) and <code>test/project-run-controls.test.ts</code> (1), already in
+              <code>docs/tasks/m9/notes.md</code>. There was no load timeout this time.</li>
+          <li><code>test/live-check.test.ts</code> run alone: 10 of 10 passed, in 30 s.</li>
+        </ul></li>
+      <li><b>Isolation of the CI run:</b>
+        <ul>
+          <li>Afterwards there was no <code>baymax-live-check-*</code> or <code>baymax-evidence-*</code> folder and no
+              stand-in process.</li>
+          <li>Port 4000 was free throughout.</li>
+          <li>The owner's <code>~/.baymax</code> database files kept their size and time, and no
+              <code>~/.baymax/live-checks</code> folder was made.</li>
+          <li>One new <code>baymax-gate-*</code> folder appeared. It is the release-gate leak already recorded under
+              M8.5.</li>
+        </ul></li>
+      <li><b>By hand</b>, with scratch <code>TMPDIR</code>, <code>HOME</code> and <code>BAYMAX_HOME</code>, never on port
+          4000, and with no real agent CLI on a daemon's <code>PATH</code>:
+        <ul>
+          <li>Round 2's two reproductions, on throwaway repositories.</li>
+          <li><b>The command</b>, with one signal to its process group during drive:
+            <ul>
+              <li>under npm: SIGINT (3 runs), SIGTERM (1) and SIGHUP (1);</li>
+              <li>run directly: SIGINT (1);</li>
+              <li>from a scratch copy with <code>detached: false</code>: SIGHUP (1).</li>
+            </ul></li>
+          <li><b>A check on a built daemon</b>, with one signal to the daemon's group: under <code>npm start</code>, SIGINT
+              (2) and SIGTERM (1); run directly, SIGINT (1).</li>
+          <li><b>Mutations in a scratch copy</b>, each red: the Git environment from <code>...process.env</code>, the route's
+              in-memory fallback removed, unanswered requests not recorded.</li>
+        </ul>
+          I killed the one scratch daemon my hangup run left, and removed every scratch folder and copy my runs made.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b></p>
+    <ul>
+      <li>CI ran on Node v25.2.1, as in rounds 1 and 2. <code>.nvmrc</code> pins 22, but no Node 22 is installed here. npm
+          is 11.17.0.</li>
+      <li>I stood in for a terminal's Ctrl-C and hangup by signalling the command's process group (<code>kill -INT</code> or
+          <code>-HUP -- -&lt;pgid&gt;</code>). The terminal driver signals the foreground group the same way. I did not use
+          a real terminal.</li>
+      <li>I treat the hangup leak as a blocker for two reasons. Round 1 made the same outcome a blocker on the daemon path:
+          a scratch daemon with PPID 1, and its folder left behind. And round 2's change introduced it here. The fix is
+          small. The npm double signal is a nit, because nothing is left behind.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] One Ctrl-C on <code>npm start</code> usually skips the daemon's graceful stop
+       (<code>src/server/shutdown.ts</code>, <code>stopOnTerminationSignals</code>).</b></p>
+    <p>npm 11 forwards SIGINT and SIGTERM to the script it runs (<code>@npmcli/run-script/lib/signal-manager.js</code>). A
+       terminal's Ctrl-C, or a SIGTERM to the process group, also reaches <code>node dist/src/start.js</code> directly. So
+       the daemon usually receives two signals, and <code>stopOnTerminationSignals</code> treats the second one as
+       &ldquo;exit at once&rdquo;. I measured it on a built daemon in scratch homes on a free port, with a live check in
+       flight and one signal sent to the group. Under <code>npm start</code>, 3 of 3 runs exited 0.06&ndash;0.18 s after
+       the signal. Run directly, the stop took 5.1 s and finished. The early exit skips <code>daemon.stop()</code>:
+       <code>runManager.shutdown()</code> (SIGTERM with a 2 s grace to harnesses, then the run saved as halted
+       <code>DAEMON_STOPPED</code>, &ldquo;resolve to resume&rdquo;), <code>app.close()</code> with its hooks, and
+       <code>db.close()</code>. The supervisors' exit handler still SIGKILLs harness groups. But finalize's verification
+       command, spawned detached in <code>src/orchestrator/phases/finalize.ts</code>, has no exit handler. I measured only
+       the exit and the live check, not a queue run in flight. <code>npm start</code> is how the README runs the daemon, so
+       this hits the ordinary stop. A likely fix is to ignore a repeat of a signal that comes within about a second of the
+       first. No task or note covers it: I searched <code>docs/tasks</code> for <code>stopOnTerminationSignals</code> and
+       <code>shutdown.ts</code>. The live-check command copies the same pattern; that instance is the nit on
+       <code>src/liveCheck.ts</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged: recorded only (report Findings and <code>docs/tasks/m9/notes.md</code>), not implemented here.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: the round-1 items are fixed, but the setup Git can still reach the caller's repository.</b> Both round-1
+       blockers and all six nits are fixed in the code. The fixes I could exercise held:</p>
+    <ul>
+      <li>The stop path, through a real SIGTERM (praise inline on the route).</li>
+      <li>The timer: the command test exits within 3 s of its last line.</li>
+      <li>The <code>error</code> listener and the log stream.</li>
+      <li>The Git config isolation.</li>
+      <li>The Done read from <code>origin</code>, the README envelope, the ID-guard test, and Ctrl-C on the command.</li>
+    </ul>
+    <p>One blocker is left. The setup Git calls inherit <code>GIT_DIR</code> and <code>GIT_INDEX_FILE</code>. The reproduction
+       is inline at <code>src/verification/liveCheck.ts:274-288</code>. AC 1, 2, 3, 5, 6 and 7 hold. AC 4 held in every run
+       I made without those variables, and failed in both runs with them. Confidence 82.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked in round 2.</b></p>
+    <ul>
+      <li><b><code>npm run ci</code> on the working tree:</b>
+        <ul>
+          <li>Typecheck (server and UI), lint, format and build are clean.</li>
+          <li>Tests: 2,597 passed, 8 failed, 4 skipped. The 8 are the known <code>claude auth status</code> failures in
+              <code>test/run-manager.test.ts</code> (7) and <code>test/project-run-controls.test.ts</code> (1), already in
+              <code>docs/tasks/m9/notes.md</code>. There was no load timeout this time.</li>
+          <li><code>test/live-check.test.ts</code> run alone: 8 of 8 passed.</li>
+        </ul></li>
+      <li><b>Isolation of my own runs:</b>
+        <ul>
+          <li>Port 4000 was free throughout.</li>
+          <li>The owner's <code>~/.baymax</code> database files kept their size and time, and no
+              <code>~/.baymax/live-checks</code> folder was made.</li>
+          <li>After CI, the temp folder held no <code>baymax-live-check-*</code> folder. Its one new <code>baymax-gate-*</code>
+              folder comes from the release gate's leak already recorded under M8.5.</li>
+        </ul></li>
+      <li><b>By hand</b>, with scratch <code>TMPDIR</code>, <code>HOME</code> and <code>BAYMAX_HOME</code>, and never on
+          port 4000:
+        <ul>
+          <li>The runner aborted mid-drive.</li>
+          <li>Round 1's daemon-stop reproduction, once with the stand-in that hangs and three times with the real one.</li>
+          <li>The command with <code>GIT_DIR</code> set, and the command from a pre-commit hook, both against throwaway
+              repositories.</li>
+          <li>One mutation in a scratch copy: the route's abort removed.</li>
+        </ul>
+          I killed each stand-in process my runs left behind and removed every scratch folder they made.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b></p>
+    <ul>
+      <li>CI ran on Node v25.2.1, as in round 1. <code>.nvmrc</code> pins 22, but no Node 22 is installed here.</li>
+      <li>I treat the inherited Git variables as a blocker, not a nit, for three reasons. The trigger is narrow: the caller
+          must have them set. But when it fires, the result touches the owner's data: a commit and a config change in
+          another repository, or a commit of theirs that fails. And this report's main promise is that the check never
+          touches the owner's repositories.</li>
+      <li>No out-of-scope findings worth recording.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I checked.</b></p>
+    <ul>
+      <li><code>npm run ci</code> on the working tree. Typecheck, lint, format and build are clean. The tests give 2,594
+          passed, 8 failed and 4 skipped, the same as this writeup. The 8 are the known <code>claude auth status</code>
+          timeouts in <code>test/run-manager.test.ts</code> (7) and <code>test/project-run-controls.test.ts</code> (1), already
+          in <code>docs/tasks/m9/notes.md</code>. The five live-check tests passed inside the full run.</li>
+    </ul>
+    <p>By hand, with a scratch <code>BAYMAX_HOME</code>, <code>HOME</code> and <code>TMPDIR</code>, and never on port
+       4000:</p>
+    <ul>
+      <li><code>npm run live-check</code> passed with exit 0. The evidence held every listed item: the task and Done commits
+          on <code>origin</code>, four transcripts, 32 requests, about 68 KB in all.</li>
+      <li>From a scratch copy of <code>dist</code> without <code>start.js</code>, the command failed at launch with exit 1.</li>
+      <li>On a built daemon on a free port: <code>POST</code> gave 202, and a second one gave 409. The check then read
+          <code>passed</code> with all five steps, and the list showed it. A traversal ID gave 404. A cross-origin
+          <code>POST</code> gave 403, from the existing local-access guard. The daemon stopped cleanly with no scratch
+          folder left.</li>
+    </ul>
+    <p>AC 1, 2, 3 and 7 hold. AC 4 and AC 6 hold for the outcomes they name, success and failure. Blocker 1 is the case
+       they do not name, a check that is cut short. AC 5 holds as written: the refinement chose no skill, and the writeup
+       states that no database skill change is pending. No out-of-scope findings worth recording.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b></p>
+    <ul>
+      <li>CI ran on the active Node v25.2.1. <code>.nvmrc</code> pins 22, but no Node 22 is installed here, and
+          <code>better-sqlite3</code> is built for v25. Switching would mean rebuilding a native module in the owner's
+          <code>node_modules</code>.</li>
+      <li>While it runs, the passing-scenario test holds <code>127.0.0.1:4000</code> when the port is free. Nothing was
+          listening on 4000 during my run.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Two scratch folders from the implementation session are still in the system temp folder:
+       <code>baymax-live-check-DfNA4J</code> and <code>baymax-live-check-9a6zQ0</code>, from 17:05. Each holds a scratch
+       <code>baymax.db</code> and repositories. Their time and contents match the &ldquo;scratch removal dropped&rdquo;
+       mutation run. They do no harm and are safe to delete. I left them, as they are not this review's to remove.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Removed: both were left by my &ldquo;scratch removal dropped&rdquo; mutation run, not by the check.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. No live database skill change is pending from this report.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-19</span>
+  </footer>
+</main>
+</body>
+</html>

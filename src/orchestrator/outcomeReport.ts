@@ -15,7 +15,20 @@ export interface OutcomeReport {
   summary: string;
   /** What the owner must answer; empty unless the outcome is `needs_owner_decision`. */
   questions: string[];
+  /** A review's only: how the change was verified (see `VERIFICATION_LEVELS`). */
+  verification?: VerificationLevel;
 }
+
+/**
+ * How a review verified the change: `live` — the project's documented live check ran and passed
+ * (a failing one is a blocker, so the review still reports `live`); `ci-only` — the project
+ * documents none; `could-not-run` — the environment stopped it (review-report §2c).
+ */
+export const VERIFICATION_LEVELS = ['live', 'ci-only', 'could-not-run'] as const;
+export type VerificationLevel = (typeof VERIFICATION_LEVELS)[number];
+
+/** The phase a report is asked for and read as. Only a review's differs: it also says how it verified. */
+export type OutcomeReportPhase = 'refine' | 'implement' | 'review' | 'rework' | 'reply';
 
 /**
  * The schema both CLIs are given. Codex accepts a schema only when every property is required and
@@ -33,6 +46,20 @@ export const OUTCOME_REPORT_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+/**
+ * A review's schema: the base report and how the change was verified. A field of its own schema,
+ * not an optional one in the shared schema, since Codex takes no optional property.
+ */
+export const REVIEW_OUTCOME_REPORT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ...OUTCOME_REPORT_SCHEMA.properties,
+    verification: { type: 'string', enum: [...VERIFICATION_LEVELS] },
+  },
+  required: [...OUTCOME_REPORT_SCHEMA.required, 'verification'],
+  additionalProperties: false,
+} as const;
+
 /** Appended to a phase prompt whose CLI was given the schema. */
 export const OUTCOME_INSTRUCTION = [
   'When you are done, end with the outcome report this run requires.',
@@ -43,14 +70,28 @@ export const OUTCOME_INSTRUCTION = [
   '- "questions": empty unless the outcome is "needs_owner_decision".',
 ].join('\n');
 
+/** A review's instruction: the base one, and how to say the change was verified. */
+export const REVIEW_OUTCOME_INSTRUCTION = [
+  OUTCOME_INSTRUCTION,
+  '- "verification": "live" when the project\'s documented live check ran (passed or failed), "ci-only" when the project documents none, "could-not-run" when the environment stopped it.',
+].join('\n');
+
 /** Where the schema file for a CLI that takes one as a file is kept, under the data directory. */
 export const OUTCOME_SCHEMA_FILE = path.join('schemas', 'outcome-report.schema.json');
+/** The same for a review's schema. */
+export const REVIEW_OUTCOME_SCHEMA_FILE = path.join('schemas', 'review-outcome-report.schema.json');
+
+const isReview = (phase: OutcomeReportPhase | undefined) => phase === 'review';
 
 /**
  * The report in what a CLI returned, or null when it returned none or one that does not hold. A
  * CLI that returns its last message as text (Codex) returns the report as JSON text.
  */
-export function parseOutcomeReport(raw: unknown): OutcomeReport | null {
+export function parseOutcomeReport(
+  raw: unknown,
+  /** A review's report must say how the change was verified; other phases' never carry it. */
+  phase?: OutcomeReportPhase,
+): OutcomeReport | null {
   let value = raw;
   if (typeof value === 'string') {
     try {
@@ -60,16 +101,20 @@ export function parseOutcomeReport(raw: unknown): OutcomeReport | null {
     }
   }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { outcome, summary, questions } = value as Record<string, unknown>;
+  const { outcome, summary, questions, verification } = value as Record<string, unknown>;
   if (!OUTCOME_KINDS.includes(outcome as OutcomeKind)) return null;
   if (typeof summary !== 'string' || summary.trim() === '') return null;
   if (!Array.isArray(questions) || questions.some((question) => typeof question !== 'string')) {
+    return null;
+  }
+  if (isReview(phase) && !VERIFICATION_LEVELS.includes(verification as VerificationLevel)) {
     return null;
   }
   return {
     outcome: outcome as OutcomeKind,
     summary: summary.trim(),
     questions: (questions as string[]).map((question) => question.trim()).filter(Boolean),
+    ...(isReview(phase) ? { verification: verification as VerificationLevel } : {}),
   };
 }
 
@@ -77,8 +122,9 @@ export function parseOutcomeReport(raw: unknown): OutcomeReport | null {
 export function parseRequestedOutcomeReport(
   requested: boolean,
   raw: unknown,
+  phase?: OutcomeReportPhase,
 ): { report: OutcomeReport | null; invalid: boolean } {
-  const report = requested ? parseOutcomeReport(raw) : null;
+  const report = requested ? parseOutcomeReport(raw, phase) : null;
   return { report, invalid: requested && raw !== undefined && report === null };
 }
 
@@ -160,17 +206,22 @@ export function applyOutcomeReport<T extends ReportablePhaseResult>(
 export function ensureOutcomeSchemaFile(
   workingDirectory: string,
   dataDir: string | null = getDefaultBaymaxDir(),
+  phase?: OutcomeReportPhase,
 ): string | null {
   const refuse = (reason: string) => {
     console.error(`[baymax] outcome report not requested: ${reason}`);
     return null;
   };
   if (dataDir === null) return refuse('there is no data directory to keep the schema file in');
-  const file = path.join(dataDir, OUTCOME_SCHEMA_FILE);
+  const file = path.join(
+    dataDir,
+    isReview(phase) ? REVIEW_OUTCOME_SCHEMA_FILE : OUTCOME_SCHEMA_FILE,
+  );
   if (isInsideRepository(path.dirname(file), workingDirectory)) {
     return refuse(`${file} is inside the repository ${workingDirectory}`);
   }
-  const content = `${JSON.stringify(OUTCOME_REPORT_SCHEMA, null, 2)}\n`;
+  const schema = isReview(phase) ? REVIEW_OUTCOME_REPORT_SCHEMA : OUTCOME_REPORT_SCHEMA;
+  const content = `${JSON.stringify(schema, null, 2)}\n`;
   try {
     const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
     if (current !== content) {
@@ -201,14 +252,19 @@ export function requestOutcomeReport(
   workingDirectory: string,
   /** Where the schema file goes; null when there is nowhere, undefined for the default. */
   dataDir?: string | null,
+  /** A review (or a reply turn of one) is asked for the review schema. */
+  phase?: OutcomeReportPhase,
 ): OutcomeRequest {
   const unasked: OutcomeRequest = { prompt, options: {}, requested: false };
   if (!adapter.outputSchemaAs) return unasked;
-  const options: OutcomeRequest['options'] = { outputSchema: OUTCOME_REPORT_SCHEMA };
+  const options: OutcomeRequest['options'] = {
+    outputSchema: isReview(phase) ? REVIEW_OUTCOME_REPORT_SCHEMA : OUTCOME_REPORT_SCHEMA,
+  };
   if (adapter.outputSchemaAs === 'file') {
-    const file = ensureOutcomeSchemaFile(workingDirectory, dataDir);
+    const file = ensureOutcomeSchemaFile(workingDirectory, dataDir, phase);
     if (!file) return unasked;
     options.outputSchemaPath = file;
   }
-  return { prompt: `${prompt}\n\n${OUTCOME_INSTRUCTION}`, options, requested: true };
+  const instruction = isReview(phase) ? REVIEW_OUTCOME_INSTRUCTION : OUTCOME_INSTRUCTION;
+  return { prompt: `${prompt}\n\n${instruction}`, options, requested: true };
 }

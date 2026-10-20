@@ -34,6 +34,93 @@ describe('PR Writeup & Task Review History Parser', () => {
   });
 
   describe('extractReviewRounds', () => {
+    it('reads each acceptance criterion and the unrequested work from a round’s own callout (#M9.4·1)', () => {
+      const html = `
+        <div class="callout callout--good">
+          <b>Review 2026-10-20 — confidence 94 — promoted to QA</b>
+          <p>No blocking findings.</p>
+          <ul class="review-criteria">
+            <li class="criterion" data-verdict="met"><span class="criterion-text">The parser returns the <code>criteria</code> of a round</span> — <span class="criterion-evidence">test/review-parser.test.ts</span></li>
+            <li class="criterion" data-verdict="partly-met"><span class="criterion-text">Docs updated</span> — <span class="criterion-evidence">README only</span></li>
+            <li class="criterion" data-verdict="not-met"><span class="criterion-text">A live check ran</span> — <span class="criterion-evidence">none</span></li>
+            <li class="criterion" data-verdict="mostly"><span class="criterion-text">Unreadable verdict</span> — <span class="criterion-evidence">x</span></li>
+          </ul>
+          <ul class="review-unrequested"><li>A new <code>--fast</code> flag</li></ul>
+        </div>
+        <div class="callout callout--bad">
+          <b>Review 2026-10-19 — confidence 80</b>
+          <ul class="review-criteria"></ul>
+          <ul class="review-unrequested"></ul>
+        </div>`;
+      const [passed, failed] = extractReviewRounds(html);
+      expect(passed!.criteria).toEqual([
+        {
+          text: 'The parser returns the criteria of a round',
+          verdict: 'met',
+          evidence: 'test/review-parser.test.ts',
+        },
+        { text: 'Docs updated', verdict: 'partly-met', evidence: 'README only' },
+        { text: 'A live check ran', verdict: 'not-met', evidence: 'none' },
+        // A verdict outside the three values is no pass.
+        { text: 'Unreadable verdict', verdict: 'not-met', evidence: 'x' },
+      ]);
+      expect(passed!.unrequested).toEqual(['A new --fast flag']);
+      // The heading, score and verdict are read as before.
+      expect(passed).toMatchObject({
+        confidence: 94,
+        verdict: 'Promoted to QA',
+        summary: 'No blocking findings.',
+      });
+      // Empty lists are present and empty: the review judged nothing there.
+      expect(failed!.criteria).toEqual([]);
+      expect(failed!.unrequested).toEqual([]);
+      expect(failed).toMatchObject({
+        confidence: 80,
+        verdict: 'Changes requested',
+        isBlocker: true,
+      });
+    });
+
+    it('reads the lists only inside a round’s own callout, not from a later round (#M9.4·1)', () => {
+      const html = `
+        <div class="callout callout--bad"><b>Review 2026-10-01 — confidence 70</b><ul><li>Missing test</li></ul></div>
+        <div class="callout callout--good"><b>Review 2026-10-02 — confidence 95 — promoted to QA</b>
+          <ul class="review-criteria"><li class="criterion" data-verdict="met"><span class="criterion-text">One</span> — <span class="criterion-evidence">t</span></li></ul>
+          <ul class="review-unrequested"><li>Extra</li></ul>
+        </div>`;
+      const [older, newer] = extractReviewRounds(html);
+      expect(older).not.toHaveProperty('criteria');
+      expect(older).not.toHaveProperty('unrequested');
+      expect(newer!.criteria).toHaveLength(1);
+      expect(newer!.unrequested).toEqual(['Extra']);
+    });
+
+    it('counts an item it cannot read as a criterion not met (#M9.4·1)', () => {
+      const html = `<div class="callout callout--good"><b>Review 2026-10-02 — confidence 95 — promoted to QA</b>
+        <ul class="review-criteria">
+          <li class="criterion" data-verdict="met"><span class="criterion-text">One</span> — <span class="criterion-evidence">t</span></li>
+          <li class="criterion" data-verdict="not-met"><span class="criterion-text">Two</span>
+        </ul></div>`;
+      const [round] = extractReviewRounds(html);
+      expect(round!.criteria!.map((criterion) => criterion.verdict)).toEqual(['met', 'not-met']);
+    });
+
+    it('reads a round written before criteria exactly as before: no criteria, no unrequested (#M9.4·1)', () => {
+      const older = `<div class="callout callout--bad"><b>Review 2026-10-01 — confidence 70</b><ul><li>Missing test</li></ul></div>`;
+      const [round] = extractReviewRounds(older);
+      expect(round).toEqual({
+        round: 1,
+        date: '2026-10-01',
+        confidence: 70,
+        verdict: 'Changes requested',
+        rawHeading: 'Review 2026-10-01 — confidence 70',
+        summary: 'Missing test',
+        isBlocker: true,
+      });
+      expect(round).not.toHaveProperty('criteria');
+      expect(round).not.toHaveProperty('unrequested');
+    });
+
     it('extracts review rounds, dates, confidence scores, and verdicts from callouts', () => {
       const html = `
         <div class="callout callout--bad">

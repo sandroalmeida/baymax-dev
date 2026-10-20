@@ -183,11 +183,35 @@ describe('Built-in skill seeding (#M8.5·1)', () => {
     expect(templates).toHaveLength(4);
     for (const template of templates) {
       const [round] = extractReviewRounds(template);
-      expect(round!.criteria!.map((criterion) => criterion.verdict)).toEqual(['met', 'not-met']);
+      // A pass shows only criteria met (M9.4·2); a rework callout shows one not met.
+      expect(round!.criteria!.map((criterion) => criterion.verdict)).toEqual(
+        template.includes('callout--good') ? ['met', 'met'] : ['met', 'not-met'],
+      );
       expect(round!.unrequested).toHaveLength(1);
       // The heading keeps its form: round counting and the gate read it as before.
       expect(round!.rawHeading).toMatch(/^Review YYYY-MM-DD — confidence NN/);
     }
+  });
+
+  it('promotes only at the threshold with every criterion met (#M9.4·2)', () => {
+    const body = bodyOf('review-report');
+    const score = section(body, '### 3) Score confidence');
+    expect(score).toContain(
+      '- `>= 90` **and** every criterion of §2e `met` → pass (transition flow).',
+    );
+    expect(score).toContain(
+      '- Anything else — `< 90`, or any criterion `partly-met` or `not-met` — → rework flow.',
+    );
+    expect(score).toContain(
+      'Baymax refuses a QA badge with a criterion not met (`REVIEW_GATE_FAILED`)',
+    );
+    expect(section(body, '## Guardrails')).toContain(
+      '**Never promote to QA below the 90 threshold, or with a criterion not met.**',
+    );
+    // The flow headings say the same rule as §3.
+    expect(body).toContain('### 5) Rework flow (confidence < 90, or a criterion not met)');
+    expect(body).toContain('### 6) Transition flow (confidence >= 90 and every criterion met)');
+    expect(body).not.toContain('### 6) Transition flow (confidence >= 90)\n');
   });
 
   it('has the reviewer run the documented live check and report the level (#M9.3·2)', () => {

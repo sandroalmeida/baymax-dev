@@ -11,6 +11,7 @@ import {
   migration029,
   migration030,
   migration031,
+  migration032,
   MigrationRunner,
   type StartExecutionInput,
 } from '../src/db/index.js';
@@ -140,6 +141,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'reported_cost_usd',
       'review_fingerprint',
       'review_fingerprint_paths',
+      'review_verification',
     ]);
 
     migration011.down(db);
@@ -414,6 +416,62 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     // A verdict recorded without digests holds none.
     store.setReviewVerdict('old', 'promoted', 93, 'a'.repeat(64));
     expect(store.get('old')).toMatchObject({ reviewFingerprintPaths: null });
+  });
+
+  it('stores how a review verified the change, from its report, and nothing for other runs (M9.3·2)', () => {
+    for (const id of ['live', 'ci', 'none', 'unreported'])
+      store.start(input(id, { phase: 'review' }));
+    store.start(input('implement'));
+    const report = (verification?: string) => ({
+      outcome: 'completed',
+      summary: 'Reviewed.',
+      questions: [],
+      ...(verification ? { verification } : {}),
+    });
+    const finished = { exitCode: 0, signal: null, timedOut: false, durationMs: 1 };
+    store.finish('live', { ...finished, report: report('live') });
+    store.finish('ci', { ...finished, report: report('ci-only') });
+    store.finish('none', { ...finished, report: report() });
+    store.finish('unreported', finished);
+    store.finish('implement', { ...finished, report: report() });
+
+    expect(store.get('live')).toMatchObject({ reviewVerification: 'live' });
+    expect(store.get('ci')).toMatchObject({ reviewVerification: 'ci-only' });
+    expect(store.get('none')).toMatchObject({ reviewVerification: null });
+    expect(store.get('unreported')).toMatchObject({ reviewVerification: null, report: null });
+    expect(store.get('implement')).toMatchObject({ reviewVerification: null });
+    expect(store.list().find((record) => record.id === 'live')!.reviewVerification).toBe('live');
+  });
+
+  it('032 drops the verification column on down, keeps the rows, and adds it again on up', () => {
+    const db = dbManager.getDatabase();
+    const columns = () =>
+      (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+        (column) => column.name,
+      );
+    store.start(input('r1', { phase: 'review' }));
+    store.finish('r1', {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      durationMs: 1,
+      report: { outcome: 'completed', summary: 'Reviewed.', questions: [], verification: 'live' },
+    });
+
+    migration032.down(db);
+    expect(columns()).not.toContain('review_verification');
+    expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(1);
+
+    migration032.up(db);
+    expect(columns().slice(-1)).toEqual(['review_verification']);
+    // A row from before the column existed holds no level; its report is kept as it was.
+    expect(store.get('r1')).toMatchObject({
+      reviewVerification: null,
+      report: { verification: 'live' },
+    });
+    expect(DEFAULT_MIGRATIONS.indexOf(migration032)).toBe(
+      DEFAULT_MIGRATIONS.indexOf(migration031) + 1,
+    );
   });
 
   it('031 drops the per-path digests on down, keeps the fingerprint, and adds them again on up', () => {

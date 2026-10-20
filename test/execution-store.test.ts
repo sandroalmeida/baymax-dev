@@ -12,6 +12,7 @@ import {
   migration030,
   migration031,
   migration032,
+  migration033,
   MigrationRunner,
   type StartExecutionInput,
 } from '../src/db/index.js';
@@ -142,6 +143,8 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       'review_fingerprint',
       'review_fingerprint_paths',
       'review_verification',
+      'review_criteria_met',
+      'review_criteria_total',
     ]);
 
     migration011.down(db);
@@ -495,6 +498,40 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
     });
     expect(DEFAULT_MIGRATIONS.indexOf(migration031)).toBe(
       DEFAULT_MIGRATIONS.indexOf(migration030) + 1,
+    );
+  });
+
+  it('stores how many acceptance criteria a review found met, of how many (M9.4·2)', () => {
+    store.start(input('r1', { phase: 'review' }));
+    store.start(input('r2', { phase: 'review' }));
+    expect(store.get('r1')).toMatchObject({ reviewCriteriaMet: null, reviewCriteriaTotal: null });
+    store.setReviewCriteria('r1', 3, 4);
+    store.setReviewCriteria('r2', null, null);
+    expect(store.get('r1')).toMatchObject({ reviewCriteriaMet: 3, reviewCriteriaTotal: 4 });
+    expect(store.get('r2')).toMatchObject({ reviewCriteriaMet: null, reviewCriteriaTotal: null });
+    expect(store.list().find((record) => record.id === 'r1')).toMatchObject({
+      reviewCriteriaMet: 3,
+      reviewCriteriaTotal: 4,
+    });
+  });
+
+  it('033 drops the criteria counts on down, keeps the rows, and adds them again on up', () => {
+    const db = dbManager.getDatabase();
+    const columns = () =>
+      (db.prepare("PRAGMA table_info('executions')").all() as { name: string }[]).map(
+        (column) => column.name,
+      );
+    store.start(input('r1', { phase: 'review' }));
+    store.setReviewCriteria('r1', 2, 2);
+    migration033.down(db);
+    expect(columns()).not.toContain('review_criteria_met');
+    expect(columns()).not.toContain('review_criteria_total');
+    expect((db.prepare('SELECT COUNT(*) AS n FROM executions').get() as { n: number }).n).toBe(1);
+    migration033.up(db);
+    expect(columns().slice(-2)).toEqual(['review_criteria_met', 'review_criteria_total']);
+    expect(store.get('r1')).toMatchObject({ reviewCriteriaMet: null, reviewCriteriaTotal: null });
+    expect(DEFAULT_MIGRATIONS.indexOf(migration033)).toBe(
+      DEFAULT_MIGRATIONS.indexOf(migration032) + 1,
     );
   });
 

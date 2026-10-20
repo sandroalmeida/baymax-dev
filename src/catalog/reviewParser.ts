@@ -2,7 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { stripHtml } from './parser.js';
 import type {
+  CriterionVerdict,
   ReviewComment,
+  ReviewCriterion,
   ReviewCommentType,
   ReviewHistory,
   ReviewParserOptions,
@@ -134,6 +136,8 @@ export function extractReviewRounds(html: string): ReviewRound[] {
       }
     }
 
+    const criteria = extractReviewCriteria(blockHtml);
+    const unrequested = extractUnrequested(blockHtml);
     rounds.push({
       round: rounds.length + 1,
       date,
@@ -142,10 +146,77 @@ export function extractReviewRounds(html: string): ReviewRound[] {
       rawHeading,
       summary,
       isBlocker,
+      ...(criteria ? { criteria } : {}),
+      ...(unrequested ? { unrequested } : {}),
     });
   }
 
   return rounds;
+}
+
+/** The inner HTML of the first `<ul>` with this class in a callout, or null when there is none. */
+function listWithClass(blockHtml: string, className: string): string | null {
+  const open = new RegExp(`<ul\\b[^>]*class="[^"]*\\b${className}\\b[^"]*"[^>]*>`, 'i').exec(
+    blockHtml,
+  );
+  if (!open) return null;
+  const start = open.index + open[0].length;
+  const end = blockHtml.indexOf('</ul>', start);
+  return end < 0 ? null : blockHtml.slice(start, end);
+}
+
+/** The items of a list, each as its whole `<li …>…</li>` element (the tag holds `data-verdict`). */
+function listItems(listHtml: string): string[] {
+  return [...listHtml.matchAll(/<li\b[^>]*>[\s\S]*?<\/li>/gi)].map((item) => item[0]);
+}
+
+const CRITERION_VERDICTS: readonly CriterionVerdict[] = ['met', 'partly-met', 'not-met'];
+
+/**
+ * A round's verdict on each acceptance criterion (M9.4·1), from `ul.review-criteria` in its own
+ * callout; null when the callout has none, as every round written before has not.
+ */
+export function extractReviewCriteria(blockHtml: string): ReviewCriterion[] | null {
+  const list = listWithClass(blockHtml, 'review-criteria');
+  if (list === null) return null;
+  const items = listItems(list);
+  // An item that cannot be read (no closing tag) is not a pass: it counts as not met.
+  const opened = (list.match(/<li\b/gi) ?? []).length;
+  const unread: ReviewCriterion[] = Array.from(
+    { length: Math.max(0, opened - items.length) },
+    () => ({
+      text: '(a criterion the review wrote that could not be read)',
+      verdict: 'not-met',
+      evidence: '',
+    }),
+  );
+  return items
+    .map((item): ReviewCriterion => {
+      const declared = /data-verdict="([^"]*)"/i.exec(item)?.[1]?.trim().toLowerCase() ?? '';
+      const text = /<span\b[^>]*class="[^"]*\bcriterion-text\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(
+        item,
+      );
+      const evidence =
+        /<span\b[^>]*class="[^"]*\bcriterion-evidence\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(item);
+      return {
+        text: stripHtml(text ? text[1]! : item),
+        // An unreadable verdict is not a pass.
+        verdict: CRITERION_VERDICTS.includes(declared as CriterionVerdict)
+          ? (declared as CriterionVerdict)
+          : 'not-met',
+        evidence: evidence ? stripHtml(evidence[1]!) : '',
+      };
+    })
+    .concat(unread);
+}
+
+/** Work the report did not ask for, from `ul.review-unrequested`; null when the callout has none. */
+export function extractUnrequested(blockHtml: string): string[] | null {
+  const list = listWithClass(blockHtml, 'review-unrequested');
+  if (list === null) return null;
+  return listItems(list)
+    .map((item) => stripHtml(item))
+    .filter(Boolean);
 }
 
 /**

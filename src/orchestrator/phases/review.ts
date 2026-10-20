@@ -74,6 +74,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     ),
     workingDirectory,
     options.outcomeSchemaDir,
+    'review',
   );
   const prompt = request.prompt;
 
@@ -109,6 +110,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     ({ report, invalid: invalidOutcome } = parseRequestedOutcomeReport(
       request.requested,
       res.structuredOutput,
+      'review',
     ));
     executionResult = {
       exitCode: res.exitCode,

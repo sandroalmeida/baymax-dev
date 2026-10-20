@@ -15,7 +15,7 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: whether the change does what the report asked is answered apart from how well it is built.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.4·1</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
       <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
@@ -45,14 +45,29 @@
   <p>This task changes the skill's text and what the review writes. The gate that reads it is
      M9.4·2.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/db/seeds/skillTexts/reviewReport.ts</code> (the scoring step and the callouts it writes) and <code>src/catalog/reviewParser.ts</code>.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/db/seeds/skillTexts/reviewReport.ts</code>: a new <code>### 2e) Acceptance criteria — one by one</code> before <code>### 3) Score confidence</code>; &sect;3 says the criteria are not an input to the score; the four verdict-callout templates of &sect;5 and &sect;6 (writeup and report, rework and transition) gain the criteria list and the not-asked-for list below; one guardrail line.</li>
+        <li><code>src/catalog/reviewParser.ts</code> (<code>extractReviewRounds</code>) and <code>src/catalog/types.ts</code> (<code>ReviewRound</code>): each round gains <code>criteria?: { text: string; verdict: 'met' | 'partly-met' | 'not-met'; evidence: string }[]</code> and <code>unrequested?: string[]</code>, read from its own callout block; both are absent for a callout without them. Every other field of a round is read as today.</li>
+        <li><code>ui/src/components/ReviewHistoryDrawer.tsx</code> mirrors the round type (the field only; showing the criteria is M9.4·2&rsquo;s or later work).</li>
+        <li><code>README.md</code> (the review callout format) and <code>test/review-parser.test.ts</code>, <code>test/skill-seeds.test.ts</code>.</li>
+      </ul></li>
     <li><b>Live database follow-up</b> — do not update the live <code>review-report</code> skill during this report or while any active M9 report is unfinished. Document the pending instruction changes in the PR writeup. After the whole list reaches Done, merge all accumulated M9 changes for this key with the then-current live skill, preserve unrelated owner edits, and save through the existing versioned skill API. Preserve readable history, verify the saved instructions through the API, and record the returned live key and version in the final handoff. A single-report run leaves this follow-up pending.</li>
     <li><b>Validation</b> — prove the updated instructions and parser behavior with the bundled text and isolated test databases or agent homes. Completing this report does not require updating live skills or activating the new instructions in the harnesses used by the drain.</li>
     <li><b>Harness alignment</b> — leave Align to the owner through the application, including after the database follow-up. Do not invoke Align, call its apply API, or write to the real agents' skill folders.</li>
     <li><b>Criteria</b> — one line for each acceptance criterion of the report: met, partly met or not met, quoting the criterion and naming the evidence (a test, a file, a step of the live check).</li>
     <li><b>Not asked for</b> — anything in the change the report did not ask for is listed in the same place.</li>
     <li><b>Confidence</b> — still 0 to 100, over the remaining dimensions. The criteria are not an input to it.</li>
-    <li><b>On disk</b> — the review callout in the report carries the criteria in a form the parser reads. The heading <code>Review &lt;date&gt; — confidence N</code> keeps its form, so round counting (M8.3·2) and the round limit are unaffected.</li>
+    <li><b>On disk</b> — each verdict callout the review writes (in the report and in the writeup) carries, after its heading and summary:
+      <pre>&lt;ul class="review-criteria"&gt;
+  &lt;li class="criterion" data-verdict="met|partly-met|not-met"&gt;
+    &lt;span class="criterion-text"&gt;&lt;criterion as written in the report&gt;&lt;/span&gt; —
+    &lt;span class="criterion-evidence"&gt;&lt;the test, file or live-check step that shows it&gt;&lt;/span&gt;
+  &lt;/li&gt;
+&lt;/ul&gt;
+&lt;ul class="review-unrequested"&gt;&lt;li&gt;&lt;work in the change the report did not ask for&gt;&lt;/li&gt;&lt;/ul&gt;</pre>
+      One <code>li.criterion</code> per acceptance-criterion checkbox of the report, in the report&rsquo;s order; the not-asked-for list is written empty (<code>&lt;ul class="review-unrequested"&gt;&lt;/ul&gt;</code>) when there is nothing. The heading <code>Review &lt;date&gt; — confidence N</code> keeps its form, so round counting (M8.3·2), the round limit and the finalize gate&rsquo;s heading parser (<code>src/orchestrator/reviewHeadings.ts</code>) are unaffected.</li>
+    <li><b>Parsing</b> — the parser reads the list only inside a round&rsquo;s own callout; a verdict outside the three values is read as <code>not-met</code> (fail closed) and keeps the text; a round without <code>ul.review-criteria</code> has no <code>criteria</code> field, which M9.4·2 will treat as &ldquo;not judged&rdquo;.</li>
     <li><b>Constraint</b> — a review round written before this task still parses as it does today.</li>
   </ul>
 
@@ -63,7 +78,8 @@
     <li><label><input type="checkbox" /> <span class="label-text">Work the report did not ask for is listed by the review.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The implementation updates the bundled <code>review-report</code> instructions and validates them in isolation. The live database skill definitions remain unchanged during the drain.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The PR writeup lists the pending database skill key and instruction changes, with the requirement to apply them together only after all eight active M9 reports reach Done. The follow-up preserves version history, unrelated owner edits and all accumulated M9 changes, then verifies the saved instructions and records the returned version. This report may reach Done before that follow-up; harness alignment is left to the owner and no real agent skill folder is changed.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the parser for both forms.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the parser for both forms (a round with criteria and a not-asked-for list, and an older round without them, which parses exactly as before), and the seeded &sect;2e text and templates; each locking assertion is shown to fail under a mutation, recorded in the PR writeup.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The PR writeup lists the pending <code>review-report</code> instruction changes for the consolidated M9 follow-up; the live database skill is unchanged.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

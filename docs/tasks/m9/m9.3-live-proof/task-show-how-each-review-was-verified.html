@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Chore: the cockpit tells a review that ran the product from one that ran only the tests.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.3·3</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
-      <span><b>Effort</b> — S</span>
+      <span><b>Effort</b> — M</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -28,11 +28,17 @@
      the verdict is shown. A pass that only ran the tests is the one worth a second look.</p>
 
   <h2>Details</h2>
-  <p>A display task: no new data and no new rule.</p>
+  <p>A display task: no new stored data and no new rule. The review history the drawer shows is parsed from the PR writeup, which holds no level, so the history answer attaches each round&rsquo;s level from the review execution that wrote it.</p>
   <ul>
-    <li><b>Area touched</b> — <code>ui/src/components/ReviewHistoryDrawer.tsx</code>, <code>ui/src/components/RunDetailsView.tsx</code> and the execution type in <code>ui/src/types</code>.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/server/routes/tasks.ts</code> (<code>GET /api/tasks/:id/history</code>): after <code>parseTaskReviewHistory</code>, read the task&rsquo;s review executions (<code>ExecutionStore.list({ projectId, taskId })</code>, phase <code>review</code>, a recorded <code>reviewVerdict</code>) and set <code>verification</code> on the round each one wrote. Matching, oldest first: an execution goes to the earliest round not yet matched, after the previous match, whose <code>confidence</code> equals its <code>reviewConfidence</code> and whose verdict agrees (<code>promoted</code> &harr; <code>Approved -&gt; QA</code>, <code>failed</code> &harr; <code>Changes requested</code>). A round with no matching execution (a human approval, a review made outside Baymax, a review from before M9.3·2) gets none. A history read fails open: without a database or on a read error the rounds are returned without levels.</li>
+        <li><code>src/catalog/types.ts</code> (or wherever <code>ReviewRound</code> is declared server-side) and <code>ui/src/components/ReviewHistoryDrawer.tsx</code>: <code>ReviewRound.verification?</code>; the drawer shows it beside each round&rsquo;s verdict and confidence.</li>
+        <li><code>ui/src/components/RunDetailsView.tsx</code>: <code>ExecutionView.reviewVerdict?</code>, <code>reviewVerification?</code> (the execution type lives here, not in <code>ui/src/types</code>); a review row shows its level in the outcome cell.</li>
+        <li>Tests: <code>test/ui-review-history-drawer.test.ts</code>, the run-details component test, and a history-route test for the matching.</li>
+      </ul></li>
     <li><b>Each review round</b> — shows its level beside the verdict and the confidence.</li>
-    <li><b>Emphasis</b> — a passed review at <code>ci-only</code> or <code>could-not-run</code> is marked so it stands out from a <code>live</code> one.</li>
+    <li><b>Emphasis</b> — a passed review (verdict <code>Approved -&gt; QA</code> in the drawer, <code>reviewVerdict</code> <code>promoted</code> on the run page) at <code>ci-only</code> or <code>could-not-run</code> is marked as a warning (&ldquo;passed without the live check&rdquo;) so it stands out from a <code>live</code> one. A failed review at any level and a <code>live</code> pass show the level plainly.</li>
     <li><b>Constraint</b> — a review from before M9.3·2 shows no level and no warning.</li>
   </ul>
 
@@ -41,12 +47,13 @@
     <li><label><input type="checkbox" /> <span class="label-text">The review history and the run page show the level of each review that has one.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A passed review that did not run the live check is visibly marked.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A review with no stored level renders as it does today.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Component tests cover the three levels and the missing one.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Component tests cover the three levels and the missing one, on both views.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The history route attaches each review execution&rsquo;s level to the round it wrote, and none to a round without one (a human approval, an older review); a test pins the matching, and each locking assertion is shown to fail under a mutation recorded in the PR writeup.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M9.3·2.</li>
+    <li>M9.3·2 (Done): <code>reviewVerification</code> on review executions.</li>
   </ul>
 
   <h2>Definition of done</h2>

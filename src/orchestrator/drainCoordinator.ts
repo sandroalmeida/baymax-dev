@@ -2064,7 +2064,13 @@ export class DrainCoordinator {
                 durationMs: result?.durationMs ?? Date.now() - started,
                 // Only a run that was asked for a report can have given one.
                 reportedCostUsd: result?.reportedCostUsd,
-                report: options?.outputSchema ? parseOutcomeReport(result?.structuredOutput) : null,
+                // A review's report also says how it verified the change, which is stored with it.
+                report: options?.outputSchema
+                  ? parseOutcomeReport(
+                      result?.structuredOutput,
+                      phase === 'review' ? 'review' : undefined,
+                    )
+                  : null,
               }),
             );
           // Counted before the review runs, so a heading it adds can be told from an older one.

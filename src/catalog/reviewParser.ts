@@ -14,7 +14,7 @@ import type {
 } from './types.js';
 
 /** Template examples and retired markup do not belong to visible review history. */
-function withoutHtmlComments(html: string): string {
+export function withoutHtmlComments(html: string): string {
   return html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
 }
 
@@ -161,8 +161,10 @@ function listWithClass(blockHtml: string, className: string): string | null {
   );
   if (!open) return null;
   const start = open.index + open[0].length;
-  const end = blockHtml.indexOf('</ul>', start);
-  return end < 0 ? null : blockHtml.slice(start, end);
+  // Any case of the closing tag; a list left unclosed runs to the end of its callout, so none of
+  // its items is lost (a lost `not-met` item would read as a pass).
+  const close = /<\/ul\s*>/i.exec(blockHtml.slice(start));
+  return close ? blockHtml.slice(start, start + close.index) : blockHtml.slice(start);
 }
 
 /** The items of a list, each as its whole `<li …>…</li>` element (the tag holds `data-verdict`). */
@@ -192,7 +194,9 @@ export function extractReviewCriteria(blockHtml: string): ReviewCriterion[] | nu
   );
   return items
     .map((item): ReviewCriterion => {
-      const declared = /data-verdict="([^"]*)"/i.exec(item)?.[1]?.trim().toLowerCase() ?? '';
+      // Only the item's own tag says the verdict, never text quoted inside it.
+      const tag = /^<li\b[^>]*>/i.exec(item)?.[0] ?? '';
+      const declared = /data-verdict="([^"]*)"/i.exec(tag)?.[1]?.trim().toLowerCase() ?? '';
       const text = /<span\b[^>]*class="[^"]*\bcriterion-text\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(
         item,
       );

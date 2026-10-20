@@ -18,6 +18,10 @@ export interface ReviewRound {
   isBlocker: boolean;
   /** How the review that wrote this round verified the change; absent when none recorded it. */
   verification?: string;
+  /** The review's verdict on each acceptance criterion (M9.4·1); absent for an older round. */
+  criteria?: { text: string; verdict: 'met' | 'partly-met' | 'not-met'; evidence: string }[];
+  /** Work the report did not ask for, as the review listed it; absent for an older round. */
+  unrequested?: string[];
 }
 
 export type ReviewCommentType =

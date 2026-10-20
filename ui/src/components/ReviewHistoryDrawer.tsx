@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { displayTaskId } from '../taskId.js';
+import { isPassedVerdict, verificationBadge } from '../reviewVerification.js';
 import type { CatalogDrawerTask } from './CatalogStagingDrawer.js';
 import type { QueuedTaskItem } from './QueueTable.js';
 import type { TaskIframeViewerTarget } from './TaskIframeViewer.js';
@@ -15,6 +16,8 @@ export interface ReviewRound {
   rawHeading: string;
   summary?: string;
   isBlocker: boolean;
+  /** How the review that wrote this round verified the change; absent when none recorded it. */
+  verification?: string;
 }
 
 export type ReviewCommentType =
@@ -405,6 +408,10 @@ export function ReviewHistoryDrawer({
                     {rounds.map((round, idx) => {
                       const confClass = getConfidenceBadgeClass(round.confidence);
                       const verdictClass = getVerdictBadgeClass(round.verdict, round.isBlocker);
+                      const verification = verificationBadge(
+                        round.verification,
+                        isPassedVerdict(round.verdict, round.isBlocker),
+                      );
 
                       return (
                         <div
@@ -435,6 +442,18 @@ export function ReviewHistoryDrawer({
                               >
                                 {round.verdict}
                               </span>
+                              {verification && (
+                                <span
+                                  className={`badge ${verification.className}`}
+                                  data-testid={`round-verification-${round.round}`}
+                                  data-warning={verification.warning ? 'true' : undefined}
+                                  title={verification.title}
+                                >
+                                  {verification.warning
+                                    ? `⚠ ${verification.label}`
+                                    : verification.label}
+                                </span>
+                              )}
                             </div>
                           </div>
 

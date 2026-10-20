@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Promote only when every criterion is met</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Promote only when every criterion is met</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.4-two-part-verdict/task-promote-only-when-every-criterion-is-met.html"><code>task-promote-only-when-every-criterion-is-met.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 15 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+418</span> / <span style="color:var(--bad)">−19</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p><code>evaluateReportReviewGate</code> now also requires every acceptance criterion in the newest verdict&rsquo;s own callout
+       to be <code>met</code> (M9.4·1&rsquo;s lists): a QA badge with a criterion <code>partly-met</code>, <code>not-met</code> or
+       unreadable is refused as <code>REVIEW_GATE_FAILED</code>, naming each one, so the review phase halts before finalize — the
+       same path as a QA badge under the threshold, owner-approvable as today. A round with no list is gated on the confidence
+       alone. The bundled <code>review-report</code> skill promotes only at the threshold with every criterion met and its pass
+       templates show only <code>met</code> (M9.4·1&rsquo;s finding). Each review execution records met / total
+       (migration 033) and the drawer shows &ldquo;Criteria M / N&rdquo;.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>A review could score 95 with an acceptance criterion missed and still promote: the score was the only gate.</li>
+    <li>M9.4·1 put the criteria on disk; this makes them a second condition of the gate.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.4-two-part-verdict/task-promote-only-when-every-criterion-is-met.html"><code>task-promote-only-when-every-criterion-is-met.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul><li>QA + confidence &ge; 90 &rarr; finalize, whatever the criteria said.</li></ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>QA + &ge; 90 + every criterion met &rarr; finalize; any criterion not met &rarr; <code>REVIEW_GATE_FAILED</code> halt.</li>
+        <li>No criteria list &rarr; confidence alone, as before. Owner approval works as today.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/orchestrator/evaluator.ts</span></h3>
+      <p><code>verdictCriteria(reportHtml, heading)</code> reads the criteria of the <code>&lt;div&gt;</code> holding a heading (the way
+         <code>applyHumanApproval</code> finds it). After the score and promotion checks, any criterion not <code>met</code> denies with
+         a message naming each one. The human-approval branch returns earlier, so an approval skips it, as it skips the score.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code>  if (!newest.promotesToQa) {
+    return deny(…);
+  }
+  return { authorized: true, … };</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code>  if (!newest.promotesToQa) {
+    return deny(…);
+  }
+<span class="add">  const unmet = (verdictCriteria(reportHtml, newest) ?? []).filter(</span>
+<span class="add">    (criterion) =&gt; criterion.verdict !== 'met',</span>
+<span class="add">  );</span>
+<span class="add">  if (unmet.length &gt; 0) {</span>
+<span class="add">    return deny('REVIEW_GATE_FAILED', …each unmet criterion…, evaluation.score, latestReview);</span>
+<span class="add">  }</span>
+  return { authorized: true, … };</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/evaluator.ts:211</span></div>
+        <p>The halt message is wrong whenever more than one criterion is unmet. <code>`criterion${unmet.length === 1 ? '' : 'a'}`</code>
+           appends <code>a</code> to the singular. I ran the gate on a 95 callout with one <code>not-met</code> and one
+           <code>partly-met</code> item, and it returned: <code>&hellip; promotes the report with 2 acceptance criteriona not met:
+           "A" (not-met); "B" (partly-met).</code> This message is the feature's main output. The halt banner shows it, and the
+           owner reads it before approving. The only test is singular (<code>test/criteria-gate.test.ts:22</code>), so the
+           plural path is untested. Required: <code>`criteri${unmet.length === 1 ? 'on' : 'a'}`</code> (or two literal words),
+           plus an assertion on the plural message, e.g. <code>'2 acceptance criteria not met: "A" (not-met); "B"
+           (partly-met).'</code>.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the message says &ldquo;criterion&rdquo; or &ldquo;criteria&rdquo;. New gate case names two unmet criteria and expects &ldquo;2 acceptance criteria not met: &hellip;&rdquo;; the old suffix turns it red (1).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/evaluator.ts:106</span></div>
+        <p><code>verdictCriteria</code> and its doc comment were inserted between <code>evaluateReportReviewGate</code>&rsquo;s
+           own doc comment (&ldquo;The finalize gate. review-report injects each verdict callout&hellip;&rdquo;) and the function.
+           That comment now sits orphaned above another JSDoc block. Editors and generated docs drop it from the gate, and it
+           reads as if it describes <code>verdictCriteria</code>. Move <code>verdictCriteria</code> (with its comment) above
+           line 106.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Acknowledged.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/evaluator.ts:119</span></div>
+        <p>The gate reads the callout from the raw HTML. HTML comments therefore count. <code>extractReviewVerdictHeadings</code>
+           blanks them, and <code>extractReviewRounds</code> (the drawer) strips them. I ran a 95 callout holding a
+           commented-out <code>ul.review-criteria</code> with every item <code>met</code>, followed by the real list with one
+           <code>not-met</code>. The gate <b>authorized</b> it, while the drawer showed <code>["not-met"]</code>. The recorded
+           counts (<code>recordReviewVerdict</code> uses the same helper) would also disagree with the drawer. This is unlikely
+           with the skill&rsquo;s templates, but the gate exists for the reviewer that does not follow them. A cheap fix: blank
+           comments the way <code>extractReviewVerdictHeadings</code> does, replacing each with spaces of the same length, so
+           <code>heading.index</code> stays valid. Do this before <code>lastIndexOf</code> / <code>extractDivBlock</code>.
+           Two related fail-open inputs live in M9.4&middot;1&rsquo;s parser. See the FINDING under General comments.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the gate reads the callout without HTML comments (<code>withoutHtmlComments</code>, now exported by the parser), as the review history does. New gate case: a commented-out all-met list before a real not-met list is refused; reading with comments turns it red (1).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/evaluator.ts:118</span></div>
+        <p>Optional (round 2). The comment fix is narrower than the reply says. <code>withoutHtmlComments</code> runs on
+           <code>block.content</code>, after <code>lastIndexOf('&lt;div', heading.index)</code> and <code>extractDivBlock</code>
+           have already cut the block from the raw HTML. A comment that holds a <code>div</code> tag therefore still moves or
+           ends the block. I ran two 95 QA callouts, each with one <code>not-met</code> item, through the gate. The first had
+           <code>&lt;!-- &lt;/div&gt; --&gt;</code> between the heading and the list. The second had
+           <code>&lt;!-- &lt;div class="x"&gt;&lt;/div&gt; --&gt;</code> between the callout&rsquo;s opening tag and the heading.
+           The gate <b>authorized</b> both, while the review history read <code>["not-met"]</code>.
+           <code>recordReviewVerdict</code> would record null counts for them. The skill&rsquo;s templates never put a comment
+           there, so this is a narrow gap in the safety net, not a live defect. Round 1&rsquo;s suggestion closes it. Blank the
+           comments to spaces of the same length, as <code>extractReviewVerdictHeadings</code> does, before
+           <code>lastIndexOf</code>, so <code>heading.index</code> stays valid. Add one gate case. A related input: a heading
+           wrapped in its own <code>&lt;div&gt;</code> inside the callout reads that inner div, finds no list, and passes on the
+           confidence alone (observed: authorized, history <code>["not-met"]</code>). The report specifies that lookup (the way
+           <code>applyHumanApproval</code> finds the callout), so whether the gate should read the enclosing
+           <code>div.callout</code> instead is the owner&rsquo;s call.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/db/seeds/skillTexts/reviewReport.ts</span></h3>
+      <p>&sect;3: pass at &ge; 90 <b>and</b> every criterion <code>met</code>, anything else rework, and Baymax refuses a QA badge with a
+         criterion not met; the two pass templates show only <code>met</code>; the guardrail adds &ldquo;or with a criterion not
+         met&rdquo;. (&sect;1&rsquo;s &ldquo;a ticked criterion with no supporting code is a blocker&rdquo; already agrees.)</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/skillTexts/reviewReport.ts:182, :218</span></div>
+        <p>The two flow headings still state the old rule, so the skill now contradicts itself on the rule this report adds.
+           &sect;3 sends a 95 review with a criterion not met to rework, while <code>### 5) Rework flow (confidence &lt; 90)</code>
+           and <code>### 6) Transition flow (confidence &gt;= 90)</code> say the opposite. M9.4&middot;1&rsquo;s finding, which this
+           report adopted, named &sect;6 as one of the places that &ldquo;sends every review at 90+ to the transition flow&rdquo;.
+           The report says &ldquo;a reviewer following the skill never leaves QA with a criterion not met&rdquo;, and the
+           consolidated M9 follow-up merges this text into the live skill. Left as is, the contradiction goes live with the new
+           rule. Required: reword both headings, e.g. <code>(confidence &gt;= 90 and every criterion met)</code> and
+           <code>(anything else)</code>, and add lines 182 and 218 to the <b>Instruction changes</b> list under Pending live
+           database follow-up. Nothing in <code>src</code>, <code>test</code> or <code>ui/src</code> references either heading,
+           so no test changes. While there, the comment at <code>src/orchestrator/phases/review.ts:218</code> (&ldquo;A QA badge
+           counts only when the report&rsquo;s newest review is a passing score &gt;= 90&rdquo;) should mention the criteria
+           too.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the headings now read &ldquo;### 5) Rework flow (confidence &lt; 90, or a criterion not met)&rdquo; and &ldquo;### 6) Transition flow (confidence &gt;= 90 and every criterion met)&rdquo;, asserted in <code>test/skill-seeds.test.ts</code> (the old &sect;6 heading turns it red, 1), and both lines are in the pending-changes list.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p><code>recordReviewVerdict</code> also records met / total from the callout of the heading this review added; null without a list.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/033_review_criteria.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>review_criteria_met</code>, <code>review_criteria_total</code> (nullable INTEGER) on <code>executions</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers migration 033.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>reviewCriteriaMet</code>, <code>reviewCriteriaTotal</code>, and <code>setReviewCriteria</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/ReviewHistoryDrawer.tsx</span></h3>
+      <p>&ldquo;Criteria M / N&rdquo; beside a round&rsquo;s confidence (<code>round-criteria-N</code>), ⚠ and <code>badge--warn</code>
+         when not all are met; nothing for a round without criteria.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/reviewParser.ts</span></h3>
+      <p>Rework round 1 (from the review&rsquo;s finding): <code>withoutHtmlComments</code> exported; a criteria list closes at
+         <code>&lt;/ul&gt;</code> in any case or runs to the end of its callout; <code>data-verdict</code> read only from the item&rsquo;s tag.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/review-parser.test.ts</span></h3>
+      <p>Rework round 1: an uppercase close followed by another list, an unclosed list, and a verdict quoted in the evidence.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The gate rule, the halt, the owner approval, the counts and the drawer badge.</p>
+    </li>
+    <li>
+      <h3><span class="file">docs/architecture.html</span></h3>
+      <p>The <code>executions</code> sketch gains the two counts.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/criteria-gate.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Gate unit cases: not met (named), partly met, unreadable, all met, no list, empty list, only the newest callout read, the
+         threshold first, and a recorded owner approval.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-records-drain.test.ts</span></h3>
+      <p>One queue run per outcome: all met &rarr; committed, 2 / 2 recorded; one not met &rarr; halted <code>REVIEW_GATE_FAILED</code>
+         before any commit, 1 / 2 recorded, then the owner&rsquo;s approval commits; no list &rarr; committed, counts null.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:969</span></div>
+        <p>Real queue runs through the real adapters and supervisor, with the criteria written before both
+           <code>recordReviewVerdict</code> and the gate read the report, plus the owner&rsquo;s approval end to end. Each
+           assertion I mutated turned red: refusal disabled, met counted as total, no list refused, counts never written.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:1010</span></div>
+        <p>Optional. This case does not pin <i>where</i> the run halts. With <code>review.ts</code>&rsquo;s
+           <code>if (!gate.authorized)</code> branch disabled, all three cases stay green, because the coordinator&rsquo;s
+           finalize-time gate (<code>drainCoordinator.ts:1685</code>) halts with the same reason and message before
+           <code>finalize()</code>. Nothing is committed either way, and three existing <code>test/review-phase-runner.test.ts</code>
+           cases fail under that mutation, so the review phase&rsquo;s refusal is locked. The report&rsquo;s Details also say
+           &ldquo;its tests cover the new refusal&rdquo; for <code>review.ts</code>. One runner case (QA badge, 95, one
+           <code>not-met</code> &rarr; <code>REVIEW_GATE_FAILED</code>) would make that literal.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the queue-run case now also asserts <code>phase: &#39;review&#39;</code> on the halted run, so it halts at review, before finalize.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-records-drain.test.ts:1013</span></div>
+        <p>Optional (round 2). The new <code>phase: &#39;review&#39;</code> assertion does not pin where the run halts. With
+           <code>review.ts</code>&rsquo;s <code>if (!gate.authorized)</code> branch disabled, all three queue-run cases still pass,
+           this one included. The coordinator&rsquo;s finalize-time gate (<code>drainCoordinator.ts:1685</code>) halts with the same
+           reason and message. It runs before <code>this.status.phase = phase</code> (line 1734), and <code>halt()</code> leaves the
+           phase as it was, so the status still reads <code>review</code>. The comment (&ldquo;At the review phase, before finalize
+           starts.&rdquo;) describes what the code does, but the test does not prove it, and the reply above and the test plan&rsquo;s
+           &ldquo;pinned at review&rdquo; claim that it does. The behaviour is right, and the three <code>review-phase-runner</code>
+           cases still lock the branch: all three go red under the same mutation. One assertion would discriminate, and I checked
+           it. Add <code>haltReason: &#39;REVIEW_GATE_FAILED&#39;</code> to this case&rsquo;s
+           <code>expect(review).toMatchObject(&hellip;)</code>. Only a halt the review phase returns is written onto the review
+           execution&rsquo;s record (<code>recordExecutionHalt</code>, line 1806). The case passes as is with that assertion,
+           and goes red when <code>review.ts</code> ignores the refusal. Otherwise, drop the claim.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span></h3>
+      <p>The counts and migration 033 down/up.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-store.test.ts:469</span></div>
+        <p>Migration 032&rsquo;s existing assertion was loosened from <code>columns().slice(-1)).toEqual(['review_verification'])</code>
+           to <code>toContain</code>, and it did not need to be. <code>032.down</code> then <code>032.up</code> still appends the
+           column last with 033 applied. I restored the original line against this change and the file passed (26 / 26), as
+           the untouched 031 case (<code>slice(-1)</code>, line 494) does. Restore it, so the change does not weaken an
+           unrelated test.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: restored to <code>expect(columns().slice(-1)).toEqual([&#39;review_verification&#39;])</code>.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/skill-seeds.test.ts</span></h3>
+      <p>&sect;3&rsquo;s rule and the guardrail; M9.4·1&rsquo;s template test now requires pass templates to show only <code>met</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-review-history-drawer.test.ts</span></h3>
+      <p>&ldquo;Criteria 2 / 2&rdquo;, &ldquo;⚠ Criteria 1 / 3&rdquo;, and none without criteria.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Halt, not rework</h3>
+      <p>The gate can only refuse; the review phase already turns a refusal into a <code>REVIEW_GATE_FAILED</code> halt, as for a QA
+         badge under the threshold (the report&rsquo;s rule). The skill change makes a reviewer that follows it send such a review to
+         rework itself, so the halt is the safety net for one that does not.</p>
+    </div>
+    <div class="card">
+      <h3>② Rounds without criteria</h3>
+      <p>Accepted on the confidence alone for now: until the consolidated M9 skill update lands, the live review skill writes no
+         criteria. Requiring the list is left to the owner (report Details).</p>
+    </div>
+  </div>
+
+  <h2>Pending live database follow-up</h2>
+  <div class="callout callout--warn">
+    <b>Deferred until all eight active M9 reports are Done</b>
+    <ul>
+      <li><b>Key:</b> <code>review-report</code>.</li>
+      <li><b>Instruction changes</b> (lines of <code>src/db/seeds/skillTexts/reviewReport.ts</code>): &sect;3&rsquo;s pass and rework lines
+          (164&ndash;165); the second criterion of both pass templates now <code>data-verdict="met"</code> with &ldquo;its evidence&rdquo;
+          (226, 242); the guardrail &ldquo;Never promote to QA below the 90 threshold, or with a criterion not met.&rdquo; (268); the flow headings &ldquo;### 5) Rework flow (confidence &lt; 90, or a criterion not met)&rdquo; (182) and &ldquo;### 6) Transition flow (confidence &gt;= 90 and every criterion met)&rdquo; (218).</li>
+      <li><b>How:</b> merge with the other accumulated M9 changes for <code>review-report</code> (M9.3·2&rsquo;s &sect;2d, M9.4·1&rsquo;s
+          &sect;2e and templates) and the then-current live skill, preserving unrelated owner edits; save through the versioned skill
+          API; verify and record the returned key and version. This is the last active M9 report, so the follow-up is due once it is
+          Done. Harness alignment stays the owner&rsquo;s manual action.</li>
+    </ul>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Confidence 95, one criterion not met</td><td>Halts <code>REVIEW_GATE_FAILED</code> before finalize; nothing committed.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>&ge; threshold, every criterion met</td><td>Promoted and committed as today.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No criteria list</td><td>Gated on the confidence alone.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Counts stored and shown</td><td>met / total on the execution; &ldquo;Criteria M / N&rdquo; in the drawer.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Owner approval</td><td>Approving the halt commits.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check</td><td>Each alone, then restored (<code>cmp</code>): only <code>not-met</code> refused (1 red: partly met passes); the refusal disabled (3 red); criteria read from the first callout instead of the heading&rsquo;s (2 red); met counted as total (1 red); drawer never warns (1 red); &sect;3 pass line without &ldquo;every criterion met&rdquo; (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 1</td><td>Plural message (old suffix: 1 red); comment-stripped lists (1 red); &sect;6 heading (1 red); parser: case-insensitive close (1 red, with a following list), unclosed list read to the end (1 red), verdict from the item&rsquo;s tag only (1 red); the queue-run halt pinned at <code>review</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>Rework round 1: typecheck (server and UI), lint, format and build pass; tests 2647 passed, 8 failed (the pre-existing environmental eight). Round 0: Typecheck (server and UI), lint, format and build pass. Tests: 2644 passed, 8 failed: the pre-existing environmental eight (<code>run-manager</code>, <code>project-run-controls</code>; recorded in <code>docs/tasks/m9/notes.md</code>).</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-20 — confidence 92 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-20</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: both blockers, the nits, and the parser&rsquo;s two fail-open inputs from the <code>FINDING:</code>, taken into this report because the gate now relies on them.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-20 — confidence 88 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-20 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2 — why 92.</b> Both round-1 blockers are fixed and locked. The halt message reads &ldquo;criterion&rdquo; or
+       &ldquo;criteria&rdquo;, and the &sect;5/&sect;6 headings now state the &sect;3 rule and are in the pending-changes list.
+       The widened parser closes the two fail-open inputs from round 1&rsquo;s FINDING, and each new lock turned red under its
+       own mutation (record below). The orphaned doc comment is fixed, and 032&rsquo;s assertion is restored. All seven
+       acceptance criteria hold, and local CI matches the writeup. Three optional items remain. The comment fix covers lists
+       but not <code>div</code> tags inside a comment (inline at <code>evaluator.ts:118</code>). The new
+       <code>phase: &#39;review&#39;</code> pin does not discriminate (inline at the drain test). One round-1 comment request is
+       still open (below). None of them changes behaviour on anything the skill writes, so none holds back QA.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Acceptance criteria, as I checked them (round 2).</b> (1) A 95 with one <code>not-met</code> does not reach
+       finalize. <code>criteria-gate.test.ts</code> covers it (&ldquo;refuses a passing score&hellip;&rdquo;), and the queue run
+       halts with <code>REVIEW_GATE_FAILED</code>, its log holding only the initial commit. (2) A report at or over the
+       threshold with every criterion met is promoted: the unit case, and the queue run commits. (3) A round without a list is
+       judged on the confidence alone: the unit cases (no list, empty list), and the queue run with null counts. (4) The
+       counts are stored and shown: <code>setReviewCriteria</code>, migration 033 down and up,
+       <code>recordReviewVerdict</code>, <code>GET /api/executions</code> (it returns the whole record), and &ldquo;Criteria
+       M / N&rdquo; in the drawer. (5) The skill: &sect;3, the &sect;5/&sect;6 headings, both pass templates and the
+       guardrail are changed. The pending list&rsquo;s line numbers (164&ndash;165, 182, 218, 226, 242, 268) match the file.
+       The live skill is unchanged, because <code>seedDefaultSkills</code> creates a skill once by key and never overwrites
+       it. (6) The owner&rsquo;s approval commits: the queue-run case. (7) Tests and mutations: see the record below.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Verification I ran (round 2).</b> <code>npm run ci</code> on the working tree: typecheck (server and UI), lint,
+       format and build pass. Tests: 2647 passed, 8 failed, 4 skipped, the writeup&rsquo;s numbers. The 8 are the recorded
+       environmental set (<code>run-manager</code> 7, <code>project-run-controls</code> 1; <code>docs/tasks/m9/notes.md</code>).
+       I ran both files on a clean <code>git archive HEAD</code> export. The same 8 tests failed, the one assertion failure
+       included (<code>halted</code> instead of <code>completed</code>), so this change did not cause them.
+       <i>Assumption:</i> like round 1 and the implementer, I ran on the active Node v25.2.1, not <code>.nvmrc</code>&rsquo;s
+       22. Switching would need <code>npm rebuild better-sqlite3</code> in the owner&rsquo;s <code>node_modules</code>. Every
+       probe and mutation ran in a scratch copy outside the repository, and each mutated file was compared back with
+       <code>cmp</code>. No daemon or port was used, and the scratch folders have been removed.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Mutation record (mine, round 2).</b> I applied each mutation alone, then restored the file. Gate
+       (<code>criteria-gate.test.ts</code>): old plural suffix &rarr; 1 red; criteria read with comments &rarr; 1 red;
+       refusal disabled &rarr; 4 red; only <code>not-met</code> refused &rarr; 2 red. Parser
+       (<code>review-parser.test.ts</code>): case-sensitive close &rarr; 1 red; an unclosed list read as none &rarr; 1 red;
+       the verdict read from the whole item &rarr; 1 red. Skill: the old &sect;6 heading &rarr; 1 red
+       (<code>skill-seeds.test.ts</code>). One mutation stayed green. When <code>review.ts</code> ignores a refused gate, all
+       three queue-run cases pass, the new <code>phase: &#39;review&#39;</code> pin included, while 3
+       <code>review-phase-runner</code> cases go red (see the nit on the drain test).</p>
+  </div>
+
+  <div class="review-note review-note--nit">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Optional. Round 1 asked for the comment at <code>src/orchestrator/phases/review.ts:218</code> (&ldquo;A QA badge counts
+       only when the report&rsquo;s newest review is a passing score &gt;= 90&rdquo;) to mention the criteria too. It is
+       unchanged, and no reply mentions it. One line would do, e.g. &ldquo;&hellip; a passing score &gt;= 90 with every
+       criterion it lists met&rdquo;.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption.</b> As in round 1, the binding <code>review-report</code> skill this review ran from is the harness copy.
+       It has no &sect;2e, which fits &ldquo;the live skill is unchanged&rdquo;. This verdict therefore follows that
+       copy&rsquo;s templates and carries no <code>ul.review-criteria</code>. Under this change, such a round is gated on the
+       confidence alone.</p>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Why 88.</b> The gate itself is right. Every acceptance criterion is met in behaviour, and each lock I mutated turned
+       red (record below). The change is minimal, matches the report&rsquo;s design, and keeps the threshold, round limit and
+       owner approval as they were. Two small defects in the delivered text hold it back, and in this loop an approval ships
+       it as is: the halt message misspells the plural (&ldquo;criteriona&rdquo;), and the bundled skill&rsquo;s &sect;5/&sect;6
+       headings contradict the new &sect;3 rule. Both blockers are a few lines each. The nits are optional, but cheap to take in
+       the same pass.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed: the message says &ldquo;criterion&rdquo; or &ldquo;criteria&rdquo;. New gate case names two unmet criteria and expects &ldquo;2 acceptance criteria not met: &hellip;&rdquo;; the old suffix turns it red (1).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Acceptance criteria, as I checked them.</b> (1) 95 with one <code>not-met</code> does not reach finalize:
+       <code>criteria-gate.test.ts</code> &ldquo;refuses a passing score&hellip;&rdquo;, and the queue-run case halts
+       <code>REVIEW_GATE_FAILED</code> with one commit in the log. (2) &ge; threshold with all met is promoted: the unit
+       &ldquo;promotes as before&rdquo; and the queue-run case commit. (3) No list means confidence alone: the unit case and the
+       queue-run case with counts <code>null</code>. (4) Counts stored and shown: <code>setReviewCriteria</code>, migration 033,
+       <code>recordReviewVerdict</code>, and &ldquo;Criteria M / N&rdquo; in the drawer, read from the writeup&rsquo;s rounds as
+       the report&rsquo;s Details say. (5) Skill: &sect;3, the guardrail and both pass templates are changed, and the
+       pending-changes list matches lines 164&ndash;165, 226, 242 and 268. The live skill is unchanged, because
+       <code>seedDefaultSkills</code> creates a skill once by key and never overwrites it, and the harness copy is untouched.
+       The &sect;5/&sect;6 headings are the blocker above. (6) The owner&rsquo;s approval commits: queue-run case.
+       (7) Tests and mutations: see the record below. My mutations also cover the locks the writeup&rsquo;s table left without
+       one (no list, storage, templates).</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Verification I ran.</b> <code>npm run ci</code> on the working tree: typecheck (server and UI), lint, format and build
+       pass. Tests: 2644 passed, 8 failed, 4 skipped, which matches the writeup&rsquo;s numbers. The 8 are the recorded
+       environmental ones (<code>run-manager</code> 7, <code>project-run-controls</code> 1; <code>docs/tasks/m9/notes.md</code>,
+       2026-10-19). Seven are 30 s timeouts. The one assertion failure (&ldquo;pushes a project&rsquo;s recorded finalize
+       commit&hellip;&rdquo;, <code>halted</code> instead of <code>completed</code>) fails the same way on a clean
+       <code>git archive HEAD</code> export, so this change did not cause it. <code>test/live-check.test.ts</code> ran and passed
+       inside <code>npm run ci</code>; the one skipped file is <code>reference-repositories-claude-cli</code>.
+       <i>Assumption:</i> CI ran on the active Node v25.2.1, not <code>.nvmrc</code>&rsquo;s 22. Switching would need
+       <code>npm rebuild better-sqlite3</code> in the owner&rsquo;s <code>node_modules</code>, which could break a daemon started
+       from it. This is the same environment as the implementer&rsquo;s run, and the results are identical.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Mutation record (mine).</b> Each mutation was applied alone in a scratch copy of the working tree, never in the tree
+       itself, then restored and checked with <code>cmp</code>. Gate (<code>criteria-gate.test.ts</code>): only
+       <code>not-met</code> refused &rarr; 1 red (partly met); refusal disabled &rarr; 2 red, plus the queue-run halt case
+       (3 in total, as recorded); criteria read from the report&rsquo;s last <code>&lt;div&gt;</code> instead of the
+       heading&rsquo;s &rarr; 1 red (&ldquo;reads only the newest verdict&rsquo;s own callout&rdquo;). Queue run: met counted
+       as total &rarr; 1 red; a missing list refused &rarr; 1 red (the no-list case); <code>setReviewCriteria</code> never
+       called &rarr; 2 red. Storage: <code>setReviewCriteria</code> columns swapped &rarr; 1 red. Drawer: never warns &rarr;
+       1 red; met counted as total &rarr; 1 red. Skill: &sect;3 pass line without &ldquo;every criterion met&rdquo; &rarr;
+       1 red; a pass template&rsquo;s second item back to <code>not-met</code> &rarr; 1 red. One mutation stayed green:
+       <code>review.ts</code> ignoring a refused gate leaves the queue-run cases green, but 3 runner cases go red (see the nit
+       on the drain test). A human approval &ldquo;skipping&rdquo; the criteria check cannot be observed. The approval
+       callout never carries a list, so the check would read none there either. No lock is needed.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed: the queue-run case now also asserts <code>phase: &#39;review&#39;</code> on the halted run, so it halts at review, before finalize.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption.</b> The binding <code>review-report</code> skill this review ran from is the harness copy. That copy
+       has no &sect;2e, which is consistent with &ldquo;the live skill is unchanged&rdquo;. So this verdict follows its
+       templates and carries no <code>ul.review-criteria</code>, like the earlier rounds of this loop. Under this change, such
+       a round is gated on the confidence alone.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] Two M9.4&middot;1 parser inputs still fail open, and this report makes them gate inputs.</b><br />
+       M9.4&middot;1&rsquo;s round-2 review left these as optional, because &ldquo;nothing gates on these fields yet&rdquo;
+       (<a href="report-each-acceptance-criterion-separately-pr-writeup.html">its writeup</a>, note on
+       <code>src/catalog/reviewParser.ts:164</code>). <code>evaluateReportReviewGate</code> now does, through
+       <code>extractReviewCriteria</code>, and I ran both through the gate on a 95 QA callout. First,
+       <code>listWithClass</code> finds the opening tag ignoring case but looks for <code>'&lt;/ul&gt;'</code> with a
+       case-sensitive <code>indexOf</code>, and returns <code>null</code> when it finds none. A list closed with
+       <code>&lt;/UL&gt;</code>, or left unclosed, therefore reads as &ldquo;no list&rdquo;, and an item marked
+       <code>not-met</code> was <b>authorized</b>. Second, <code>extractReviewCriteria</code> matches <code>data-verdict</code>
+       anywhere in the item. An item with no attribute, whose evidence quotes <code>data-verdict="met"</code>, read
+       <code>met</code> and was <b>authorized</b>. The skill&rsquo;s templates produce neither, so this is a gap in the safety
+       net, not a live defect. The fix from that review still applies: match the closing tag ignoring case, read an unclosed
+       list to the end of the callout so the count of unread items applies, and read the verdict from the <code>&lt;li&gt;</code>
+       opening tag only. It is the same class as the comment nit at <code>evaluator.ts:119</code>, so taking all three in this
+       rework is cheap. Not covered by any task or note: I searched <code>docs/tasks</code> and the notes for
+       <code>listWithClass</code>, <code>extractReviewCriteria</code> and <code>verdictCriteria</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Taken into this report, since the gate now relies on the parser: a criteria list closed with <code>&lt;/UL&gt;</code> (any case) closes there, a list left unclosed runs to the end of its callout so no item is lost, and <code>data-verdict</code> is read only from the item&rsquo;s own <code>&lt;li&gt;</code> tag. New parser case covers all three; removing the case-insensitive close (1 red), returning nothing for an unclosed list (1 red) or reading the verdict from the whole item (1 red) each turn it red.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p>Header metadata: the change touches 14 files (12 modified plus migration 033 and <code>criteria-gate.test.ts</code>,
+       excluding the report and this writeup) at +352 / &minus;14, not &ldquo;13 changed&rdquo;. The tour lists all 14.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 033 adds two nullable columns. The live skill update is the deferred M9 follow-up above.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-20</span>
+  </footer>
+</main>
+</body>
+</html>

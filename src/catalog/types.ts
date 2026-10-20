@@ -229,6 +229,11 @@ export interface ReviewRound {
   summary?: string;
   /** Whether this round resulted in changes requested / failure */
   isBlocker: boolean;
+  /**
+   * How the review that wrote this round verified the change (`live`, `ci-only`,
+   * `could-not-run`), from its execution record; absent when none recorded it.
+   */
+  verification?: string;
 }
 
 export type ReviewCommentType =

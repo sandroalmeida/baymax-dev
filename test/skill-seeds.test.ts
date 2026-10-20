@@ -150,6 +150,28 @@ describe('Built-in skill seeding (#M8.5·1)', () => {
     expect(section(body, '## Guardrails')).toContain('**No code change asked for, no re-review.**');
   });
 
+  it('has the reviewer run the documented live check and report the level (#M9.3·2)', () => {
+    const body = bodyOf('review-report');
+    const rule = section(body, '### 2d) Live check — run the product, not only its tests');
+    expect(rule).toContain('`npm run build && npm run live-check`');
+    expect(rule).toContain('The verification level is `live`.');
+    expect(rule).toContain(
+      'It **failed** → a **blocker**: a `review-note--blocker` under General comments that quotes the failed step',
+    );
+    expect(rule).toContain(
+      'that is §2c: stop without scoring. The verification level is `could-not-run`.',
+    );
+    expect(rule).toContain(
+      '**The project documents none** → review as before. The verification level is `ci-only`.',
+    );
+    expect(rule).toContain('The level never raises the confidence');
+    expect(rule).toContain('put the level in its `verification` field');
+    // Read after §2c's stop rule and before the score.
+    expect(body.indexOf('### 2c)')).toBeLessThan(body.indexOf('### 2d)'));
+    expect(body.indexOf('### 2d)')).toBeLessThan(body.indexOf('### 3) Score confidence'));
+    expect(section(body, '## Guardrails')).toContain('**Run the documented live check** (§2d)');
+  });
+
   it('limits rework to the review notes that ask for a change (#M9.1·2)', () => {
     const body = bodyOf('address-report-review');
     const rule = section(body, '### 2) Address each review note by its kind');

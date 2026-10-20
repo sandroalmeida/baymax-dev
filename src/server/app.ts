@@ -17,6 +17,7 @@ import { projectsRoutes } from './routes/projects.js';
 import { queueRoutes } from './routes/queue.js';
 import { queueExecutionRoutes } from './routes/queueExecution.js';
 import { uiRoutes } from './routes/ui.js';
+import { liveCheckRoutes } from './routes/liveCheck.js';
 import { HaltSupervisor } from '../orchestrator/haltSupervisor.js';
 import { DrainCoordinator } from '../orchestrator/drainCoordinator.js';
 import { RunManager } from '../orchestrator/runManager.js';
@@ -178,6 +179,7 @@ export function buildApp(options?: ServerOptions): FastifyInstance {
   app.register(executionsRoutes);
   app.register(rateCardsRoutes);
   app.register(settingsRoutes);
+  app.register(liveCheckRoutes, { liveCheck: options?.liveCheck });
   app.register(uiRoutes, { uiDistRoot: options?.uiDistRoot });
 
   return app;

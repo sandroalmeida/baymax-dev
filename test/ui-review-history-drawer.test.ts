@@ -122,6 +122,75 @@ describe('ReviewHistoryDrawer Component & Audit Trail (#M4.4·2)', () => {
     });
   });
 
+  describe('how each review was verified (#M9.3·3)', () => {
+    const roundsHistory = (rounds: ReviewHistory['rounds']): ReviewHistory => ({
+      rounds,
+      totalRounds: rounds.length,
+      failedRounds: rounds.filter((entry) => entry.isBlocker).length,
+      isApproved: true,
+      comments: [],
+      inlineComments: [],
+      generalComments: [],
+    });
+    const passed = (round: number, verification?: string) => ({
+      round,
+      confidence: 95,
+      verdict: 'Promoted to QA',
+      rawHeading: `Review — confidence 95 — promoted to QA (${round})`,
+      isBlocker: false,
+      ...(verification ? { verification } : {}),
+    });
+    const render = (history: ReviewHistory) =>
+      renderToString(
+        React.createElement(ReviewHistoryDrawer, {
+          isOpen: true,
+          onClose: vi.fn(),
+          taskId: 'M9.3·3',
+          history,
+        }),
+      );
+    const badge = (html: string, round: number) =>
+      new RegExp(`<span[^>]*data-testid="round-verification-${round}"[^>]*>([^<]*)</span>`).exec(
+        html,
+      );
+
+    it('shows each level beside the verdict, and marks a pass that ran no live check', () => {
+      const html = render(
+        roundsHistory([
+          passed(1, 'live'),
+          passed(2, 'ci-only'),
+          passed(3, 'could-not-run'),
+          {
+            round: 4,
+            confidence: 70,
+            verdict: 'Changes requested',
+            rawHeading: 'Review — confidence 70',
+            isBlocker: true,
+            verification: 'ci-only',
+          },
+        ]),
+      );
+      expect(badge(html, 1)![1]).toBe('Live check');
+      expect(badge(html, 1)![0]).not.toContain('data-warning');
+      expect(badge(html, 1)![0]).toContain('badge--slate');
+      expect(badge(html, 2)![1]).toBe('⚠ CI only');
+      expect(badge(html, 2)![0]).toContain('data-warning="true"');
+      expect(badge(html, 2)![0]).toContain('badge--warn');
+      expect(badge(html, 3)![1]).toBe('⚠ Live check could not run');
+      expect(badge(html, 3)![0]).toContain('data-warning="true"');
+      // A failed review is not a pass to second-guess: its level is shown plainly.
+      expect(badge(html, 4)![1]).toBe('CI only');
+      expect(badge(html, 4)![0]).not.toContain('data-warning');
+    });
+
+    it('renders a round with no stored level as it did before', () => {
+      const html = render(roundsHistory([passed(1)]));
+      expect(html).not.toContain('round-verification-');
+      expect(html).not.toContain('⚠');
+      expect(html).toContain('data-testid="round-verdict-1"');
+    });
+  });
+
   describe('Chronological Review Rounds & Telemetry Presentation (AC 1, AC 2)', () => {
     const mockHistory: ReviewHistory = {
       rounds: [

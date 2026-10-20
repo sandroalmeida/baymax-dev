@@ -4,7 +4,13 @@ import type {
   ReportReviewGateOptions,
   ReportReviewGateResult,
 } from './types.js';
-import { extractReviewVerdictHeadings } from './reviewHeadings.js';
+import { extractReviewVerdictHeadings, type ReviewVerdictHeading } from './reviewHeadings.js';
+import {
+  extractDivBlock,
+  extractReviewCriteria,
+  withoutHtmlComments,
+} from '../catalog/reviewParser.js';
+import type { ReviewCriterion } from '../catalog/types.js';
 
 export const DEFAULT_CONFIDENCE_THRESHOLD = 90;
 
@@ -102,6 +108,21 @@ const STATUS_BADGE_REGEX =
   /<span>\s*<b>Status<\/b>\s*<span class="badge[^"]*">\s*([^<]+?)\s*<\/span>\s*<\/span>/i;
 
 /**
+ * The acceptance criteria the review wrote in the callout that holds this verdict heading
+ * (M9.4·1), or null when that callout has no criteria list (a review written before it).
+ */
+export function verdictCriteria(
+  reportHtml: string,
+  heading: ReviewVerdictHeading,
+): ReviewCriterion[] | null {
+  const start = reportHtml.lastIndexOf('<div', heading.index);
+  if (start < 0) return null;
+  const block = extractDivBlock(reportHtml, start);
+  // A list inside an HTML comment is not the review's: read as the drawer does, without comments.
+  return block ? extractReviewCriteria(withoutHtmlComments(block.content)) : null;
+}
+
+/**
  * The finalize gate. review-report injects each verdict callout near the top of the report,
  * so the first verdict heading in the report is the newest review. Only the report is read:
  * its path is already contained in the registered repository, and no writeup link is followed.
@@ -179,6 +200,22 @@ export function evaluateReportReviewGate(
     return deny(
       'REVIEW_GATE_FAILED',
       `Latest review "${latestReview}" does not promote the report to QA.`,
+      evaluation.score,
+      latestReview,
+    );
+  }
+  // And every acceptance criterion met (M9.4·2). A round with no criteria list is judged on the
+  // confidence alone, as before.
+  const unmet = (verdictCriteria(reportHtml, newest) ?? []).filter(
+    (criterion) => criterion.verdict !== 'met',
+  );
+  if (unmet.length > 0) {
+    return deny(
+      'REVIEW_GATE_FAILED',
+      `Latest review "${latestReview}" promotes the report with ${unmet.length} acceptance ` +
+        `${unmet.length === 1 ? 'criterion' : 'criteria'} not met: ` +
+        unmet.map((criterion) => `"${criterion.text}" (${criterion.verdict})`).join('; ') +
+        '.',
       evaluation.score,
       latestReview,
     );

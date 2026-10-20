@@ -78,6 +78,11 @@ export interface ExecutionRecord {
    */
   reviewFingerprintPaths: Record<string, string> | null;
   /**
+   * How a review verified the change (`live`, `ci-only`, `could-not-run`), from its outcome report.
+   * Null for every other phase, for an unreported review, and for records from before it was kept.
+   */
+  reviewVerification: string | null;
+  /**
    * The execution this one continues: a reply turn resumes that execution's session. Null for an
    * execution that started its own session.
    */
@@ -91,6 +96,8 @@ export interface ExecutionOutcomeReport {
   outcome: string;
   summary: string;
   questions: string[];
+  /** A review's only: how it verified the change. */
+  verification?: string;
 }
 
 /** The token counts of an execution's cost ledger row, which has the same ID. */
@@ -178,6 +185,7 @@ interface ExecutionRow {
   review_confidence: number | null;
   review_fingerprint: string | null;
   review_fingerprint_paths: string | null;
+  review_verification: string | null;
   continues_execution_id: string | null;
   /** From the cost ledger row with the same ID, when there is one. */
   cost_id: string | null;
@@ -235,6 +243,7 @@ function mapRow(row: ExecutionRow): ExecutionRecord {
     reviewVerdict: row.review_verdict ?? null,
     reviewConfidence: row.review_confidence ?? null,
     reviewFingerprint: row.review_fingerprint ?? null,
+    reviewVerification: row.review_verification ?? null,
     reviewFingerprintPaths: row.review_fingerprint_paths
       ? (JSON.parse(row.review_fingerprint_paths) as Record<string, string>)
       : null,
@@ -323,7 +332,8 @@ export class ExecutionStore {
       .prepare(
         `UPDATE executions SET state = 'finished', ended_at = @endedAt, duration_ms = @durationMs,
            exit_code = @exitCode, signal = @signal, timed_out = @timedOut,
-           outcome_report_json = @report, reported = @reported, reported_cost_usd = @reportedCost
+           outcome_report_json = @report, reported = @reported, reported_cost_usd = @reportedCost,
+           review_verification = @verification
          WHERE id = @id AND state = 'running'`,
       )
       .run({
@@ -336,6 +346,8 @@ export class ExecutionStore {
         report: input.report ? JSON.stringify(input.report) : null,
         reported: input.report ? 1 : 0,
         reportedCost: input.reportedCostUsd ?? null,
+        // Only a review's report carries it; the parser sets it for no other phase.
+        verification: input.report?.verification ?? null,
       });
   }
 

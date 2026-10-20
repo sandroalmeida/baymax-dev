@@ -1,10 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { createDatabaseManager, type DatabaseManager } from '../src/db/connection.js';
-import { DEFAULT_MIGRATIONS, MigrationRunner, ProjectStore } from '../src/db/index.js';
+import {
+  DEFAULT_MIGRATIONS,
+  ExecutionStore,
+  MigrationRunner,
+  ProjectStore,
+} from '../src/db/index.js';
 import { buildApp } from '../src/server/app.js';
 
 describe('Catalogs and Tasks REST Endpoints', () => {
@@ -307,6 +313,84 @@ describe('Catalogs and Tasks REST Endpoints', () => {
       expect(body.data.history.failedRounds).toBe(0);
       expect(body.data.history.comments).toHaveLength(0);
       expect(body.data.history.isApproved).toBe(false);
+    });
+
+    it('gives each round the verification level of the review execution that wrote it (M9.3·3)', async () => {
+      const root = path.join(tempDir, 'verified-project');
+      const tasks = path.join(root, 'docs', 'tasks');
+      await fs.mkdir(tasks, { recursive: true });
+      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+      await fs.writeFile(
+        path.join(tasks, 'task-verified.html'),
+        `<html><body><header class="doc-header"><div class="eyebrow">Issue · Task</div>
+<h1>Verified task</h1><div class="meta-row"><span><b>ID</b> — #VER-01</span>
+<span><b>Status</b> <span class="badge badge--slate">QA</span></span></div></header>
+<div class="callout callout--good"><b>Review 2026-10-19 — confidence 94 — promoted to QA</b></div>
+<div class="callout callout--bad"><b>Review 2026-10-18 — confidence 80</b></div>
+</body></html>`,
+      );
+      const project = new ProjectStore(dbManager.getDatabase()).addProject({ path: root });
+      const executions = new ExecutionStore(dbManager.getDatabase());
+      const recordReview = (
+        id: string,
+        startedAt: string,
+        verdict: 'promoted' | 'failed',
+        confidence: number,
+        verification: string,
+      ) => {
+        executions.start({
+          id,
+          projectId: project.id,
+          taskId: 'VER-01',
+          taskFile: 'docs/tasks/task-verified.html',
+          phase: 'review',
+          harness: 'codex',
+          model: 'm',
+          command: 'codex',
+          args: [],
+          cwd: root,
+          env: {},
+        });
+        dbManager
+          .getDatabase()
+          .prepare('UPDATE executions SET started_at = ? WHERE id = ?')
+          .run(startedAt, id);
+        executions.finish(id, {
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          durationMs: 1,
+          report: { outcome: 'completed', summary: 'Reviewed.', questions: [], verification },
+        });
+        executions.setReviewVerdict(id, verdict, confidence);
+      };
+      recordReview('r1', '2026-10-18T10:00:00.000Z', 'failed', 80, 'live');
+      recordReview('r2', '2026-10-19T10:00:00.000Z', 'promoted', 94, 'ci-only');
+
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/tasks/VER-01/history?projectId=${project.id}`,
+      });
+      expect(res.statusCode).toBe(200);
+      const rounds = JSON.parse(res.payload).data.history.rounds as Array<{
+        confidence?: number;
+        verification?: string;
+      }>;
+      expect(rounds.map((entry) => [entry.confidence, entry.verification])).toEqual([
+        [94, 'ci-only'],
+        [80, 'live'],
+      ]);
+      // Asked by another form of the report's ID, the levels are the same.
+      const hashed = await app.inject({
+        method: 'GET',
+        url: `/api/tasks/${encodeURIComponent('#VER-01')}/history?projectId=${project.id}`,
+      });
+      expect(hashed.statusCode).toBe(200);
+      expect(
+        (JSON.parse(hashed.payload).data.history.rounds as Array<{ verification?: string }>).map(
+          (entry) => entry.verification,
+        ),
+      ).toEqual(['ci-only', 'live']);
     });
 
     it('returns 404 NOT_FOUND when querying history for non-existent task', async () => {

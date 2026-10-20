@@ -30,6 +30,7 @@ import { migration029 } from './029_home_lab_server_slots.js';
 import { migration030 } from './030_review_fingerprint.js';
 import { migration031 } from './031_review_fingerprint_paths.js';
 import { migration032 } from './032_review_verification.js';
+import { migration033 } from './033_review_criteria.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -65,6 +66,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration030,
   migration031,
   migration032,
+  migration033,
 ];
 
 export {
@@ -100,4 +102,5 @@ export {
   migration030,
   migration031,
   migration032,
+  migration033,
 };

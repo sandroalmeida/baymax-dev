@@ -10,6 +10,7 @@ import {
 } from '../replyAvailability.js';
 import { RUN_POLL_INTERVAL_MS } from '../serverRunState.js';
 import { TranscriptView, type TranscriptSocket } from './TranscriptView.js';
+import { verificationBadge } from '../reviewVerification.js';
 
 /** An execution record as `GET /api/executions` returns it. */
 export interface ExecutionView {
@@ -35,6 +36,10 @@ export interface ExecutionView {
   sessionId: string | null;
   /** The execution whose session this one continued with a reply; unset for a phase's own run. */
   continuesExecutionId?: string | null;
+  /** How a review left the badge: `promoted` (QA) or `failed` (In progress); null otherwise. */
+  reviewVerdict?: string | null;
+  /** How a review verified the change (`live`, `ci-only`, `could-not-run`); null otherwise. */
+  reviewVerification?: string | null;
   tokens: {
     inputTokens: number;
     outputTokens: number;
@@ -389,6 +394,23 @@ export function RunDetailsView({
                     </td>
                     <td data-testid={`run-outcome-${execution.id}`}>
                       {executionOutcome(execution)}
+                      {execution.reviewVerification ? ' ' : null}
+                      {(() => {
+                        const verification = verificationBadge(
+                          execution.reviewVerification,
+                          execution.reviewVerdict === 'promoted',
+                        );
+                        return verification ? (
+                          <span
+                            className={`badge ${verification.className}`}
+                            data-testid={`run-verification-${execution.id}`}
+                            data-warning={verification.warning ? 'true' : undefined}
+                            title={verification.title}
+                          >
+                            {verification.warning ? `⚠ ${verification.label}` : verification.label}
+                          </span>
+                        ) : null;
+                      })()}
                     </td>
                     <td data-testid={`run-halt-${execution.id}`}>{execution.haltReason ?? '—'}</td>
                     <td data-testid={`run-session-${execution.id}`}>

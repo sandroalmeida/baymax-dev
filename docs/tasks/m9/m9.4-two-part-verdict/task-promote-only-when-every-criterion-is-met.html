@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a high confidence cannot outweigh a missed criterion.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.4·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -32,9 +32,18 @@
   <p>Baymax decides from what the review wrote; the agent's own choice of badge is checked
      against it, as it is today for the confidence.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/orchestrator/evaluator.ts</code>, <code>src/orchestrator/phases/review.ts</code>, <code>recordReviewVerdict</code> in <code>src/orchestrator/drainCoordinator.ts</code>, a new migration and <code>src/db/executions.ts</code>, and <code>ui/src/components/ReviewHistoryDrawer.tsx</code>.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/orchestrator/evaluator.ts</code> (<code>evaluateReportReviewGate</code>): after the confidence and promotion checks, read the criteria of the newest verdict&rsquo;s own callout in the report (the <code>&lt;div&gt;</code> that holds the newest heading, as <code>applyHumanApproval</code> finds it, through M9.4·1&rsquo;s <code>extractReviewCriteria</code>); any <code>partly-met</code> or <code>not-met</code> (an unreadable verdict reads <code>not-met</code>) denies with <code>REVIEW_GATE_FAILED</code> and a message naming each such criterion. A human approval skips this check, as it skips the score.</li>
+        <li><code>src/orchestrator/phases/review.ts</code>: no new branch; its existing gate call already halts a refused QA badge (<code>REVIEW_GATE_FAILED</code>, approvable by the owner as today). Its tests cover the new refusal.</li>
+        <li><code>src/db/seeds/skillTexts/reviewReport.ts</code> (from M9.4·1&rsquo;s finding, <code>docs/tasks/m9/notes.md</code>): &sect;3 promotes only at the threshold <em>with every criterion met</em> and sends anything else to the rework flow; &sect;1&rsquo;s &ldquo;a ticked criterion with no supporting code is a blocker&rdquo; agrees with it; the two pass templates of &sect;6 show only <code>met</code> items. So a reviewer following the skill never leaves QA with a criterion not met, and the gate is the safety net.</li>
+        <li><code>src/db/migrations/033_review_criteria.ts</code> (new): nullable <code>review_criteria_met INTEGER</code> and <code>review_criteria_total INTEGER</code> on <code>executions</code>; <code>src/db/executions.ts</code>: <code>reviewCriteriaMet</code>, <code>reviewCriteriaTotal</code>, written with the verdict.</li>
+        <li><code>recordReviewVerdict</code> in <code>src/orchestrator/drainCoordinator.ts</code>: when it records a verdict from a heading this review added, it also records the counts from that heading&rsquo;s callout (met / total); null when the callout has no criteria list.</li>
+        <li><code>ui/src/components/ReviewHistoryDrawer.tsx</code>: a round with <code>criteria</code> shows &ldquo;Criteria M / N&rdquo; beside its confidence, as a warning when M &lt; N; a round without them shows nothing new. (The drawer reads the writeup&rsquo;s rounds, which carry the same lists.)</li>
+        <li><code>README.md</code> and the <code>executions</code> sketch in <code>docs/architecture.html</code>.</li>
+      </ul></li>
     <li><b>Rule</b> — a review that left the badge at QA with a criterion partly met or not met fails the review gate, as a QA badge under the threshold does today.</li>
-    <li><b>No criteria on disk</b> — a round without the criteria list is judged on the confidence alone. Refinement decides when that stops being accepted.</li>
+    <li><b>No criteria on disk</b> — a round without the criteria list is judged on the confidence alone, as today. Refinement decision: this stays accepted for now (reviews made before M9.4·1, and by a live skill without &sect;2e until the consolidated M9 skill update lands); requiring the list is left to the owner once that update has been in use.</li>
     <li><b>Stored and shown</b> — the execution records how many criteria were met out of how many, and the review history shows it beside the confidence.</li>
     <li><b>Constraint</b> — the threshold, the round limit and the owner's approval of a review halt work as today.</li>
   </ul>
@@ -45,12 +54,14 @@
     <li><label><input type="checkbox" /> <span class="label-text">A review at or over the threshold with every criterion met is promoted as today.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">A round without a criteria list is gated on the confidence alone.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The met and total counts are stored on the execution and shown in the review history.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the evaluator, the storage and one integration case for each outcome.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">The bundled <code>review-report</code> skill promotes only with every criterion met and its pass templates show only <code>met</code>; the PR writeup lists the pending instruction changes for the consolidated M9 follow-up, and the live skill is unchanged.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">An owner approval of the resulting halt finalizes as today.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the evaluator, the storage and one integration case for each outcome, and each locking assertion is shown to fail under a mutation recorded in the PR writeup.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
-    <li>M9.4·1.</li>
+    <li>M9.4·1 (Done): the criteria lists and <code>extractReviewCriteria</code>.</li>
     <li>M6.2·2 (review confidence gate). Done.</li>
   </ul>
 

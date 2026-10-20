@@ -440,6 +440,28 @@ export function ReviewHistoryDrawer({
                                   {`Confidence ${round.confidence}`}
                                 </span>
                               )}
+                              {round.criteria &&
+                                round.criteria.length > 0 &&
+                                (() => {
+                                  const met = round.criteria.filter(
+                                    (criterion) => criterion.verdict === 'met',
+                                  ).length;
+                                  const all = met === round.criteria.length;
+                                  return (
+                                    <span
+                                      className={`badge ${all ? 'badge--good' : 'badge--warn'}`}
+                                      data-testid={`round-criteria-${round.round}`}
+                                      data-warning={all ? undefined : 'true'}
+                                      title={
+                                        all
+                                          ? 'Every acceptance criterion met'
+                                          : 'Not every acceptance criterion met'
+                                      }
+                                    >
+                                      {`${all ? '' : '⚠ '}Criteria ${met} / ${round.criteria.length}`}
+                                    </span>
+                                  );
+                                })()}
                               <span
                                 className={`badge ${verdictClass}`}
                                 data-testid={`round-verdict-${round.round}`}

@@ -15,9 +15,9 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Refactor: a review says how the change was verified, not only that the tests pass.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.3·2</span>
-      <span><b>Status</b> <span class="badge badge--slate">Open</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
       <span><b>Type</b> <span class="badge">refactor</span></span>
-      <span><b>Effort</b> — M</span>
+      <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
@@ -45,14 +45,22 @@
   <p>The agent runs the check, in the review stage's sandbox. Baymax records what the agent
      reports.</p>
   <ul>
-    <li><b>Area touched</b> — <code>src/db/seeds/skillTexts/reviewReport.ts</code> (a step after the local CI), the outcome report in <code>src/orchestrator/outcomeReport.ts</code>, a new migration and <code>src/db/executions.ts</code>.</li>
+    <li><b>Area touched</b>
+      <ul>
+        <li><code>src/db/seeds/skillTexts/reviewReport.ts</code>: a new <code>### 2d) Live check</code> right after &sect;2c (so &sect;2c's stop rule is read first) and before <code>### 3) Score confidence</code>, plus one guardrail line. The Tests bullet of &sect;2 (local CI) is unchanged.</li>
+        <li><code>src/orchestrator/outcomeReport.ts</code>: <code>VERIFICATION_LEVELS = ['live', 'ci-only', 'could-not-run']</code>; a review-only schema <code>REVIEW_OUTCOME_REPORT_SCHEMA</code> (the base three properties plus a required <code>verification</code> enum: Codex accepts a schema only when every property is required, so the field cannot be optional in the shared one); a review-only instruction line; its own schema file (<code>schemas/review-outcome-report.schema.json</code>); <code>requestOutcomeReport</code> and <code>parseRequestedOutcomeReport</code> take the phase and use the review schema for <code>review</code>. <code>OutcomeReport.verification?</code> is set only for a review. A review report without a valid <code>verification</code> is an invalid report, as one without a <code>summary</code> is.</li>
+        <li><code>src/orchestrator/phases/review.ts</code> and <code>src/orchestrator/phases/reply.ts</code> (a reply turn of a review is asked with the review schema).</li>
+        <li><code>src/db/migrations/032_review_verification.ts</code> (new): nullable <code>review_verification TEXT</code> on <code>executions</code>, registered in <code>src/db/migrations/index.ts</code>. <code>src/db/executions.ts</code>: <code>ExecutionRecord.reviewVerification</code>, written by <code>finish</code> from the review's report; null for every other phase, for an unreported review and for records from before it was kept. The executions API returns it without a route change.</li>
+        <li><code>README.md</code> (outcome report and execution record fields) and the <code>executions</code> sketch in <code>docs/architecture.html</code>.</li>
+        <li>Tests: <code>test/outcome-report.test.ts</code> (or the existing outcome-report suite), <code>test/execution-store.test.ts</code>, <code>test/executions-routes.test.ts</code>, <code>test/skill-seeds.test.ts</code>, and a stand-in review per level through the review phase into the stored execution.</li>
+      </ul></li>
     <li><b>Live database follow-up</b> — do not update the live <code>review-report</code> skill during this report or while any active M9 report is unfinished. Document the pending instruction changes in the PR writeup. After the whole list reaches Done, merge all accumulated M9 changes for this key with the then-current live skill, preserve unrelated owner edits, and save through the existing versioned skill API. Preserve readable history, verify the saved instructions through the API, and record the returned live key and version in the final handoff. A single-report run leaves this follow-up pending.</li>
     <li><b>Validation</b> — prove the updated instructions and live-check integration with the bundled text and isolated test databases or agent homes. Completing this report does not require updating live skills or activating the new instructions in the harnesses used by the drain.</li>
     <li><b>Harness alignment</b> — leave Align to the owner through the application, including after the database follow-up. Do not invoke Align, call its apply API, or write to the real agents' skill folders.</li>
-    <li><b>Finding the check</b> — follow the live-check entry point documented in the project's README. For Baymax, use the built-in capability from M9.3·1 through its documented agent-accessible entry point, which may be a stored skill or an automation interface to the same runner. For other projects, use their documented live-check command. A project without one is reviewed as it is today.</li>
+    <li><b>Finding the check</b> — follow the live-check entry point documented in the project's README. For Baymax this is M9.3·1's command, <code>npm run build &amp;&amp; npm run live-check</code> (README &ldquo;Live check of Baymax itself&rdquo;): the review agent runs it in its own shell, in the review stage's sandbox, reads its exit code, the failed step it prints and the evidence folder. For other projects, use their documented live-check command. A project without one is reviewed as it is today.</li>
     <li><b>Three levels</b> — <code>live</code>: the check ran and passed. <code>ci-only</code>: the project documents no live check. <code>could-not-run</code>: the environment stopped it, which follows the skill's existing rule for a check that cannot run (&sect;2c).</li>
     <li><b>A failed live check</b> — a blocker, as a failed CI run is. The note quotes the step that failed.</li>
-    <li><b>Recorded</b> — the level travels in the review's outcome report and is stored on the execution. The review heading in the report keeps its form.</li>
+    <li><b>Recorded</b> — the level travels in the review's outcome report (<code>verification</code>) and is stored on the execution (<code>reviewVerification</code>). The review heading in the report keeps its form. A <code>could-not-run</code> review ends with outcome <code>needs_owner_decision</code>, as &sect;2c already requires.</li>
     <li><b>Constraint</b> — the level never raises the confidence. The review agent explicitly invokes the documented check; Baymax may execute its native verification runner in response to that invocation. This task does not add an independent scheduled check or another pipeline stage.</li>
   </ul>
 
@@ -64,7 +72,7 @@
     <li><label><input type="checkbox" /> <span class="label-text">The level is stored on the review's execution and returned by the executions API.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The implementation updates the bundled <code>review-report</code> instructions and validates them in isolation. The live database skill definitions remain unchanged during the drain.</span></label></li>
     <li><label><input type="checkbox" /> <span class="label-text">The PR writeup lists the pending database skill key and instruction changes, with the requirement to apply them together only after all eight active M9 reports reach Done. The follow-up preserves version history, unrelated owner edits and all accumulated M9 changes, then verifies the saved instructions and records the returned version. This report may reach Done before that follow-up; harness alignment is left to the owner and no real agent skill folder is changed.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the outcome parsing, the storage and a stand-in review for each level.</span></label></li>
+    <li><label><input type="checkbox" /> <span class="label-text">Tests cover the outcome parsing (a review report needs a valid <code>verification</code>; other phases are unchanged), the storage and API field, the seeded &sect;2d text, and a stand-in review for each level; each assertion that locks a value is shown to fail under a mutation, recorded in the PR writeup.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>

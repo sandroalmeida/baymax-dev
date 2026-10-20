@@ -97,6 +97,33 @@ ${extra}</main></body></html>`,
     return { result, calls };
   };
 
+  it.each(['live', 'ci-only', undefined, 'tests'] as const)(
+    'holds a review’s reply turn to the review schema: verification %s (M9.3·2)',
+    async (verification) => {
+      const { result, calls } = await reply('review', ['In Review', ''], {
+        leaves: ['In progress', BAD],
+        result: {
+          structuredOutput: {
+            ...COMPLETED,
+            ...(verification === undefined ? {} : { verification }),
+          },
+        },
+      });
+      expect(JSON.stringify(calls[0]!.options!.outputSchema)).toContain('"verification"');
+      if (verification === 'live' || verification === 'ci-only') {
+        expect(result).toMatchObject({ outcomeReport: { ...COMPLETED, verification } });
+        expect(result.haltReason).not.toBe('INVALID_OUTCOME_REPORT');
+      } else {
+        // No level, or one the schema does not list: the turn's report does not hold.
+        expect(result).toMatchObject({
+          shouldHalt: true,
+          haltReason: 'INVALID_OUTCOME_REPORT',
+          outcomeReport: null,
+        });
+      }
+    },
+  );
+
   it.each([
     ['refine', 'Open', 'Ready'],
     ['implement', 'Ready', 'In Review'],
@@ -223,7 +250,11 @@ ${extra}</main></body></html>`,
     async (phase, before, leaves, status) => {
       const { result } = await reply(phase, [...before] as [string, string?], {
         leaves: [...leaves] as [string, string?],
-        result: { structuredOutput: COMPLETED },
+        // A review's turn is held to the review schema, which also says how it verified (M9.3·2).
+        result: {
+          structuredOutput:
+            phase === 'review' ? { ...COMPLETED, verification: 'ci-only' } : COMPLETED,
+        },
       });
       expect(result).toMatchObject({
         success: false,

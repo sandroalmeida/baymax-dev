@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Run the project's live check during review</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Run the project's live check during review</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.3-live-proof/task-run-live-check-during-review.html"><code>task-run-live-check-during-review.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 17 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+441</span> / <span style="color:var(--bad)">−21</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The bundled <code>review-report</code> skill gains <b>&sect;2d Live check</b>: after the local CI, run the project's
+       documented live check (Baymax: <code>npm run build &amp;&amp; npm run live-check</code>), treat a failure as a blocker that
+       quotes the failed step, route a check that cannot run to &sect;2c, and report the level. The level travels in a
+       <b>review-only outcome schema</b> (<code>verification</code>: <code>live</code> / <code>ci-only</code> /
+       <code>could-not-run</code>, required, since Codex takes no optional property) and is stored on the execution
+       (<code>review_verification</code>, migration 032, <code>reviewVerification</code> in the API). Other phases' schema and
+       instruction are unchanged. The live <code>review-report</code> skill in the database is untouched; the change is
+       listed below for the M9 follow-up.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>In a drain nobody does the manual QA the review skill mentions, so nothing between implement and commit runs the product.</li>
+    <li>M9.3·1 gave Baymax a live check the review agent can run from its shell; this wires it into the review and records how each change was verified.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.3-live-proof/task-run-live-check-during-review.html"><code>task-run-live-check-during-review.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul>
+        <li>A review re-ran the CI and scored; no step ran the product.</li>
+        <li>Nothing recorded how a change was verified.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>A review runs the documented live check; a failure is a blocker quoting the step.</li>
+        <li>Each review execution holds <code>reviewVerification</code>; a review report without a valid level is invalid.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/seeds/skillTexts/reviewReport.ts</span></h3>
+      <p>New &sect;2d after &sect;2c (so the stop rule is read first) and before the score, plus one guardrail.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="ln">140</span>  '### 3) Score confidence',</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="ln">140</span>  <span class="add">&#x27;### 2d) Live check — run the product, not only its tests&#x27;,</span>
+<span class="ln">141</span>  <span class="add">&#x27;&#x27;,</span>
+<span class="ln">142</span>  <span class="add">&#x27;In a drain no person does the manual QA, so nothing else runs the product before the commit. After the local CI, look in the project\&#x27;s README for a documented **live check**: a command that starts</span>
+<span class="ln">143</span>  <span class="add">&#x27;&#x27;,</span>
+<span class="ln">144</span>  <span class="add">&quot;- **The project documents one** → run it, in this review&#x27;s own shell, exactly as documented. Read its exit code, the step it names as failed and the evidence it points to.&quot;,</span>
+<span class="ln">145</span>  <span class="add">&#x27;  - It **passed** → say so in the Test plan of the writeup, with the evidence path. The verification level is `live`.&#x27;,</span>
+<span class="ln">146</span>  <span class="add">&#x27;  - It **failed** → a **blocker**: a `review-note--blocker` under General comments that quotes the failed step and its message, as for a failed CI run. The verification level is still `live`: the</span>
+<span class="ln">147</span>  <span class="add">&#x27;  - It **could not run** because of where the review is running (a socket, a service, a tool it cannot reach) → that is §2c: stop without scoring. The verification level is `could-not-run`.&#x27;,</span>
+<span class="ln">148</span>  <span class="add">&#x27;- **The project documents none** → review as before. The verification level is `ci-only`.&#x27;,</span>
+<span class="ln">149</span>  <span class="add">&#x27;&#x27;,</span>
+<span class="ln">150</span>  <span class="add">&#x27;The level never raises the confidence: a passing live check is not a reason to score higher, and a missing one is not a reason to score lower. When the run asks for an outcome report, put the level</span>
+<span class="ln">151</span>  <span class="add">&#x27;&#x27;,</span></code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/skillTexts/reviewReport.ts:140</span></div>
+        <p>&sect;2d reads cleanly after &sect;2c, and the three levels mean the same thing in all four places that
+           define them: this section, the guardrail (line 239), <code>REVIEW_OUTCOME_INSTRUCTION</code> and the
+           <code>VERIFICATION_LEVELS</code> comment. The command it names works as written. On this tree,
+           <code>npm run build &amp;&amp; npm run live-check</code> (with <code>BAYMAX_HOME</code> in a scratch folder) passed
+           all five steps, and the stand-in review inside it answered the review schema
+           (<code>"verification":"ci-only"</code>) through Codex's schema file.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/outcomeReport.ts</span></h3>
+      <p><code>VERIFICATION_LEVELS</code>; <code>REVIEW_OUTCOME_REPORT_SCHEMA</code> (base properties plus a required
+         <code>verification</code> enum), <code>REVIEW_OUTCOME_INSTRUCTION</code> (the base instruction plus one line) and
+         <code>REVIEW_OUTCOME_SCHEMA_FILE</code>. <code>requestOutcomeReport</code>, <code>ensureOutcomeSchemaFile</code>,
+         <code>parseOutcomeReport</code> and <code>parseRequestedOutcomeReport</code> take an optional phase; for
+         <code>review</code> they use the review schema and require a valid level. Other phases never carry it.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/outcomeReport.ts:30</span></div>
+        <p>The comment on <code>OutcomeReportPhase</code> says &ldquo;The phases whose report carries more than the base
+           three fields&rdquo;, but the type lists all five phases and only <code>review</code> carries more. Something
+           like &ldquo;The phase a report is asked for or parsed for; only <code>review</code> changes the schema&rdquo;
+           would say what it is. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: &ldquo;The phase a report is asked for and read as. Only a review&rsquo;s differs: it also says how it verified.&rdquo;</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/review.ts</span></h3>
+      <p>Asks for and parses the review schema.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/review.ts:113</span></div>
+        <p><b>No test fails when a review's report is parsed without the review phase.</b> The rule this report
+           adds, that a review report without a valid <code>verification</code> is invalid &ldquo;as one without a
+           summary is&rdquo;, takes effect at this argument: it decides whether the review halts as
+           <code>INVALID_OUTCOME_REPORT</code>. In a scratch copy of this tree I removed it, together with the one at
+           <code>reply.ts:131</code>, and ran the 19 test files that can see a parsed report (every file that names
+           <code>runReviewPhase</code>, <code>runReplyPhase</code>, <code>structuredOutput</code> or the stand-in CLI).
+           All 376 tests passed. The parser's own unit test is the only guard (the writeup's &ldquo;level check removed
+           from parsing, 1 red&rdquo;). The phase runner is never sent a review report without a level: the phase-runner
+           cases of <code>test/outcome-report.test.ts</code> (lines 484&ndash;493) now fill in
+           <code>verification: 'ci-only'</code> whenever a review's raw report has none, and
+           <code>test/invalid-requested-outcomes.test.ts</code> sends only shapes that are invalid for every phase. The
+           same rule for a blank summary <i>is</i> tested at the phase level, for every phase including review. With the
+           argument gone, a review that leaves the level out would advance the drain, while its execution record (parsed
+           again with the phase in <code>drainCoordinator.ts</code>) says <code>reported: false</code>.</p>
+        <p style="margin-top:8px;"><b>Required:</b> a review-phase case showing that a well-formed report without a
+           valid level halts as <code>INVALID_OUTCOME_REPORT</code> with <code>outcomeReport: null</code>, also after the
+           badge moved to <code>QA</code>. Cover an unknown level such as <code>'tests'</code>, and an absent one (for
+           example, a way to switch the fill-in off). Then show this mutation red in the writeup's mutation row.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. New phase-runner case &ldquo;halts a review whose report says no valid verification level&rdquo; in <code>test/outcome-report.test.ts</code>: the stand-in sends the report as it is (a new <code>keepRaw</code> option skips the filled-in level), a report with no level and one with <code>tests</code> each halt <code>INVALID_OUTCOME_REPORT</code> with the badge at QA, and one with <code>live</code> succeeds. Removing <code>&#39;review&#39;</code> from the parse at <code>review.ts:113</code> turns it red (1 failed).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/review.ts:113</span></div>
+        <p><b>Second review: this half of the blocker is closed.</b> The new case &ldquo;halts a review whose report
+           says no valid verification level&rdquo; sends the report as it is (<code>keepRaw</code>). With no level, and
+           with <code>tests</code>, the review halts <code>INVALID_OUTCOME_REPORT</code> with the badge at
+           <code>QA</code> and <code>outcomeReport: null</code>. With <code>live</code> it succeeds and keeps the level. In a
+           scratch copy, removing <code>'review'</code> from this call turns that case red (1 of the 99 tests in
+           <code>outcome-report</code> and <code>reply-phase</code>), the count the Test plan gives. Removing it from the
+           request at line 77 instead turns &ldquo;asks for the report&rdquo; red for the review.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/phases/reply.ts</span></h3>
+      <p>A reply turn of a review is asked for and parsed with the review schema.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/reply.ts:131</span></div>
+        <p><b>The same gap for a reply turn of a review.</b> This argument makes a review's reply turn refuse a report
+           without a valid level. Removing it, together with the one at <code>review.ts:113</code>, leaves every test
+           green (see the note above). The one test that did reach it, the review case of &ldquo;halts as STATUS_UNCHANGED
+           when the turn leaves &hellip;&rdquo; in <code>test/reply-phase.test.ts</code>, now answers with a level. So no reply
+           test sends a review turn a report without one. (The request side, line 74, is guarded by the release gate, as
+           the mutation row says.)</p>
+        <p style="margin-top:8px;"><b>Required:</b> a reply-phase case in which a review's turn returns a well-formed report
+           without a valid level and halts as <code>INVALID_OUTCOME_REPORT</code>, while the same report on a
+           <code>refine</code>, <code>implement</code> or <code>rework</code> turn does not. Then show this mutation red in
+           the writeup.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. New case &ldquo;holds a review&rsquo;s reply turn to the review schema: verification %s&rdquo; in <code>test/reply-phase.test.ts</code> for <code>live</code>, <code>ci-only</code>, none and <code>tests</code>: the turn is asked with the review schema; the first two are kept with their level, the last two halt <code>INVALID_OUTCOME_REPORT</code>. Removing the phase from the parse at <code>reply.ts:131</code> turns 4 of them red.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/orchestrator/phases/reply.ts:131</span></div>
+        <p><b>Second review: this half is closed too.</b> &ldquo;holds a review&rsquo;s reply turn to the review
+           schema&rdquo; checks that the turn is asked with the review schema. It keeps <code>live</code> and
+           <code>ci-only</code> and halts <code>INVALID_OUTCOME_REPORT</code> on no level and on <code>tests</code>. In a
+           scratch copy, removing the phase from this call turns all 4 cases red, as the Test plan says, and removing it
+           from the request (line 74) also turns all 4 red. The other half of round 1's ask, that the same report on
+           another phase's turn does not halt, was already held by the older cases: parsing every reply turn as a review
+           turns 9 of them red (refine, implement and rework turns). Removing both parse-side phases together, round 1's
+           mutation (376 tests stayed green then), now turns 5 red.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/orchestrator/drainCoordinator.ts</span></h3>
+      <p>The execution record parses a review's report with the review phase, so its level is kept.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/032_review_verification.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Nullable <code>review_verification TEXT</code> on <code>executions</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/migrations/index.ts</span></h3>
+      <p>Registers migration 032.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/db/executions.ts</span></h3>
+      <p><code>reviewVerification</code> on the record; <code>finish</code> writes it from the report;
+         <code>ExecutionOutcomeReport.verification?</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The outcome-report paragraph (the review schema and its levels) and the executions paragraph
+         (<code>reviewVerification</code>).</p>
+    </li>
+    <li>
+      <h3><span class="file">docs/architecture.html</span></h3>
+      <p>The <code>executions</code> sketch gains <code>review_verification</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/helpers/fakeHarnessCli.mjs</span></h3>
+      <p>When the schema it was given asks for <code>verification</code>, the stand-in reports a level (scriptable with
+         <code>verification</code>, <code>ci-only</code> by default), also inside a scripted report, as a CLI held to the
+         schema would.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/helpers/fakeHarnessCli.mjs:16</span></div>
+        <p>The header still says a scripted <code>report</code> is returned &ldquo;as it is, valid or not&rdquo;, and its list
+           of keys does not include the new <code>verification</code> (per phase, or for the whole run). Under the review
+           schema, a scripted object report without a level now gets one, so a test can no longer script a review report
+           that leaves the level out (only one with an unknown level). Two lines in the header would tell the next test
+           author. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the header now says that under the review schema the report carries <code>verification</code> (the phase&rsquo;s, else the control&rsquo;s, else <code>ci-only</code>) and that a scripted report without one gets it too.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/outcome-report.test.ts</span></h3>
+      <p>The review schema and instruction; parsing per level, refusal without a valid level, other phases unchanged;
+         Claude and Codex asked with the review schema (own file); the phase-runner cases use each phase's instruction
+         and schema.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-store.test.ts</span></h3>
+      <p><code>reviewVerification</code> per report; migration 032 down/up.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/execution-store.test.ts:491</span></div>
+        <p>The 031 test's <code>expect(columns().slice(-1)).toEqual(['review_fingerprint_paths'])</code> became
+           <code>toContain</code>, but it did not need to. 031's <code>up</code> appends its column again after 032's, so it
+           is still the last one. In a scratch copy I put the old assertion back, and the file passes (24/24). Restoring it
+           leaves an unrelated test as it was. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: restored to <code>expect(columns().slice(-1)).toEqual([&#39;review_fingerprint_paths&#39;])</code>; it passes.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/executions-routes.test.ts</span></h3>
+      <p>The API returns <code>reviewVerification</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/execution-records-drain.test.ts</span></h3>
+      <p>A stand-in review per level (<code>live</code>, <code>ci-only</code>, <code>could-not-run</code>) through a real
+         queue run: asked with the review schema, its level stored on the review's execution, none on implement.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/release-gate-e2e.test.ts</span></h3>
+      <p>Two prompt assertions for review calls expect the review instruction.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/reply-phase.test.ts</span></h3>
+      <p>Rework round 1: a review&rsquo;s reply turn is asked with the review schema and refused without a valid level. The review case of &ldquo;halts as STATUS_UNCHANGED when the turn leaves …&rdquo; answers with a level.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/skill-seeds.test.ts</span></h3>
+      <p>The seeded &sect;2d rules, their order (after &sect;2c, before the score) and the guardrail.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>&#9312; A schema of the review's own</h3>
+      <p>Codex accepts a schema only when every property is required, so an optional <code>verification</code> in the
+         shared schema is not possible; giving every phase a meaningless required field was the alternative. A review
+         report without a valid level is invalid (<code>INVALID_OUTCOME_REPORT</code>), as one without a summary is.</p>
+    </div>
+    <div class="card">
+      <h3>&#9313; A failing live check is still <code>live</code></h3>
+      <p>The level says what ran, not whether it passed: a failed check is a blocker (rework), and the level stays
+         <code>live</code>. <code>could-not-run</code> follows &sect;2c (no score, <code>needs_owner_decision</code>).</p>
+    </div>
+  </div>
+
+  <h2>Pending live database follow-up</h2>
+  <div class="callout callout--warn">
+    <b>Deferred until all eight active M9 reports are Done</b>
+    <ul>
+      <li><b>Key:</b> <code>review-report</code> (only this key from this report).</li>
+      <li><b>Instruction changes:</b> (1) the new section <code>### 2d) Live check — run the product, not only its tests</code>
+          (lines 140&ndash;151 of <code>src/db/seeds/skillTexts/reviewReport.ts</code>), inserted between &sect;2c and
+          <code>### 3) Score confidence</code>; (2) the new guardrail &ldquo;Run the documented live check (&sect;2d) &hellip;
+          the level never raises the confidence.&rdquo; before &ldquo;A check that cannot run is not a finding.&rdquo;</li>
+      <li><b>How:</b> merge with the other accumulated M9 changes for <code>review-report</code> and the then-current live
+          skill, preserving unrelated owner edits; save through the versioned skill API; verify the saved text and record the
+          returned key and version. Harness alignment stays the owner's manual action.</li>
+    </ul>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Documented live check</td><td>&sect;2d tells the reviewer to run it; a stand-in review reporting <code>live</code> stores <code>live</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Failing live check</td><td>&sect;2d makes it a blocker quoting the failed step (seeded text asserted).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No live check</td><td>A stand-in review reporting <code>ci-only</code> stores it; otherwise reviewed as before.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Could not run</td><td>&sect;2d sends it to &sect;2c; <code>could-not-run</code> is stored.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Storage and API</td><td><code>reviewVerification</code> stored, null elsewhere, returned by the API; migration 032 down/up.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Isolation</td><td>Validated with the bundled text and in-memory / scratch databases; the live database and agent skill folders untouched.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check</td><td>Each alone, then restored (<code>cmp</code>): level check removed from parsing (1 red); review asked with the base schema (2 red); <code>finish</code> writes no level (2 red); coordinator parses without the phase (3 red, per-level drain); a review reply turn asked with the base schema (1 red, release gate); &sect;2d phrase changed (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 1: a review report without a valid level</td><td>Halts <code>INVALID_OUTCOME_REPORT</code> in the review phase and in a review&rsquo;s reply turn; a valid level is kept. Removing the parse-side phase at <code>review.ts:113</code> (1 red) or <code>reply.ts:131</code> (4 red) is caught.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>Rework round 1: typecheck (server and UI), lint, format and build pass; tests 2616 passed, 8 failed (the pre-existing environmental eight). Round 0: Typecheck (server and UI), lint, format and build pass. Tests: 2610 passed, 9 failed: the 8 pre-existing environmental failures (<code>run-manager</code>, <code>project-run-controls</code>; recorded in <code>docs/tasks/m9/notes.md</code>) and one case of <code>test/reply-phase.test.ts</code> whose stand-in review reply returned a report without <code>verification</code>, which the new contract refuses. That stand-in now answers with a level, as a CLI held to the review schema would; the file passes alone, 27/27 (a test-only change, not re-run in a full CI).</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-19 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+    <p>This is the second review. It read the whole bundle as it is on disk and took no claim as given, the
+       author's replies included. The first review's verdict and the notice that its feedback was addressed are
+       below, as they were.</p>
+    <p><b>The round-1 blocker is closed.</b> The rule that a review report without a valid
+       <code>verification</code> is invalid now has a test where it takes effect, in both places. In a scratch copy,
+       removing the parse-side phase at <code>review.ts:113</code> turns 1 test red and at <code>reply.ts:131</code> 4,
+       the counts the Test plan gives. Removing both together, round 1's mutation, turns 5 red. The three optional
+       notes were taken, and each reply is true of the code.</p>
+    <p><b>What holds.</b> All seven acceptance criteria hold in the code and the tests. In <code>npm run ci</code>,
+       typecheck (server and UI), lint, format and build pass. Tests: 2,614 passed, 10 failed and 4 skipped, in 167 files.
+       Eight failures are the documented environmental ones. The other two are 15&nbsp;s timeouts in
+       <code>serial-drain-coordinator-integration</code> under full-suite load, a class already recorded, and that file
+       passes alone, 37/37. <code>npm run build &amp;&amp; npm run live-check</code> passes all five steps on this tree,
+       and its Codex stand-in review answered the review schema with <code>"verification":"ci-only"</code>. Each of the ten
+       mutations I made in the code turns tests red.</p>
+    <p><b>What I add.</b> There are two inline notes, on <code>review.ts</code> and <code>reply.ts</code>, with the
+       evidence that each half of the blocker is closed. Under General comments there are two notes headed &ldquo;Second
+       review&rdquo;: what I ran, and my assumptions. There is no <code>FINDING</code>.</p>
+    <p><b>For your QA.</b> No review can show a real agent following &sect;2d until the deferred database update
+       above gives the live <code>review-report</code> skill that section. The suite also has not run on Node 22, the
+       <code>.nvmrc</code> pin, which this machine does not have.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: the blocker (both inline notes, each with a test shown red without its parse-side phase) and the three nits. Responded without change: the praise and three general notes.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 85 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+    <p><b>One blocking finding, in two notes</b> (<code>review.ts:113</code> and <code>reply.ts:131</code>). The rule
+       that a review report without a valid <code>verification</code> is invalid has no test where it takes effect. Both
+       phase-level parse arguments can be removed with every test green (376 tests in the 19 files that can see a
+       parsed report). Only the parser's unit test guards the rule. Wanted: a review-phase case and a review reply-turn
+       case that halt as <code>INVALID_OUTCOME_REPORT</code> on a well-formed report without a valid level, and both
+       mutations in the mutation row.</p>
+    <p><b>What holds.</b> The rest is met in code. &sect;2d and its guardrail are in the bundled text, after
+       &sect;2c and before the score. The review-only schema, instruction and Codex file are in place. Migration 032
+       adds <code>reviewVerification</code>, which the store writes and the API returns. The pending database follow-up
+       is listed above, and no live skill or harness copy changed. <code>npm run ci</code> is green except for the 8
+       documented environmental failures (identical on a clean <code>HEAD</code>) and one load timeout that passes
+       alone. <code>npm run build &amp;&amp; npm run live-check</code> passes on this tree, and its stand-in review
+       answered the review schema.</p>
+    <p><b>Optional.</b> Three nits: a doc comment in <code>outcomeReport.ts</code>, the stand-in CLI's header, and a
+       031 assertion weakened without need.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-19 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: what I ran.</b> I ran everything on the working tree as it is on disk, 2026-10-19. Every
+       figure below is from my own runs.</p>
+    <ul>
+      <li><b><code>npm run ci</code></b> ran on Node 25.2.1, while another project's test suite was running on this
+          machine. Typecheck (server and UI), lint, format and build pass. Tests: 2,614 passed, 10 failed and 4 skipped,
+          in 167 files (463&nbsp;s). Eight failures are the documented environmental ones (7 in <code>run-manager</code>
+          and 1 in <code>project-run-controls</code>; see <code>docs/tasks/m9/notes.md</code>). The other two are
+          15&nbsp;s timeouts in <code>serial-drain-coordinator-integration</code>: &ldquo;runs one task phase at a time
+          and keeps the registered repository fixed&rdquo; and &ldquo;keeps a shared document each task's own phase edits
+          in that task's bundle&rdquo;. Run alone, the file passes, 37/37 (85&nbsp;s). That class of flaky test is
+          already recorded (<code>docs/tasks/m10/notes.md</code> and <code>docs/tasks/m9/notes.md</code>), so I add no
+          note. <code>test/live-check.test.ts</code> ran in this CI run and passed.</li>
+      <li><b>Mutations</b> ran in a scratch copy of this tree with test homes of its own. I restored each file and
+          compared it with <code>cmp</code>. <code>outcome-report</code> and <code>reply-phase</code> passed 99/99 before
+          the mutations. Red counts: the parse-side phase removed at <code>review.ts:113</code>, 1; at
+          <code>reply.ts:131</code>, 4; both, 5. Every reply turn parsed as a review, 9. The level check removed from
+          the parser, 4. Any string taken as a level, 3. A review asked with the base schema (<code>review.ts:77</code>),
+          1. A review's reply turn asked with the base schema (<code>reply.ts:74</code>), 4.
+          <code>execution-records-drain</code>, <code>execution-store</code> and <code>executions-routes</code> passed
+          60/60 before the mutations. Red counts there: the coordinator parsing without the phase
+          (<code>drainCoordinator.ts:2071</code>), 3; <code>finish</code> writing no level, 5. Three counts in the Test
+          plan's mutation row are from before round 1's tests. &ldquo;Level check removed from parsing&rdquo; is now 4,
+          not 1. &ldquo;<code>finish</code> writes no level&rdquo; is 5, not 2. &ldquo;A review reply turn asked with the
+          base schema&rdquo; also turns 4 red in <code>reply-phase</code>. Each mutation still fails, which is what the
+          criterion asks, so I note the counts here and ask for no change.</li>
+      <li><b>Live check.</b> I ran <code>npm run build &amp;&amp; npm run live-check</code> as the README documents,
+          with <code>BAYMAX_HOME</code> in a scratch folder. The scratch daemon took port 57735. All five steps were ok
+          (doctor: 32 migrations), and the check passed. The review ran on the Codex stand-in, which read the review
+          schema from its file and answered <code>"verification":"ci-only"</code>. The refine and implement transcripts
+          carry no level. No scratch daemon or folder was left behind, and I removed the evidence folder after reading
+          it.</li>
+      <li><b>Isolation.</b> <code>~/.baymax/schemas/</code> still holds only <code>outcome-report.schema.json</code>
+          from 2026-10-07; none of my runs wrote a review schema there. I did not open the owner's database. My live
+          check did not use port 4000. (<code>test/live-check.test.ts</code>, inside <code>npm run ci</code>, always
+          listens on 4000 for a moment when the port is free, to stand in for an owner's daemon. Nothing was listening
+          there.) <code>git status</code> and the checksum of <code>git diff HEAD</code> were the same after my runs as
+          before them. My scratch copy, tools and test homes are removed.</li>
+    </ul>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Second review: assumptions.</b> Each comes from the report, the code or the notes. None blocks.</p>
+    <ul>
+      <li><b>The two timeouts are not a failing check.</b> Each passes when its file runs alone. Both drive drains
+          through the coordinator and the review phase that this diff changes. Their adapters take no schema, though, so
+          no report is asked for. On that path the diff adds one argument and one more column, written as null. The
+          same file was already recorded as passing its 15&nbsp;s limit under full-suite load before this change
+          (<code>docs/tasks/m10/notes.md</code>, 2026-10-16), and this run shared the machine with another suite. The
+          eight environmental failures are those the notes record for clean <code>main</code>.</li>
+      <li><b>Running the live check.</b> The <code>review-report</code> skill this review ran from is still version 2,
+          without &sect;2d, as criterion 5 requires. I ran the check anyway because it is the subject of this change. Its
+          result did not raise the score, which is the rule &sect;2d itself sets.</li>
+      <li><b>The header badge.</b> I set <code>Approved · QA</code> as <code>badge--good</code>. No committed writeup
+          keeps that status (each has moved on to Shipped or Closed), and nothing in the code reads the header
+          badge.</li>
+    </ul>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran.</b> On the working tree as it is on disk, 2026-10-19. Every figure below is from my own
+       runs.</p>
+    <ul>
+      <li><b><code>npm run ci</code></b> on Node 25.2.1. <code>.nvmrc</code> pins 22, but no Node 22 is installed here,
+          and the native module is built for 25, as in the implementer's run. Typecheck (server and UI), lint, format
+          and build pass. Tests: 2,610 passed, 9 failed, 4 skipped, in 167 files (544 s). Eight failures are the
+          documented environmental ones (7 in <code>run-manager</code>, 1 in <code>project-run-controls</code>;
+          <code>docs/tasks/m9/notes.md</code>). The same eight fail the same way on a clean
+          <code>git archive HEAD</code> copy. The ninth, &ldquo;runs one task phase at a time and keeps the registered
+          repository fixed&rdquo; in <code>serial-drain-coordinator-integration</code>, hit its 15 s limit under
+          full-suite load and passes alone (37/37). The <code>reply-phase.test.ts</code> case named in the CI row of the
+          test plan passes in the full run.</li>
+      <li><b>Mutations</b>, in a scratch copy, each restored and compared. &ldquo;Level check removed from
+          parsing&rdquo;: red, 1 (the parser test). &ldquo;<code>finish</code> writes no level&rdquo;: red in 5 (store,
+          API, and the three drain levels; the row says 2). The parse-side <code>'review'</code> arguments of
+          <code>review.ts:113</code> and <code>reply.ts:131</code> removed together: 376 tests in 19 files green (the
+          blocking notes).</li>
+      <li><b>Live check</b> (not yet in the skill this review runs; run because it is the change's subject).
+          <code>npm run build &amp;&amp; npm run live-check</code> as the README documents, with
+          <code>BAYMAX_HOME</code> in a scratch folder, never <code>~/.baymax</code> or port 4000. All five steps were
+          ok: launch, doctor (32 migrations), drive (LIVE&middot;1 Open &rarr; Done through one answered clarification),
+          evidence and cleanup; exit 0. The review's transcript holds <code>"verification":"ci-only"</code>. No scratch
+          daemon or folder was left behind, and I removed the evidence folder after reading it. The working tree has the
+          same status as before.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumptions.</b> Each is derived from the report or the code. None blocks.</p>
+    <ul>
+      <li><b><code>live</code> for a failed check.</b> The report defines <code>live</code> as &ldquo;the check ran
+          and passed&rdquo;. It also makes a failed check a blocker and fixes the enum at three values. A check that ran
+          and failed is neither <code>ci-only</code> (one is documented) nor <code>could-not-run</code> (nothing stopped
+          it), so <code>live</code> is the only level it can have. &sect;2d, the instruction line and the type comment
+          all say so, and focus area &#9313; explains it. I took that reading as the report's intent.</li>
+      <li><b>Live database unchanged (criterion 5).</b> I did not open the owner's database or the daemon on port 4000.
+          Two things show it. The code: <code>seedDefaultSkills</code> creates a built-in skill only when its key is
+          missing, so the changed seed cannot reach an existing database. And the installed harness copy of
+          <code>review-report</code> this review ran from is still version 2, without &sect;2d.</li>
+    </ul>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Rollout: levels recorded before the database follow-up.</b> From the commit until the deferred database
+       update, every review is asked with the review schema while the live <code>review-report</code> skill has no
+       &sect;2d. The CLIs are given the enum, so a missing level should be rare. But the level then comes from the
+       appended instruction line alone, not from a &sect;2d run. For Baymax that is ambiguous: <code>npm run ci</code>
+       already runs the live check (<code>test/live-check.test.ts</code>), so a reviewer may answer <code>live</code> or
+       <code>ci-only</code> for the same run. Levels recorded in that window are worth reading with this in mind,
+       including by M9.3&middot;3's display. Not a change request.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. Migration 032 adds one nullable column. The live skill update is the deferred M9 follow-up above.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-19</span>
+  </footer>
+</main>
+</body>
+</html>

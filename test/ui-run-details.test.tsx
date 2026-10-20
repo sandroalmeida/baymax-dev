@@ -284,6 +284,50 @@ describe('run details page (M8.2·1)', () => {
       expect(screen.getByTestId('view-queue')).toBeTruthy();
     });
 
+    it('lets the review history drawer fetch the history when the App is given none (#M9.3·3)', async () => {
+      // The queue on a task, so the drawer has one to show.
+      const daemon = installFakeDaemon({
+        items: stagedItems(1),
+        run: { ...IDLE_RUN, state: 'running', runId: 'r1', projectId: 'p1', taskId: TASK },
+      });
+      await renderLiveApp(daemon, { initialTab: 'cockpit', initialReviewHistoryOpen: true });
+      // App used to hand the drawer `null`, which it shows as given: it never asked the route.
+      await waitFor(() =>
+        expect(daemon.calls.some((call) => /^GET \/api\/tasks\/[^/]+\/history\?/.test(call))).toBe(
+          true,
+        ),
+      );
+    });
+
+    it('shows how each review was verified, marking a pass that ran no live check (#M9.3·3)', async () => {
+      installFakeDaemon({
+        executions: [
+          execution({ id: 'v-live', reviewVerdict: 'promoted', reviewVerification: 'live' }),
+          execution({ id: 'v-ci', reviewVerdict: 'promoted', reviewVerification: 'ci-only' }),
+          execution({
+            id: 'v-none',
+            reviewVerdict: 'promoted',
+            reviewVerification: 'could-not-run',
+          }),
+          execution({ id: 'v-failed', reviewVerdict: 'failed', reviewVerification: 'ci-only' }),
+          execution({ id: 'v-old', reviewVerdict: 'promoted', reviewVerification: null }),
+        ],
+      });
+      render(<RunDetailsView projectId="p1" task={{ id: TASK }} onBack={() => {}} />);
+      await screen.findByTestId('run-row-v-live');
+      const level = (id: string) => screen.queryByTestId(`run-verification-${id}`);
+      expect(level('v-live')!.textContent).toBe('Live check');
+      expect(level('v-live')!.getAttribute('data-warning')).toBeNull();
+      expect(level('v-ci')!.textContent).toBe('⚠ CI only');
+      expect(level('v-ci')!.getAttribute('data-warning')).toBe('true');
+      expect(level('v-none')!.textContent).toBe('⚠ Live check could not run');
+      expect(level('v-failed')!.textContent).toBe('CI only');
+      expect(level('v-failed')!.getAttribute('data-warning')).toBeNull();
+      // A review from before levels were kept shows as it always did.
+      expect(level('v-old')).toBeNull();
+      expect(screen.getByTestId('run-outcome-v-old').textContent).not.toContain('⚠');
+    });
+
     it('shows every field of a run on its row', async () => {
       const daemon = installFakeDaemon({
         items: stagedItems(1),

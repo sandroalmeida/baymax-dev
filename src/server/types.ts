@@ -51,6 +51,8 @@ export interface ServerOptions {
   multiplexer?: TerminalMultiplexer;
   logger?: boolean | FastifyBaseLogger | Record<string, unknown>;
   docsRoot?: string;
+  /** Options for every live check the daemon runs (`/api/live-check`); tests point it elsewhere. */
+  liveCheck?: import('../verification/liveCheck.js').LiveCheckOptions;
   uiDistRoot?: string;
   /**
    * Model catalog discovery sources. When set, the daemon refreshes the catalog in the

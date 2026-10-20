@@ -13,6 +13,10 @@ import {
   OUTCOME_INSTRUCTION,
   OUTCOME_REPORT_SCHEMA,
   OUTCOME_SCHEMA_FILE,
+  REVIEW_OUTCOME_INSTRUCTION,
+  REVIEW_OUTCOME_REPORT_SCHEMA,
+  REVIEW_OUTCOME_SCHEMA_FILE,
+  VERIFICATION_LEVELS,
   agentHaltFields,
   applyOutcomeReport,
   ensureOutcomeSchemaFile,
@@ -321,6 +325,60 @@ describe('outcome report (M8.3·1)', () => {
     });
   });
 
+  describe('a review says how it verified the change (M9.3·2)', () => {
+    it('has a schema of its own: the base report and a required verification level', () => {
+      expect(REVIEW_OUTCOME_REPORT_SCHEMA.required).toEqual([
+        'outcome',
+        'summary',
+        'questions',
+        'verification',
+      ]);
+      expect(REVIEW_OUTCOME_REPORT_SCHEMA.additionalProperties).toBe(false);
+      expect(REVIEW_OUTCOME_REPORT_SCHEMA.properties.verification).toEqual({
+        type: 'string',
+        enum: ['live', 'ci-only', 'could-not-run'],
+      });
+      expect(VERIFICATION_LEVELS).toEqual(['live', 'ci-only', 'could-not-run']);
+      // The shared schema, every other phase's, is unchanged.
+      expect(OUTCOME_REPORT_SCHEMA.required).toEqual(['outcome', 'summary', 'questions']);
+      expect(REVIEW_OUTCOME_INSTRUCTION.startsWith(`${OUTCOME_INSTRUCTION}\n`)).toBe(true);
+      expect(REVIEW_OUTCOME_INSTRUCTION).toContain('"verification": "live"');
+    });
+
+    it('reads the level from a review, refuses a review without a valid one, and keeps it out of other phases', () => {
+      for (const level of VERIFICATION_LEVELS) {
+        expect(parseOutcomeReport({ ...COMPLETED, verification: level }, 'review')).toEqual({
+          ...COMPLETED,
+          verification: level,
+        });
+      }
+      expect(parseOutcomeReport(COMPLETED, 'review')).toBeNull();
+      expect(parseOutcomeReport({ ...COMPLETED, verification: 'tests' }, 'review')).toBeNull();
+      expect(parseOutcomeReport({ ...COMPLETED, verification: 'live' }, 'implement')).toEqual(
+        COMPLETED,
+      );
+      expect(parseOutcomeReport({ ...COMPLETED, verification: 'live' })).toEqual(COMPLETED);
+    });
+
+    it('asks a review for its own schema, and gives Codex its own file', async () => {
+      const claude = new ClaudeCodeAdapter();
+      const asked = requestOutcomeReport(claude, '/review-report r.html', tempDir, null, 'review');
+      expect(asked.options.outputSchema).toEqual(REVIEW_OUTCOME_REPORT_SCHEMA);
+      expect(asked.prompt).toBe(`/review-report r.html\n\n${REVIEW_OUTCOME_INSTRUCTION}`);
+      const repo = path.join(tempDir, 'repo');
+      await fs.mkdir(repo);
+      const dataDir = path.join(tempDir, 'data');
+      const codex = requestOutcomeReport(new CodexAdapter(), 'p', repo, dataDir, 'review');
+      expect(codex.options.outputSchemaPath).toBe(path.join(dataDir, REVIEW_OUTCOME_SCHEMA_FILE));
+      expect(JSON.parse(await fs.readFile(codex.options.outputSchemaPath!, 'utf8'))).toEqual(
+        REVIEW_OUTCOME_REPORT_SCHEMA,
+      );
+      // Another phase keeps the shared file.
+      const other = requestOutcomeReport(new CodexAdapter(), 'p', repo, dataDir);
+      expect(other.options.outputSchemaPath).toBe(path.join(dataDir, OUTCOME_SCHEMA_FILE));
+    });
+  });
+
   describe('in the phase runners', () => {
     const BAD = `<div class="callout callout--bad"><b>Review 2026-09-22 — confidence 70</b></div>`;
     const GOOD = `<div class="callout callout--good"><b>Review 2026-09-23 — confidence 95 — promoted to QA</b></div>`;
@@ -355,6 +413,9 @@ ${extra}</main></body></html>`,
       before: [status: string, extra?: string];
       after: [status: string, extra?: string];
       command: string;
+      /** What the phase is asked to end with: a review has a schema and instruction of its own. */
+      instruction: string;
+      schema: unknown;
     }
     const PHASES: Phase[] = [
       {
@@ -363,6 +424,8 @@ ${extra}</main></body></html>`,
         before: ['Open'],
         after: ['Ready'],
         command: '/refine-report',
+        instruction: OUTCOME_INSTRUCTION,
+        schema: OUTCOME_REPORT_SCHEMA,
       },
       {
         name: 'implement',
@@ -370,6 +433,8 @@ ${extra}</main></body></html>`,
         before: ['Ready'],
         after: ['In Review'],
         command: '/implement-report',
+        instruction: OUTCOME_INSTRUCTION,
+        schema: OUTCOME_REPORT_SCHEMA,
       },
       {
         name: 'review',
@@ -377,6 +442,8 @@ ${extra}</main></body></html>`,
         before: ['In Review'],
         after: ['QA', GOOD],
         command: '/review-report',
+        instruction: REVIEW_OUTCOME_INSTRUCTION,
+        schema: REVIEW_OUTCOME_REPORT_SCHEMA,
       },
       {
         name: 'rework',
@@ -384,6 +451,8 @@ ${extra}</main></body></html>`,
         before: ['In progress', BAD],
         after: ['In Review', BAD],
         command: '/address-report-review',
+        instruction: OUTCOME_INSTRUCTION,
+        schema: OUTCOME_REPORT_SCHEMA,
       },
     ];
 
@@ -396,6 +465,8 @@ ${extra}</main></body></html>`,
         after?: [string, string?];
         result?: Partial<HarnessExecutionResult>;
         takesSchema?: boolean;
+        /** Send `raw` as it is, with no level filled in for a review. */
+        keepRaw?: boolean;
       },
     ) => {
       const calls: { prompt: string; options?: HarnessExecuteOptions }[] = [];
@@ -412,7 +483,17 @@ ${extra}</main></body></html>`,
             stdout: '',
             stderr: '',
             durationMs: 5,
-            structuredOutput: run.raw,
+            // A review's report also says how the change was verified; given here when a test
+            // that is not about that leaves it out.
+            structuredOutput:
+              phase.name === 'review' &&
+              !run.keepRaw &&
+              run.raw !== null &&
+              typeof run.raw === 'object' &&
+              !Array.isArray(run.raw) &&
+              !('verification' in run.raw)
+                ? { ...run.raw, verification: 'ci-only' }
+                : run.raw,
             ...run.result,
           };
         },
@@ -436,8 +517,8 @@ ${extra}</main></body></html>`,
       it('asks for the report: the instruction after the slash command, and the schema', async () => {
         const { result, calls, taskFilePath } = await runPhase(phase, { raw: COMPLETED });
         expect(calls).toHaveLength(1);
-        expect(calls[0]!.prompt).toBe(`${phase.command} ${taskFilePath}\n\n${OUTCOME_INSTRUCTION}`);
-        expect(calls[0]!.options!.outputSchema).toEqual(OUTCOME_REPORT_SCHEMA);
+        expect(calls[0]!.prompt).toBe(`${phase.command} ${taskFilePath}\n\n${phase.instruction}`);
+        expect(calls[0]!.options!.outputSchema).toEqual(phase.schema);
         expect(result).toMatchObject({
           success: true,
           shouldHalt: false,
@@ -506,6 +587,30 @@ ${extra}</main></body></html>`,
           outcomeReport: null,
         });
       });
+      if (phase.name === 'review') {
+        it('halts a review whose report says no valid verification level (M9.3·2)', async () => {
+          for (const raw of [COMPLETED, { ...COMPLETED, verification: 'tests' }]) {
+            // Sent as it is: the stand-in fills in no level for this case.
+            const advanced = await runPhase(phase, { raw, keepRaw: true });
+            expect(advanced.result).toMatchObject({
+              success: false,
+              shouldHalt: true,
+              haltReason: 'INVALID_OUTCOME_REPORT',
+              taskStatus: 'QA',
+            });
+            expect(advanced.result.outcomeReport).toBeNull();
+          }
+          const valid = await runPhase(phase, {
+            raw: { ...COMPLETED, verification: 'live' },
+            keepRaw: true,
+          });
+          expect(valid.result).toMatchObject({
+            success: true,
+            outcomeReport: { ...COMPLETED, verification: 'live' },
+          });
+        });
+      }
+
       it('halts invalid present requested reports even after a successful badge change', async () => {
         for (const raw of [
           null,

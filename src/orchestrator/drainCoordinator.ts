@@ -83,7 +83,7 @@ import {
   isHumanApprovableHalt,
 } from './humanApproval.js';
 import { extractReviewVerdictHeadings } from './reviewHeadings.js';
-import { evaluateReportReviewGate } from './evaluator.js';
+import { evaluateReportReviewGate, verdictCriteria } from './evaluator.js';
 import { assertRepositoryFileContained, resolveRepositoryTaskRoot } from './repository.js';
 import type {
   DrainPhase,
@@ -2416,17 +2416,25 @@ export class DrainCoordinator {
     if (!verdict || badge === before.badge) return;
     const headings = extractReviewVerdictHeadings(content);
     // Only a heading this review added carries this review's score.
-    const confidence = headings.length > before.headings ? (headings[0]?.confidence ?? null) : null;
+    const added = headings.length > before.headings ? headings[0] : undefined;
+    const confidence = added?.confidence ?? null;
+    // The criteria of the callout that heading is in: met of total, none without a list.
+    const criteria = added ? verdictCriteria(content, added) : null;
     const fingerprint = await this.reviewFingerprint(taskFilePath);
-    this.writeExecution(executionId, (store) =>
+    this.writeExecution(executionId, (store) => {
       store.setReviewVerdict(
         executionId,
         verdict,
         confidence,
         fingerprint?.fingerprint ?? null,
         fingerprint?.paths ?? null,
-      ),
-    );
+      );
+      store.setReviewCriteria(
+        executionId,
+        criteria ? criteria.filter((criterion) => criterion.verdict === 'met').length : null,
+        criteria ? criteria.length : null,
+      );
+    });
   }
 
   /**

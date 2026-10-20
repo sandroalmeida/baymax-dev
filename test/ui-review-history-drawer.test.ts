@@ -183,6 +183,34 @@ describe('ReviewHistoryDrawer Component & Audit Trail (#M4.4·2)', () => {
       expect(badge(html, 4)![0]).not.toContain('data-warning');
     });
 
+    it('shows met of total criteria beside the confidence, warning when one is not met (#M9.4·2)', () => {
+      const criterion = (verdict: 'met' | 'partly-met' | 'not-met') => ({
+        text: 'c',
+        verdict,
+        evidence: 'e',
+      });
+      const html = render(
+        roundsHistory([
+          { ...passed(1), criteria: [criterion('met'), criterion('met')] },
+          {
+            ...passed(2),
+            criteria: [criterion('met'), criterion('not-met'), criterion('partly-met')],
+          },
+          passed(3),
+        ]),
+      );
+      const criteria = (round: number) =>
+        new RegExp(`<span[^>]*data-testid="round-criteria-${round}"[^>]*>([^<]*)</span>`).exec(
+          html,
+        );
+      expect(criteria(1)![1]).toBe('Criteria 2 / 2');
+      expect(criteria(1)![0]).not.toContain('data-warning');
+      expect(criteria(2)![1]).toBe('⚠ Criteria 1 / 3');
+      expect(criteria(2)![0]).toContain('data-warning="true"');
+      // A round without criteria shows none.
+      expect(criteria(3)).toBeNull();
+    });
+
     it('renders a round with no stored level as it did before', () => {
       const html = render(roundsHistory([passed(1)]));
       expect(html).not.toContain('round-verification-');

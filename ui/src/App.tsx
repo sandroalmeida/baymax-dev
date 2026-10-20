@@ -173,7 +173,7 @@ export function App({
   initialSelectedTask = null,
   initialTaskViewerExpanded = false,
   initialReviewHistoryOpen = false,
-  initialReviewHistory = null,
+  initialReviewHistory,
   initialCliHarnesses,
   initialHomelabServers,
   initialCostData = null,
@@ -1502,7 +1502,8 @@ export function App({
         isOpen={isReviewHistoryOpen}
         onClose={() => setIsReviewHistoryOpen(false)}
         task={activeOrSelectedTask}
-        history={initialReviewHistory}
+        // Only a history given by the caller is shown as it is; otherwise the drawer fetches it.
+        history={initialReviewHistory ?? undefined}
         projectId={activeProjectId}
         maxReviewRounds={reviewRoundLimit}
       />

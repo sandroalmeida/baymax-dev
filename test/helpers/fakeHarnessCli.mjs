@@ -19,6 +19,9 @@
 // must ask (a `badge` beside it sets the status in its place), `exitAfter` ends the run with that code after its disk effects, and
 // `commit` commits whatever the phase changed, which no agent is allowed to do. A
 // phase with no entry does its disk effects and, when it was given a schema, reports `completed`.
+// When the schema also asks how a review verified the change (M9.3·2), the report carries
+// `verification`: the phase's `verification`, else the control's, else `ci-only`; a scripted
+// `report` without one gets it too, as a CLI held to the schema would fill it in.
 //
 // It also continues a session, as `claude --resume <id> -p <message>` and
 // `codex exec resume <id> <message>` do: the turn belongs to the phase that started the session
@@ -252,13 +255,42 @@ const addVerdict = (html) => {
   report = report.replace('</div>', `</div>${html}`);
 };
 
-const askedForReport = args.includes(cli === 'codex' ? '--output-schema' : '--json-schema');
+const schemaFlag = cli === 'codex' ? '--output-schema' : '--json-schema';
+const askedForReport = args.includes(schemaFlag);
+// A review's schema also asks how the change was verified (Claude gets the schema inline, Codex
+// as a file). The level is scripted by `verification` (per phase, or for the whole run), else
+// `ci-only`.
+const schemaText = (() => {
+  if (!askedForReport) return '';
+  const value = args[args.indexOf(schemaFlag) + 1] ?? '';
+  try {
+    return cli === 'codex' ? fs.readFileSync(value, 'utf8') : value;
+  } catch {
+    return '';
+  }
+})();
+const asksVerification = schemaText.includes('"verification"');
 // What the run returns for the schema: scripted, or `completed` when a schema was given.
+const level = scripted.verification ?? control.verification ?? 'ci-only';
+// A scripted report is given the level too, as a CLI held to the review schema would fill it in.
+const withLevel = (value) =>
+  asksVerification &&
+  value !== null &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  !('verification' in value)
+    ? { ...value, verification: level }
+    : value;
 const outcomeReport =
   'report' in scripted
-    ? scripted.report
+    ? withLevel(scripted.report)
     : askedForReport
-      ? { outcome: 'completed', summary: `[fake ${cli}] ${phase} done`, questions: [] }
+      ? {
+          outcome: 'completed',
+          summary: `[fake ${cli}] ${phase} done`,
+          questions: [],
+          ...(asksVerification ? { verification: level } : {}),
+        }
       : null;
 
 if (scripted.clarify) {

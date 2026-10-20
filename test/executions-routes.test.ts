@@ -104,6 +104,25 @@ describe('GET /api/executions (M8.1·1)', () => {
     expect(list.json().data[0]).toMatchObject({ id: 'e2', reviewFingerprint: null });
   });
 
+  it('returns how a review verified the change, and null where it did not say (M9.3·2)', async () => {
+    store.finish('e1', {
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      durationMs: 1,
+      report: {
+        outcome: 'completed',
+        summary: 'Reviewed.',
+        questions: [],
+        verification: 'ci-only',
+      },
+    });
+    const one = await app.inject({ method: 'GET', url: '/api/executions/e1' });
+    expect(one.json().data).toMatchObject({ reviewVerification: 'ci-only' });
+    const list = await app.inject({ method: 'GET', url: '/api/executions?taskId=T2' });
+    expect(list.json().data[0]).toMatchObject({ id: 'e2', reviewVerification: null });
+  });
+
   it('answers 404 with the standard error payload for an unknown ID', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/executions/nope' });
 

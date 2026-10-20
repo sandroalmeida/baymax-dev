@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Have the review report each acceptance criterion separately</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Have the review report each acceptance criterion separately</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.4-two-part-verdict/task-report-each-acceptance-criterion-separately.html"><code>task-report-each-acceptance-criterion-separately.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 7 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+253</span> / <span style="color:var(--bad)">−2</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The bundled <code>review-report</code> skill gains <b>&sect;2e</b>: answer every acceptance criterion of the report on its
+       own — <code>met</code>, <code>partly-met</code> or <code>not-met</code>, quoted, with its evidence — and list work the report
+       did not ask for. The criteria are explicitly not an input to the confidence score. All four verdict-callout templates
+       (report and writeup, rework and pass) carry a <code>ul.review-criteria</code> and a <code>ul.review-unrequested</code>;
+       the heading keeps its form. The review parser returns them as each round&rsquo;s <code>criteria</code> and
+       <code>unrequested</code>, absent for older rounds, with an unreadable verdict read as <code>not-met</code>. The gate that uses
+       them is M9.4·2. The live <code>review-report</code> skill in the database is untouched; the change is listed below.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>A change that misses one acceptance criterion but is otherwise clean could still score 90 and pass: the criteria were folded into one number.</li>
+    <li>M9.4·2 needs the criteria on disk, per round, to refuse a pass with a criterion not met.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.4-two-part-verdict/task-report-each-acceptance-criterion-separately.html"><code>task-report-each-acceptance-criterion-separately.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul><li>One confidence number covered the criteria with everything else; nothing on disk said which criterion was met.</li></ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Every verdict callout lists each criterion&rsquo;s verdict and evidence, and the unrequested work.</li>
+        <li>The parser returns them per round; older rounds parse exactly as before.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/db/seeds/skillTexts/reviewReport.ts</span></h3>
+      <p>New &sect;2e before the score; &sect;3 says the criteria are not an input; the four callout templates gain both lists; one
+         guardrail.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/db/seeds/skillTexts/reviewReport.ts:163</span></div>
+        <p><b>&sect;3 puts the criteria back into the score.</b> The new sentence reads &ldquo;The criteria of &sect;2e are not an
+           input to it: score the remaining dimensions (goal alignment, security, code standards, tests, documentation, risk).&rdquo;
+           But &sect;2 of the same text (line 81) still defines goal alignment as &ldquo;implementation satisfies the report&rsquo;s
+           acceptance criteria and stays inside scope&rdquo;. So the parenthetical names, as a dimension to score, the very criteria
+           the sentence has just excluded. A reviewer following the text cannot tell whether a missed criterion lowers the
+           confidence. The report&rsquo;s one rule for &sect;3 (Details &rarr; <b>Confidence</b>: &ldquo;over the remaining
+           dimensions. The criteria are not an input to it&rdquo;) is undone in the sentence that states it. This text will be
+           merged into the live skill and used by every review, and the separation is the point of M9.4.</p>
+        <p><b>Required:</b> name what is left of goal alignment. For example: &ldquo;score the remaining dimensions (goal
+           alignment apart from the criteria, that is, staying inside scope; security; code standards; tests; documentation;
+           risk)&rdquo;. Lock the new clause in <code>test/skill-seeds.test.ts</code>&rsquo;s &sect;3 assertion, and update the
+           line list in <b>Pending live database follow-up</b> if any line moves.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed with your wording: &ldquo;score the remaining dimensions (goal alignment apart from the criteria, that is, staying inside scope; security; code standards; tests; documentation; risk).&rdquo; <code>test/skill-seeds.test.ts</code> now asserts the clause; reverting to &ldquo;goal alignment, security, &hellip;&rdquo; turns it red (1). The line stays at 163.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/reviewParser.ts</span></h3>
+      <p><code>extractReviewCriteria</code> and <code>extractUnrequested</code> read the lists inside a round&rsquo;s own callout
+         block; <code>extractReviewRounds</code> sets <code>criteria</code> / <code>unrequested</code> only when the lists are there.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code>    rounds.push({
+      round: rounds.length + 1,
+      …
+      isBlocker,
+    });</code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">    const criteria = extractReviewCriteria(blockHtml);</span>
+<span class="add">    const unrequested = extractUnrequested(blockHtml);</span>
+    rounds.push({
+      round: rounds.length + 1,
+      …
+      isBlocker,
+<span class="add">      ...(criteria ? { criteria } : {}),</span>
+<span class="add">      ...(unrequested ? { unrequested } : {}),</span>
+    });</code></pre>
+        </div>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/reviewParser.ts:164</span></div>
+        <p>Optional (round 2). Your count of unread items also covers the nested-list case left in round 1. A nested list in an
+           evidence span now adds a <code>not-met</code> item, so that case fails closed. Two inputs still fail open, and I ran
+           both. (1) <code>listWithClass</code> finds the opening tag ignoring case, but looks for <code>'&lt;/ul&gt;'</code>
+           with a case-sensitive <code>indexOf</code>, and returns <code>null</code> when it finds none. So
+           <code>&lt;UL class="review-criteria"&gt;&hellip;&lt;/UL&gt;</code>, or a criteria list left open as the last list of
+           the callout, reads as a round with no criteria: <code>criteria</code> came back undefined although its item said
+           <code>not-met</code>. (2) Line 195 looks for <code>data-verdict</code> anywhere in the item. An item with no
+           attribute whose evidence quotes <code>data-verdict="met"</code> reads <code>met</code>. The template produces
+           neither, and nothing gates on these fields yet. But M9.4·2&rsquo;s report judges &ldquo;a round without the criteria
+           list&rdquo; on the confidence alone, so reading a list that is there as absent lets a failing round through. The
+           Parsing rule here gives &ldquo;no <code>criteria</code> field&rdquo; only to a round without
+           <code>ul.review-criteria</code>. A cheap fix: look for the closing tag ignoring case. When a list has no closing
+           tag, read to the end of the callout, so the count of unread items applies. Read the verdict from the
+           <code>&lt;li&gt;</code> opening tag only (<code>/^&lt;li\b[^&gt;]*\bdata-verdict="([^"]*)"/i</code>).</p>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/reviewParser.ts:149</span></div>
+        <p>The conditional spread keeps every older round exactly as it was. I ran the HEAD parser
+           (<code>git show HEAD:src/catalog/reviewParser.ts</code>) and this one over all 326 HTML files under <code>docs/</code>
+           (764 review rounds). <code>JSON.stringify(parseReviewHistoryFromHtml(&hellip;))</code> is byte-identical for every
+           file. Verdict reading fails closed for everything I tried: a missing <code>data-verdict</code>, a single-quoted
+           <code>data-verdict='met'</code> and <code>mostly</code> all read <code>not-met</code>, while <code>" MET "</code> reads
+           <code>met</code>. The history route carries both fields through <code>attachReviewVerification</code>&rsquo;s spread.
+           A scratch <code>GET /api/tasks/:id/history</code> returned <code>criteria</code>, <code>unrequested</code> and
+           <code>verification: "ci-only"</code> on the round an execution wrote, and neither field on the older round.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/reviewParser.ts:169</span></div>
+        <p>Optional. <code>listItems</code> returns each whole <code>&lt;li &hellip;&gt;&hellip;&lt;/li&gt;</code> (it needs the
+           tag for <code>data-verdict</code>), but its doc comment says &ldquo;the HTML inside each <code>&lt;li&gt;</code>&rdquo;,
+           and both capture groups are unused. Separately, the item regex needs a closing <code>&lt;/li&gt;</code>, which HTML
+           lets a writer leave out. For a list whose second item (<code>data-verdict="not-met"</code>) had no
+           <code>&lt;/li&gt;</code>, <code>criteria</code> came back with only the <code>met</code> item. A nested list inside an
+           evidence span cuts the list at its inner <code>&lt;/ul&gt;</code> and swaps the next real criterion for a phantom one.
+           Neither happens with the template as written, and M9.4·1 gates nothing. But once M9.4·2 promotes only when every
+           criterion is met, a dropped <code>not-met</code> item is a pass. Consider failing closed when the count of
+           <code>&lt;li</code> openings in the list differs from the items read.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed both parts: the doc comment now says each item is the whole <code>&lt;li &hellip;&gt;&hellip;&lt;/li&gt;</code> element and the unused groups are gone; and the parser fails closed on an item it cannot read: every <code>&lt;li</code> opening without a readable item adds a criterion read as <code>not-met</code>. New parser case &ldquo;counts an item it cannot read as a criterion not met&rdquo; (your example: a second item with no closing tag); dropping the fail-closed items turns it red (1). The nested-list case is left: the template has none.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/types.ts</span></h3>
+      <p><code>ReviewRound.criteria?</code>, <code>ReviewRound.unrequested?</code>, <code>ReviewCriterion</code>,
+         <code>CriterionVerdict</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/ReviewHistoryDrawer.tsx</span></h3>
+      <p>The UI&rsquo;s round type mirrors the two fields (display is later work).</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/ReviewHistoryDrawer.tsx:20</span></div>
+        <p>Optional, cosmetic. The <code>criteria</code> doc comment sits on the <code>verification</code> line
+           (<code>verification?: string; /** The review's verdict &hellip; */</code>). TypeScript reads a <code>/** */</code> as
+           a member&rsquo;s JSDoc only when it starts on a line before the member. This one becomes a trailing comment of
+           <code>verification</code>, so hovering <code>criteria</code> shows nothing. Prettier leaves it in place, so the format
+           check passes. Move it to its own line, as the <code>unrequested</code> comment below it is.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the comment is on its own line above <code>criteria</code>.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>The callout lists, the history fields and the fail-closed verdict.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/review-parser.test.ts</span></h3>
+      <p>A round with four criteria (one with an unreadable verdict, read <code>not-met</code>) and an unrequested item; a round with
+         empty lists; an older round that parses to exactly the old shape, with neither field.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/review-parser.test.ts:37</span></div>
+        <p><b>The own-callout rule is only half locked.</b> The report&rsquo;s Parsing rule says &ldquo;the parser reads the list
+           only inside a round&rsquo;s own callout&rdquo;. This test catches lists read from the whole document (1 red). It does
+           not catch lists read from the callout to the end of the document. With
+           <code>extractReviewCriteria(html.slice(calloutStart))</code> and <code>extractUnrequested(html.slice(calloutStart))</code>
+           at <code>src/catalog/reviewParser.ts:139&ndash;140</code>, both test files stay green, 35 of 35. Every fixture round
+           has lists of its own, so nothing after it can be mistaken for them. That regression would give a newer round&rsquo;s
+           lists to any review callout above it, such as an older round in an oldest-first document. Criterion 6 asks for
+           locking assertions, and this rule has none against that change.</p>
+        <p><b>Required:</b> add a case in which a round without lists comes before a round with lists, and record the mutation
+           with its red count in the Test plan&rsquo;s mutation row. This case passes against the code and fails under that
+           mutation (I ran it in a scratch file, since deleted): <code>Review 2026-10-01 — confidence 70</code>
+           (<code>callout--bad</code>, a plain <code>&lt;ul&gt;</code> only), then <code>Review 2026-10-02 — confidence 95 —
+           promoted to QA</code> with one <code>li.criterion</code>. Expect no <code>criteria</code> property on the first round
+           and one criterion on the second.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed with your case: &ldquo;reads the lists only inside a round&rsquo;s own callout, not from a later round&rdquo; (a round with a plain list before a round with criteria). Reading from the callout to the end of the document turns it red (1).</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/skill-seeds.test.ts</span></h3>
+      <p>&sect;2e&rsquo;s rules, its place before the score, the score note, the guardrail, and that each of the four seeded
+         templates parses to two criteria and one unrequested item with the heading unchanged.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/skill-seeds.test.ts:154</span></div>
+        <p><b>No test locks &sect;2e&rsquo;s rule of one verdict per checkbox, in the report&rsquo;s order.</b> Criterion 1 (N
+           acceptance criteria &rarr; N criterion lines) rests on three phrases. The first is &sect;2e&rsquo;s &ldquo;For each
+           checkbox under <b>Acceptance criteria</b>, in the report&rsquo;s order, give one verdict:&rdquo;
+           (<code>reviewReport.ts:154</code>). The second is &ldquo;(one <code>li.criterion</code> with <code>data-verdict</code>
+           per criterion)&rdquo; (line 160). The third is the guardrail&rsquo;s &ldquo;one <code>li.criterion</code> per checkbox
+           of the report&rdquo; (line 269). This test asserts none of them. It checks the verdict tokens, the quoting sentence, &ldquo;did not ask for&rdquo;,
+           the &sect;3 note, where &sect;2e sits, the guardrail&rsquo;s first words and the templates. Replacing line 154&rsquo;s
+           sentence with &ldquo;Give a verdict on the criteria that matter most:&rdquo; leaves both test files green, 35 of 35.
+           So does replacing the guardrail clause with &ldquo;some <code>li.criterion</code> items&rdquo;. The Test plan marks
+           the &ldquo;N criteria, N lines&rdquo; row Pass for a rule no assertion holds. The templates parse to two criteria
+           because they show two examples, which says nothing about one line per checkbox.</p>
+        <p><b>Required:</b> assert &sect;2e&rsquo;s per-checkbox, in-order sentence and the guardrail&rsquo;s per-checkbox clause,
+           and record both mutations with their red counts. While there, correct the recorded count for
+           &ldquo;<code>unrequested</code> not set&rdquo;. I re-ran it: it turns <b>2</b> red, not 1, because this test&rsquo;s
+           template loop fails along with the parser test. Optional: &ldquo;(empty when there is nothing)&rdquo; for
+           <code>ul.review-unrequested</code> is not locked either. Changing it to &ldquo;leave it out when there is
+           nothing&rdquo; stays green, and the parser treats an empty list and a missing one differently.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed. The seeds test now asserts &sect;2e&rsquo;s &ldquo;For each checkbox under **Acceptance criteria**, in the report&rsquo;s order, give one verdict:&rdquo;, &ldquo;(one <code>li.criterion</code> with <code>data-verdict</code> per criterion)&rdquo;, &ldquo;<code>ul.review-unrequested</code> (empty when there is nothing)&rdquo; and the guardrail&rsquo;s &ldquo;one <code>li.criterion</code> per checkbox of the report&rdquo;. Each of your three rewordings turns it red (1 each). The &ldquo;unrequested not set&rdquo; count is corrected to 2.</p>
+        </div>
+      </div>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Fail closed</h3>
+      <p>A <code>data-verdict</code> outside the three values reads as <code>not-met</code>, so a typo cannot pass a criterion once
+         M9.4·2 gates on it. An empty list is present and empty, unlike a missing one.</p>
+    </div>
+    <div class="card">
+      <h3>② Heading untouched</h3>
+      <p>The lists go after the heading and summary; round counting, the round cap and <code>reviewHeadings.ts</code> read only the
+         heading. The seeds test checks each template&rsquo;s heading still parses.</p>
+    </div>
+  </div>
+
+  <h2>Pending live database follow-up</h2>
+  <div class="callout callout--warn">
+    <b>Deferred until all eight active M9 reports are Done</b>
+    <ul>
+      <li><b>Key:</b> <code>review-report</code> (only this key from this report).</li>
+      <li><b>Instruction changes</b> (lines of <code>src/db/seeds/skillTexts/reviewReport.ts</code>): (1) new <code>### 2e) Acceptance
+          criteria — one by one</code> (152&ndash;161) before &sect;3; (2) &sect;3&rsquo;s first line now adds &ldquo;The criteria of
+          &sect;2e are not an input to it &hellip;&rdquo; (163); (3) the criteria and unrequested lists in the writeup rework template
+          (188&ndash;192), the report rework template (208&ndash;212), the writeup transition template (224&ndash;228) and the report
+          transition template (240&ndash;244); (4) the guardrail &ldquo;Answer every acceptance criterion (&sect;2e) &hellip;&rdquo;
+          (269).</li>
+      <li><b>How:</b> merge with the other accumulated M9 changes for <code>review-report</code> (M9.3·2&rsquo;s &sect;2d) and the
+          then-current live skill, preserving unrelated owner edits; save through the versioned skill API; verify the saved text and
+          record the returned key and version. Harness alignment stays the owner&rsquo;s manual action.</li>
+    </ul>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>N criteria, N lines</td><td>&sect;2e asks for one line per checkbox; every seeded template parses to its criteria.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Parser, both forms</td><td>Criteria and unrequested read per round; an older round parses exactly as before.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Unrequested work listed</td><td>&sect;2e and the templates carry <code>ul.review-unrequested</code>; the parser returns it.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Isolation</td><td>Bundled text and in-memory databases only; the live skill is unchanged.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check</td><td>Each alone, then restored (<code>cmp</code>): unreadable verdict read as <code>met</code> (1 red); a missing list read as empty (1 red); <code>unrequested</code> not set (2 red: the parser test and the seeded-template loop); the score note reworded to count the criteria (1 red); the criteria list removed from one template (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 1</td><td>Own-callout rule (lists read to the end of the document: 1 red); unreadable item fails closed (dropping it: 1 red); &sect;2e per-checkbox sentence (1 red), its <code>li.criterion</code> clause and the empty-list clause (1 red each), the guardrail clause (1 red); &sect;3 goal-alignment clause (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>Rework round 1: typecheck (server and UI), lint, format and build pass; tests 2632 passed, 8 failed (the pre-existing environmental eight). Round 0: Typecheck (server and UI), lint, format and build pass. Tests: 2630 passed, 8 failed: the pre-existing environmental eight (<code>run-manager</code>, <code>project-run-controls</code>; recorded in <code>docs/tasks/m9/notes.md</code>).</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-20 — confidence 93 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-20</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: all three blockers, both nits (with a fail-closed rule for unreadable items). Responded: the praise, the general notes and the <code>FINDING:</code> (left to M9.4·2).</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-20 — confidence 86 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-20 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran (round 2).</b> <code>npm run ci</code> on the working tree: typecheck (server and UI), lint, format and
+       build pass. Tests: 2632 passed, 8 failed, 4 skipped, which matches the Test plan&rsquo;s round 1 row. The 8 are the
+       recorded environmental eight (7 in <code>run-manager</code>, 1 in <code>project-run-controls</code>;
+       <code>docs/tasks/m9/notes.md</code>). To rule this diff out, I ran those two files against a clean
+       <code>git archive HEAD</code> copy: the same 8 fail there. <code>test/live-check.test.ts</code> runs the documented live
+       check against the built daemon. It ran in this CI run and passed; the one skipped file is
+       <code>reference-repositories-claude-cli.test.ts</code>. As in round 1, the run used the shell&rsquo;s Node 25.2.1, not
+       the Node 22 that <code>.nvmrc</code> pins. This change is string parsing and skill text, so I assumed the result
+       holds on 22.</p>
+    <p>I ran every mutation in a scratch copy, never in the working tree. Each ran alone, and I restored the file and
+       compared it byte for byte. All seven round 1 mutations give exactly the recorded count. Of round 0&rsquo;s five, three
+       match. Two now turn more tests red than recorded, because round 1&rsquo;s own-callout case catches them too:
+       &ldquo;a missing list read as empty&rdquo; turns 2 red (recorded 1), and &ldquo;<code>unrequested</code> not
+       set&rdquo; turns 3 red (recorded 2). More red only means a tighter lock. Updating the row is optional. I also tried
+       nine more, and each turns red: the <code>partly-met</code> bullet removed from &sect;2e; the quoting sentence
+       removed; &ldquo;did not ask for&rdquo; reworded; one template heading changed to <code>score NN</code>; &sect;2e moved
+       below &sect;3; criterion text not stripped of tags; evidence dropped; absent fields written as
+       <code>undefined</code>; unrequested items not stripped of tags.</p>
+    <p>One mutation stays green: dropping &ldquo;in the report and in the writeup&rdquo; from &sect;2e&rsquo;s prose. That is
+       no gap, because the four tested templates already enforce it.</p>
+    <p>I ran the HEAD parser and this one over all 326 HTML files under <code>docs/</code> (768 rounds). The JSON output is
+       byte-identical for every file. Both parsers also read each seeded template&rsquo;s summary and verdict the same way.
+       The report rework template still takes its blocker list as the summary. Both harness copies
+       (<code>~/.claude/skills/review-report/SKILL.md</code> and <code>~/.codex/skills/review-report/SKILL.md</code>) are
+       still at version 2, last modified 2026-10-15, with neither &sect;2d nor &sect;2e. I did not open
+       <code>~/.baymax</code>.</p>
+    <p>Cleanup: my CI run left one <code>baymax-gate-*</code> folder, the leak recorded at
+       <code>docs/tasks/m8/notes.md:31</code>, and I removed it. No processes are left running, and the working tree&rsquo;s
+       diff is byte-identical to how I found it.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The criteria, one by one (round 2).</b></p>
+    <p>(1) <b>N criteria, N lines: met.</b> <code>test/skill-seeds.test.ts</code> now asserts three phrases: &sect;2e&rsquo;s
+       per-checkbox, in-order sentence (<code>reviewReport.ts:154</code>), its <code>li.criterion</code> clause (160) and the
+       guardrail (269). Each rewording turns the test red, and the four templates parse to their criteria.</p>
+    <p>(2) <b>The parser returns a round&rsquo;s criteria, and none for a round without them: met.</b> The four new cases in
+       <code>test/review-parser.test.ts</code>, plus the 326-file comparison.</p>
+    <p>(3) <b>Unrequested work listed: met.</b> &sect;2e (160), the templates, <code>extractUnrequested</code> and both test
+       files.</p>
+    <p>(4) <b>Bundled instructions updated and validated in isolation, live skill unchanged: met.</b> The seed test uses an
+       in-memory database. <code>seedDefaultSkills</code> only creates missing keys. The diff adds no migration or sync, and
+       the harness copies are unchanged.</p>
+    <p>(5) <b>The writeup lists the pending key and changes, with their conditions: met.</b> See <b>Pending live database
+       follow-up</b>; its line references are exact. M9.3·2&rsquo;s &sect;2d is the only other M9 change to this key: M9.1·2
+       (<code>8e57a69</code>) did not touch <code>reviewReport.ts</code>.</p>
+    <p>(6) <b>Tests for both forms and for the seeded text, each locking assertion shown red under a recorded mutation:
+       met.</b> Two recorded counts are now lower than measured (see above).</p>
+    <p>(7) <b>The writeup lists the pending instruction changes, and the live skill is unchanged: met,</b> as in 4 and 5.</p>
+    <p><b>Not asked for:</b> nothing. The diff touches exactly the files the report&rsquo;s Area touched names. The rule for
+       unreadable items answers round 1&rsquo;s nit and serves the Parsing rule&rsquo;s fail-closed reading.</p>
+    <p><b>Round 1&rsquo;s out-of-scope finding still stands</b> (M9.4·2 to take the skill-text side). This round does not
+       change it. One more anchor for whoever decides it: &sect;1 (<code>reviewReport.ts:77</code>) still calls a ticked
+       criterion with no supporting code a blocker. But &sect;3 now picks the flow from a score that excludes the criteria,
+       and &sect;6&rsquo;s pass templates say &ldquo;No blocking findings&rdquo; beside a <code>not-met</code> item. The
+       bundled text therefore gives two answers until M9.4·2 settles it. No live skill uses that text yet.</p>
+    <p><b>Assumption.</b> My installed <code>review-report</code> is version 2, per the owner&rsquo;s decision of 2026-10-16.
+       So, as in round 1, this verdict uses version 2&rsquo;s callout, without the new lists.</p>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What I ran.</b> <code>npm run ci</code>: typecheck (server and UI), lint, format and build pass. Tests: 2630 passed,
+       8 failed, 4 skipped. The 8 are the recorded environmental eight (7 in <code>run-manager</code>, 1 in
+       <code>project-run-controls</code>; <code>docs/tasks/m9/notes.md</code>), none near this change. That matches the Test
+       plan. The run was on the shell&rsquo;s Node 25.2.1, not the Node 22 that <code>.nvmrc</code> pins. Switching needs
+       <code>npm rebuild better-sqlite3</code>, which would change the shared <code>node_modules</code>, and this change is
+       string parsing and skill text that does not depend on the Node version. I assumed the result holds on 22.</p>
+    <p>I also re-ran the five recorded mutations, each alone with <code>test/review-parser.test.ts</code> and
+       <code>test/skill-seeds.test.ts</code>: four give exactly the recorded count, and one does not (see the blocker on
+       <code>test/skill-seeds.test.ts:154</code>). I tried nine more. Lists read from the whole document, the criterion text
+       taken from the whole item, evidence dropped, &sect;2e moved after &sect;3 and the guardrail removed each turn 1 red.
+       Four stay green; they are the two blockers on the tests and the optional point in the second one. The line references
+       under <b>Pending live database follow-up</b> are exact, and so is the header&rsquo;s diff stat (7 files, +204/&minus;3).
+       I kept every probe and backup in the session scratchpad. After each mutation I restored the files and checked them with
+       <code>cmp</code>, and the working tree ends as it began. My CI run left one <code>baymax-gate-*</code> temporary folder,
+       which I removed. That leak is already recorded at <code>docs/tasks/m8/notes.md:31</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>The criteria, one by one.</b> (1) N criteria, N lines: met in the text (&sect;2e, the four templates, the guardrail),
+       but no test locks the rule (blocker on <code>test/skill-seeds.test.ts:154</code>). (2) The parser returns a round&rsquo;s
+       criteria, and none for a round without them: met. Evidence is the two new cases in
+       <code>test/review-parser.test.ts</code> and the 326-file comparison. (3) Unrequested work listed: met
+       (&sect;2e line 160, the templates, <code>extractUnrequested</code>, the parser test). (4) Bundled instructions updated and
+       validated in isolation, live skill unchanged: met. The seed test reads an in-memory database, and
+       <code>seedDefaultSkills</code> only creates missing keys (<code>src/db/seeds/skills.ts:50</code>). The diff adds no
+       migration or sync, and the installed <code>~/.claude/skills/review-report/SKILL.md</code> still carries the version 2
+       marker, with neither &sect;2d nor &sect;2e. (5) The writeup lists the pending key and changes with their conditions: met
+       (<b>Pending live database follow-up</b>). That the report may reach Done first follows from <b>Rollout</b>.
+       (6) Tests for both forms and for the seeded text, each locking assertion shown red under a recorded mutation: partly met
+       (the two test blockers, and one recorded count is off). (7) The writeup lists the pending instruction changes and the
+       live skill is unchanged: met, as in 4 and 5. Not asked for: nothing. The diff touches exactly the files the
+       report&rsquo;s Area touched names.</p>
+    <p><b>Assumptions.</b> I did not open <code>~/.baymax</code> to read the stored skill&rsquo;s version, because this run keeps
+       reviewers out of it. &ldquo;Unchanged&rdquo; is judged from the code paths and the installed harness copy. That copy is
+       version 2, per the owner&rsquo;s decision of 2026-10-16, so this verdict uses version 2&rsquo;s callout, without the new
+       lists.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] After the consolidated update, <code>review-report</code> would still promote a review with a
+       criterion not met, and M9.4·2&rsquo;s gate would halt the drain instead of starting a rework round
+       (<code>src/db/seeds/skillTexts/reviewReport.ts</code> &sect;3 and &sect;6; <code>evaluateReportReviewGate</code>,
+       <code>src/orchestrator/evaluator.ts</code>).</b></p>
+    <p>The bundled skill still sends every review at 90 or more to the transition flow (&sect;3), and &sect;2e and &sect;3 now
+       make the criteria independent of that score. Its two pass templates (&sect;6, lines 224&ndash;228 and 240&ndash;244)
+       even show a <code>data-verdict="not-met"</code> example inside an <code>Approved → QA</code> or <code>promoted to
+       QA</code> callout. M9.4·2&rsquo;s rule is that &ldquo;a review that left the badge at QA with a criterion partly met or
+       not met fails the review gate, as a QA badge under the threshold does today&rdquo;. Today that is a
+       <code>REVIEW_GATE_FAILED</code> halt (<code>src/orchestrator/phases/review.ts</code>, <code>shouldHalt: true</code>).
+       M9.4·2&rsquo;s Area touched does not include the skill text, so nothing in the M9 list tells the reviewer that a
+       criterion not met means rework. A review at 95 with one criterion not met would set QA and halt the drain for the owner,
+       instead of going round the rework loop that <code>maxReviewRounds</code> already bounds. I searched
+       <code>docs/tasks/**</code> for <code>reviewReport.ts</code>, which only M9.1·2, M9.3·2 and this report touch. I searched
+       every <code>notes.md</code> for <code>reviewReport</code>, <code>review-criteria</code> and <code>criterion</code>. The
+       one related note (<code>docs/tasks/m10/notes.md:5</code>, owner-reserved criteria) is about a different gap. To decide:
+       when refining M9.4·2 (still Open), add <code>reviewReport.ts</code> to its Area touched, so that &sect;3 and &sect;6 say
+       to promote only at 90 or more with every criterion met and to use the rework flow otherwise, and the two pass templates
+       show only <code>met</code>. The gate could also compare the number of criteria with the report&rsquo;s checkboxes.
+       Otherwise a criterion the review leaves out, or one the parser drops (see the nit on
+       <code>src/catalog/reviewParser.ts:169</code>), reads as fewer criteria, all met.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged: recorded only, not implemented here. M9.4·2 is the next report in this drain; its refinement will take the skill-text side (promote only with every criterion met, pass templates showing only <code>met</code>).</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed. The live skill update is the deferred M9 follow-up above.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-20</span>
+  </footer>
+</main>
+</body>
+</html>

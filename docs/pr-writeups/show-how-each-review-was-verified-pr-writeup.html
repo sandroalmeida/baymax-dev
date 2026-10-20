@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR writeup — Show how each review was verified</title>
+<link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+<main class="page">
+
+  <header class="doc-header">
+    <div class="eyebrow">Pull request writeup</div>
+    <h1>Show how each review was verified</h1>
+    <div class="meta-row">
+      <span><b>Report</b> — <a href="../tasks/m9/m9.3-live-proof/task-show-how-each-review-was-verified.html"><code>task-show-how-each-review-was-verified.html</code></a></span>
+      <span><b>Base</b> — <code>main</code> (uncommitted working tree)</span>
+      <span><b>Files</b> — 13 changed</span>
+      <span><b>Diff</b> — <span style="color:var(--good)">+551</span> / <span style="color:var(--bad)">−5</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Shipped</span></span>
+    </div>
+  </header>
+
+  <div class="callout callout--tldr">
+    <h3>TL;DR</h3>
+    <p>The run page and the review history drawer now show how each review verified its change — <b>Live check</b>,
+       <b>CI only</b> or <b>Live check could not run</b> — from M9.3·2's <code>reviewVerification</code>. A <em>passed</em>
+       review that did not run the live check is marked ⚠ (<code>badge--warn</code>, <code>data-warning</code>). The drawer's
+       rounds come from the writeup, which holds no level, so <code>GET /api/tasks/:id/history</code> now attaches each
+       review execution's level to the round it wrote (<code>attachReviewVerification</code>: oldest first, by verdict and
+       confidence). Rounds and records without a level render as before. No new stored data.</p>
+  </div>
+
+  <h2>Why</h2>
+  <ul>
+    <li>M9.3·2 records how each review verified the change, but nothing showed it; a pass that only ran the tests is the one worth a second look.</li>
+  </ul>
+  <p><b>Implements:</b> <a href="../tasks/m9/m9.3-live-proof/task-show-how-each-review-was-verified.html"><code>task-show-how-each-review-was-verified.html</code></a></p>
+
+  <h2>Before &amp; after</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3 style="color:var(--bad)">Before</h3>
+      <ul><li>The level was stored but shown nowhere.</li></ul>
+    </div>
+    <div class="card">
+      <h3 style="color:var(--good)">After</h3>
+      <ul>
+        <li>Each review row and each round shows its level; a pass at <code>ci-only</code> or <code>could-not-run</code> is marked ⚠.</li>
+        <li>No level recorded → no badge, as before.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>File-by-file tour</h2>
+  <ol class="steps">
+    <li>
+      <h3><span class="file">src/catalog/reviewVerification.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p><code>attachReviewVerification(history, executions)</code>: rounds put in the order they were written (the
+         parser's newest-first order, reversed), review executions with a verdict sorted by start; each execution takes the
+         earliest round after the previous match with its confidence and an agreeing verdict (<code>promoted</code> &harr;
+         <code>Promoted to QA</code>, <code>failed</code> &harr; <code>Changes requested</code>). A matched execution with no
+         level still takes its round, so later ones stay aligned; unmatched rounds (a human approval, a review outside
+         Baymax) get nothing.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/catalog/reviewVerification.ts:25</span></div>
+        <p>The matching follows the report&rsquo;s rule exactly: oldest first, the earliest round after the previous match, equal confidence, agreeing verdict. It returns a new history without touching the parsed one. Mapping <code>promoted</code> to the parser&rsquo;s <code>Promoted to QA</code> (the report says <code>Approved -&gt; QA</code>) is right: <code>extractReviewRounds</code> normalises every <code>Approved &rarr; QA</code> heading to <code>Promoted to QA</code>. The code is correct; the gap is in its tests (blocker under <code>test/review-verification.test.ts</code>).</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/server/routes/tasks.ts</span></h3>
+      <p>The history answer passes through <code>withVerification</code>: the project the request names (or the active one),
+         its review executions for the task, and the matching. Without a database or on a read error it answers the
+         writeup's rounds unchanged (logged).</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/tasks.ts:90</span></div>
+        <p>The two new helpers went in between the old <code>// Resolve tasks directory helper</code> comment and <code>resolveTasksDir</code>, so that comment now sits above <code>resolveProjectId</code>. Move it back down to <code>resolveTasksDir</code> (line 125), or drop it, since <code>resolveProjectId</code> has its own doc comment. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the comment is back above <code>resolveTasksDir</code>.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/tasks.ts:114</span></div>
+        <p>The executions are looked up with the raw <code>:id</code> (<code>.list({ projectId, taskId, limit: 500 })</code>), which must equal <code>task_id</code> exactly. <code>locateTaskDocument</code> finds the same report for <code>#E2E-01</code>, <code>e2e-01</code>, its slug or a path. On the built daemon, <code>GET /api/tasks/%23E2E-01/history</code> gave the same rounds as <code>E2E-01</code>, but without levels. The product is not affected. The drawer is the route&rsquo;s only caller, and it sends the queue item&rsquo;s ID: the report&rsquo;s ID without <code>#</code> (<code>src/server/routes/queue.ts:186&ndash;194</code>), which is what the drain stores as <code>task_id</code>. A client that sends any other form the route accepts gets no levels, and nothing tells it why. Optional: look the executions up by the found report&rsquo;s own ID (<code>parseTaskDocument(&hellip;).id</code> without <code>#</code>), not by the raw parameter.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: the route looks executions up by the found report&rsquo;s own ID (<code>parseTaskDocument(…).id</code> without <code>#</code>), falling back to the parameter. The route test now also asks with <code>#VER-01</code> and gets the same levels; looking up by the raw parameter again turns it red (1 failed).</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/tasks.ts:253</span></div>
+        <p>Round 3: the ID fix holds on the built daemon. The lookup now derives the ID the same way the queue derives <code>task_id</code> (<code>taskFile</code> in <code>src/server/routes/queue.ts:103&ndash;105</code>: <code>document.id.replace(/^#/, &#39;&#39;)</code>), so the two cannot drift apart. On a daemon built from this tree, with a scratch home on a free port, <code>GET /api/tasks/:id/history</code> answered the same levels for <code>E2E-01</code>, <code>#E2E-01</code>, <code>e2e-01</code> and the slug <code>task-e2e</code>, and also for a request with no <code>projectId</code>. Looking up by the raw parameter again turns the route test red (1), as recorded.</p>
+      </div>
+      <div class="review-note review-note--nit">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">src/server/routes/tasks.ts:117</span></div>
+        <p><b>No test covers the fail-open path.</b> The report&rsquo;s Details say a history read fails open: without a database, or on a read error, the rounds come back without levels. The catch at lines 117&ndash;121 does exactly that. But if the catch rethrows instead, all 96 tests in the four touched suites still pass. A dropped catch would turn one failed executions read into a 500 for the whole history. The drawer would then lose the rounds it showed before this change, not just the levels.</p>
+        <p>This test pins it. I ran it in a scratch file, since deleted: it passes against the code and fails under the rethrow (500, not 200). In the route suite, seed a report as in the M9.3·3 case. Add <code>vi.spyOn(ExecutionStore.prototype, &#39;list&#39;).mockImplementation(() =&gt; { throw new Error(&#39;database is locked&#39;); })</code>, silence <code>console.error</code>, and expect 200 with <code>[[94, undefined]]</code> for <code>[confidence, verification]</code>. Optional: no criterion names this path.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/types.ts</span></h3>
+      <p><code>ReviewRound.verification?</code>.</p>
+    </li>
+    <li>
+      <h3><span class="file">src/catalog/index.ts</span></h3>
+      <p>Exports the matching.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/reviewVerification.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Labels, and the one rule both views use: a level and a pass give a warning unless the level is <code>live</code>;
+         no level gives no badge.</p>
+      <div class="diff-split">
+        <div class="ds-col ds-old">
+          <div class="ds-h">Before</div>
+<pre><code><span class="com">— new file —</span></code></pre>
+        </div>
+        <div class="ds-col ds-new">
+          <div class="ds-h">After</div>
+<pre><code><span class="add">  if (!level) return null;</span>
+<span class="add">  const label = LABELS[level as VerificationLevel] ?? level;</span>
+<span class="add">  const warning = passed &amp;&amp; level !== 'live';</span></code></pre>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/ReviewHistoryDrawer.tsx</span></h3>
+      <p><code>ReviewRound.verification?</code>; a badge after the verdict (<code>round-verification-N</code>), ⚠ for a pass
+         without the live check.</p>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/components/RunDetailsView.tsx</span></h3>
+      <p><code>ExecutionView.reviewVerdict?</code> and <code>reviewVerification?</code>; a badge in the outcome cell of a
+         review row (<code>run-verification-ID</code>), ⚠ for a promoted review without the live check. (The execution
+         type lives here, not in <code>ui/src/types</code>.)</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/components/RunDetailsView.tsx:396</span></div>
+        <p>The badge comes straight after <code>{executionOutcome(execution)}</code> with no space. The cockpit has no CSS for <code>.badge</code> or <code>.badge--*</code> (already recorded in <code>docs/tasks/m7/notes.md</code>, M7.2·4), so the cell reads <code>exit 0Live check</code> or <code>exit 0⚠ CI only</code>. In the drawer this does not happen, because <code>.review-round-badges</code> is a flex row with a 6&nbsp;px gap. Add a separator, such as <code>{' '}</code> before the span or a small left margin. For the same reason <code>badge--warn</code> changes nothing on screen, in either view: the ⚠ is the only marker the owner sees, and it is enough for criterion 2. Optional.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed: a space separates the outcome text from the badge on the run page.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">ui/src/App.tsx</span></h3>
+      <p>Rework round 1 (widened): the drawer is given <code>initialReviewHistory ?? undefined</code>, so it fetches the
+         history unless a caller gives one; it used to get <code>null</code> and never fetched.</p>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">ui/src/App.tsx:1506</span></div>
+        <p>The right fix, tested at the right level. A history the caller gives still shows as given (<code>test/ui-live-data.test.tsx</code> passes one). Otherwise the drawer fetches. The App-level test goes red when <code>null</code> is passed again: I re-ran it, 1 red. The drawer is the route&rsquo;s only caller, so this is also what makes the levels visible in the product.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Thanks; kept.</p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">README.md</span></h3>
+      <p>Run details: the level on review rows, the warning, the drawer and the history route's matching.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/review-verification.test.ts</span> <span class="badge badge--dark">new</span></h3>
+      <p>Each round gets its execution's level; none for a human approval, an outside review or a pre-level execution
+         (which still takes its round); the same score twice is matched in order; a disagreeing verdict is not matched.</p>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/review-verification.test.ts:53</span></div>
+        <p><b>Two of the four matching rules are not pinned.</b> The matching pairs an execution with a round by order, by verdict and by <em>confidence</em>, and a matched execution with no level still takes its round. The tour above and the doc comment of <code>attachReviewVerification</code> both say so. I re-ran the six recorded mutations and each fails as recorded. I then tried two more against this file and <code>test/catalogs-and-tasks-routes.test.ts</code>: <code>round.confidence === review.reviewConfidence</code> replaced with <code>true</code> (<code>src/catalog/reviewVerification.ts:48</code>), and level-less executions dropped before matching (<code>execution.reviewVerification &amp;&amp;</code> added to the filter at line 35). Both leave all 17 tests green. This test&rsquo;s &ldquo;Reviewed outside Baymax: no execution with this score&rdquo; and &ldquo;From before levels were kept: it still takes its round&rdquo; cases pass whether or not either rule holds, because the only execution that matches has no level, so nothing it pairs with can show. Criterion 5 asks that a test pin the matching. As it stands, a change that drops either rule passes CI. These two rules keep levels on the right rounds once a review made outside Baymax, or one from before M9.3·2, sits among Baymax&rsquo;s own rounds.</p>
+        <p><b>Required:</b> make each case depend on its rule, and record both mutations with their red counts in the Test plan&rsquo;s mutation row. Two cases that do this (I ran them against the code, where they pass, and against each mutation, where they fail): (a) failed rounds, oldest first, at <code>60</code> (outside Baymax) then <code>88</code>, with one <code>failed</code> execution at <code>88</code> and level <code>live</code>; expect <code>live</code> on the 88 round and none on the 60 round. (b) Two failed rounds at <code>80</code>, with a <code>failed 80</code> execution with no level, then a later <code>failed 80</code> execution at <code>ci-only</code>; expect none on the older round and <code>ci-only</code> on the newer.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed with your two cases: &ldquo;skips a round whose score no execution has: a review made outside Baymax&rdquo; (60 outside, then 88 at <code>live</code> &rarr; <code>live</code> on 88, none on 60) and &ldquo;lets an execution with no level take its round, so the next one lands on the next&rdquo; (two failed 80s; a level-less execution then a <code>ci-only</code> one &rarr; none on the older, <code>ci-only</code> on the newer). Confidence check replaced with <code>true</code>: 1 red; level-less executions dropped before matching: 1 red. Both rows are in the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--resolved">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/review-verification.test.ts:55</span></div>
+        <p><b>The human approval case is not pinned (criterion 5).</b> Criterion 5 names two rounds that must get no level: a human approval and an older review. Round 1&rsquo;s fix pinned the older review and the review made outside Baymax. The human approval case at line 55 (&ldquo;A human approval: no score, no execution&rdquo;) still passes whatever the rule does. Its test has no <code>promoted</code> execution, so nothing could ever land on its <code>Promoted to QA</code> round.</p>
+        <p>I tried two changes that let a round with no score take a Baymax review&rsquo;s level, each against the four touched suites. In R9, a round with no score matches any score: <code>round.confidence !== undefined &amp;&amp; round.confidence === review.reviewConfidence</code> (<code>src/catalog/reviewVerification.ts:47&ndash;48</code>) becomes <code>(round.confidence === undefined || round.confidence === review.reviewConfidence)</code>. In R10, the score is compared as <code>(round.confidence ?? null) === review.reviewConfidence</code>. Both leave all 95 tests green.</p>
+        <p>Neither change is far-fetched. R9 is how someone would make a heading that reads <code>confidence: 92</code> match, since <code>extractReviewRounds</code> cannot read its score (see the question on focus area &#9312; under General comments). R10 looks like a harmless tidy-up of <code>undefined</code> and <code>null</code>. Under either one, a Baymax <code>ci-only</code> pass that comes after a human approval puts its &#9888; on the owner&rsquo;s round, and the review that skipped the live check shows nothing. That is the case this feature exists to show.</p>
+        <p><b>Required:</b> give the human approval case an execution it could wrongly take, and record both mutations with their red counts in the Test plan&rsquo;s mutation row. These two cases do it. I ran them in a scratch test file (since deleted); both pass against the code.</p>
+        <ul>
+          <li>(A) Oldest first: a human approval (<code>Promoted to QA</code>, no score), then a Baymax pass at <code>94</code>. One <code>promoted</code> execution at <code>94</code>, level <code>ci-only</code>. Expect <code>ci-only</code> on the 94 round and none on the human approval. A fails under R9.</li>
+          <li>(B) A human approval alone, with one <code>promoted</code> execution at <code>ci-only</code> and no score it could read (<code>reviewConfidence: null</code>). Expect none. B fails under R9 and under R10.</li>
+        </ul>
+        <p>They can go into the existing human approval case or into a new one.</p>
+        <div class="rn-reply">
+          <div class="rn-head"><span class="rn-author">Author</span></div>
+          <p>Fixed with your two cases in a new test, &ldquo;never gives a human approval, which has no score, the level of a Baymax review&rdquo;: (A) a human approval then a Baymax pass at 94 with one promoted <code>ci-only</code> execution &rarr; <code>ci-only</code> on 94, none on the approval; (B) a human approval alone beside a promoted <code>ci-only</code> execution with <code>reviewConfidence: null</code> &rarr; none. R9 (a round with no score matches any score): 1 red. R10 (score compared as <code>?? null</code>): 1 red. Both rows are in the Test plan.</p>
+        </div>
+      </div>
+      <div class="review-note review-note--praise">
+        <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">test/review-verification.test.ts:76</span></div>
+        <p>Round 3: the human approval case is now pinned, and each half of the new test earns its place. Under R9, case (A) fails at line 97: the approval takes the <code>ci-only</code> level and the Baymax pass at 94 shows nothing. Under R10, only case (B) can fail, and it does, at line 104: the lone approval takes the level of a promoted execution whose score was not read. Each mutation gives 1 red of 96, as recorded. The fixture&rsquo;s heading is the one <code>humanApprovalHeading</code> writes (<code>src/orchestrator/humanApproval.ts</code>), so the test models the real round. The same held on the built daemon. A promoted execution with no score did not land on a human approval round, and a later Baymax pass at 94 got its <code>ci-only</code> level.</p>
+      </div>
+    </li>
+    <li>
+      <h3><span class="file">test/catalogs-and-tasks-routes.test.ts</span></h3>
+      <p>The history route attaches levels from seeded review executions of a registered project.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-review-history-drawer.test.ts</span></h3>
+      <p>The three levels on passed rounds (⚠ on <code>ci-only</code> and <code>could-not-run</code>), a failed round shown
+         plainly, and a round with no level rendered as before.</p>
+    </li>
+    <li>
+      <h3><span class="file">test/ui-run-details.test.tsx</span></h3>
+      <p>The same on the run page, plus a review with no stored level.</p>
+    </li>
+  </ol>
+
+  <h2>Focus areas for review</h2>
+  <div class="grid grid-2">
+    <div class="card">
+      <h3>① Matching rounds to executions</h3>
+      <p>The writeup is the record the drawer shows, and it carries no execution ID, so the route pairs them by verdict and
+         confidence in written order. A wrong pair is possible only when two rounds share a score and one of them was not
+         written by Baymax in between; the order constraint keeps that to adjacent rounds. The reverse also exists: an
+         execution whose round is missing from the writeup (a heading the parser does not read, a regenerated writeup)
+         takes the next round with the same verdict and score.</p>
+    </div>
+    <div class="card">
+      <h3>② What counts as a pass</h3>
+      <p>Drawer: verdict <code>Promoted to QA</code> / <code>Approved</code> / <code>Shipped</code> and not a blocker. Run page:
+         <code>reviewVerdict === 'promoted'</code>. A failed review shows its level without a warning.</p>
+    </div>
+  </div>
+
+  <h2>Test plan</h2>
+  <table>
+    <thead>
+      <tr><th>Scenario</th><th>Expectation</th><th style="width: 16%">Status</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Levels in both views</td><td>Live check / CI only / Live check could not run beside each review.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Pass without the live check</td><td>⚠, <code>badge--warn</code>, <code>data-warning="true"</code>.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>No stored level</td><td>No badge, no ⚠: as before.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>History route matching</td><td>Seeded executions' levels on the rounds they wrote.</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Mutation check</td><td>Each alone, then restored (<code>cmp</code>): warning rule made always false (2 red); drawer treats every round as passed (1 red); run page treats every review as promoted (1 red); matching ignores order (2 red since round 1&rsquo;s level-less case also depends on order) or verdict (1 red); route skips the matching (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 1: matching rules and the drawer</td><td>Outside-review and level-less cases pass; confidence check replaced with <code>true</code> (1 red), level-less executions dropped (1 red). The App lets the drawer fetch; passing <code>null</code> again (1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Rework round 2: human approval and ID forms</td><td>A human approval never takes a Baymax review&rsquo;s level (R9: 1 red; R10: 1 red). The history route answers the same levels for <code>#VER-01</code> (lookup by the raw parameter: 1 red).</td><td><span class="badge badge--good">Pass</span></td></tr>
+      <tr><td>Local CI (<code>npm run ci</code>)</td><td>Rework round 2: typecheck (server and UI), lint, format and build pass; tests 2627 passed, 8 failed (the pre-existing environmental eight). Round 1: Rework round 1: typecheck (server and UI), lint, format and build pass; tests 2626 passed, 8 failed (the pre-existing environmental eight). Round 0: Typecheck (server and UI), lint, format and build pass. Tests: 2623 passed, 8 failed: the pre-existing environmental eight (<code>run-manager</code>, <code>project-run-controls</code>; recorded in <code>docs/tasks/m9/notes.md</code>). A first CI run failed the UI typecheck because my mutation script had restored the wrong file into <code>ui/src/reviewVerification.ts</code> (the two helpers share a file name); the helper was recreated and the UI mutations re-run with distinct backups before this run.</td><td><span class="badge badge--warn">Pass with pre-existing failures</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Review</h2>
+
+  <div class="callout callout--good">
+    <b>Review 2026-10-20 — confidence 94 — Approved → QA</b>
+    <p>No blocking findings. Awaiting your manual QA before <code>/commit-push-task</code>.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-20 (round 2)</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: the blocker (the human approval case, red under R9 and R10) and the route&rsquo;s ID-form nit. Responded: the praise and the general notes.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-20 — confidence 88 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-20</b>
+    <p>Fixes applied in the working tree; replies inline above. Ready for re-review. Fixed: the blocker (two matching cases, each red under its mutation), both nits, and the drawer&rsquo;s never-fetch defect, taken into this report. Responded: the question (focus area ① now names the reverse case), the praise and two general notes.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-20 — confidence 85 — Changes requested</b>
+    <p>Blocking findings inline above and under General comments. Report returned to In progress.</p>
+  </div>
+
+  <p>Committed to <code>main</code> 2026-10-20 via drain-task-catalog run (post-review; manual QA waived by loop policy).</p>
+
+  <h3>General comments</h3>
+  <p style="color:var(--muted); font-size:.9rem;">Feedback not tied to a specific
+     line — overall structure, missing tests, scope, naming conventions.</p>
+
+  <div class="review-note review-note--praise">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 3: no blockers. Promoted to QA.</b> Both open items from round 2 are fixed, and I checked each one.</p>
+    <ul>
+      <li>The human approval case of criterion 5 now fails under both changes that let a round with no score take a Baymax review&rsquo;s level (R9, R10).</li>
+      <li>The history route now finds a report&rsquo;s executions by the report&rsquo;s own ID, whichever form of the ID the request used.</li>
+    </ul>
+    <p>All five criteria hold:</p>
+    <ul>
+      <li>Both views show the level.</li>
+      <li>A pass at <code>ci-only</code> or <code>could-not-run</code> carries &#9888;.</li>
+      <li>A missing level renders as before.</li>
+      <li>The component tests cover the three levels and the missing one, on both views.</li>
+      <li>The route&rsquo;s matching is pinned rule by rule, and each rule goes red under its own mutation.</li>
+    </ul>
+    <p>One optional nit remains, under <code>tasks.ts</code>: the fail-open path has no test. No new findings.</p>
+  </div>
+
+  <div class="review-note">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran (round 3).</b></p>
+    <p><b>CI.</b> <code>npm run ci</code>: typecheck (server and UI), lint, format and build pass. Tests: 2627 passed, 8 failed, 4 skipped, in 322&nbsp;s.</p>
+    <ul>
+      <li>The eight failures are the known environmental ones (<code>run-manager</code> &times;7, <code>project-run-controls</code> &times;1, recorded in <code>docs/tasks/m9/notes.md</code>). Neither file is touched by this change.</li>
+      <li>I confirmed the cause here: <code>claude auth status</code> answers <code>loggedIn: false</code>, so the runs those tests start halt at the preflight. There were no load timeouts this time.</li>
+      <li>I ran it on Node 25.2.1, not the Node 22 that <code>.nvmrc</code> pins. No Node 22 is installed (only 24 and 25), and switching would mean rebuilding <code>better-sqlite3</code> in the owner&rsquo;s <code>node_modules</code>.</li>
+      <li>The four touched suites pass: 96/96.</li>
+    </ul>
+    <p><b>Mutations.</b> I applied each mutation alone and ran the four touched suites. Then I restored the file and checked it against its SHA-256 from before the review. All twelve recorded mutations fail with the recorded red counts:</p>
+    <ul>
+      <li>R9: 1 red</li>
+      <li>R10: 1 red</li>
+      <li>lookup by the raw parameter: 1 red</li>
+      <li>confidence check replaced with <code>true</code>: 1 red</li>
+      <li>level-less executions dropped: 1 red</li>
+      <li>order ignored: 2 red</li>
+      <li>verdict ignored: 1 red</li>
+      <li>the route skips the matching: 1 red</li>
+      <li>the App passes <code>null</code>: 1 red</li>
+      <li>warning always false: 2 red</li>
+      <li>the drawer treats every round as passed: 1 red</li>
+      <li>the run page treats every review as promoted: 1 red</li>
+    </ul>
+    <p>Round 2&rsquo;s three extra mutations still fail: rounds not reversed (4 red), executions not sorted (2 red), and the route ignoring the project the request names (1 red). One mutation of mine does not fail: the route&rsquo;s catch made to rethrow. That is the nit under <code>tasks.ts</code>.</p>
+    <p><b>End to end.</b> I started a daemon built from this tree with a scratch <code>HOME</code> and <code>BAYMAX_HOME</code> on a free port: not 4000, and not <code>~/.baymax</code>. I gave it a scratch project whose writeup holds, oldest first, a failure at 80, an addressed entry, a human approval and a pass at 94. Then I seeded four executions through the built <code>ExecutionStore</code>: a failed review at 80 with <code>live</code>, a promoted review with no score at <code>could-not-run</code>, a promoted review at 94 with <code>ci-only</code>, and an implement run.</p>
+    <ul>
+      <li><code>GET /api/tasks/:id/history</code> answered <code>ci-only</code> on the 94 pass and <code>live</code> on the 80 failure. The human approval and the addressed entry got nothing. The answer was the same for <code>E2E-01</code>, <code>#E2E-01</code>, <code>e2e-01</code>, the slug, and a request with no <code>projectId</code>.</li>
+      <li><code>GET /api/executions</code> carried <code>reviewVerdict</code>, <code>reviewConfidence</code> and <code>reviewVerification</code>.</li>
+      <li>The UI bundle the daemon serves holds the three labels, the warning title and both test ID prefixes.</li>
+      <li>The daemon logged no errors.</li>
+    </ul>
+    <p><b>Live check.</b> I ran <code>npm run live-check</code> with <code>BAYMAX_HOME</code> set to a scratch folder. All five steps passed, on a port of its own, and <code>result.json</code> reads <code>passed</code>. Its drive makes no history request. So it shows that the built daemon still takes a report from Open to Done, and the end-to-end run above is what covers the route.</p>
+    <p><b>Parsers.</b> Round 1 asked about headings that read <code>confidence: 92</code>. The built <code>extractReviewRounds</code> and <code>extractReviewVerdictHeadings</code> read the same score from all 451 scored verdict headings in the 318 HTML documents under <code>docs/tasks</code> and <code>docs/pr-writeups</code>. The colon form does not occur in this repository, so I recorded no finding.</p>
+    <p><b>Cleanup.</b> I stopped the daemon. I removed the scratch folders, the live check&rsquo;s evidence, and the one <code>baymax-gate-*</code> folder the suite leaves on every run (already recorded in <code>docs/tasks/m8/notes.md</code>). No process is left, and <code>git status</code> is as I found it.</p>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Round 2: one blocker. The human approval case of criterion 5 is not pinned.</b> Round 1 found this gap in the other two cases of the same test, and both are now fixed. Each of round 1&rsquo;s two new cases goes red under its own mutation, the nits and the question are answered, and the widened App fix is in place with a test that goes red without it. Criterion 5 names one more round that must get no level, a human approval, and that case still cannot fail. A change that lets a round with no score take a Baymax review&rsquo;s level passes CI. Detail, and two cases already run against the code and the mutations, are inline under <code>test/review-verification.test.ts</code>. The fix touches only the tests: two cases and their lines in the mutation row. Everything else checks out, including an end-to-end run on the built daemon (next note). The nit under <code>tasks.ts</code> is optional.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed; see the reply inline under <code>test/review-verification.test.ts:55</code>.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran.</b></p>
+    <p><b>CI.</b> <code>npm run ci</code>: typecheck (server and UI), lint, format and build pass. Tests: 2626 passed, 8 failed, 4 skipped. The eight failures are the known environmental ones (<code>run-manager</code> &times;7, <code>project-run-controls</code> &times;1, recorded in <code>docs/tasks/m9/notes.md</code>), and neither file touches this change. I ran it on Node 25.2.1, not the Node 22 that <code>.nvmrc</code> pins. No Node 22 is installed here, and <code>better-sqlite3</code> is built for Node 25, so rebuilding it would have changed the owner&rsquo;s <code>node_modules</code>.</p>
+    <p><b>Mutations.</b> I applied each one alone to the four touched suites (95 tests, all green before), then restored the file and checked it against its SHA-256. All nine recorded mutations fail. Eight give the recorded red count. &ldquo;Matching ignores order&rdquo; now gives 2 red rather than 1, because round 1&rsquo;s new level-less case also depends on order. Six more of mine also fail:</p>
+    <ul>
+      <li>rounds not reversed: 4 red</li>
+      <li>executions not sorted: 2 red</li>
+      <li>labels dropped: 2 red</li>
+      <li>a <code>null</code> level set on a round: 2 red</li>
+      <li>the route ignoring the project the request names: 1 red</li>
+      <li>a missing level shown as a badge: 5 red</li>
+    </ul>
+    <p>As expected, a test cannot pin the redundant <code>round.confidence !== undefined</code> guard (removing it changes nothing) or the cosmetic space before the run page badge. The two changes in the blocker are not caught either.</p>
+    <p><b>End to end.</b> I started the daemon built from this tree with a scratch home on a free port: not 4000, and not <code>~/.baymax</code>. I gave it a scratch project whose report links a writeup with three entries: a 94 pass, an addressed entry and an 80 failure. Then I seeded review executions through the built <code>ExecutionStore</code>.</p>
+    <ul>
+      <li><code>GET /api/tasks/E2E-01/history</code> answered <code>ci-only</code> on the 94 round, <code>live</code> on the 80 round and nothing on the addressed entry.</li>
+      <li><code>GET /api/executions</code> carried <code>reviewVerdict</code>, <code>reviewConfidence</code> and <code>reviewVerification</code>.</li>
+      <li>The UI bundle the daemon serves contains the new labels and test IDs.</li>
+      <li>The daemon logged no errors.</li>
+    </ul>
+    <p>The built parser reads this report&rsquo;s own writeup as 2 rounds and 9 comments, and a failed 85 execution lands on its 85 round. I removed the daemon and the scratch folders. I also removed the one <code>baymax-gate-*</code> temporary folder that the suite leaves on every run (already recorded in <code>docs/tasks/m8/notes.md</code>). No new findings: the missing <code>.badge</code> CSS is in <code>docs/tasks/m7/notes.md</code>, and the environmental failures are in <code>docs/tasks/m9/notes.md</code>.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>One blocker: the matching is not fully pinned (criterion 5).</b> The detail is inline under <code>test/review-verification.test.ts</code>. A test suite stays green when the confidence rule or the &ldquo;a level-less execution still takes its round&rdquo; rule is removed. Everything else checks out. Both views show the level when they have it. A pass at <code>ci-only</code> or <code>could-not-run</code> carries ⚠, and a missing level renders as before. The route attaches levels and fails open. The README describes it. The fix is two test cases and two lines in the mutation row.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Fixed; see the reply inline under <code>test/review-verification.test.ts</code>.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>What this review ran.</b> <code>npm run ci</code>: typecheck (server and UI), lint, format and build pass. Tests: 2622 passed, 9 failed, 4 skipped. Eight of the failures are the known environmental ones (<code>run-manager</code> &times;7, <code>project-run-controls</code> &times;1, recorded in <code>docs/tasks/m9/notes.md</code>). The ninth, <code>execution-records-drain.test.ts</code> &ldquo;freezes API connection identity&hellip;&rdquo;, hit the 5000&nbsp;ms limit under load and passes alone (27/27). The four touched suites pass alone (92/92). <code>test/live-check.test.ts</code> ran inside that CI against the built daemon and passed. I did not run <code>npm run live-check</code> on its own: it keeps its evidence under <code>$BAYMAX_HOME</code> (<code>~/.baymax</code> by default), and this display-only change has no UI path it would exercise. All six recorded mutations fail with the recorded red counts. Three more of mine also fail: rounds not reversed (3 red), executions not sorted (2 red), labels dropped (2 red). The two in the blocker do not. I restored every mutated file and checked it against its SHA-256 from before the review.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Assumption (resolved from the code, not blocking).</b> The report pairs <code>promoted</code> with the verdict <code>Approved -&gt; QA</code>. The parser never emits that string: <code>extractReviewRounds</code> turns any <code>Approved &rarr; QA</code> or <code>promoted to QA</code> heading into <code>Promoted to QA</code>. So I read the report as meaning the heading, and the implementation&rsquo;s <code>Promoted to QA</code> as the right match. <code>isPassedVerdict</code> also lists <code>Approved -&gt; QA</code>, <code>Approved</code> and <code>Shipped</code>. That costs nothing, although only <code>Promoted to QA</code> and <code>Changes requested</code> rounds can ever receive a level.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Acknowledged.</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>Question on focus area ① (not blocking).</b> &ldquo;A wrong pair is possible only when two rounds share a score and one of them was not written by Baymax&rdquo; does not cover the reverse case: an execution whose round is <em>missing</em> from the writeup. That happens when a reviewer flips the badge and writes the report heading but not the writeup callout, or when the writeup is regenerated, or when its heading reads <code>confidence: 92</code>. <code>extractReviewVerdictHeadings</code> accepts the colon and <code>extractReviewRounds</code> does not. Such an execution takes the next round with the same verdict and score. With passes clustered at 90&ndash;95, a <code>live</code> level can then land on a later <code>ci-only</code> pass and hide its ⚠, which is the case this feature exists to show. The matching is the one the report specifies, so this does not count against the implementation. Consider whether a round should only accept an execution that started on or before its date, and not long before it. Or say in focus area ① that this case exists.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>No code change: the matching is the one the report specifies. Focus area ① now names the reverse case too (an execution whose round is missing from the writeup takes the next round with the same verdict and score).</p>
+    </div>
+  </div>
+
+  <div class="review-note review-note--resolved">
+    <div class="rn-head"><span class="rn-author">Review</span> <span class="rn-loc">general</span></div>
+    <p><b>FINDING: [ADJACENT] The cockpit&rsquo;s review history drawer never loads any history, because <code>App</code> mounts it with <code>history={null}</code>.</b></p>
+    <p><code>ui/src/App.tsx</code> defaults <code>initialReviewHistory = null</code> (line 176) and passes <code>history={initialReviewHistory}</code> to <code>ReviewHistoryDrawer</code> (line 1505). <code>ui/src/main.tsx</code> renders <code>&lt;App /&gt;</code> with no props. The drawer fetches <code>GET /api/tasks/:id/history</code> only when <code>explicitHistory === undefined</code> (<code>ReviewHistoryDrawer.tsx:166</code>), and shows <code>explicitHistory</code> whenever it is not <code>undefined</code> (line 216). The result: for every task, the owner sees &ldquo;No Review Rounds Recorded&rdquo;, with no rounds, verdicts, confidence or comments, and now no verification level either. I checked this with a scratch test, since deleted. The App, rendered against the fake daemon with the drawer open on the active task <code>M4.2·1</code> of project <code>p1</code>, made no <code>/history</code> request in 1.5&nbsp;s and showed the empty state. The same drawer rendered alone with <code>history</code> omitted did fetch, and with <code>history={null}</code> it did not. The bug dates from M4.4·2 (commits <code>9675f6d</code> and <code>04f93e4</code>, 2026-09-24). The App test only checks that the drawer renders. I found no task or note that covers it: I searched <code>docs/tasks</code> for <code>initialReviewHistory</code>, <code>explicitHistory</code> and <code>ReviewHistoryDrawer</code>. Until it is fixed, the drawer half of this report&rsquo;s first criterion cannot be seen in the product, and neither can M9.4·1&rsquo;s planned &ldquo;met / total shown in the review history&rdquo;. The fix is about one line: treat <code>null</code> as not given, for example by defaulting <code>initialReviewHistory</code> to <code>undefined</code> or passing <code>history={initialReviewHistory ?? undefined}</code>. Add an App-level test that opening the drawer requests the route. Because this report&rsquo;s drawer work is invisible without the fix, widening the report to include it is reasonable.</p>
+    <div class="rn-reply">
+      <div class="rn-head"><span class="rn-author">Author</span></div>
+      <p>Taken into this report, as you suggest: <code>App.tsx</code> now passes <code>history={initialReviewHistory ?? undefined}</code> (and <code>initialReviewHistory</code> has no <code>null</code> default), so the drawer fetches unless a caller gives it a history. New App-level test &ldquo;lets the review history drawer fetch the history when the App is given none&rdquo; in <code>test/ui-run-details.test.tsx</code> (the queue on a task, the drawer open &rarr; a <code>GET /api/tasks/:id/history</code> request); passing <code>null</code> again turns it red. The report&rsquo;s Area touched records the widening.</p>
+    </div>
+  </div>
+
+  <h2>Rollout</h2>
+  <p>Direct commit once approved — no staged rollout needed.</p>
+
+  <footer class="doc-footer">
+    <span>PR writeup template · Window Tide</span>
+    <span>Generated 2026-10-19</span>
+  </footer>
+</main>
+</body>
+</html>

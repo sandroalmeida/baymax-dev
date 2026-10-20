@@ -15,13 +15,85 @@
     <p style="color:var(--muted); margin: 8px 0 0;">Live verification available inside Baymax and/or through a stored skill aligned to the harnesses.</p>
     <div class="meta-row">
       <span><b>ID</b> — #M9.3·1</span>
-      <span><b>Status</b> <span class="badge badge--good">Ready</span></span>
+      <span><b>Status</b> <span class="badge badge--good">Done</span></span>
       <span><b>Type</b> <span class="badge">chore</span></span>
       <span><b>Effort</b> — L</span>
       <span><b>Assignees</b> — &lt;@handle&gt;</span>
       <span><b>Labels</b> — <code>task</code></span>
     </div>
   </header>
+
+  <div class="callout callout--warn">
+    <b>Shipped 2026-10-19 by owner instruction after the rework cap.</b> The drain-task-catalog run halted after three failed reviews (80, 82, 86). The owner asked for round 3&rsquo;s blocker (the command ignored SIGHUP, so a closed terminal left the detached scratch daemon running) to be fixed with a test and the task committed by hand; the fix and its test were added and shown red without the fix. This final state was not reviewed again. No live database skill change is pending from this report.
+  </div>
+
+  <div class="callout">
+    <b>PR writeup</b> — see <a href="../../../pr-writeups/script-a-live-daemon-check-pr-writeup.html"><code>pr-writeups/script-a-live-daemon-check-pr-writeup.html</code></a>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 86</b>
+    <ul>
+      <li>A terminal hangup during <code>npm run live-check</code> leaves the scratch daemon running and its scratch folder
+          behind.
+        <ul>
+          <li><b>Cause:</b> <code>src/liveCheck.ts</code> stops the check on SIGINT and SIGTERM, but not on SIGHUP. Since
+              round 2, the scratch daemon is spawned with <code>detached: true</code>
+              (<code>src/verification/liveCheck.ts:345</code>) and has a session of its own, so the hangup no longer
+              reaches it.</li>
+          <li><b>Reproduced:</b> I sent SIGHUP to the command's process group during drive. 35 s later the scratch daemon
+              was still running, with PPID 1 and listening on its port. The <code>baymax-live-check-*</code> folder was
+              still there. With <code>detached: false</code>, no process was left.</li>
+          <li><b>Required:</b> handle SIGHUP as SIGINT and SIGTERM are handled, and add a test.</li>
+        </ul></li>
+    </ul>
+    The round-2 blocker and its three nits are fixed, and I confirmed each one. Two nits are inline. Under npm, one Ctrl-C
+    usually counts as two: the evidence is lost, but nothing is left behind. And two README sentences say more than holds.
+    See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19 (round 2)</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 82</b>
+    <ul>
+      <li>The setup Git calls in <code>src/verification/liveCheck.ts</code> (lines 274-288) still inherit the caller's
+          <code>GIT_DIR</code>, <code>GIT_INDEX_FILE</code> and <code>GIT_WORK_TREE</code>, so the check can write into the
+          caller's repository. Git gives a pre-commit hook <code>GIT_INDEX_FILE</code>. I reproduced this on a throwaway
+          repository:
+        <ul>
+          <li>With <code>GIT_DIR</code> set, the command committed a tree of just the two scratch files to its
+              <code>main</code>, rewrote its local Git config and pushed it.</li>
+          <li>Run from a pre-commit hook, it made the owner's <code>git commit -a</code> fail (&ldquo;invalid object …
+              Error building trees&rdquo;).</li>
+        </ul>
+          Build the Git environment from nothing, as the daemon's is, and add a test with those variables set.</li>
+    </ul>
+    Both round-1 blockers are fixed, and I confirmed each one. The nits are inline. See the PR writeup for inline detail.
+  </div>
+
+  <div class="callout callout--good">
+    <b>Review feedback addressed 2026-10-19</b>
+    <p>Fixes pushed to the working tree; awaiting re-review. See the PR writeup for inline replies.</p>
+  </div>
+
+  <div class="callout callout--bad">
+    <b>Review 2026-10-19 — confidence 80</b>
+    <ul>
+      <li>A check that is cut short leaves things behind. Stopping the daemon by its PID while a check is still running past
+          the daemon's 10 s stop limit leaves three things: the scratch daemon running (reparented to PID 1), the scratch
+          folder in the temp folder, and no <code>result.json</code>. I reproduced this. The <code>onClose</code> hook in
+          <code>src/server/routes/liveCheck.ts</code> waits for the whole check instead of cutting it short. Make the check
+          abortable, so that evidence and cleanup finish inside the limit, and add a test.</li>
+      <li><code>npm run live-check</code> stays alive about 15 s after it prints its result. Cleanup's
+          <code>sleep(15_000)</code> timer in <code>src/verification/liveCheck.ts</code> is never cleared. Measured: result
+          at 5.6 s, exit at 20.6 s.</li>
+    </ul>
+    See the PR writeup for inline detail.
+  </div>
 
   <h2>Summary</h2>
   <p>A change to Baymax is proven today by <code>npm run ci</code>. The release gate
@@ -66,7 +138,7 @@
       </ul></li>
     <li><b>Application and skill behavior</b> — the API action and the wrapper both start the check and return its outcome, the failed step when there is one, and the evidence folder. No skill entry point in this report (see the decision above).</li>
     <li><b>Evidence folder</b> — <code>$BAYMAX_HOME/live-checks/&lt;id&gt;/</code> of the caller (feature-owned storage, kept after cleanup): <code>result.json</code>, <code>requests.jsonl</code> (each HTTP request to the scratch daemon and its answer), <code>daemon.log</code> (its stdout/stderr), the final report file, <code>git-log.txt</code> of the disposable repository and the scratch daemon's transcripts.</li>
-    <li><b>Launch</b> — the built daemon as a child process (<code>process.execPath dist/src/start.js</code>), with <code>BAYMAX_PORT=0</code> (the port is read from its &ldquo;listening at&rdquo; line), a scratch <code>BAYMAX_HOME</code>, <code>BAYMAX_AGENTS_HOME</code> and <code>HOME</code> (<code>src/db/paths.ts</code>), <code>BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH=1</code>, and <code>PATH</code> set to a scratch <code>bin</code> holding <code>claude</code> and <code>codex</code> shims for the stand-in, then <code>/usr/bin:/bin</code>. Never the owner's database, home or running daemon. A missing <code>dist/src/start.js</code> fails this step with &ldquo;run npm run build first&rdquo;.</li>
+    <li><b>Launch</b> — the built daemon as a child process (<code>process.execPath dist/src/start.js</code>), with <code>BAYMAX_PORT</code> set to a free loopback port the runner reserves first (the daemon reads <code>0</code> as unset and would take 4000; corrected during implementation), a scratch <code>BAYMAX_HOME</code>, <code>BAYMAX_AGENTS_HOME</code> and <code>HOME</code> (<code>src/db/paths.ts</code>), <code>BAYMAX_DISABLE_AUTOMATIC_MODEL_REFRESH=1</code>, and <code>PATH</code> set to a scratch <code>bin</code> holding <code>claude</code> and <code>codex</code> shims for the stand-in, then <code>/usr/bin:/bin</code>. Never the owner's database, home or running daemon. A missing <code>dist/src/start.js</code> fails this step with &ldquo;run npm run build first&rdquo;.</li>
     <li><b>Doctor</b> — <code>/health</code> answers, migrations are applied, the built-in skills and pipelines are seeded.</li>
     <li><b>Drive</b> — a disposable repository with a bare <code>origin</code> and one fixture report; through the scratch daemon's HTTP API: align the built-in skills into the scratch agents home (<code>POST /api/skill-alignment/apply</code>), register the project, stage the report, start the run. The stand-in's control file makes refine ask one clarification, so the run halts <code>NEEDS_CLARIFICATION</code>; the runner answers it (<code>clarify</code>) and the run goes on to Done, with the task and Done commits on the bare origin.</li>
     <li><b>Evidence</b> — retained requests and answers, the final Status badge, the commit and the transcript. The application or skill caller receives a reference to this evidence alongside the result; a command-line wrapper also prints its location.</li>
@@ -76,19 +148,25 @@
 
   <h2>Acceptance criteria</h2>
   <ul class="checklist">
-    <li><label><input type="checkbox" /> <span class="label-text">Live verification is invocable through an implemented Baymax application action and/or a skill stored and validated in an isolated database and agent home, suitable for later alignment to the supported harnesses. A standalone npm script is insufficient.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">After a build, the selected entry point runs all five verification steps successfully and returns the result with an evidence reference. If both entry points exist, they use the same runner.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">When a step fails, the caller receives a failed result naming that step and can inspect the retained evidence. An optional command-line wrapper returns a non-zero exit code.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The isolated scenario leaves the owner's managed repositories, queue, saved skills and installed harness copies unchanged; a daemon already on port 4000 keeps running. Scratch resources are cleaned up after success and failure.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">If skill integration is selected, the implementation delivers the bundled default and isolated validation while leaving live database skills unchanged. The PR writeup lists the pending key and instruction changes for the consolidated follow-up only after all eight active M9 reports reach Done. That follow-up preserves history, unrelated owner edits and accumulated M9 changes, verifies the saved instructions, and records the returned live key and version. This report may reach Done before that follow-up; harness alignment remains the owner's manual action.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text"><code>test/live-check.test.ts</code> runs the runner against the built daemon (CI builds before it tests) and asserts the five steps pass, the report reaches Done and the evidence folder holds each listed file; a forced failure (for example a missing build path) returns <code>failed</code> naming the step and still removes the scratch folders; the API returns <code>202</code>/<code>409</code>/result as specified. Each assertion that locks a value is shown to fail under a mutation, recorded in the PR writeup.</span></label></li>
-    <li><label><input type="checkbox" /> <span class="label-text">The README documents the built-in capability, its selected entry point and how callers inspect the result and evidence. It also documents how a reviewer can invoke Baymax's live check in M9.3·2.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">Live verification is invocable through an implemented Baymax application action and/or a skill stored and validated in an isolated database and agent home, suitable for later alignment to the supported harnesses. A standalone npm script is insufficient.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">After a build, the selected entry point runs all five verification steps successfully and returns the result with an evidence reference. If both entry points exist, they use the same runner.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">When a step fails, the caller receives a failed result naming that step and can inspect the retained evidence. An optional command-line wrapper returns a non-zero exit code.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The isolated scenario leaves the owner's managed repositories, queue, saved skills and installed harness copies unchanged; a daemon already on port 4000 keeps running. Scratch resources are cleaned up after success and failure.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">If skill integration is selected, the implementation delivers the bundled default and isolated validation while leaving live database skills unchanged. The PR writeup lists the pending key and instruction changes for the consolidated follow-up only after all eight active M9 reports reach Done. That follow-up preserves history, unrelated owner edits and accumulated M9 changes, verifies the saved instructions, and records the returned live key and version. This report may reach Done before that follow-up; harness alignment remains the owner's manual action.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text"><code>test/live-check.test.ts</code> runs the runner against the built daemon (CI builds before it tests) and asserts the five steps pass, the report reaches Done and the evidence folder holds each listed file; a forced failure (for example a missing build path) returns <code>failed</code> naming the step and still removes the scratch folders; the API returns <code>202</code>/<code>409</code>/result as specified. Each assertion that locks a value is shown to fail under a mutation, recorded in the PR writeup.</span></label></li>
+    <li><label><input type="checkbox" checked /> <span class="label-text">The README documents the built-in capability, its selected entry point and how callers inspect the result and evidence. It also documents how a reviewer can invoke Baymax's live check in M9.3·2.</span></label></li>
   </ul>
 
   <h2>Dependencies</h2>
   <ul>
     <li>M6.4·3 (release gate) and M8.7·1 (halt, reply and finish). Both are done.</li>
     <li>If skill integration is selected, M8.5 and M8.6 provide the existing registry and manual alignment mechanism. M9.1·1 remains deferred and is not required. M9.3·2 must be able to validate its integration through an isolated skill installation or an automation interface to the runner, without an early live database update or real harness alignment.</li>
+  </ul>
+
+  <h2>Findings</h2>
+  <p style="color:var(--muted); font-size:.9rem;">Raised by the reviews of this report. These are notes, not tasks. Full detail is under General comments in the <a href="../../../pr-writeups/script-a-live-daemon-check-pr-writeup.html">PR writeup</a>.</p>
+  <ul>
+    <li><b>2026-10-19 · [ADJACENT] One Ctrl-C on <code>npm start</code> usually skips the daemon's graceful stop.</b> npm 11 forwards SIGINT and SIGTERM to the script it runs, and a terminal's Ctrl-C also reaches <code>node dist/src/start.js</code> directly, so <code>stopOnTerminationSignals</code> (<code>src/server/shutdown.ts</code>) usually sees two signals and treats the second as &ldquo;exit at once&rdquo;. Measured under <code>npm start</code>: 3 of 3 runs exited 0.06&ndash;0.18 s after one signal; run directly, the stop took 5.1 s and finished. The early exit skips <code>runManager.shutdown()</code> (harness grace, run saved as <code>DAEMON_STOPPED</code>), <code>app.close()</code> with its hooks, and <code>db.close()</code>. The live-check command now treats a second signal within a second as the same stop; the daemon could do the same.</li>
   </ul>
 
   <h2>Definition of done</h2>

@@ -3,6 +3,8 @@ import path from 'node:path';
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { parseTaskDocument } from '../../catalog/parser.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
+import { attachReviewVerification } from '../../catalog/reviewVerification.js';
+import { ExecutionStore } from '../../db/executions.js';
 import { ProjectStore } from '../../db/projects.js';
 
 export interface TasksRouteOptions {
@@ -85,6 +87,40 @@ export const tasksRoutes: FastifyPluginAsync<TasksRouteOptions> = async (
   app: FastifyInstance,
   options?: TasksRouteOptions,
 ) => {
+  /** The project a request names, or the active one, as `resolveTasksDir` picks it. */
+  const resolveProjectId = (query: TaskRouteQuery): string | null => {
+    if (!app.db) return null;
+    const store = new ProjectStore(app.db.getDatabase());
+    if (query.projectId && query.projectId !== 'active') {
+      return store.getProject(query.projectId)?.id ?? null;
+    }
+    return store.getActiveProject()?.id ?? null;
+  };
+
+  /**
+   * Each round with the verification level of the review execution that wrote it (M9.3·3). The
+   * levels are only shown: without a database, or when the records cannot be read, the rounds
+   * are answered as the writeup gives them.
+   */
+  const withVerification = (
+    history: Awaited<ReturnType<typeof parseTaskReviewHistory>>,
+    query: TaskRouteQuery,
+    taskId: string,
+  ) => {
+    try {
+      const projectId = resolveProjectId(query);
+      if (!app.db || !projectId) return history;
+      const reviews = new ExecutionStore(app.db.getDatabase())
+        .list({ projectId, taskId, limit: 500 })
+        .filter((execution) => execution.phase === 'review');
+      return attachReviewVerification(history, reviews);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[baymax] review levels could not be read (${taskId}): ${message}`);
+      return history;
+    }
+  };
+
   // Resolve tasks directory helper
   const resolveTasksDir = (query: TaskRouteQuery): string | null => {
     if (query.projectId && app.db) {
@@ -212,7 +248,18 @@ export const tasksRoutes: FastifyPluginAsync<TasksRouteOptions> = async (
       }
 
       try {
-        const history = await parseTaskReviewHistory(taskFilePath);
+        // Executions are recorded under the report's own ID (without `#`), whichever form of it the
+        // request used to find the report.
+        const reportId =
+          parseTaskDocument(await fs.readFile(taskFilePath, 'utf8'), taskFilePath).id.replace(
+            /^#/,
+            '',
+          ) || id;
+        const history = withVerification(
+          await parseTaskReviewHistory(taskFilePath),
+          request.query,
+          reportId,
+        );
 
         return reply.status(200).send({
           data: {

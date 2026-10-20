@@ -70,6 +70,8 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
     withReferenceRepositories(options.message, options.referenceRepositories),
     workingDirectory,
     options.outcomeSchemaDir,
+    // A reply turn of a review reports as a review does.
+    options.phase === 'review' ? 'review' : undefined,
   );
   const parameters = parseStageParameters(options.stageConfig?.parameters);
   const executeOptions: HarnessExecuteOptions = {
@@ -126,6 +128,7 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
   ({ report, invalid: invalidOutcome } = parseRequestedOutcomeReport(
     request.requested,
     res.structuredOutput,
+    options.phase === 'review' ? 'review' : undefined,
   ));
   const run = {
     exitCode: res.exitCode,

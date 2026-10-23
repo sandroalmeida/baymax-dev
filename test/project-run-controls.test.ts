@@ -72,6 +72,8 @@ describe('run controls addressed by project (M10.3·4)', () => {
     const coordinatorOptions: Partial<DrainCoordinatorOptions> = {
       // Skills are not this test's subject: the start's skill check stays off.
       skillAlignment: null,
+      // The fake harnesses do not use an installed Claude account.
+      claudeConnections: null,
       adapterFactory: (phase): HarnessAdapter => ({
         kind: 'codex',
         name: 'test harness',

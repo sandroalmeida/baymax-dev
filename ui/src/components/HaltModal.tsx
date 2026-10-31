@@ -3,6 +3,7 @@ import { displayTaskId } from '../taskId.js';
 import {
   NEW_SESSION_RETRY_LABEL,
   SESSION_LOST_TEXT,
+  composeQuestionReply,
   isReplyHalt,
   replyUnavailableText,
   type ReplyAvailability,
@@ -35,7 +36,7 @@ export interface HaltModalData {
   clarificationQuestions?: string[];
   /** What the agent said when its run ended, on a halt that follows a run that gave a report. */
   agentSummary?: string;
-  /** What the agent asked the owner. Shown as text: a Clarify does not answer these. */
+  /** What the agent asked the owner. A reply answers these; a Clarify does not. */
   agentQuestions?: string[];
   /** Heading of the report's newest review verdict, sent with halts that can be approved. */
   latestReview?: string;
@@ -149,7 +150,7 @@ export function HaltModal({
     haltData?.agentSummary && !haltData.message?.endsWith(haltData.agentSummary)
       ? haltData.agentSummary
       : undefined;
-  // The agent's questions are shown, never turned into answer fields.
+  // The agent's questions are not clarifications: only a reply reaches the agent that asked them.
   const agentQuestions = (haltData?.agentQuestions ?? []).filter(
     (question) => question !== haltData?.agentSummary,
   );
@@ -162,11 +163,16 @@ export function HaltModal({
   // The reply is the next message of the agent's own session. Without that session a retry is
   // the way on, and it starts a new one.
   const [replyText, setReplyText] = useState<string>('');
+  const [questionAnswers, setQuestionAnswers] = useState<string[]>([]);
   const sessionLost = haltData?.reason === 'SESSION_LOST';
   const canReply = reply?.available === true;
   const replyUnavailable = reply && !reply.available ? reply : null;
   const retryStartsNewSession = sessionLost || replyUnavailable !== null;
-  const hasReply = replyText.trim().length > 0;
+  const answersQuestions = canReply && agentQuestions.length > 0;
+  const composedReply = answersQuestions
+    ? composeQuestionReply(agentQuestions, questionAnswers, replyText)
+    : replyText.trim();
+  const hasReply = composedReply.length > 0;
   const showRunDetailsLink =
     Boolean(onOpenRunDetails) &&
     Boolean(haltData?.taskId) &&
@@ -176,6 +182,7 @@ export function HaltModal({
   useEffect(() => {
     setAnswers([]);
     setReplyText('');
+    setQuestionAnswers([]);
     setConfirmingApproval(false);
   }, [haltData]);
   const answersComplete =
@@ -243,7 +250,7 @@ export function HaltModal({
         const note = resolutionNote.trim() || undefined;
         applied =
           action === 'reply'
-            ? await onResolve(action, note, undefined, replyText.trim())
+            ? await onResolve(action, note, undefined, composedReply)
             : await onResolve(
                 action,
                 note,
@@ -258,6 +265,7 @@ export function HaltModal({
       if (applied !== false) {
         setResolutionNote('');
         setReplyText('');
+        setQuestionAnswers([]);
       }
     }
   };
@@ -310,7 +318,8 @@ export function HaltModal({
               'Execution was halted by the supervisor due to a failure condition.'}
           </p>
 
-          {/* The agent's own account of its run, beside Baymax's message. Read-only. */}
+          {/* The agent's own account of its run, beside Baymax's message. Each question takes its
+              own answer where a reply can reach the agent's session. */}
           {(agentSummary || agentQuestions.length > 0) && (
             <div className="halt-modal-section" data-testid="halt-modal-agent-report">
               <h4 className="halt-modal-section-title">From the agent</h4>
@@ -323,7 +332,31 @@ export function HaltModal({
                 <ul className="halt-modal-question-list" data-testid="halt-modal-agent-questions">
                   {agentQuestions.map((question, index) => (
                     <li key={index} className="halt-modal-question-item">
-                      {question}
+                      {answersQuestions ? (
+                        <>
+                          <label
+                            htmlFor={`halt-question-answer-${index}`}
+                            className="halt-modal-question-label"
+                          >
+                            {question}
+                          </label>
+                          <textarea
+                            id={`halt-question-answer-${index}`}
+                            className="baymax-input halt-modal-answer-input"
+                            data-testid={`halt-modal-question-answer-${index}`}
+                            placeholder="Your answer"
+                            value={questionAnswers[index] ?? ''}
+                            onChange={(e) => {
+                              const next = [...questionAnswers];
+                              next[index] = e.target.value;
+                              setQuestionAnswers(next);
+                            }}
+                            disabled={effectiveResolving}
+                          />
+                        </>
+                      ) : (
+                        question
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -342,17 +375,27 @@ export function HaltModal({
           {canReply && (
             <div className="halt-modal-section halt-modal-reply" data-testid="halt-modal-reply">
               <label htmlFor="halt-reply-input" className="halt-modal-section-title">
-                Reply to the agent
+                {answersQuestions ? 'Anything else for the agent' : 'Reply to the agent'}
               </label>
               <textarea
                 id="halt-reply-input"
                 className="baymax-input halt-modal-answer-input"
                 data-testid="halt-modal-reply-input"
-                placeholder="Your answer. It is sent as the next message of the agent's own session."
+                placeholder={
+                  answersQuestions
+                    ? 'Optional. It is sent after your answers.'
+                    : "Your answer. It is sent as the next message of the agent's own session."
+                }
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
                 disabled={effectiveResolving}
               />
+              {answersQuestions && (
+                <p className="halt-modal-reply-notice" data-testid="halt-modal-answers-notice">
+                  Your answers go to the agent's own session, each under its question. A question
+                  you leave blank is sent as not answered.
+                </p>
+              )}
             </div>
           )}
           {replyUnavailable && (
@@ -615,7 +658,11 @@ export function HaltModal({
                 onClick={() => handleAction('reply')}
                 disabled={effectiveResolving || !hasReply}
                 title={
-                  hasReply ? "Send the reply to the agent's own session" : 'Write the reply first'
+                  hasReply
+                    ? "Send the reply to the agent's own session"
+                    : answersQuestions
+                      ? 'Answer at least one question first'
+                      : 'Write the reply first'
                 }
               >
                 {effectiveResolving ? 'Sending...' : 'Send reply'}

@@ -5,6 +5,7 @@ import { renderToString } from 'react-dom/server';
 import { HaltModal, formatHaltReasonLabel, HaltModalData } from '../ui/src/components/HaltModal.js';
 import { App } from '../ui/src/App.js';
 import { submitHaltResolution } from '../ui/src/haltResolution.js';
+import { UNANSWERED_QUESTION, composeQuestionReply } from '../ui/src/replyAvailability.js';
 import { waitFor } from '@testing-library/react';
 import {
   IDLE_RUN,
@@ -703,6 +704,136 @@ describe('Reply to the agent from the halt modal (#M8.4·2)', () => {
       view.unmount();
     });
 
+    describe('an answer field for each of the agent’s questions', () => {
+      const questions = ['Keep the old column, or drop it?', 'May I add an index?'];
+      const twoQuestions: HaltModalData = { ...asking, agentQuestions: questions };
+      const openTwo = (props: Record<string, unknown> = {}) =>
+        open({ haltData: twoQuestions, reply: available, ...props });
+      const type = async (element: HTMLElement, text: string) => {
+        const { fireEvent } = await import('@testing-library/react');
+        fireEvent.change(element, { target: { value: text } });
+      };
+
+      it('puts one field under each question, each labelled by its question', async () => {
+        const view = await openTwo();
+        expect(view.getByLabelText(questions[0]!)).toBe(
+          view.getByTestId('halt-modal-question-answer-0'),
+        );
+        expect(view.getByLabelText(questions[1]!)).toBe(
+          view.getByTestId('halt-modal-question-answer-1'),
+        );
+        expect(view.queryByTestId('halt-modal-question-answer-2')).toBeNull();
+        expect(view.getByLabelText('Anything else for the agent')).toBe(
+          view.getByTestId('halt-modal-reply-input'),
+        );
+        view.unmount();
+      });
+
+      it('sends each answer under its own question, in the agent’s order', async () => {
+        const { fireEvent } = await import('@testing-library/react');
+        const onResolve = vi.fn().mockResolvedValue(true);
+        const view = await openTwo({ onResolve });
+        // Typed out of order: the pairing follows the field, not the typing.
+        await type(view.getByTestId('halt-modal-question-answer-1'), ' Yes.\nOn run_id. ');
+        await type(view.getByTestId('halt-modal-question-answer-0'), 'Drop it.');
+        fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+        await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+        expect(onResolve).toHaveBeenCalledWith(
+          'reply',
+          undefined,
+          undefined,
+          [
+            'My answers to your questions, in the order you asked them:',
+            '1. Keep the old column, or drop it?\nAnswer: Drop it.',
+            '2. May I add an index?\nAnswer: Yes.\nOn run_id.',
+          ].join('\n\n'),
+        );
+        // Sent: nothing is left for the next halt.
+        await waitFor(() =>
+          expect(value(view.getByTestId('halt-modal-question-answer-0'))).toBe(''),
+        );
+        view.unmount();
+      });
+
+      it('needs one answer, and tells the agent which questions stayed open', async () => {
+        const { fireEvent } = await import('@testing-library/react');
+        const onResolve = vi.fn().mockResolvedValue(true);
+        const view = await openTwo({ onResolve });
+        const send = view.getByTestId('halt-resolve-reply-btn') as HTMLButtonElement;
+        expect(send.disabled).toBe(true);
+        expect(send.getAttribute('title')).toBe('Answer at least one question first');
+        await type(view.getByTestId('halt-modal-question-answer-0'), '   ');
+        expect(send.disabled).toBe(true);
+
+        await type(view.getByTestId('halt-modal-question-answer-1'), 'Yes.');
+        expect(send.disabled).toBe(false);
+        fireEvent.click(send);
+        await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+        const sent = onResolve.mock.calls[0]![3] as string;
+        expect(sent).toContain(
+          `1. Keep the old column, or drop it?\nAnswer: ${UNANSWERED_QUESTION}`,
+        );
+        expect(sent).toContain('2. May I add an index?\nAnswer: Yes.');
+        view.unmount();
+      });
+
+      it('sends the other field after the answers, or alone when nothing was answered', async () => {
+        expect(composeQuestionReply(questions, ['Drop it.', 'No.'], ' Rebase first. ')).toContain(
+          'Answer: No.\n\nAlso: Rebase first.',
+        );
+
+        const { fireEvent } = await import('@testing-library/react');
+        const onResolve = vi.fn().mockResolvedValue(true);
+        const view = await openTwo({ onResolve });
+        await type(view.getByTestId('halt-modal-reply-input'), ' Read the spec again. ');
+        fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+        await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+        expect(onResolve).toHaveBeenCalledWith(
+          'reply',
+          undefined,
+          undefined,
+          'Read the spec again.',
+        );
+        view.unmount();
+      });
+
+      it('keeps every answer when the send is refused, and drops them on a new halt', async () => {
+        const { fireEvent } = await import('@testing-library/react');
+        const onResolve = vi.fn().mockResolvedValue(false);
+        const view = await openTwo({ onResolve });
+        await type(view.getByTestId('halt-modal-question-answer-0'), 'Drop it.');
+        fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+        await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+        await waitFor(() =>
+          expect((view.getByTestId('halt-resolve-reply-btn') as HTMLButtonElement).disabled).toBe(
+            false,
+          ),
+        );
+        expect(value(view.getByTestId('halt-modal-question-answer-0'))).toBe('Drop it.');
+
+        view.rerender(
+          React.createElement(HaltModal, {
+            isOpen: true,
+            haltData: { ...twoQuestions, timestamp: '2026-10-07T11:00:00.000Z' },
+            reply: available,
+          }),
+        );
+        expect(value(view.getByTestId('halt-modal-question-answer-0'))).toBe('');
+        view.unmount();
+      });
+
+      it('leaves the questions as text where no reply can reach the agent', async () => {
+        for (const reply of [noSession, null]) {
+          const view = await openTwo({ reply });
+          expect(view.getByTestId('halt-modal-agent-questions').textContent).toContain(
+            questions[0]!,
+          );
+          expect(view.queryByTestId('halt-modal-question-answer-0')).toBeNull();
+          view.unmount();
+        }
+      });
+    });
+
     it('sends the note with the reply when one is written', async () => {
       const { fireEvent } = await import('@testing-library/react');
       const onResolve = vi.fn().mockResolvedValue(true);
@@ -865,6 +996,26 @@ describe('Reply to the agent from the halt modal (#M8.4·2)', () => {
       await waitFor(() => expect(dialogOpen(view)).toBe(false));
       expect(view.getByTestId('view-cockpit')).toBeTruthy();
       await waitFor(() => expect(view.getByTestId('cockpit-status-running')).toBeTruthy());
+    });
+
+    it('the owner answers each question and the daemon receives them paired', async () => {
+      const { fireEvent } = await tools();
+      const daemon = haltedDaemon([halted()]);
+      daemon.resolve = { accept: true };
+      const view = await renderLiveApp(daemon);
+
+      const field = await view.findByTestId('halt-modal-question-answer-0');
+      fireEvent.change(field, { target: { value: 'Drop it.' } });
+      fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+      await waitFor(() =>
+        expect(daemon.bodies['POST /api/projects/p1/run/resolve']).toHaveLength(1),
+      );
+      expect(daemon.bodies['POST /api/projects/p1/run/resolve']![0]).toEqual({
+        action: 'reply',
+        taskId: TASK,
+        reply:
+          'My answers to your questions, in the order you asked them:\n\n1. Keep the old column, or drop it?\nAnswer: Drop it.',
+      });
     });
 
     it('shows the daemon’s refusal and keeps the text', async () => {

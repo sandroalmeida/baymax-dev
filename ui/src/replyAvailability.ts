@@ -119,5 +119,31 @@ export function replyUnavailableText(check: { why: string; unchecked?: boolean }
   return `${lead}: ${check.why}. ${NEW_SESSION_NOTE}`;
 }
 
+/** What the agent reads for a question the owner left blank: a blank is not an answer. */
+export const UNANSWERED_QUESTION = 'Not answered yet. Leave this open; do not assume an answer.';
+
+/**
+ * The reply to an agent's listed questions: every question, in the agent's order, with the answer
+ * typed for it, then anything else the owner wrote. With no answer at all it is only that text.
+ */
+export function composeQuestionReply(
+  questions: readonly string[],
+  answers: readonly (string | undefined)[],
+  more = '',
+): string {
+  const extra = more.trim();
+  const typed = questions.map((_question, index) => (answers[index] ?? '').trim());
+  if (typed.every((answer) => answer === '')) return extra;
+  const paired = questions.map(
+    (question, index) =>
+      `${index + 1}. ${question}\nAnswer: ${typed[index] || UNANSWERED_QUESTION}`,
+  );
+  return [
+    'My answers to your questions, in the order you asked them:',
+    ...paired,
+    ...(extra ? [`Also: ${extra}`] : []),
+  ].join('\n\n');
+}
+
 /** What a SESSION_LOST halt means for the owner. */
 export const SESSION_LOST_TEXT = `The agent's session could not be continued: another session answered in its place, and that turn was stopped. Nothing further ran. ${NEW_SESSION_NOTE}`;

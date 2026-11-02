@@ -23,7 +23,7 @@ const RECOUNT_SCRIPTS: ReadonlyArray<readonly [string, string]> = [
 const RECOUNT_TIMEOUT_MS = 60_000;
 
 /** A catalog page: an `index.html` under `docs/tasks/`, the only files a recount may change. */
-function isCatalogPage(file: string): boolean {
+export function isCatalogPage(file: string): boolean {
   const normalized = file.replaceAll('\\', '/');
   return (
     normalized.startsWith(`${CATALOG_ROOT.replaceAll('\\', '/')}/`) &&

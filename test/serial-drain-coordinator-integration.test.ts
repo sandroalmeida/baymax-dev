@@ -442,7 +442,7 @@ describe('serial drain coordinator API', () => {
     });
     expect(retried.statusCode).toBe(409);
     expect(retried.json().error.message).toContain(
-      'Foreign working-tree changes outside the active task bundle: outside.txt',
+      'Foreign working-tree changes outside the active task bundle: outside.txt. Commit and push these files',
     );
     // Recorded for the failed refine: nothing, so nothing of it is mistaken for the task's own.
     const runId = new DrainRunStore(db.getDatabase()).latest()!.id;

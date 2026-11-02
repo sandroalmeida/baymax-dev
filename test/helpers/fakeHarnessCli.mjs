@@ -17,7 +17,8 @@
 // sets that status and does nothing else, `clarify` writes those questions into the report as a
 // `<!-- CLARIFY -->` block and sets the status `Needs clarification`, as refine-report does when it
 // must ask (a `badge` beside it sets the status in its place), `exitAfter` ends the run with that code after its disk effects, and
-// `commit` commits whatever the phase changed, which no agent is allowed to do. A
+// `commit` commits whatever the phase changed, which no agent is allowed to do outside a refine's
+// report and catalog, `writes` adds those files (path to content) to it, and `push` pushes it. A
 // phase with no entry does its disk effects and, when it was given a schema, reports `completed`.
 // When the schema also asks how a review verified the change (M9.3·2), the report carries
 // `verification`: the phase's `verification`, else the control's, else `ci-only`; a scripted
@@ -341,6 +342,10 @@ switch (scripted.keepBadge || scripted.badge || scripted.clarify ? 'none' : phas
 }
 fs.writeFileSync(reportPath, report);
 writeState();
+for (const [file, content] of Object.entries(scripted.writes ?? {})) {
+  fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+  fs.writeFileSync(path.join(repo, file), content);
+}
 if (scripted.commit) {
   const git = (...gitArgs) => execFileSync('git', ['-C', repo, ...gitArgs], { stdio: 'ignore' });
   git('add', '-A');
@@ -354,6 +359,7 @@ if (scripted.commit) {
     '-m',
     'by the agent',
   );
+  if (scripted.push) git('push', '-q', 'origin', 'main');
 }
 
 if (scripted.exitAfter !== undefined) {

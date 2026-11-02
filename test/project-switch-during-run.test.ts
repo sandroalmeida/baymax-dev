@@ -76,7 +76,7 @@ describe('the project selection during a queue run (M10.2·3)', () => {
         kind: 'codex',
         name: 'test harness',
         async execute(prompt, cwd) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           cwds.push(`${id}:${phase}:${cwd}`);
           if (phase === 'refine' && id === 'A1') {

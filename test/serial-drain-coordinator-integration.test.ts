@@ -91,7 +91,7 @@ describe('serial drain coordinator API', () => {
         kind: 'codex',
         name: 'test harness',
         async execute(prompt, cwd) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           expect(cwd).toBe(await fs.realpath(first.root));
           events.push(`${id}:${phase}`);
@@ -556,7 +556,7 @@ describe('serial drain coordinator API', () => {
         kind: 'codex',
         name: 'test reviewer',
         async execute(prompt) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const writeups = path.join(root, 'docs', 'pr-writeups');
           await fs.mkdir(writeups, { recursive: true });
           await fs.writeFile(
@@ -789,7 +789,7 @@ describe('serial drain coordinator API', () => {
             // As every real adapter does: the execution row starts, so the review's verdict and
             // fingerprint are recorded and finalize compares the tree with them.
             options?.onInvocation?.({ command: 'codex', args: ['exec', prompt], cwd, env: {} });
-            const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+            const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
             const writeups = path.join(root, 'docs', 'pr-writeups');
             await fs.mkdir(writeups, { recursive: true });
             await fs.writeFile(

@@ -16,6 +16,7 @@ import {
 import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
 import { withOperatorNote } from './operatorNote.js';
 import { withReferenceRepositories } from './referenceRepositories.js';
+import { withUnattendedRun } from './unattendedRun.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
@@ -69,7 +70,9 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
   const request = requestOutcomeReport(
     adapter,
     withReferenceRepositories(
-      buildReviewPrompt(options.taskFilePath, options.operatorNote, options.skill),
+      withUnattendedRun(
+        buildReviewPrompt(options.taskFilePath, options.operatorNote, options.skill),
+      ),
       options.referenceRepositories,
     ),
     workingDirectory,

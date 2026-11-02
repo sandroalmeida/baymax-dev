@@ -80,7 +80,7 @@ describe('editing the running queue (M10.2·5)', () => {
         kind: 'codex',
         name: 'test harness',
         async execute(prompt) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           events.push(`${id}:${phase}`);
           if (phase === 'refine' && id === holdAt) {

@@ -3,8 +3,10 @@ import { extractReviewVerdictHeadings } from './reviewHeadings.js';
 import type { HaltReason } from './types.js';
 
 /**
- * Halts an operator may approve past: the work is finished and reviewed, and only the review
- * outcome stands between it and the commit. Any other halt has no finished work to approve.
+ * Halts an operator may approve past: the work is finished, and only the review outcome stands
+ * between it and the commit. At an environment limit that outcome is a check the review could not
+ * run, and the approval is the operator's waiver of it. Any other halt has no finished work to
+ * approve.
  */
 export const HUMAN_APPROVABLE_HALT_REASONS: readonly HaltReason[] = [
   'REWORK_CAP_EXCEEDED',
@@ -12,6 +14,7 @@ export const HUMAN_APPROVABLE_HALT_REASONS: readonly HaltReason[] = [
   'MISSING_CONFIDENCE_SCORE',
   'INVALID_CONFIDENCE_SCORE',
   'REVIEWED_CHANGE_DIFFERS',
+  'ENVIRONMENT_LIMIT',
 ];
 
 export function isHumanApprovableHalt(reason: string | undefined): boolean {

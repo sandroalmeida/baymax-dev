@@ -910,7 +910,7 @@ export class DrainCoordinator {
       if (input.action === 'approve') {
         if (!isHumanApprovableHalt(this.haltEvent?.reason) || !taskFilePath) {
           throw new DrainResolveError(
-            'Only a review halt (rework cap, review gate, or a change after review) can be approved as is',
+            'Only a review halt (rework cap, review gate, a change after review, or an environment limit) can be approved as is',
             409,
           );
         }

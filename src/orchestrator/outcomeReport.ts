@@ -129,10 +129,23 @@ export function parseRequestedOutcomeReport(
 }
 
 /**
+ * True for a review that stopped because the environment kept a required check from running. That
+ * is no decision for the owner, whatever the agent's outcome says: the access it lacks is a tool
+ * approval an unattended run cannot show, or a sandbox limit, so a chat answer cannot grant it.
+ * Read from the structured level, not the agent's words: a skill the owner holds may still tell
+ * the agent to ask. A review that went on without the check says `completed`, and is judged.
+ */
+export function isEnvironmentLimit(report: OutcomeReport): boolean {
+  return report.outcome !== 'completed' && report.verification === 'could-not-run';
+}
+
+/**
  * The questions a halt lists. An agent that asks for the owner and lists no question has still
- * said what it needs in its summary, so the summary is the question.
+ * said what it needs in its summary, so the summary is the question. An environment limit lists
+ * none: nothing the owner answers can lift it.
  */
 export function outcomeQuestions(report: OutcomeReport): string[] {
+  if (isEnvironmentLimit(report)) return [];
   if (report.questions.length > 0) return report.questions;
   return report.outcome === 'needs_owner_decision' ? [report.summary] : [];
 }
@@ -151,7 +164,12 @@ export function agentHaltFields(
 
 /** True for halts raised by a requested report, including invalid payloads. */
 export function isReportHalt(reason: string | undefined): boolean {
-  return ['NEEDS_OWNER_DECISION', 'AGENT_HALTED', 'INVALID_OUTCOME_REPORT'].includes(reason ?? '');
+  return [
+    'NEEDS_OWNER_DECISION',
+    'AGENT_HALTED',
+    'ENVIRONMENT_LIMIT',
+    'INVALID_OUTCOME_REPORT',
+  ].includes(reason ?? '');
 }
 
 /** What a phase runner returns, as far as a report can change it. */
@@ -187,12 +205,17 @@ export function applyOutcomeReport<T extends ReportablePhaseResult>(
   if (!report || report.outcome === 'completed') return reported;
   if (!result.success && result.haltReason !== 'STATUS_UNCHANGED') return reported;
   const asks = report.outcome === 'needs_owner_decision';
+  const [haltReason, stopped]: [HaltReason, string] = isEnvironmentLimit(report)
+    ? ['ENVIRONMENT_LIMIT', 'A required check cannot run in this environment']
+    : asks
+      ? ['NEEDS_OWNER_DECISION', 'The agent needs an owner decision']
+      : ['AGENT_HALTED', 'The agent halted'];
   const halted: ReportablePhaseResult = {
     ...reported,
     success: false,
     shouldHalt: true,
-    haltReason: asks ? 'NEEDS_OWNER_DECISION' : 'AGENT_HALTED',
-    error: `${asks ? 'The agent needs an owner decision' : 'The agent halted'}: ${report.summary}`,
+    haltReason,
+    error: `${stopped}: ${report.summary}`,
   };
   return halted as T;
 }

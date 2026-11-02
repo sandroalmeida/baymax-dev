@@ -83,7 +83,7 @@ describe('one queue run per repository (M10.3·3)', () => {
         kind: 'codex',
         name: 'test harness',
         async execute(prompt) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           if (fail.includes(id)) {
             return { exitCode: 1, stdout: '', stderr: 'harness failed', durationMs: 1 };

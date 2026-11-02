@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
 import { PHASE_BUILTIN_SKILL, SKILL_PHASES } from '../types/phaseSkills.js';
-import { sandboxProblem } from '../types/sandbox.js';
+import { browserEndpointProblem, sandboxProblem } from '../types/sandbox.js';
 import { agyEffortProblem } from '../types/agy.js';
 import type {
   CreatePipelineInput,
@@ -41,6 +41,10 @@ export function validateStageConfig(stageName: string, config: PipelineStageConf
   // Checked on the stage as it will be saved, so a harness change cannot keep the old harness's mode.
   const problem = sandboxProblem(config.harness, config.sandbox);
   if (problem) throw new Error(`Pipeline stage "${stageName}": ${problem}`);
+  if (config.browserEndpoint) {
+    const reason = browserEndpointProblem(stageName, config.harness, config.sandbox);
+    if (reason) throw new Error(`Pipeline stage "${stageName}": ${reason}`);
+  }
   if (config.harness.toLowerCase() === 'agy') {
     const effortProblem = agyEffortProblem(config.effort);
     if (effortProblem) throw new Error(`Pipeline stage "${stageName}": ${effortProblem}`);
@@ -63,6 +67,7 @@ function mergeStage(
   else if (effort !== undefined) merged.effort = effort;
   if (sandbox === null) delete merged.sandbox;
   else if (sandbox !== undefined) merged.sandbox = sandbox;
+  if (!merged.browserEndpoint) delete merged.browserEndpoint;
   return merged;
 }
 
@@ -105,6 +110,7 @@ export function mapRowToPipeline(row: PipelineRow): PipelineRecord {
     model: row.review_model,
     ...(row.review_effort ? { effort: row.review_effort } : {}),
     ...(row.review_sandbox ? { sandbox: row.review_sandbox } : {}),
+    ...(row.review_browser_endpoint ? { browserEndpoint: true } : {}),
     skill: row.review_skill || PHASE_BUILTIN_SKILL.review,
     ...(overrides?.review ? { parameters: overrides.review } : {}),
   };
@@ -244,6 +250,7 @@ export class PipelineStore {
           seedKey,
         );
         this.writeStageSandboxes(id, input);
+        this.writeReviewBrowserEndpoint(id, input);
         this.writeStageSkills(id, input);
       });
       transaction();
@@ -273,6 +280,7 @@ export class PipelineStore {
           seedKey,
         );
         this.writeStageSandboxes(id, input);
+        this.writeReviewBrowserEndpoint(id, input);
         this.writeStageSkills(id, input);
       })();
     }
@@ -478,6 +486,7 @@ export class PipelineStore {
           id,
         );
         this.writeStageSandboxes(id, merged, existing);
+        this.writeReviewBrowserEndpoint(id, merged, existing);
         this.writeStageSkills(id, merged, existing);
       });
       transaction();
@@ -505,6 +514,7 @@ export class PipelineStore {
           id,
         );
         this.writeStageSandboxes(id, merged, existing);
+        this.writeReviewBrowserEndpoint(id, merged, existing);
         this.writeStageSkills(id, merged, existing);
       })();
     }
@@ -574,6 +584,22 @@ export class PipelineStore {
            rework_sandbox = ? WHERE id = ?`,
       )
       .run(...STAGE_NAMES.map((name) => stages[name].sandbox ?? null), id);
+  }
+
+  /**
+   * Writes the review stage's browser endpoint. Nothing is written when it is off (on create) or
+   * did not change (on update), so a pipeline that never uses it touches no column of migration 034.
+   */
+  private writeReviewBrowserEndpoint(
+    id: string,
+    stages: Pick<PipelineRecord, 'review'>,
+    previous?: Pick<PipelineRecord, 'review'>,
+  ): void {
+    const enabled = stages.review.browserEndpoint === true;
+    if (enabled === (previous?.review.browserEndpoint === true)) return;
+    this.db
+      .prepare('UPDATE pipelines SET review_browser_endpoint = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, id);
   }
 
   /**

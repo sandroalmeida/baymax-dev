@@ -17,6 +17,8 @@ export interface PipelineStageView {
   effort?: string;
   /** The sandbox the stage sets for its harness; absent when the CLI's own configuration applies. */
   sandbox?: string;
+  /** The owner's opt-in to a browser started outside the sandbox; absent when off. */
+  browserEndpoint?: boolean;
   /** The key of the skill the stage runs. */
   skill?: string;
   parameters?: Record<string, unknown>;
@@ -280,6 +282,7 @@ export function PipelineListView({
               {stage}: {config.harness} · {config.model}
               {config.effort ? ` · ${config.effort}` : ''}
               {config.sandbox ? ` · sandbox: ${config.sandbox}` : ''}
+              {config.browserEndpoint ? ' · browser endpoint' : ''}
               {config.skill ? ` · skill: ${config.skill}` : ''}
               {standing && (
                 <span data-testid={`pipeline-stage-skill-${pipeline.id}-${stage}`}>

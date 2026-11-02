@@ -34,6 +34,7 @@ export const stageConfigSchema = z
     model: z.string().trim().min(1, 'Model is required'),
     effort: z.string().trim().min(1).optional(),
     sandbox: sandboxSchema.transform((value) => value ?? undefined),
+    browserEndpoint: z.boolean().optional(),
     skill: skillSchema,
     parameters: stageParametersSchema.optional(),
   })
@@ -45,6 +46,7 @@ export const updateStageConfigSchema = z
     model: z.string().trim().min(1).optional(),
     effort: z.string().trim().min(1).nullable().optional(),
     sandbox: sandboxSchema,
+    browserEndpoint: z.boolean().optional(),
     // Left out, the stage keeps its skill; a stage cannot be saved without one.
     skill: skillSchema.optional(),
     parameters: stageParametersSchema.optional(),

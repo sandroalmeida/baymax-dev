@@ -1,4 +1,4 @@
-import type { HarnessExecuteOptions } from '../../supervisor/types.js';
+import type { HarnessAdapter, HarnessExecuteOptions } from '../../supervisor/types.js';
 import { harnessFailureText } from '../../supervisor/invocation.js';
 import fs from 'node:fs/promises';
 import { evaluateReportReviewGate } from '../evaluator.js';
@@ -14,14 +14,16 @@ import {
   type OutcomeReport,
 } from '../outcomeReport.js';
 import { PHASE_BUILTIN_SKILL } from '../../types/phaseSkills.js';
+import { stageCanUseBrowserEndpoint } from '../../types/sandbox.js';
 import { withOperatorNote } from './operatorNote.js';
 import { withReferenceRepositories } from './referenceRepositories.js';
-import { withUnattendedRun } from './unattendedRun.js';
+import { withUnattendedRun, type ReviewBrowserAccess } from './unattendedRun.js';
+import { ReviewBrowserError, startReviewBrowser, type ReviewBrowser } from './reviewBrowser.js';
 import { DrainStateMachine } from '../stateMachine.js';
 import { resolveHarnessAdapter } from './refine.js';
 import { parseTaskReviewHistory } from '../../catalog/reviewParser.js';
 import { requireRepositoryDirectory } from '../repository.js';
-import type { ReviewPhaseOptions, ReviewPhaseResult } from '../types.js';
+import type { ReviewPhaseOptions, ReviewPhaseResult, TaskStatus } from '../types.js';
 import { failedExitHalt } from '../usageLimit.js';
 
 /**
@@ -35,6 +37,33 @@ export function buildReviewPrompt(
   skill: string = PHASE_BUILTIN_SKILL.review,
 ): string {
   return withOperatorNote(`/${skill} ${taskFilePath}`, operatorNote);
+}
+
+/**
+ * Starts the browser of a stage that opted in. A browser that cannot start stops no review by
+ * itself: the agent is told why, and halts on an environment limit only if a required check needs
+ * it. A stage copied before its harness or mode changed gets no browser, as if it had not opted in.
+ */
+async function openReviewBrowser(
+  options: ReviewPhaseOptions,
+  workingDirectory: string,
+): Promise<{ browser?: ReviewBrowser; access?: ReviewBrowserAccess }> {
+  const stage = options.stageConfig;
+  if (!stage?.browserEndpoint || !stageCanUseBrowserEndpoint(stage.harness, stage.sandbox)) {
+    return {};
+  }
+  try {
+    const browser = await (options.startBrowser ?? startReviewBrowser)({
+      workingDirectory,
+      referenceRepositories: options.referenceRepositories,
+    });
+    options.onStderrChunk?.(`[baymax] review browser started at ${browser.endpoint}\n`);
+    return { browser, access: { endpoint: browser.endpoint } };
+  } catch (error) {
+    if (!(error instanceof ReviewBrowserError)) throw error;
+    options.onStderrChunk?.(`[baymax] review browser did not start: ${error.message}\n`);
+    return { access: { unavailable: error.message } };
+  }
 }
 
 /**
@@ -65,6 +94,33 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
   // Resolve harness adapter (executes in fresh isolated context)
   const adapter = options.adapter ?? resolveHarnessAdapter(options.stageConfig, workingDirectory);
 
+  const { browser, access } = await openReviewBrowser(options, workingDirectory);
+  try {
+    return await runReviewHarness(
+      options,
+      workingDirectory,
+      stateMachine,
+      initialDecision.taskStatus,
+      adapter,
+      access,
+    );
+  } finally {
+    // Every way out of the phase passes here: a result, a timeout, an abort that killed the harness.
+    await browser?.stop().catch((error: unknown) => {
+      options.onStderrChunk?.(`[baymax] review browser did not stop cleanly: ${String(error)}\n`);
+    });
+  }
+}
+
+/** Runs the harness of a review whose pre-flight passed, and judges what it left on disk. */
+async function runReviewHarness(
+  options: ReviewPhaseOptions,
+  workingDirectory: string,
+  stateMachine: DrainStateMachine,
+  startingStatus: TaskStatus,
+  adapter: HarnessAdapter,
+  browser: ReviewBrowserAccess | undefined,
+): Promise<ReviewPhaseResult> {
   // Construct prompt
   // The outcome report is asked for where the adapter's CLI can be asked.
   const request = requestOutcomeReport(
@@ -72,6 +128,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     withReferenceRepositories(
       withUnattendedRun(
         buildReviewPrompt(options.taskFilePath, options.operatorNote, options.skill),
+        browser,
       ),
       options.referenceRepositories,
     ),
@@ -128,7 +185,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     const durationMs = Date.now() - startTime;
     return {
       success: false,
-      taskStatus: initialDecision.taskStatus,
+      taskStatus: startingStatus,
       shouldHalt: true,
       haltReason: 'HARNESS_EXECUTION_FAILED',
       exitCode: 1,
@@ -144,7 +201,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     return applyOutcomeReport<ReviewPhaseResult>(
       {
         success: false,
-        taskStatus: initialDecision.taskStatus,
+        taskStatus: startingStatus,
         shouldHalt: true,
         haltReason: 'HARNESS_EXECUTION_FAILED',
         exitCode: executionResult.exitCode,
@@ -165,7 +222,7 @@ export async function runReviewPhase(options: ReviewPhaseOptions): Promise<Revie
     return applyOutcomeReport<ReviewPhaseResult>(
       {
         success: false,
-        taskStatus: initialDecision.taskStatus,
+        taskStatus: startingStatus,
         shouldHalt: true,
         exitCode: executionResult.exitCode,
         stdout: executionResult.stdout,

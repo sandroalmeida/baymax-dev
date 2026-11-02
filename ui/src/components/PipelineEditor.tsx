@@ -4,7 +4,11 @@ import {
   effectiveHomeLabEndpoint,
   homeLabEndpointsMatch,
 } from '../../../src/types/homeLabRoute.js';
-import { stageCanWrite, suggestedWritingModes } from '../../../src/types/sandbox.js';
+import {
+  stageCanUseBrowserEndpoint,
+  stageCanWrite,
+  suggestedWritingModes,
+} from '../../../src/types/sandbox.js';
 import {
   PIPELINE_STAGES,
   type PipelineStageName,
@@ -75,6 +79,8 @@ export interface StageForm {
   effort: string;
   /** Empty or absent means none: no flag is passed and the CLI's own configuration applies. */
   sandbox?: string;
+  /** The owner's opt-in to a browser started outside the sandbox; only a review stage has one. */
+  browserEndpoint?: boolean;
   /** The key of the skill the stage runs; absent means the phase's built-in. */
   skill?: string;
   /** A deliberate native-provider choice replaces any previously saved local selectors. */
@@ -147,6 +153,14 @@ export function effortOptions(
       : (entry?.efforts ?? []);
 }
 
+/** What the browser endpoint opens, shown beside the setting before anyone turns it on. */
+export const BROWSER_ENDPOINT_NOTICE = [
+  'Baymax starts headless Chrome outside the Codex sandbox for each review and gives the agent its CDP endpoint on 127.0.0.1.',
+  'Chrome runs in a macOS sandbox of its own: it reaches loopback addresses only, writes only to your per-user temp folder (which the agent can write already), and reads nothing in your home folder but this repository and its references. CDP could otherwise write files anywhere with Browser.setDownloadBehavior and reach any network; those two stay closed.',
+  'What this still opens: anything running on this machine can drive that Chrome while the review runs, because a CDP endpoint has no password. Through it the agent reaches every local service, including this daemon, and reads files outside your home folder. Chrome’s own sandbox is off, since it cannot run inside another one.',
+  'The agent needs network_access = true under [sandbox_workspace_write] in your Codex configuration; Baymax does not change that. With networking off, or with no Chrome installed, a review that needs a browser halts with an environment limit. macOS only.',
+] as const;
+
 /** The sandbox modes a stage on this harness may set, as the daemon lists them. */
 export function sandboxOptions(catalog: EditorCatalogHarness[], harness: string): string[] {
   return catalog.find((entry) => entry.harness === harness)?.sandboxModes ?? [];
@@ -193,6 +207,7 @@ export function formFromPipeline(pipeline?: PipelineView): PipelineForm {
     model: pipeline?.[name]?.model ?? '',
     effort: pipeline?.[name]?.effort ?? '',
     sandbox: pipeline?.[name]?.sandbox ?? '',
+    browserEndpoint: pipeline?.[name]?.browserEndpoint === true,
     skill: pipeline?.[name]?.skill ?? PHASE_BUILTIN_SKILL[name],
   });
   return {
@@ -216,6 +231,7 @@ const stageBody = (stage: StageForm) => ({
   model: stage.model.trim(),
   ...(stage.effort ? { effort: stage.effort } : {}),
   ...(stage.sandbox ? { sandbox: stage.sandbox } : {}),
+  ...(stage.browserEndpoint ? { browserEndpoint: true } : {}),
   ...(['claude', 'claude-code'].includes(stage.harness.toLowerCase()) &&
   stage.connection &&
   stage.connection !== 'subscription'
@@ -278,6 +294,7 @@ export function buildPipelineRequest(
       body[name] = {
         ...stageBody(now),
         ...(was.sandbox && !now.sandbox ? { sandbox: null } : {}),
+        ...(was.browserEndpoint && !now.browserEndpoint ? { browserEndpoint: false } : {}),
         ...(was.effort && !now.effort && canClearEffort(now, was) ? { effort: null } : {}),
         ...skill,
       };
@@ -288,6 +305,9 @@ export function buildPipelineRequest(
       if (now.effort !== was.effort && now.effort) patch.effort = now.effort;
       if (!now.effort && was.effort && canClearEffort(now, was)) patch.effort = null;
       if ((now.sandbox ?? '') !== (was.sandbox ?? '')) patch.sandbox = now.sandbox || null;
+      if (Boolean(now.browserEndpoint) !== Boolean(was.browserEndpoint)) {
+        patch.browserEndpoint = Boolean(now.browserEndpoint);
+      }
       Object.assign(patch, skill);
       if (Object.keys(patch).length > 0) body[name] = patch;
     }
@@ -485,6 +505,7 @@ export function PipelineEditor({
         model: '',
         effort: '',
         sandbox: '',
+        browserEndpoint: false,
         nativeProvider: false,
         localServer: '',
         localEndpoint: '',
@@ -1081,7 +1102,15 @@ export function PipelineEditor({
                 <select
                   data-testid={`stage-${name}-sandbox`}
                   value={stage.sandbox ?? ''}
-                  onChange={(event) => setStage(name, { sandbox: event.target.value })}
+                  // The browser endpoint holds only on one mode, so it never outlives a change.
+                  onChange={(event) =>
+                    setStage(name, {
+                      sandbox: event.target.value,
+                      browserEndpoint:
+                        stage.browserEndpoint &&
+                        stageCanUseBrowserEndpoint(stage.harness, event.target.value),
+                    })
+                  }
                 >
                   <option value="">CLI default</option>
                   {stage.sandbox && !sandboxes.includes(stage.sandbox) && (
@@ -1095,6 +1124,26 @@ export function PipelineEditor({
                 </select>
               </label>
             )}
+            {name === 'review' &&
+              (stage.browserEndpoint ||
+                stageCanUseBrowserEndpoint(stage.harness, stage.sandbox)) && (
+                <div data-testid="stage-review-browser-endpoint-setting">
+                  <label>
+                    <input
+                      type="checkbox"
+                      data-testid="stage-review-browser-endpoint"
+                      checked={stage.browserEndpoint === true}
+                      onChange={(event) =>
+                        setStage(name, { browserEndpoint: event.target.checked })
+                      }
+                    />{' '}
+                    Browser endpoint for review checks
+                  </label>
+                  {BROWSER_ENDPOINT_NOTICE.map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                </div>
+              )}
             {sandboxWarnings(name, stage, catalog).map((warning) => (
               <p key={warning} role="alert" data-testid={`stage-${name}-sandbox-warning`}>
                 {warning}

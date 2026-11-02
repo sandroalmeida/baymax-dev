@@ -64,6 +64,7 @@ import { runFinalizeVerification } from './phases/finalize.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
 import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
+import { isCatalogPage } from './catalogTallies.js';
 import {
   DrainStateMachine,
   evaluateTaskContent,
@@ -344,6 +345,10 @@ async function resolveTaskFile(repositoryPath: string, href: string): Promise<st
   return file;
 }
 
+/** A commit alone is not enough: a resume also refuses local commits origin does not have. */
+const CLEAR_WORKING_TREE_ADVICE =
+  'Commit and push these files, or remove them from the working tree, then try again.';
+
 async function readHead(repositoryPath: string): Promise<string> {
   const { stdout } = await execGit(['rev-parse', 'HEAD'], { cwd: repositoryPath });
   return stdout.trim();
@@ -366,7 +371,9 @@ async function assertSafeGit(repositoryPath: string, requireClean: boolean): Pro
         .split('\n')
         .map((line) => line.slice(3).trim())
         .filter(Boolean);
-      throw new Error(`Git working tree has uncommitted changes: ${files.join(', ')}`);
+      throw new Error(
+        `Git working tree has uncommitted changes: ${files.join(', ')}. ${CLEAR_WORKING_TREE_ADVICE}`,
+      );
     }
   }
 }
@@ -872,6 +879,21 @@ export class DrainCoordinator {
           'A retry note cannot hold a NUL character: it cannot be passed to the agent',
           400,
         );
+      }
+      // While the report still asks, a retry would halt again before any phase starts, and the
+      // new halt would clear what the operator had typed. A report edited by hand may go on.
+      if (
+        input.action === 'retry' &&
+        taskFilePath &&
+        this.haltEvent?.reason === 'NEEDS_CLARIFICATION'
+      ) {
+        const decision = await new DrainStateMachine().evaluateFile(taskFilePath);
+        if (decision.action === 'halt' && decision.reason === 'NEEDS_CLARIFICATION') {
+          throw new DrainResolveError(
+            'The report still needs clarification, so a retry would halt again at once. Use Submit Answers, or edit the report by hand and then retry.',
+            409,
+          );
+        }
       }
 
       let approvedTree: ReviewFingerprintDetail | null = null;
@@ -1525,7 +1547,8 @@ export class DrainCoordinator {
       );
       return;
     }
-    // Taken once per run: HEAD may only move through the active task's own finalize commits.
+    // Taken once per run: HEAD may only move through the active task's own commits, which are a
+    // refine's docs-only commits and finalize's.
     let expectedHead = await readHead(repositoryPath);
     const projectId = this.status.projectId!;
     while (true) {
@@ -1785,6 +1808,13 @@ export class DrainCoordinator {
               result,
             );
             if (this.shouldStop()) return;
+            if (phase === 'refine') {
+              expectedHead = await this.acceptRefineCommits(
+                repositoryPath,
+                taskFilePath,
+                expectedHead,
+              );
+            }
             // A halt the agent's report raised stands where the runner found nothing wrong, so
             // the checks made after such a phase come first: a commit keeps its own reason.
             // After a reply turn they come before any halt of the turn, whatever its reason.
@@ -2658,6 +2688,64 @@ export class DrainCoordinator {
     }
   }
 
+  /**
+   * The HEAD the run expects after a refine. The skill publishes the report to main itself, one
+   * docs-only commit per file, so those commits are the task's own and the run goes on from them.
+   * Anything else leaves the expected HEAD where it was, for the check after the phase to halt on.
+   * Baymax pushes only its own commits: one the refine left unpushed halts here, naming it.
+   */
+  private async acceptRefineCommits(
+    repositoryPath: string,
+    taskFilePath: string,
+    expectedHead: string,
+  ): Promise<string> {
+    const head = await readHead(repositoryPath);
+    if (head === expectedHead) return expectedHead;
+    const commits = await this.refineCommits(repositoryPath, taskFilePath, expectedHead, head);
+    if (!commits) return expectedHead;
+    const { ahead } = await getRemoteDivergence(repositoryPath);
+    const unpushed = commits.filter((sha) => ahead.includes(sha));
+    if (unpushed.length > 0) {
+      throw new UnauthorizedCommitError(
+        `Refine left commit(s) ${unpushed.map(short).join(', ')} unpushed on main; push main, then retry`,
+      );
+    }
+    return head;
+  }
+
+  /**
+   * The commits from `from` to `to`, oldest first, when they are a straight line of commits that
+   * each change only the task's report or a catalog page; otherwise null. An empty commit changes
+   * nothing of the task's, so it is no refine commit.
+   */
+  private async refineCommits(
+    repositoryPath: string,
+    taskFilePath: string,
+    from: string,
+    to: string,
+  ): Promise<string[] | null> {
+    const report = path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/');
+    const { stdout } = await execGit(['rev-list', '--reverse', '--parents', `${from}..${to}`], {
+      cwd: repositoryPath,
+    });
+    const commits: string[] = [];
+    let parent = from;
+    for (const line of stdout.split('\n').filter(Boolean)) {
+      const [sha, ...parents] = line.split(' ');
+      if (parents.length !== 1 || parents[0] !== parent) return null;
+      const { stdout: changed } = await execGit(
+        ['diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', sha],
+        { cwd: repositoryPath },
+      );
+      const files = changed.split('\0').filter(Boolean);
+      if (files.length === 0) return null;
+      if (files.some((file) => file !== report && !isCatalogPage(file))) return null;
+      commits.push(sha);
+      parent = sha;
+    }
+    return parent === to ? commits : null;
+  }
+
   /** Commits this coordinator created and has not yet published, oldest first. */
   private unpublishedCommits(repositoryPath: string): string[] {
     const progress = this.finalizeProgress.get(repositoryPath);
@@ -2941,7 +3029,7 @@ export class DrainCoordinator {
     const foreign = [...dirty].filter((file) => !allowed.has(file));
     if (foreign.length > 0) {
       throw new UnsafeBundleError(
-        `Foreign working-tree changes outside the active task bundle: ${foreign.join(', ')}`,
+        `Foreign working-tree changes outside the active task bundle: ${foreign.join(', ')}. ${CLEAR_WORKING_TREE_ADVICE}`,
       );
     }
     return [...dirty];

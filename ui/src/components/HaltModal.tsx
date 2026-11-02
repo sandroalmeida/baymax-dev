@@ -178,9 +178,11 @@ export function HaltModal({
     Boolean(haltData?.taskId) &&
     (sessionLost || isReplyHalt(haltData?.reason));
 
-  // A new halt never inherits the previous halt's answers, its reply or a half-made approval.
+  // A new halt never inherits the previous halt's answers, its note, its reply or a half-made
+  // approval.
   useEffect(() => {
     setAnswers([]);
+    setResolutionNote('');
     setReplyText('');
     setQuestionAnswers([]);
     setConfirmingApproval(false);
@@ -189,6 +191,8 @@ export function HaltModal({
     (_q, idx) => (answers[idx] ?? '').trim().length > 0,
   ).length;
   const answersComplete = questions.length > 0 && answeredCount === questions.length;
+  // The run reads the report before any phase, so only answers move it on from here.
+  const needsAnswers = haltData?.reason === 'NEEDS_CLARIFICATION';
 
   const effectiveResolving = isResolving || internalResolving;
 
@@ -566,6 +570,13 @@ export function HaltModal({
           </p>
         )}
 
+        {needsAnswers && (
+          <p className="halt-modal-answers-progress" data-testid="halt-modal-retry-hint">
+            Submit Answers writes your answers into the report and resumes. Retry does not send
+            them: it is for a report you edited by hand.
+          </p>
+        )}
+
         {resolveError && (
           <p
             className="halt-modal-resolve-error"
@@ -689,14 +700,16 @@ export function HaltModal({
 
             <button
               type="button"
-              className="baymax-btn baymax-btn--primary"
+              className={`baymax-btn ${needsAnswers ? 'baymax-btn--secondary' : 'baymax-btn--primary'}`}
               data-testid="halt-resolve-retry-btn"
               onClick={() => handleAction('retry')}
               disabled={effectiveResolving}
               title={
-                retryStartsNewSession
-                  ? 'Start the phase again in a new session, without this conversation'
-                  : 'Retry the halted task execution'
+                needsAnswers
+                  ? 'For a report you edited by hand; answers go through Submit Answers'
+                  : retryStartsNewSession
+                    ? 'Start the phase again in a new session, without this conversation'
+                    : 'Retry the halted task execution'
               }
             >
               {retryStartsNewSession ? NEW_SESSION_RETRY_LABEL : 'Retry Task'}

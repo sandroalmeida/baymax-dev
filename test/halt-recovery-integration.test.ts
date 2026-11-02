@@ -936,8 +936,6 @@ describe('durable halt resolution and recovery', () => {
     expect(
       (await resolve(daemon, projectId, { action: 'clarify', answers: [' '] })).statusCode,
     ).toBe(400);
-    expect((await resolve(daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
-    expect((await coordinator.waitForCompletion()).state).toBe('halted');
 
     const answered = await resolve(daemon, projectId, {
       action: 'clarify',
@@ -952,6 +950,39 @@ describe('durable halt resolution and recovery', () => {
     expect(seenAtRefine).toMatch(/<b>Status<\/b> <span class="badge[^"]*">Open</);
     expect(seenAtRefine).toContain('<h2>Clarification</h2>');
     expect(coordinator.getStatus().state).toBe('completed');
+  }, 20_000);
+
+  it('refuses a retry while the report still asks, and takes one once it was edited by hand', async () => {
+    const asking = report('A1', 'Open', '<!-- CLARIFY\n  1. Which database?\n-->');
+    const { root, dbPath } = await repository({ A1: asking });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(
+      dbPath,
+      root,
+      async ({ phase, id, taskFile }) => {
+        await advance(phase, id, taskFile, root);
+        return OK;
+      },
+      events,
+    );
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    await startQueue(daemon, projectId);
+    expect((await coordinator.waitForCompletion()).state).toBe('halted');
+    const halt = daemon.haltSupervisor!.currentHalt;
+    expect(halt?.reason).toBe('NEEDS_CLARIFICATION');
+
+    const refused = await resolve(daemon, projectId, { action: 'retry' });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.message).toContain('Use Submit Answers');
+    // The same halt, so the cockpit keeps what the operator typed.
+    expect(daemon.haltSupervisor!.currentHalt?.timestamp).toBe(halt?.timestamp);
+    expect(coordinator.getStatus().state).toBe('halted');
+    expect(events).toEqual([]);
+
+    await fs.writeFile(path.join(root, 'docs', 'tasks', 'A1.html'), report('A1', 'Open'));
+    expect((await resolve(daemon, projectId, { action: 'retry' })).statusCode).toBe(200);
+    await waitFor(() => events.includes('A1:refine'));
+    await coordinator.waitForCompletion();
   }, 20_000);
 
   it('only accepts clarification answers for a clarification halt', async () => {
@@ -1282,6 +1313,10 @@ describe('durable halt resolution and recovery', () => {
     const foreign = await resolve(daemon, projectId, { action: 'retry' });
     expect(foreign.statusCode).toBe(409);
     expect(foreign.json().error.message).toContain('foreign.txt');
+    // Told what to do, and a commit alone would only be refused next as unpushed.
+    expect(foreign.json().error.message).toContain(
+      'Commit and push these files, or remove them from the working tree, then try again.',
+    );
     await fs.rm(path.join(root, 'foreign.txt'));
 
     const [first, second] = await Promise.all([

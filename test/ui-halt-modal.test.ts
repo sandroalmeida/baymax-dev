@@ -6,6 +6,7 @@ import { HaltModal, formatHaltReasonLabel, HaltModalData } from '../ui/src/compo
 import { App } from '../ui/src/App.js';
 import { submitHaltResolution } from '../ui/src/haltResolution.js';
 import { UNANSWERED_QUESTION, composeQuestionReply } from '../ui/src/replyAvailability.js';
+import { RUN_POLL_INTERVAL_MS } from '../ui/src/serverRunState.js';
 import { waitFor } from '@testing-library/react';
 import {
   IDLE_RUN,
@@ -458,6 +459,116 @@ describe('Halt resolution against the server run (#M6.2·3)', () => {
     );
     expect(html).toContain('data-testid="halt-modal-resolve-error"');
     expect(html).toContain('Resume preflight failed: stray.txt');
+  });
+
+  it('styles the refusal so it reads as one', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const css = await readFile(`${process.cwd()}/ui/src/theme.css`, 'utf8');
+    const rule = /\.halt-modal-resolve-error \{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('background-color: var(--bad-bg)');
+    expect(rule).toContain('border: 1px solid var(--bad)');
+    expect(rule).toContain('overflow-y: auto');
+  });
+
+  it('steers a clarification halt to Submit Answers, away from Retry', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, { isOpen: true, haltData: clarification }),
+    );
+    expect(html).toContain('data-testid="halt-modal-retry-hint"');
+    expect(html).toContain('Retry does not send');
+    expect(html).toMatch(
+      /<button[^>]*class="baymax-btn baymax-btn--secondary"[^>]*data-testid="halt-resolve-retry-btn"/,
+    );
+    expect(html).toMatch(
+      /<button[^>]*class="baymax-btn baymax-btn--primary"[^>]*data-testid="halt-resolve-clarify-btn"/,
+    );
+  });
+
+  it('leaves Retry the primary action on any other halt', () => {
+    const html = renderToString(
+      React.createElement(HaltModal, {
+        isOpen: true,
+        haltData: { reason: 'HARNESS_EXECUTION_FAILED', message: 'boom' },
+      }),
+    );
+    expect(html).not.toContain('halt-modal-retry-hint');
+    expect(html).toMatch(
+      /<button[^>]*class="baymax-btn baymax-btn--primary"[^>]*data-testid="halt-resolve-retry-btn"/,
+    );
+  });
+
+  describe('a halt that ends, or a retry that is refused, through the cockpit', () => {
+    const halt = { ...clarification, timestamp: '2026-11-02T10:00:00.000Z' };
+    const haltedRun = { ...IDLE_RUN, runId: 'r1', state: 'halted' as const, projectId: 'p1' };
+    const start = async () => {
+      const daemon = installFakeDaemon({
+        projects: [{ id: 'p1', name: 'one', path: '/repo/one', isActive: true }],
+        activeProjectId: 'p1',
+        items: stagedItems(1),
+        run: haltedRun,
+        halt,
+      });
+      const view = await renderLiveApp(daemon, { initialTab: 'cockpit' });
+      const dialog = view.getByTestId('halt-modal-dialog');
+      await waitFor(() => expect(dialog.hasAttribute('open')).toBe(true));
+      return { daemon, view, dialog };
+    };
+    const type = async (view: Awaited<ReturnType<typeof start>>['view'], text: string) => {
+      const { fireEvent } = await import('@testing-library/react');
+      const field = view.getByTestId('halt-modal-answer-0') as HTMLTextAreaElement;
+      fireEvent.change(field, { target: { value: text } });
+      return field;
+    };
+    const POLL = { timeout: RUN_POLL_INTERVAL_MS * 3 };
+
+    it('closes the dialog when the run leaves halted, without any action in it', async () => {
+      const { daemon, dialog } = await start();
+      daemon.run = { ...haltedRun, state: 'running' };
+      daemon.halt = null;
+      await waitFor(() => expect(dialog.hasAttribute('open')).toBe(false), POLL);
+    }, 15_000);
+
+    it('keeps the dialog and the typed answer while the same halt holds', async () => {
+      const { daemon, view, dialog } = await start();
+      const field = await type(view, 'SQLite');
+      const before = daemon.calls.filter((call) => call === 'GET /api/runs').length;
+      await waitFor(
+        () =>
+          expect(daemon.calls.filter((call) => call === 'GET /api/runs').length).toBeGreaterThan(
+            before,
+          ),
+        POLL,
+      );
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(field.value).toBe('SQLite');
+    }, 15_000);
+
+    it('keeps the typed answer when the daemon refuses a retry of the open halt', async () => {
+      const { fireEvent } = await import('@testing-library/react');
+      const { daemon, view, dialog } = await start();
+      daemon.resolve = { refuse: 'The report still needs clarification' };
+      const field = await type(view, 'SQLite');
+      fireEvent.click(view.getByTestId('halt-resolve-retry-btn'));
+
+      await view.findByTestId('halt-modal-resolve-error');
+      await waitFor(() =>
+        expect(view.getByTestId('halt-resolve-retry-btn').hasAttribute('disabled')).toBe(false),
+      );
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(field.value).toBe('SQLite');
+    });
+
+    it('closes at once when a resolution finds the halt already over', async () => {
+      const { fireEvent } = await import('@testing-library/react');
+      const { daemon, view, dialog } = await start();
+      daemon.resolve = { refuse: 'No halted queue run to resolve' };
+      daemon.run = { ...haltedRun, state: 'completed' };
+      daemon.halt = null;
+      fireEvent.click(view.getByTestId('halt-resolve-retry-btn'));
+
+      await waitFor(() => expect(dialog.hasAttribute('open')).toBe(false));
+      expect(view.queryByTestId('halt-modal-resolve-error')).toBeNull();
+    });
   });
 
   it('reports a refused resolution as not ok with the server message', async () => {

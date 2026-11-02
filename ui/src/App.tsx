@@ -562,6 +562,9 @@ export function App({
         }
       } else if (run.state !== 'halted') {
         setHaltReason(null);
+        // The halt is over, however it ended: nothing is left for the dialog to resolve.
+        setIsHaltModalOpen(false);
+        setHaltResolveError(null);
       }
     },
     [stagedTasks, queueControlManager],
@@ -601,8 +604,9 @@ export function App({
   // Any run still moving keeps the refresh going, so every chip stays current.
   const serverRunning =
     serverRun?.state === 'running' || runsUnderWay.some((entry) => entry.run.state === 'running');
+  // A halt is followed too: it can end from another tab or the run details page.
   React.useEffect(() => {
-    if (queueState !== 'running' && !serverRunning) return;
+    if (queueState !== 'running' && queueState !== 'halted' && !serverRunning) return;
     const controller = new AbortController();
     const timer = setInterval(() => void refreshRunState(controller.signal), RUN_POLL_INTERVAL_MS);
     return () => {
@@ -1038,9 +1042,10 @@ export function App({
     setHaltResolveError(null);
     const outcome = await resolveHalt(action, note, answers, reply);
     if (!outcome.ok) {
-      // A refused resolution keeps the halt open with its reason.
+      // A refused resolution keeps the halt open with its reason, unless the halt has ended.
       setHaltResolveError(outcome.message);
       setIsResolvingHalt(false);
+      await refreshRunState();
       return false;
     }
     return true;

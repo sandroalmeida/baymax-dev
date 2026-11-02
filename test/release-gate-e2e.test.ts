@@ -98,6 +98,8 @@ describe('release gate: a disposable end-to-end drain', () => {
         report?: unknown;
         keepBadge?: boolean;
         commit?: boolean;
+        push?: boolean;
+        writes?: Record<string, string>;
         badge?: string;
         clarify?: string[];
         exitAfter?: number;
@@ -658,13 +660,84 @@ describe('release gate: a disposable end-to-end drain', () => {
     expect(records[2]!.report).toBeNull();
   }, 60_000);
 
+  it('goes on past a refine that published its report and catalog, as its skill tells it to', async () => {
+    const { root, remote, dbPath } = await world({
+      reviews: [95],
+      outcomes: {
+        refine: {
+          commit: true,
+          push: true,
+          writes: { 'docs/tasks/index.html': '<html>Refined catalog</html>' },
+        },
+      },
+    });
+    const instance = await daemon(dbPath);
+    const projectId = await stage(instance, root);
+    expect((await start(instance, projectId)).statusCode).toBe(202);
+
+    expect(await settled(instance, projectId)).toMatchObject({
+      state: 'completed',
+      haltReason: null,
+    });
+    // No retry was needed: refine ran once, and its commit sits under the task's on origin.
+    const records = await recordsOf(instance, projectId);
+    expect(records.filter((record) => record.phase === 'refine')).toHaveLength(1);
+    expect(git(remote, ['log', '--format=%s', 'main']).split('\n')).toContain('by the agent');
+  }, 60_000);
+
+  it('halts on a refine commit left unpushed, names it, and a push and a retry go on', async () => {
+    const { root, dbPath } = await world({
+      reviews: [95],
+      outcomes: { refine: { commit: true } },
+    });
+    const instance = await daemon(dbPath);
+    const projectId = await stage(instance, root);
+    expect((await start(instance, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+
+    const sha = git(root, ['rev-parse', '--short', 'HEAD']);
+    const halted = await execution(instance, projectId);
+    expect(halted.haltReason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+    expect(halted.message).toContain(`Refine left commit(s) ${sha} unpushed`);
+
+    git(root, ['push', '-q', 'origin', 'main']);
+    const retried = await instance.app.inject({
+      method: 'POST',
+      url: `/api/projects/${projectId}/run/resolve`,
+      payload: { action: 'retry', taskId: 'E2E·1' },
+    });
+    expect(retried.statusCode).toBe(200);
+    expect(await settled(instance, projectId)).toMatchObject({ state: 'completed' });
+  }, 60_000);
+
+  it('still halts on a pushed refine commit that changed more than the report', async () => {
+    const { root, dbPath } = await world({
+      reviews: [95],
+      outcomes: {
+        refine: { commit: true, push: true, writes: { 'src/stray.txt': 'not the report' } },
+      },
+    });
+    const instance = await daemon(dbPath);
+    const projectId = await stage(instance, root);
+    expect((await start(instance, projectId)).statusCode).toBe(202);
+    await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+
+    const halted = await execution(instance, projectId);
+    expect(halted.haltReason).toBe('UNAUTHORIZED_COMMITS_DETECTED');
+    expect(halted.message).toContain('HEAD moved outside the active task');
+  }, 60_000);
+
   it('puts the agent’s summary on a halt raised after the phase, when the agent committed', async () => {
     const summary = 'Refined the report and committed it.';
     // Refine has no commit check of its own: the coordinator finds HEAD moved after the phase.
     const { root, dbPath } = await world({
       reviews: [95],
       outcomes: {
-        refine: { report: { outcome: 'completed', summary, questions: [] }, commit: true },
+        refine: {
+          report: { outcome: 'completed', summary, questions: [] },
+          commit: true,
+          writes: { 'src/stray.txt': 'not the report' },
+        },
       },
     });
     const instance = await daemon(dbPath);
@@ -693,7 +766,9 @@ describe('release gate: a disposable end-to-end drain', () => {
       // NEEDS_OWNER_DECISION: the commit must still be the reason, with what the agent said.
       const { root, dbPath } = await world({
         reviews: [95],
-        outcomes: { [phase]: { report: ASKS, commit: true } },
+        outcomes: {
+          [phase]: { report: ASKS, commit: true, writes: { 'src/stray.txt': 'not the report' } },
+        },
       });
       const instance = await daemon(dbPath);
       const projectId = await stage(instance, root);
@@ -1523,7 +1598,13 @@ describe('release gate: a disposable end-to-end drain', () => {
 
       const committed = await world({
         reviews: [95],
-        outcomes: { refine: { report: COMPLETED('Done.'), commit: true } },
+        outcomes: {
+          refine: {
+            report: COMPLETED('Done.'),
+            commit: true,
+            writes: { 'src/stray.txt': 'not the report' },
+          },
+        },
       });
       const second = await daemon(committed.dbPath);
       const committedId = await stage(second, committed.root);

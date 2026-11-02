@@ -28,6 +28,7 @@ export const REPLYABLE_HALT_REASONS: readonly string[] = [
   'INVALID_OUTCOME_REPORT',
   'STATUS_UNCHANGED',
   'HARNESS_EXECUTION_FAILED',
+  'BUDGET_LIMIT_REACHED',
   'BLOCKED_SELF_CHECK',
   'INTERRUPTED_IMPLEMENTATION',
   'UNEXPECTED_STATUS',
@@ -85,6 +86,7 @@ export async function runReplyPhase(options: ReplyPhaseOptions): Promise<ReplyPh
     sandbox: options.stageConfig?.sandbox,
     ...request.options,
     resumeSessionId: options.sessionId,
+    maxBudgetUsd: options.maxBudgetUsd,
   };
 
   const before = await stateMachine.evaluateFile(options.taskFilePath);

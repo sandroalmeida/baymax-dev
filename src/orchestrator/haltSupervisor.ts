@@ -281,6 +281,10 @@ export class HaltSupervisor extends EventEmitter {
         message = `Halt resolved via retry${taskId ? ` for task ${taskId}` : ''}.${options.note ? ` Note: ${options.note}` : ''}`;
         frameType = 'task:resumed';
         break;
+      case 'add_budget':
+        message = `Budget limit raised${taskId ? ` for task ${taskId}` : ''}.`;
+        frameType = 'task:resumed';
+        break;
       case 'skip':
         message = `Halt resolved via skip${taskId ? ` for task ${taskId}` : ''}.${options.note ? ` Note: ${options.note}` : ''}`;
         frameType = 'task:skipped';

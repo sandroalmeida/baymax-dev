@@ -1337,4 +1337,74 @@ describe('The retry note and the clarification answers (#M8.4·3)', () => {
     expect(onResolve).toHaveBeenCalledWith('clarify', undefined, ['The executions table.', 'Yes.']);
     view.unmount();
   });
+
+  describe('budget limit halt', () => {
+    const budgetHalt: HaltModalData = {
+      taskId: 'M15·02',
+      reason: 'BUDGET_LIMIT_REACHED',
+      message: 'The claude run stopped at its budget limit.',
+      budget: { limitUsd: 10, taskSpentUsd: 12.0279 },
+    };
+
+    it('offers only adding the limit and stopping, with the spend of all the runs', async () => {
+      const { render, fireEvent } = await import('@testing-library/react');
+      const onResolve = vi.fn().mockResolvedValue(true);
+      const view = render(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          onResolve,
+          haltData: budgetHalt,
+          reply: { available: true, executionId: 'e1' },
+        }),
+      );
+      expect(view.getByTestId('halt-modal-budget-spent').textContent).toContain(
+        'used its $10 limit. The task has spent $12.03 across all its runs.',
+      );
+      expect(view.getByTestId('halt-modal-budget').textContent).toContain('uncommitted');
+      for (const hidden of [
+        'halt-resolve-retry-btn',
+        'halt-resolve-skip-btn',
+        'halt-resolve-abort-btn',
+        'halt-resolve-reply-btn',
+        'halt-modal-reply-input',
+        'halt-modal-note-input',
+      ]) {
+        expect(view.queryByTestId(hidden)).toBeNull();
+      }
+
+      const add = view.getByTestId('halt-budget-add-btn');
+      expect(add.textContent).toBe("Add $10 to this task's limit");
+      fireEvent.click(add);
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      expect(onResolve.mock.calls[0]![0]).toBe('add_budget');
+      view.unmount();
+    });
+
+    it('stops the run from the same dialog', async () => {
+      const { render, fireEvent } = await import('@testing-library/react');
+      const onResolve = vi.fn().mockResolvedValue(true);
+      const view = render(
+        React.createElement(HaltModal, { isOpen: true, onResolve, haltData: budgetHalt }),
+      );
+      fireEvent.click(view.getByTestId('halt-budget-stop-btn'));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      expect(onResolve.mock.calls[0]![0]).toBe('abort');
+      view.unmount();
+    });
+
+    it('keeps the usual actions on a halt with no budget', () => {
+      const html = renderToString(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: { reason: 'HARNESS_EXECUTION_FAILED', message: 'It failed.' },
+        }),
+      );
+      expect(html).toContain('halt-resolve-retry-btn');
+      expect(html).not.toContain('halt-budget-add-btn');
+    });
+
+    it('names the reason', () => {
+      expect(formatHaltReasonLabel('BUDGET_LIMIT_REACHED')).toBe('Budget Limit Reached');
+    });
+  });
 });

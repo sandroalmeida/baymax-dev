@@ -6,6 +6,7 @@ import { HomeLabSlots, SlotWaitCancelledError } from '../src/orchestrator/homeLa
 import {
   USAGE_LIMIT_PATTERNS,
   failedExitHalt,
+  isBudgetLimitHalt,
   usageLimitText,
 } from '../src/orchestrator/usageLimit.js';
 import { buildApp } from '../src/server/app.js';
@@ -84,6 +85,21 @@ describe('HomeLabSlots (M10.3·5)', () => {
 });
 
 describe('usage-limit classification (M10.3·5)', () => {
+  it('halts on the budget limit, not as a failed run, and knows the older halt for one', () => {
+    expect(failedExitHalt('run ended with error_max_budget_usd', 'claude', 'failed')).toEqual({
+      haltReason: 'BUDGET_LIMIT_REACHED',
+      error: 'The claude run stopped at its budget limit.',
+    });
+    expect(isBudgetLimitHalt('BUDGET_LIMIT_REACHED')).toBe(true);
+    expect(
+      isBudgetLimitHalt(
+        'HARNESS_EXECUTION_FAILED',
+        'Harness process failed with exit code 1: run ended with error_max_budget_usd',
+      ),
+    ).toBe(true);
+    expect(isBudgetLimitHalt('HARNESS_EXECUTION_FAILED', 'exit code 1')).toBe(false);
+  });
+
   it('finds the first line that names a usage limit', () => {
     expect(usageLimitText('starting\nClaude AI usage limit reached|1760000000\nbye')).toBe(
       'Claude AI usage limit reached|1760000000',

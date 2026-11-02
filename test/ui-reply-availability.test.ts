@@ -25,7 +25,7 @@ describe('whether a halt can be answered with a reply (M8.4·2)', () => {
   describe('the UI’s copies of the daemon’s rules', () => {
     it('lists the same halt reasons as the daemon', () => {
       expect([...REPLY_HALT_REASONS]).toEqual([...REPLYABLE_HALT_REASONS]);
-      expect(REPLY_HALT_REASONS.length).toBe(8);
+      expect(REPLY_HALT_REASONS.length).toBe(9);
       for (const reason of REPLYABLE_HALT_REASONS) expect(isReplyHalt(reason)).toBe(true);
     });
 

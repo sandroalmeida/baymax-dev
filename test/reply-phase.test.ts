@@ -386,6 +386,7 @@ describe('the halts a reply may answer', () => {
         'AGENT_HALTED',
         'INVALID_OUTCOME_REPORT',
         'BLOCKED_SELF_CHECK',
+        'BUDGET_LIMIT_REACHED',
         'HARNESS_EXECUTION_FAILED',
         'INTERRUPTED_IMPLEMENTATION',
         'NEEDS_OWNER_DECISION',

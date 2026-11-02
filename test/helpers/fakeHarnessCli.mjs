@@ -17,6 +17,7 @@
 // sets that status and does nothing else, `clarify` writes those questions into the report as a
 // `<!-- CLARIFY -->` block and sets the status `Needs clarification`, as refine-report does when it
 // must ask (a `badge` beside it sets the status in its place), `exitAfter` ends the run with that code after its disk effects, and
+// `budgetStop` ends it as the Claude CLI does at `--max-budget-usd`, with its result and exit 1,
 // `commit` commits whatever the phase changed, which no agent is allowed to do outside a refine's
 // report and catalog, `writes` adds those files (path to content) to it, and `push` pushes it. A
 // phase with no entry does its disk effects and, when it was given a schema, reports `completed`.
@@ -381,9 +382,9 @@ if (cli === 'codex') {
 } else {
   emit({
     type: 'result',
-    subtype: 'success',
-    is_error: false,
-    result: 'done',
+    subtype: scripted.budgetStop ? 'error_max_budget_usd' : 'success',
+    is_error: scripted.budgetStop === true,
+    ...(scripted.budgetStop ? {} : { result: 'done' }),
     ...(typeof scripted.reportedCostUsd === 'number'
       ? { total_cost_usd: scripted.reportedCostUsd }
       : {}),
@@ -397,3 +398,5 @@ if (cli === 'codex') {
     },
   });
 }
+
+if (scripted.budgetStop) process.exit(1);

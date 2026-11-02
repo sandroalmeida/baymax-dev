@@ -7,6 +7,7 @@ export type HaltReason =
   | 'REWORK_CAP_EXCEEDED'
   | 'BLOCKED_SELF_CHECK'
   | 'INTERRUPTED_IMPLEMENTATION'
+  | 'BUDGET_LIMIT_REACHED'
   | 'NEEDS_CLARIFICATION'
   | 'UNEXPECTED_STATUS'
   | 'MISSING_TASK_FILE'
@@ -130,6 +131,8 @@ export interface ReplyPhaseOptions {
   adapter: import('../supervisor/types.js').HarnessAdapter;
   /** The operator's reply: the session's next message. */
   message: string;
+  /** The budget of this turn, when the operator raised it. */
+  maxBudgetUsd?: number;
   /** The session the reply continues. There is no reply without one. */
   sessionId: string;
   timeoutMs?: number;
@@ -369,7 +372,8 @@ export interface HaltSupervisorOptions {
   };
 }
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply';
+export type HaltResolutionAction =
+  'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply' | 'add_budget';
 
 export interface HaltResolutionOptions {
   action: HaltResolutionAction;

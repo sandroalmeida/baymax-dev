@@ -3,6 +3,7 @@ import { PipelineStore } from '../src/db/pipelines.js';
 import { ExecutionStore } from '../src/db/executions.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import Database from 'better-sqlite3';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -901,6 +902,14 @@ describe('release gate: a disposable end-to-end drain', () => {
     };
     const slashCalls = async (controlDir: string, command: string) =>
       (await calls(controlDir)).filter((call) => call.at(-1)!.startsWith(command)).length;
+    const blockOnSelfCheck = async (root: string) => {
+      const file = path.join(root, 'docs', 'tasks', REPORT);
+      const report = await fs.readFile(file, 'utf8');
+      await fs.writeFile(
+        file,
+        report.replace('<body>', '<body><div class="callout"><b>Blocked on self-check</b></div>'),
+      );
+    };
 
     it('keeps API replies on their original billing connection and charges only the resumed cost delta', async () => {
       const made = await world({
@@ -1273,7 +1282,7 @@ describe('release gate: a disposable end-to-end drain', () => {
 
     it('never replies to the session that answered in place of the agent’s, also after a retry', async () => {
       // Implement moves the badge to In progress, as its skill does first, and then asks.
-      const { controlDir, instance, projectId, asked } = await haltedAsking('implement', {
+      const { root, controlDir, instance, projectId, asked } = await haltedAsking('implement', {
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
         replies: [{ session: 'someone-elses-session' }],
       });
@@ -1284,8 +1293,9 @@ describe('release gate: a disposable end-to-end drain', () => {
       const [lost] = await recordsOf(instance, projectId);
       expect(lost).toMatchObject({ continuesExecutionId: asked.id, sessionId: null });
 
-      // A retry cannot dispatch from In progress with no review round: it halts on the badge,
+      // A retry cannot dispatch from a report blocked on its self-check: it halts on the report,
       // and that halt is one a reply may answer.
+      await blockOnSelfCheck(root);
       const retried = await instance.app.inject({
         method: 'POST',
         url: `/api/projects/${projectId}/run/resolve`,
@@ -1293,8 +1303,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       });
       expect(retried.statusCode).toBe(200);
       await waitFor(
-        async () =>
-          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () => (await execution(instance, projectId)).haltReason === 'BLOCKED_SELF_CHECK',
       );
       const spawned = (await calls(controlDir)).length;
 
@@ -1303,15 +1312,16 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(refused.json().error.message).toContain('was answered by another session');
       expect((await calls(controlDir)).length).toBe(spawned);
       expect(JSON.stringify(await calls(controlDir))).not.toContain('someone-elses-session');
-      expect((await execution(instance, projectId)).haltReason).toBe('INTERRUPTED_IMPLEMENTATION');
+      expect((await execution(instance, projectId)).haltReason).toBe('BLOCKED_SELF_CHECK');
     }, 60_000);
 
     it('answers a halt read from the report in the session of the last agent that worked on the task', async () => {
-      const { controlDir, instance, asked, projectId } = await haltedAsking('implement', {
+      const { root, controlDir, instance, asked, projectId } = await haltedAsking('implement', {
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
       });
-      // A retry cannot dispatch from In progress with no review round: the run halts on the badge
-      // before it starts anything, so this halt is on no execution's record.
+      // A retry cannot dispatch from a report blocked on its self-check: the run halts on the
+      // report before it starts anything, so this halt is on no execution's record.
+      await blockOnSelfCheck(root);
       const retried = await instance.app.inject({
         method: 'POST',
         url: `/api/projects/${projectId}/run/resolve`,
@@ -1319,8 +1329,7 @@ describe('release gate: a disposable end-to-end drain', () => {
       });
       expect(retried.statusCode).toBe(200);
       await waitFor(
-        async () =>
-          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () => (await execution(instance, projectId)).haltReason === 'BLOCKED_SELF_CHECK',
       );
 
       expect((await reply(instance, projectId, 'Yes, add the column.')).statusCode).toBe(200);
@@ -2247,6 +2256,210 @@ describe('release gate: a disposable end-to-end drain', () => {
       expect(asked!.sessionId).toBeTruthy();
       return { ...made, asked: asked! };
     };
+    const ASKS_IN_REPORT = '\n<!-- CLARIFY\n  1. Which store?\n-->\n';
+    /** A run whose implement stage bills through an API connection with a limit of $0.50. */
+    const haltedOnApi = async (control: Parameters<typeof world>[0]) => {
+      const made = await world(control);
+      const credentialFile = path.join(directory, 'api-key');
+      const configPath = path.join(directory, 'connections.json');
+      await fs.writeFile(credentialFile, 'sk-ant-private-api-fixture', { mode: 0o600 });
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          connections: [
+            {
+              id: 'api',
+              name: 'API fixture',
+              billingMode: 'api',
+              credentialFile,
+              workspaceId: 'wrkspc_fixture',
+              maxBudgetUsd: 0.5,
+            },
+          ],
+        }),
+      );
+      const options = {
+        modelDiscovery: {
+          claude: {
+            configPath,
+            dataDir: path.join(directory, 'data'),
+            homeDir: path.join(directory, 'agents-home'),
+          },
+        },
+      };
+      const instance = await daemon(made.dbPath, options);
+      const db = instance.app.db!.getDatabase();
+      const pipelines = new PipelineStore(db);
+      const pipeline = pipelines.getDefaultPipeline()!;
+      pipelines.updatePipeline(pipeline.id, {
+        implement: {
+          ...pipeline.refine,
+          skill: pipeline.implement.skill,
+          parameters: { connection: 'api' },
+        },
+      });
+      const projectId = await stage(instance, made.root);
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'halted');
+      return { ...made, instance, projectId, db, options };
+    };
+    const currentHalt = async (instance: DaemonServerInstance, projectId: string) =>
+      (
+        await instance.app.inject({ method: 'GET', url: `/api/projects/${projectId}/run/halt` })
+      ).json().data.currentHalt;
+    const resolveWith = (instance: DaemonServerInstance, projectId: string, action: string) =>
+      instance.app.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/run/resolve`,
+        payload: { action, taskId: 'E2E·1' },
+      });
+    const STOPS_ON_BUDGET = {
+      outcomes: {
+        implement: {
+          budgetStop: true,
+          badge: 'In progress',
+          report: null,
+          reportedCostUsd: 0.5,
+          writes: { 'src/feature.ts': 'export const feature = 1;\n' },
+        },
+      },
+    };
+
+    it('continues a session stopped on its budget, each added limit on top of its spend', async () => {
+      const { instance, projectId, db } = await haltedOnApi({
+        reviews: [95],
+        ...STOPS_ON_BUDGET,
+        replies: [
+          { budgetStop: true, badge: 'In progress', report: null, reportedCostUsd: 0.9 },
+          { reportedCostUsd: 1.2 },
+        ],
+      });
+      expect((await execution(instance, projectId)).haltReason).toBe('BUDGET_LIMIT_REACHED');
+      expect(await currentHalt(instance, projectId)).toMatchObject({
+        budget: { limitUsd: 0.5, taskSpentUsd: 0.5 },
+      });
+
+      expect((await resolveWith(instance, projectId, 'add_budget')).statusCode).toBe(200);
+      await waitFor(
+        async () => (await currentHalt(instance, projectId))?.budget?.taskSpentUsd === 0.9,
+      );
+      expect((await resolveWith(instance, projectId, 'add_budget')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
+
+      const implementing = new ExecutionStore(db)
+        .list({ projectId })
+        .filter((record) => record.phase === 'implement')
+        .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+      expect(implementing).toHaveLength(3);
+      const budgets = implementing.map(
+        (record) => record.args[record.args.indexOf('--max-budget-usd') + 1],
+      );
+      expect(budgets).toEqual(['0.5', '1', '1.4']);
+      expect(new Set(implementing.map((record) => record.sessionId)).size).toBe(1);
+      // Each run is charged its own part, so the total is the session's own total, once.
+      const charged = implementing.map(
+        (record) => new CostLedgerStore(db).getById(record.id)!.apiCostUsd,
+      );
+      expect(charged.reduce((total, cost) => total + cost, 0)).toBeCloseTo(1.2);
+    }, 60_000);
+
+    it('offers the budget on a halt raised before the budget reason existed', async () => {
+      const { root, dbPath, instance, projectId, options } = await haltedOnApi({
+        reviews: [95],
+        ...STOPS_ON_BUDGET,
+        replies: [{ reportedCostUsd: 0.7 }],
+      });
+      await instance.stop();
+      daemons.splice(daemons.indexOf(instance), 1);
+      const db = new Database(dbPath);
+      const run = db.prepare('SELECT id, halt_json FROM drain_runs').get() as {
+        id: string;
+        halt_json: string;
+      };
+      db.prepare('UPDATE drain_runs SET halt_json = ? WHERE id = ?').run(
+        JSON.stringify({
+          ...JSON.parse(run.halt_json),
+          reason: 'HARNESS_EXECUTION_FAILED',
+          message: 'Harness process failed with exit code 1: run ended with error_max_budget_usd',
+        }),
+        run.id,
+      );
+      db.close();
+
+      const restarted = await daemon(dbPath, options);
+      expect(await currentHalt(restarted, projectId)).toMatchObject({
+        reason: 'HARNESS_EXECUTION_FAILED',
+        budget: { limitUsd: 0.5, taskSpentUsd: 0.5 },
+      });
+      expect((await resolveWith(restarted, projectId, 'add_budget')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(restarted, projectId)).state === 'completed');
+      expect(git(root, ['log', '--name-only', '--format='])).toContain('src/feature.ts');
+    }, 60_000);
+
+    it('refuses to add budget on any other halt', async () => {
+      const { instance, projectId } = await halted({
+        reviews: [95],
+        outcomes: { refine: { report: ASKS, keepBadge: true } },
+      });
+      const refused = await resolveWith(instance, projectId, 'add_budget');
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toContain('budget limit');
+    }, 60_000);
+
+    it('continues a stopped implementation in a new session on a retry, told what is on disk', async () => {
+      const { root, controlDir, instance, projectId } = await halted({
+        reviews: [95],
+        outcomes: {
+          implement: {
+            badge: 'In progress',
+            exitAfter: 1,
+            writes: { 'src/feature.ts': 'export const feature = 1;\n' },
+          },
+        },
+      });
+      expect((await execution(instance, projectId)).haltReason).toBe('HARNESS_EXECUTION_FAILED');
+      await rescript(controlDir, { reviews: [95] });
+      expect((await resolveWith(instance, projectId, 'retry')).statusCode).toBe(200);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
+
+      const prompts = (await calls(controlDir)).map((call) => call.at(-1)!);
+      const continued = prompts.filter((prompt) => prompt.startsWith('/implement-report'))[1]!;
+      expect(continued).toContain('An earlier session stopped before it finished this task');
+      expect(continued).toContain('src/feature.ts');
+      expect(continued).toContain('Do not start over');
+      expect(git(root, ['log', '--name-only', '--format='])).toContain('src/feature.ts');
+    }, 60_000);
+
+    it('picks up a stopped task when the queue starts again, its work still on disk', async () => {
+      const { root, controlDir, instance, projectId } = await haltedOnApi({
+        reviews: [95],
+        ...STOPS_ON_BUDGET,
+      });
+      expect((await resolveWith(instance, projectId, 'abort')).statusCode).toBe(200);
+      expect(await fs.readFile(path.join(root, 'src', 'feature.ts'), 'utf8')).toContain('feature');
+
+      await rescript(controlDir, { reviews: [95] });
+      expect((await start(instance, projectId)).statusCode).toBe(202);
+      await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
+      const prompts = (await calls(controlDir)).map((call) => call.at(-1)!);
+      expect(prompts.filter((prompt) => prompt.startsWith('/implement-report')).at(-1)).toContain(
+        'An earlier session stopped',
+      );
+      expect(git(root, ['log', '--name-only', '--format='])).toContain('src/feature.ts');
+    }, 60_000);
+
+    it("still refuses a start over changes that are not the stopped task's", async () => {
+      const { root, instance, projectId } = await haltedOnApi({
+        reviews: [95],
+        ...STOPS_ON_BUDGET,
+      });
+      expect((await resolveWith(instance, projectId, 'abort')).statusCode).toBe(200);
+      await fs.writeFile(path.join(root, 'unrelated.txt'), 'someone else\n');
+      const refused = await start(instance, projectId);
+      expect(refused.statusCode).toBe(409);
+      expect(JSON.stringify(refused.json())).toContain('unrelated.txt');
+    }, 60_000);
+
     /** A second report, queued behind the first. */
     const OTHER = 'task-e2e-other.html';
     const secondReport = async (root: string) => {
@@ -2383,19 +2596,19 @@ describe('release gate: a disposable end-to-end drain', () => {
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
       });
       const spawned = (await calls(controlDir)).length;
-      // The retry cannot dispatch from In progress with no review round: it halts on the badge.
+      // The retry cannot dispatch while the report asks a question: it halts on the report.
+      const asking = await fs.readFile(reportFile(root), 'utf8');
+      await fs.writeFile(reportFile(root), `${asking}${ASKS_IN_REPORT}`);
       expect((await resolve(instance, projectId, { action: 'retry', note: NOTE })).statusCode).toBe(
         200,
       );
       await waitFor(
-        async () =>
-          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () => (await execution(instance, projectId)).haltReason === 'NEEDS_CLARIFICATION',
       );
       expect((await calls(controlDir)).length).toBe(spawned);
 
-      // The owner puts the badge back, and retries without a note.
-      const report = await fs.readFile(reportFile(root), 'utf8');
-      await fs.writeFile(reportFile(root), report.replace('>In progress<', '>Ready<'));
+      // The owner puts the report back, and retries without a note.
+      await fs.writeFile(reportFile(root), asking.replace('>In progress<', '>Ready<'));
       await rescript(controlDir, { reviews: [95] });
       expect((await resolve(instance, projectId, { action: 'retry' })).statusCode).toBe(200);
       await waitFor(async () => (await execution(instance, projectId)).state === 'completed');
@@ -2408,13 +2621,13 @@ describe('release gate: a disposable end-to-end drain', () => {
         reviews: [95],
         outcomes: { implement: { report: ASKS, badge: 'In progress' } },
       });
-      // The retry halts on the badge before it starts anything, with its note not yet given.
+      // The retry halts on the report before it starts anything, with its note not yet given.
+      await fs.appendFile(reportFile(root), ASKS_IN_REPORT);
       expect((await resolve(instance, projectId, { action: 'retry', note: NOTE })).statusCode).toBe(
         200,
       );
       await waitFor(
-        async () =>
-          (await execution(instance, projectId)).haltReason === 'INTERRUPTED_IMPLEMENTATION',
+        async () => (await execution(instance, projectId)).haltReason === 'NEEDS_CLARIFICATION',
       );
       // The owner ends the run, discards the bundle and starts the queue again.
       expect((await resolve(instance, projectId, { action: 'abort' })).statusCode).toBe(200);

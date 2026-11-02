@@ -23,7 +23,9 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
     if ('refusal' in found)
       return reply.status(found.refusal.statusCode).send({ error: found.refusal });
     const haltSup = found.coordinator.haltSupervisor;
-    const currentHalt = haltSup.currentHalt ?? null;
+    const halt = haltSup.currentHalt ?? null;
+    const budget = halt ? found.coordinator.budgetOfHalt(halt) : null;
+    const currentHalt = halt && budget ? { ...halt, budget } : halt;
     return reply.status(200).send({
       data: {
         isHalted: haltSup.isHalted,
@@ -65,6 +67,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         'clarify',
         'approve',
         'reply',
+        'add_budget',
       ];
       if (
         !action ||
@@ -75,7 +78,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
           error: {
             code: 'BAD_REQUEST',
             message:
-              "Invalid resolution action. Must be 'retry', 'skip', 'abort', 'clarify', 'approve', or 'reply'.",
+              "Invalid resolution action. Must be 'retry', 'skip', 'abort', 'clarify', 'approve', 'reply', or 'add_budget'.",
             statusCode: 400,
           },
         });

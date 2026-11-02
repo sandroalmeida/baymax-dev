@@ -69,7 +69,7 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       phase: 'implement',
       files: ['docs/tasks/index.html', 'src/a.ts'],
     });
-    // A repeat keeps the first record; other runs and items stay apart.
+    // A repeat keeps the first record; other items stay apart.
     store.recordChangedFiles({
       executionId: 'e2',
       runId: 'run-1',
@@ -92,11 +92,13 @@ describe('Execution records store and migration 011 (M8.1·1)', () => {
       files: ['src/other-item.ts'],
     });
 
-    expect(Object.fromEntries(store.changedFilesOfQueueItem('run-1', 'q1'))).toEqual({
+    // Every run of the item counts: a stopped task is picked up in the next run.
+    expect(Object.fromEntries(store.changedFilesOfQueueItem('q1'))).toEqual({
       'docs/tasks/index.html': ['refine', 'implement'],
       'src/a.ts': ['implement'],
+      'src/other-run.ts': ['refine'],
     });
-    expect(store.changedFilesOfQueueItem('run-9', 'q1').size).toBe(0);
+    expect(store.changedFilesOfQueueItem('q9').size).toBe(0);
   });
 
   it('creates the executions table on up and drops only it on down', () => {

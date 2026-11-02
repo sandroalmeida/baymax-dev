@@ -47,7 +47,8 @@ import {
   type CheckedPipeline,
   type ReadOnlyStage,
 } from './writeModeCheck.js';
-import { recordExecutionCost } from '../cost/ledger.js';
+import { recordExecutionCost, roundCost } from '../cost/ledger.js';
+import { CostLedgerStore } from '../db/costLedger.js';
 import { estimateTokenUsage, parseTokenUsage, tokenUsageFromEvents } from '../cost/tokenParser.js';
 import { ProcessSupervisor } from '../supervisor/supervisor.js';
 import {
@@ -60,6 +61,7 @@ import { runImplementationPhase } from './phases/implement.js';
 import { runReviewPhase } from './phases/review.js';
 import { runReworkPhase } from './phases/rework.js';
 import { isReplyableHalt, runReplyPhase } from './phases/reply.js';
+import { isBudgetLimitHalt } from './usageLimit.js';
 import { runFinalizeVerification } from './phases/finalize.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
 import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
@@ -251,6 +253,14 @@ interface ContinuedSession {
 interface PendingReply extends ContinuedSession {
   taskId: string;
   text: string;
+  /** The budget for this turn, when the operator raised it. It replaces the connection's. */
+  maxBudgetUsd?: number;
+}
+
+/** What a halt on the budget limit shows: the limit, and the task's spend over all its runs. */
+export interface HaltBudget {
+  limitUsd: number;
+  taskSpentUsd: number;
 }
 
 /** A retry's note, held until the run starts the next harness phase of the task it was given for. */
@@ -934,7 +944,9 @@ export class DrainCoordinator {
       const reply =
         input.action === 'reply'
           ? await this.prepareReply(input, item ?? null, repositoryPath, items)
-          : null;
+          : input.action === 'add_budget'
+            ? await this.prepareBudgetContinuation(item ?? null, repositoryPath, items)
+            : null;
       // Decided before anything is written. Either way the clarify is applied: where the refine
       // session that asked cannot be continued, the task goes on in a new one, as it always did.
       const clarification =
@@ -1074,6 +1086,79 @@ export class DrainCoordinator {
     } finally {
       this.resolving = false;
     }
+  }
+
+  /**
+   * The halt's budget, or null for any other halt and for a run with no limit. Spend comes from
+   * the ledger, which holds each run's own part, so it counts every run of the task once.
+   */
+  budgetOfHalt(halt: HaltEventPayload): HaltBudget | null {
+    if (!isBudgetLimitHalt(halt.reason, halt.message) || !halt.executionId) return null;
+    const db = this.options.db.getDatabase();
+    const execution = new ExecutionStore(db).get(halt.executionId);
+    const limitUsd = execution?.connection?.maxBudgetUsd;
+    if (!execution || !limitUsd) return null;
+    const taskSpentUsd = new CostLedgerStore(db)
+      .getByTaskFile(execution.taskFile)
+      .filter((entry) => entry.projectId === execution.projectId)
+      .reduce((total, entry) => total + entry.totalCostUsd, 0);
+    return { limitUsd, taskSpentUsd: roundCost(taskSpentUsd) };
+  }
+
+  /**
+   * The next turn of the session that stopped on its budget. The CLI counts a session's earlier
+   * spend against the budget of a resumed turn, so the turn gets that spend plus one more limit.
+   * Null when that session cannot be continued: the run then goes on from the report, and an
+   * implementation in progress continues in a new session.
+   */
+  private async prepareBudgetContinuation(
+    item: QueueItemRecord | null,
+    repositoryPath: string,
+    items: QueueItemRecord[],
+  ): Promise<PendingReply | null> {
+    const budget = this.haltEvent ? this.budgetOfHalt(this.haltEvent) : null;
+    if (!budget || !item) {
+      throw new DrainResolveError('Only a halt on the budget limit can have its limit raised', 409);
+    }
+    try {
+      const session = await this.sessionToContinue(item, repositoryPath, items);
+      const spent = session.continued.reportedCostUsd ?? budget.limitUsd;
+      return {
+        taskId: item.id,
+        text: `Your budget limit was raised by $${budget.limitUsd}. Continue where you stopped and finish the task. Do not redo work that is already done.`,
+        ...session,
+        maxBudgetUsd: Math.ceil((spent + budget.limitUsd) * 100) / 100,
+      };
+    } catch (error) {
+      if (error instanceof SessionUnavailableError) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * What a report left In progress with no review means: an implementation stopped before it
+   * finished. Its report goes back to Ready, the status implementing starts from, and the new
+   * session is told what is already on disk.
+   */
+  private async continueImplementation(item: QueueItemRecord, taskFilePath: string): Promise<void> {
+    await fs.writeFile(
+      taskFilePath,
+      updateStatusBadge(await fs.readFile(taskFilePath, 'utf8'), 'Ready'),
+      'utf8',
+    );
+    const files = [...this.changedFilesOfTask(item).keys()];
+    const continuing = [
+      'An earlier session stopped before it finished this task.',
+      files.length
+        ? `The uncommitted changes in the working tree are that session's work on this same task, not another task in flight: ${files.join(', ')}.`
+        : 'It recorded no changed files, so check the working tree for anything it left.',
+      'Read those changes and the report, keep what is done, and continue from there. Do not start over or redo finished work.',
+    ].join(' ');
+    const operator = this.pendingNote?.taskId === item.id ? this.pendingNote.text : undefined;
+    this.pendingNote = {
+      taskId: item.id,
+      text: operator ? `${continuing}\n\n${operator}` : continuing,
+    };
   }
 
   /**
@@ -1431,7 +1516,7 @@ export class DrainCoordinator {
       try {
         repositoryPath = await fs.realpath(project.path);
         if (repositoryPath !== project.path) throw new Error('Registered project path has changed');
-        await assertSafeGit(repositoryPath, true);
+        await assertSafeGit(repositoryPath, false);
         await this.assertRemoteState(repositoryPath, true);
         let unfinished = this.unpublishedCommits(repositoryPath).length;
         const pending: QueueItemRecord[] = [];
@@ -1442,6 +1527,7 @@ export class DrainCoordinator {
             pending.push(item);
           }
         }
+        await this.assertTreeFitsStart(repositoryPath, pending[0]);
         if (unfinished === 0) throw new Error('Queue has no unfinished tasks');
         // Only pipelines that will run a phase: a finished item's harness is never invoked.
         await this.assertHarnessesCompatible(pending);
@@ -1674,10 +1760,16 @@ export class DrainCoordinator {
           );
           return;
         }
-        const decision = await machine.evaluateFile(taskFilePath);
+        let decision = await machine.evaluateFile(taskFilePath);
         // A reply continues the halted phase's own session: the phase is the one that halted,
         // not the one the badge would start, and the halt the badge still shows is not raised again.
         const reply = this.pendingReply?.taskId === item.id ? this.pendingReply : null;
+        if (decision.action === 'halt' && decision.reason === 'INTERRUPTED_IMPLEMENTATION') {
+          if (!reply) {
+            await this.continueImplementation(item, taskFilePath);
+            decision = await machine.evaluateFile(taskFilePath);
+          }
+        }
         // A retry's note is for this task alone, and for the first harness phase it starts.
         const note = this.pendingNote?.taskId === item.id ? this.pendingNote.text : undefined;
         if (decision.action === 'halt' && !reply) {
@@ -2011,6 +2103,7 @@ export class DrainCoordinator {
           phase,
           message: reply.text,
           sessionId: reply.continued.sessionId,
+          maxBudgetUsd: reply.maxBudgetUsd,
         });
       }
       const started = { ...options, operatorNote, skill: stageSkill(phase, stageConfig) };
@@ -3035,13 +3128,37 @@ export class DrainCoordinator {
     return [...dirty];
   }
 
-  /** The paths this run's executions of the item changed, each with the phases that did. */
+  /**
+   * A start needs a clean tree, except for the work of a task stopped earlier. The run takes the
+   * queue from the top, so only the first unfinished task's own changes may stay.
+   */
+  private async assertTreeFitsStart(
+    repositoryPath: string,
+    first: QueueItemRecord | undefined,
+  ): Promise<void> {
+    const allowed = new Set(this.changedFilesOfTask(first).keys());
+    if (first && allowed.size > 0) {
+      const taskFile = await resolveTaskFile(repositoryPath, first.href);
+      const inRepository = (file: string) =>
+        path.relative(repositoryPath, file).replaceAll(path.sep, '/');
+      allowed.add(inRepository(taskFile));
+      allowed.add(inRepository(resolveCompanionWriteupPath(taskFile, repositoryPath)));
+    }
+    const foreign = [...(await this.dirtyPaths(repositoryPath))].filter(
+      (file) => !allowed.has(file),
+    );
+    if (foreign.length > 0) {
+      throw new Error(
+        `Git working tree has uncommitted changes: ${foreign.join(', ')}. ${CLEAR_WORKING_TREE_ADVICE}`,
+      );
+    }
+  }
+
+  /** The paths this item's executions changed, each with the phases that did. */
   private changedFilesOfTask(item?: QueueItemRecord): Map<string, string[]> {
-    const runId = this.status.runId;
-    if (!item || !runId) return new Map();
+    if (!item) return new Map();
     try {
       return new ExecutionStore(this.options.db.getDatabase()).changedFilesOfQueueItem(
-        runId,
         item.queueId,
       );
     } catch (error) {

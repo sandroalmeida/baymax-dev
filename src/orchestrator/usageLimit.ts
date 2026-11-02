@@ -23,15 +23,39 @@ export function usageLimitMessage(harness: string | undefined, line: string): st
   return `The ${harness ?? 'harness'} account reached a usage limit: ${line}`;
 }
 
+/** How the Claude CLI names a run that stopped on its `--max-budget-usd`. */
+const BUDGET_LIMIT_TEXT = 'error_max_budget_usd';
+
 /**
- * How a harness process that exited non-zero halts: on the usage limit its text names, or as a
- * failed execution with `failedMessage`. A time-out is decided before this and never reaches it.
+ * Whether a halt is a run that stopped on its budget. A halt raised before the reason existed is
+ * recognized by its message, so a run halted then can still go on.
+ */
+export function isBudgetLimitHalt(reason?: string, message?: string): boolean {
+  return (
+    reason === 'BUDGET_LIMIT_REACHED' ||
+    (reason === 'HARNESS_EXECUTION_FAILED' && (message ?? '').includes(BUDGET_LIMIT_TEXT))
+  );
+}
+
+/**
+ * How a harness process that exited non-zero halts: on the budget or the usage limit its text
+ * names, or as a failed execution with `failedMessage`. A time-out is decided before this and
+ * never reaches it.
  */
 export function failedExitHalt(
   failure: string,
   harness: string | undefined,
   failedMessage: string,
-): { haltReason: 'USAGE_LIMIT_REACHED' | 'HARNESS_EXECUTION_FAILED'; error: string } {
+): {
+  haltReason: 'BUDGET_LIMIT_REACHED' | 'USAGE_LIMIT_REACHED' | 'HARNESS_EXECUTION_FAILED';
+  error: string;
+} {
+  if (failure.includes(BUDGET_LIMIT_TEXT)) {
+    return {
+      haltReason: 'BUDGET_LIMIT_REACHED',
+      error: `The ${harness ?? 'harness'} run stopped at its budget limit.`,
+    };
+  }
   const line = usageLimitText(failure);
   return line
     ? { haltReason: 'USAGE_LIMIT_REACHED', error: usageLimitMessage(harness, line) }

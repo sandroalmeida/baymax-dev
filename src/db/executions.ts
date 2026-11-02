@@ -429,14 +429,17 @@ export class ExecutionStore {
       );
   }
 
-  /** Each path one queue item's executions in one run changed, with the phases that changed it. */
-  changedFilesOfQueueItem(runId: string, queueId: string): Map<string, string[]> {
+  /**
+   * Each path one queue item's executions changed, with the phases that changed it. Every run
+   * counts: a task stopped in one run is picked up in the next with the same work on disk.
+   */
+  changedFilesOfQueueItem(queueId: string): Map<string, string[]> {
     const rows = this.db
       .prepare(
         `SELECT phase, files_json FROM task_changed_files
-         WHERE run_id = ? AND queue_id = ? ORDER BY recorded_at, rowid`,
+         WHERE queue_id = ? ORDER BY recorded_at, rowid`,
       )
-      .all(runId, queueId) as Array<{ phase: string; files_json: string }>;
+      .all(queueId) as Array<{ phase: string; files_json: string }>;
     const changed = new Map<string, string[]>();
     for (const row of rows) {
       for (const file of JSON.parse(row.files_json) as string[]) {

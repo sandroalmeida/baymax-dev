@@ -53,6 +53,13 @@ export function claudeReferenceSettings(referenceRepositories: readonly string[]
   });
 }
 
+/** The connection's arguments with this turn's budget in place of the connection's own. */
+function withBudget(args: string[], maxBudgetUsd?: number): string[] {
+  const flag = args.indexOf('--max-budget-usd');
+  if (maxBudgetUsd === undefined || flag < 0) return args;
+  return args.with(flag + 1, String(maxBudgetUsd));
+}
+
 export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
   readonly kind: HarnessKind = 'claude';
   readonly name = 'Claude Code';
@@ -162,7 +169,7 @@ export class ClaudeCodeAdapter extends EventEmitter implements HarnessAdapter {
       throw new Error('Claude phase timed out during authentication');
     if (connection)
       args = [
-        ...connection.args,
+        ...withBudget(connection.args, options?.maxBudgetUsd),
         ...(connection.binding.billingMode === 'api' ? ['--add-dir', cwd] : []),
         ...args,
       ];

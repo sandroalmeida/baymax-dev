@@ -9,7 +9,8 @@ import {
   type ReplyAvailability,
 } from '../replyAvailability.js';
 
-export type HaltResolutionAction = 'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply';
+export type HaltResolutionAction =
+  'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply' | 'add_budget';
 
 /** Review halts the operator may approve past; mirrors the server's list. */
 const APPROVABLE_HALT_REASONS = [
@@ -34,6 +35,8 @@ export interface HaltModalData {
   failedRounds?: number;
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** On a halt on the budget limit: the limit, and what the task spent over all its runs. */
+  budget?: { limitUsd: number; taskSpentUsd: number };
   /** What the agent said when its run ended, on a halt that follows a run that gave a report. */
   agentSummary?: string;
   /** What the agent asked the owner. A reply answers these; a Clarify does not. */
@@ -108,6 +111,8 @@ export function formatHaltReasonLabel(reason?: string): string {
       return 'Agent Session Lost';
     case 'USAGE_LIMIT_REACHED':
       return 'Usage Limit Reached';
+    case 'BUDGET_LIMIT_REACHED':
+      return 'Budget Limit Reached';
     // Raised by a daemon from before the task's own changes joined its bundle; a retry clears it.
     case 'UNDECLARED_TASK_CHANGES':
       return 'Undeclared Task Changes';
@@ -165,8 +170,10 @@ export function HaltModal({
   const [replyText, setReplyText] = useState<string>('');
   const [questionAnswers, setQuestionAnswers] = useState<string[]>([]);
   const sessionLost = haltData?.reason === 'SESSION_LOST';
-  const canReply = reply?.available === true;
-  const replyUnavailable = reply && !reply.available ? reply : null;
+  // A budget halt asks one question, so it shows nothing else to act on.
+  const budget = haltData?.budget ?? null;
+  const canReply = reply?.available === true && !budget;
+  const replyUnavailable = reply && !reply.available && !budget ? reply : null;
   const retryStartsNewSession = sessionLost || replyUnavailable !== null;
   const answersQuestions = canReply && agentQuestions.length > 0;
   const composedReply = answersQuestions
@@ -370,6 +377,21 @@ export function HaltModal({
             </div>
           )}
 
+          {/* The limit stopped the run: the operator raises it or takes the work elsewhere. */}
+          {budget && (
+            <div className="halt-modal-section" data-testid="halt-modal-budget">
+              <h4 className="halt-modal-section-title">Budget limit reached</h4>
+              <p className="halt-modal-reply-notice" data-testid="halt-modal-budget-spent">
+                This run used its ${budget.limitUsd} limit. The task has spent $
+                {budget.taskSpentUsd.toFixed(2)} across all its runs.
+              </p>
+              <p className="halt-modal-reply-notice">
+                Stopping keeps all the work in the project folder, uncommitted. You can finish it
+                outside Baymax, or start the queue again and Baymax continues it.
+              </p>
+            </div>
+          )}
+
           {/* A lost session: nothing ran after it, and no reply can reach it. */}
           {sessionLost && (
             <p className="halt-modal-reply-notice" data-testid="halt-modal-session-lost">
@@ -544,23 +566,25 @@ export function HaltModal({
           )}
 
           {/* The note: a retry sends it to the agent; every other action only records it. */}
-          <div className="halt-modal-section halt-modal-note-section">
-            <label htmlFor="halt-resolution-note" className="halt-modal-note-label">
-              {canApprove
-                ? 'Note (required to approve as is). A retry sends it to the agent:'
-                : 'Note (Optional). A retry sends it to the agent; a skip or an abort only records it:'}
-            </label>
-            <input
-              id="halt-resolution-note"
-              type="text"
-              className="baymax-input halt-modal-note-input"
-              data-testid="halt-modal-note-input"
-              placeholder="e.g. The spec is fixed now; read its Details section again"
-              value={resolutionNote}
-              onChange={(e) => setResolutionNote(e.target.value)}
-              disabled={effectiveResolving}
-            />
-          </div>
+          {!budget && (
+            <div className="halt-modal-section halt-modal-note-section">
+              <label htmlFor="halt-resolution-note" className="halt-modal-note-label">
+                {canApprove
+                  ? 'Note (required to approve as is). A retry sends it to the agent:'
+                  : 'Note (Optional). A retry sends it to the agent; a skip or an abort only records it:'}
+              </label>
+              <input
+                id="halt-resolution-note"
+                type="text"
+                className="baymax-input halt-modal-note-input"
+                data-testid="halt-modal-note-input"
+                placeholder="e.g. The spec is fixed now; read its Details section again"
+                value={resolutionNote}
+                onChange={(e) => setResolutionNote(e.target.value)}
+                disabled={effectiveResolving}
+              />
+            </div>
+          )}
         </div>
 
         {questions.length > 0 && !answersComplete && (
@@ -623,27 +647,58 @@ export function HaltModal({
         {/* Modal Actions Footer */}
         <div className="halt-modal-footer">
           <div className="halt-modal-actions-right">
-            <button
-              type="button"
-              className="baymax-btn baymax-btn--danger"
-              data-testid="halt-resolve-abort-btn"
-              onClick={() => handleAction('abort')}
-              disabled={effectiveResolving}
-              title="Terminate execution and reset queue"
-            >
-              {effectiveResolving ? 'Resolving...' : 'Abort Run'}
-            </button>
+            {budget && (
+              <>
+                <button
+                  type="button"
+                  className="baymax-btn baymax-btn--secondary"
+                  data-testid="halt-budget-stop-btn"
+                  onClick={() => handleAction('abort')}
+                  disabled={effectiveResolving}
+                  title="End the run and leave the work uncommitted in the project folder"
+                >
+                  Stop and keep the work
+                </button>
+                <button
+                  type="button"
+                  className="baymax-btn baymax-btn--primary"
+                  data-testid="halt-budget-add-btn"
+                  onClick={() => handleAction('add_budget')}
+                  disabled={effectiveResolving}
+                  title="Continue this task with a higher limit"
+                >
+                  {effectiveResolving
+                    ? 'Adding...'
+                    : `Add $${budget.limitUsd} to this task's limit`}
+                </button>
+              </>
+            )}
 
-            <button
-              type="button"
-              className="baymax-btn baymax-btn--secondary"
-              data-testid="halt-resolve-skip-btn"
-              onClick={() => handleAction('skip')}
-              disabled={effectiveResolving}
-              title="Skip this task and proceed to next in queue"
-            >
-              Skip Task
-            </button>
+            {!budget && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--danger"
+                data-testid="halt-resolve-abort-btn"
+                onClick={() => handleAction('abort')}
+                disabled={effectiveResolving}
+                title="Terminate execution and reset queue"
+              >
+                {effectiveResolving ? 'Resolving...' : 'Abort Run'}
+              </button>
+            )}
+
+            {!budget && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--secondary"
+                data-testid="halt-resolve-skip-btn"
+                onClick={() => handleAction('skip')}
+                disabled={effectiveResolving}
+                title="Skip this task and proceed to next in queue"
+              >
+                Skip Task
+              </button>
+            )}
 
             {questions.length > 0 && (
               <button
@@ -698,22 +753,24 @@ export function HaltModal({
               </button>
             )}
 
-            <button
-              type="button"
-              className={`baymax-btn ${needsAnswers ? 'baymax-btn--secondary' : 'baymax-btn--primary'}`}
-              data-testid="halt-resolve-retry-btn"
-              onClick={() => handleAction('retry')}
-              disabled={effectiveResolving}
-              title={
-                needsAnswers
-                  ? 'For a report you edited by hand; answers go through Submit Answers'
-                  : retryStartsNewSession
-                    ? 'Start the phase again in a new session, without this conversation'
-                    : 'Retry the halted task execution'
-              }
-            >
-              {retryStartsNewSession ? NEW_SESSION_RETRY_LABEL : 'Retry Task'}
-            </button>
+            {!budget && (
+              <button
+                type="button"
+                className={`baymax-btn ${needsAnswers ? 'baymax-btn--secondary' : 'baymax-btn--primary'}`}
+                data-testid="halt-resolve-retry-btn"
+                onClick={() => handleAction('retry')}
+                disabled={effectiveResolving}
+                title={
+                  needsAnswers
+                    ? 'For a report you edited by hand; answers go through Submit Answers'
+                    : retryStartsNewSession
+                      ? 'Start the phase again in a new session, without this conversation'
+                      : 'Retry the halted task execution'
+                }
+              >
+                {retryStartsNewSession ? NEW_SESSION_RETRY_LABEL : 'Retry Task'}
+              </button>
+            )}
           </div>
         </div>
       </div>

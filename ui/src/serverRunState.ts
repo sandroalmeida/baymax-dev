@@ -29,6 +29,8 @@ export interface ServerHalt {
   failedRounds?: number;
   maxReworkRounds?: number;
   clarificationQuestions?: string[];
+  /** Set on a halt on the budget limit: the limit, and what the task spent over all its runs. */
+  budget?: { limitUsd: number; taskSpentUsd: number };
   /** The summary the agent ended its run with, and what it asked the owner. */
   agentSummary?: string;
   agentQuestions?: string[];

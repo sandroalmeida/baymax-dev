@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createDatabaseManager } from '../src/db/connection.js';
 import { PipelineStore } from '../src/db/pipelines.js';
 import { QueueStore } from '../src/db/queue.js';
-import { DrainRunStore } from '../src/db/drainRuns.js';
 import { ExecutionStore } from '../src/db/executions.js';
 import type { HomeLabProbeOptions } from '../src/supervisor/types.js';
 import { ProjectStore } from '../src/db/projects.js';
@@ -445,10 +444,9 @@ describe('serial drain coordinator API', () => {
       'Foreign working-tree changes outside the active task bundle: outside.txt. Commit and push these files',
     );
     // Recorded for the failed refine: nothing, so nothing of it is mistaken for the task's own.
-    const runId = new DrainRunStore(db.getDatabase()).latest()!.id;
     const queueId = new QueueStore(db.getDatabase()).list(firstId)[0]!.queueId;
     expect([
-      ...new ExecutionStore(db.getDatabase()).changedFilesOfQueueItem(runId, queueId).keys(),
+      ...new ExecutionStore(db.getDatabase()).changedFilesOfQueueItem(queueId).keys(),
     ]).toEqual([]);
   }, 15_000);
 

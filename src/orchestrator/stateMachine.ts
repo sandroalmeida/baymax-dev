@@ -21,6 +21,8 @@ const STATUS_BADGE_REGEX =
  * Regex for clarification blocks (<!-- CLARIFY ... -->).
  */
 const CLARIFY_COMMENT_REGEX = /<!--\s*CLARIFY([\s\S]*?)-->/i;
+const NUMBERED_ITEM_REGEX = /^\d+[.)](?:\s+|$)/;
+const BULLET_ITEM_REGEX = /^[-*+](?:\s+|$)/;
 
 /**
  * Regex detecting blocked self-check indicators in callouts.
@@ -47,18 +49,32 @@ export function readStatusBadge(content: string): string {
 }
 
 /**
- * Extracts question lines from an HTML comment block <!-- CLARIFY ... -->.
+ * Extracts the questions from an HTML comment block <!-- CLARIFY ... -->. Where the block is a
+ * list, a wrapped item is one question; a block with no list has one question per line.
  */
 export function extractClarificationQuestions(content: string): string[] {
   const match = content.match(CLARIFY_COMMENT_REGEX);
   if (!match || !match[1]) return [];
 
-  const rawText = match[1];
-  return rawText
+  const lines = match[1]
     .split('\n')
     .map((line) => line.trim())
-    .map((line) => line.replace(/^[\d+.-]+\s*/, '').trim())
     .filter((line) => line.length > 0 && !line.startsWith('<!--') && !line.startsWith('-->'));
+  // A numbered list may nest bullets, so numbers alone start its questions.
+  const itemMarker = [NUMBERED_ITEM_REGEX, BULLET_ITEM_REGEX].find((marker) =>
+    lines.some((line) => marker.test(line)),
+  );
+  if (!itemMarker) return lines;
+
+  const questions: string[] = [];
+  for (const line of lines) {
+    if (itemMarker.test(line) || questions.length === 0) {
+      questions.push(line.replace(itemMarker, ''));
+    } else {
+      questions[questions.length - 1] += ` ${line}`;
+    }
+  }
+  return questions.map((question) => question.trim()).filter((question) => question.length > 0);
 }
 
 /**

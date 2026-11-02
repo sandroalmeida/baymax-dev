@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  BROWSER_ENDPOINT_NOTICE,
   PipelineEditor,
   buildPipelineRequest,
   formFromPipeline,
@@ -95,6 +96,90 @@ function open(pipeline?: PipelineView) {
   };
   return { save, requests };
 }
+
+describe('pipeline editor: browser endpoint', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const REVIEW = { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high' };
+  const WRITING: PipelineView = {
+    ...PIPELINE,
+    review: { ...REVIEW, sandbox: 'workspace-write' },
+  };
+  const box = () => screen.getByTestId('stage-review-browser-endpoint') as HTMLInputElement;
+  const offered = () => screen.queryByTestId('stage-review-browser-endpoint');
+
+  it('is off by default, and says what it opens before anyone turns it on', () => {
+    open(WRITING);
+    expect(box().checked).toBe(false);
+    const notice = screen.getByTestId('stage-review-browser-endpoint-setting').textContent ?? '';
+    for (const line of BROWSER_ENDPOINT_NOTICE) expect(notice).toContain(line);
+    expect(notice).toContain('Browser.setDownloadBehavior');
+    expect(notice).toContain('anything running on this machine can drive that Chrome');
+    expect(notice).toContain('every local service');
+    expect(notice).toContain('Chrome’s own sandbox is off');
+    expect(notice).toContain('network_access = true');
+    expect(notice).toContain('environment limit');
+  });
+
+  it('never suggests a mode without a sandbox', () => {
+    const notice = BROWSER_ENDPOINT_NOTICE.join(' ');
+    expect(notice).not.toContain('danger-full-access');
+    expect(notice).not.toContain('bypassPermissions');
+  });
+
+  it('is offered only on the review stage of codex on workspace-write', () => {
+    open(PIPELINE);
+    expect(offered()).toBeNull();
+    choose('stage-review-sandbox', 'workspace-write');
+    expect(offered()).not.toBeNull();
+    choose('stage-review-sandbox', 'read-only');
+    expect(offered()).toBeNull();
+    cleanup();
+
+    open({ ...WRITING, implement: { ...REVIEW, sandbox: 'workspace-write' } });
+    expect(screen.getAllByTestId('stage-review-browser-endpoint')).toHaveLength(1);
+  });
+
+  it('sends only the change when it is turned on or off', async () => {
+    const on = open(WRITING);
+    fireEvent.click(box());
+    expect((await on.save()).body).toEqual({ review: { browserEndpoint: true } });
+    cleanup();
+
+    const off = open({
+      ...WRITING,
+      review: { ...REVIEW, sandbox: 'workspace-write', browserEndpoint: true },
+    });
+    expect(box().checked).toBe(true);
+    fireEvent.click(box());
+    expect((await off.save()).body).toEqual({ review: { browserEndpoint: false } });
+  });
+
+  it('turns off with the mode it needs, so the save is not refused', async () => {
+    const { save } = open({
+      ...WRITING,
+      review: { ...REVIEW, sandbox: 'workspace-write', browserEndpoint: true },
+    });
+    choose('stage-review-sandbox', 'read-only');
+    expect((await save()).body).toEqual({
+      review: { sandbox: 'read-only', browserEndpoint: false },
+    });
+  });
+
+  it('turns off with the harness too', async () => {
+    const { save } = open({
+      ...WRITING,
+      review: { ...REVIEW, sandbox: 'workspace-write', browserEndpoint: true },
+    });
+    choose('stage-review-harness', 'claude');
+    choose('stage-review-model', 'claude-opus-5-5');
+    choose('stage-review-effort', 'high');
+    expect((await save()).body.review).toMatchObject({ harness: 'claude', browserEndpoint: false });
+  });
+});
 
 describe('pipeline editor: stage sandbox (M8.1·4)', () => {
   afterEach(() => {

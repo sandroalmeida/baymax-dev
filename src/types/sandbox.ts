@@ -126,6 +126,27 @@ export function stageCanWrite(harness: string, mode: string | undefined | null):
   );
 }
 
+/**
+ * Whether a stage may hold the browser endpoint (`browserEndpoint`): Chrome started by the daemon
+ * outside the agent's sandbox, for a stage whose sandbox stops every browser at launch. That is a
+ * Codex stage on `workspace-write`. Any other mode has no use for it: `danger-full-access` can
+ * launch a browser itself, and a stage that cannot write cannot finish its review.
+ */
+export function stageCanUseBrowserEndpoint(harness: string, mode: string | undefined | null) {
+  return sandboxHarness(harness) === 'codex' && mode === 'workspace-write';
+}
+
+/** Why `stageName` cannot hold the browser endpoint on this harness and mode, or null when it can. */
+export function browserEndpointProblem(
+  stageName: string,
+  harness: string,
+  mode: string | undefined | null,
+): string | null {
+  if (stageName !== 'review') return 'only the review stage can use the browser endpoint';
+  if (stageCanUseBrowserEndpoint(harness, mode)) return null;
+  return `the browser endpoint needs a codex stage on workspace-write, not ${harness} on ${mode || 'no mode'}`;
+}
+
 /** The modes to suggest for a stage on this harness, as `a or b`; empty when it takes none. */
 export function suggestedWritingModes(harness: string): string {
   const key = sandboxHarness(harness);

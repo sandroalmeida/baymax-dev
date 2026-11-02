@@ -216,6 +216,8 @@ export interface ReviewPhaseOptions {
    */
   outcomeSchemaDir?: string | null;
   confidenceThreshold?: number;
+  /** Starts the browser of a stage that opted in; a test replaces it. */
+  startBrowser?: typeof import('./phases/reviewBrowser.js').startReviewBrowser;
 }
 
 export interface ReviewPhaseResult {

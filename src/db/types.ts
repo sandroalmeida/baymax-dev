@@ -35,6 +35,12 @@ export interface PipelineStageConfig {
    */
   sandbox?: string;
   /**
+   * The owner's opt-in to a headless browser for this review, started by the daemon outside the
+   * agent's sandbox and reached over CDP on 127.0.0.1 (`src/orchestrator/phases/reviewBrowser.ts`).
+   * Unset means off. Only a Codex review stage on `workspace-write` can hold it.
+   */
+  browserEndpoint?: boolean;
+  /**
    * The key of the skill the stage runs. A stage read from the database always has one; only a
    * pipeline copy taken before stages had a skill lacks it, and runs its phase's built-in
    * (`stageSkill`, `src/types/phaseSkills.ts`).
@@ -91,6 +97,8 @@ export interface PipelineRow {
   implement_sandbox?: string | null;
   review_sandbox?: string | null;
   rework_sandbox?: string | null;
+  /** Absent on a database older than migration 034; read as off. */
+  review_browser_endpoint?: number | null;
   refine_skill?: string | null;
   implement_skill?: string | null;
   review_skill?: string | null;

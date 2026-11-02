@@ -1205,13 +1205,21 @@ describe('The retry note and the clarification answers (#M8.4·3)', () => {
     );
     const submit = view.getByTestId('halt-resolve-clarify-btn') as HTMLButtonElement;
     expect(view.queryByTestId('halt-modal-answer-2')).toBeNull();
+    expect(view.getByTestId('halt-modal-answers-progress').textContent).toContain(
+      'Answered 0 of 2.',
+    );
+    expect(submit.title).toBe('Answer every question first');
     // One answer is not an answer to both questions.
     fireEvent.change(view.getByTestId('halt-modal-answer-0'), {
       target: { value: ' The executions table. ' },
     });
     expect(submit.disabled).toBe(true);
+    expect(view.getByTestId('halt-modal-answers-progress').textContent).toContain(
+      'Answered 1 of 2.',
+    );
     fireEvent.change(view.getByTestId('halt-modal-answer-1'), { target: { value: 'Yes.' } });
     expect(submit.disabled).toBe(false);
+    expect(view.queryByTestId('halt-modal-answers-progress')).toBeNull();
 
     fireEvent.click(submit);
     await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));

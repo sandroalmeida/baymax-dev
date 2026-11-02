@@ -508,6 +508,45 @@ describe('Deterministic Drain State Machine', () => {
       expect(extractClarificationQuestions('<!-- CLARIFY\n   \n-->')).toEqual([]);
     });
 
+    it('extractClarificationQuestions keeps a wrapped list item as one question', () => {
+      const comment = `<!-- CLARIFY
+        1. Run-size limit. What is the maximum number of roles
+           per run?
+           Proposed default: 200 roles, and return 400 over
+           the cap.
+        2. Concurrency. Can two runs overlap?
+      -->`;
+      expect(extractClarificationQuestions(comment)).toEqual([
+        'Run-size limit. What is the maximum number of roles per run? Proposed default: 200 roles, and return 400 over the cap.',
+        'Concurrency. Can two runs overlap?',
+      ]);
+    });
+
+    it('extractClarificationQuestions keeps bullets nested in a numbered item', () => {
+      const comment = `<!-- CLARIFY
+        1. Which store?
+           - SQLite
+           - Postgres
+        2. Which port?
+      -->`;
+      expect(extractClarificationQuestions(comment)).toEqual([
+        'Which store? - SQLite - Postgres',
+        'Which port?',
+      ]);
+    });
+
+    it('extractClarificationQuestions reads a bulleted list and a plain list', () => {
+      expect(
+        extractClarificationQuestions(
+          '<!-- CLARIFY\n  - Which store?\n    SQLite?\n  - Port?\n-->',
+        ),
+      ).toEqual(['Which store? SQLite?', 'Port?']);
+      expect(extractClarificationQuestions('<!-- CLARIFY\n  Which store?\n  Port?\n-->')).toEqual([
+        'Which store?',
+        'Port?',
+      ]);
+    });
+
     it('resolvePhaseStage maps all drain phases accurately', () => {
       expect(resolvePhaseStage('refine', mockPipeline)).toEqual(mockPipeline.refine);
       expect(resolvePhaseStage('implement', mockPipeline)).toEqual(mockPipeline.implement);

@@ -25,6 +25,7 @@ import { failedExitHalt } from '../usageLimit.js';
 export const REPLYABLE_HALT_REASONS: readonly string[] = [
   'NEEDS_OWNER_DECISION',
   'AGENT_HALTED',
+  'ENVIRONMENT_LIMIT',
   'INVALID_OUTCOME_REPORT',
   'STATUS_UNCHANGED',
   'HARNESS_EXECUTION_FAILED',

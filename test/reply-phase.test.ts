@@ -387,6 +387,7 @@ describe('the halts a reply may answer', () => {
         'INVALID_OUTCOME_REPORT',
         'BLOCKED_SELF_CHECK',
         'BUDGET_LIMIT_REACHED',
+        'ENVIRONMENT_LIMIT',
         'HARNESS_EXECUTION_FAILED',
         'INTERRUPTED_IMPLEMENTATION',
         'NEEDS_OWNER_DECISION',

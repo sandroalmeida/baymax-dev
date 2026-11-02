@@ -201,7 +201,7 @@ describe('a queue run starts only on aligned skills (M8.6·2)', () => {
               kind: 'codex',
               name: 'test harness',
               async execute(prompt) {
-                const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+                const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
                 const id = path.basename(taskFile, '.html');
                 events.push(`${id}:${phase}`);
                 return harness({ phase, id, taskFile, root });

@@ -72,7 +72,7 @@ describe('agent capacity shared across concurrent runs (M10.3·5)', () => {
         kind: 'opencode',
         name: 'test harness',
         async execute(prompt) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           events.push(`${id}:${phase}:start`);
           running += 1;

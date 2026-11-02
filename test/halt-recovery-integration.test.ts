@@ -125,8 +125,10 @@ describe('durable halt resolution and recovery', () => {
       adapterFactory: (phase, _stage, supervisor): HarnessAdapter => ({
         kind: 'codex',
         name: 'test harness',
+        outputSchemaAs: 'argument',
         async execute(prompt) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const command = prompt.split('\n')[0]!;
+          const taskFile = command.slice(command.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           events.push(`${id}:${phase}`);
           return harness({ phase, id, taskFile, root, supervisor, haltSupervisor });
@@ -1093,6 +1095,53 @@ describe('durable halt resolution and recovery', () => {
     expect(events).not.toContain('A1:finalize');
   }, 20_000);
 
+  /** A review as M15·02 ran one: no score, the badge left alone, and the check named. */
+  const stoppedReview: Harness = async ({ phase, id, taskFile, root }) => {
+    if (phase !== 'review') {
+      await advance(phase, id, taskFile, root);
+      return OK;
+    }
+    return {
+      ...OK,
+      structuredOutput: {
+        outcome: 'needs_owner_decision',
+        summary: 'Computer Use was not approved to use Google Chrome. CI passed.',
+        questions: ['Can you enable browser access?'],
+        verification: 'could-not-run',
+      },
+    };
+  };
+
+  it('an operator waiver takes an unscored review stopped by the environment to finalize', async () => {
+    const { root, dbPath } = await repository({ A1: report('A1', 'Ready') });
+    const events: string[] = [];
+    const { daemon, coordinator } = await daemonFor(dbPath, root, stoppedReview, events);
+    const taskFile = path.join(root, 'docs', 'tasks', 'A1.html');
+    const projectId = await registerAndStage(daemon, root, ['A1']);
+    expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+    expect((await coordinator.waitForCompletion()).state).toBe('halted');
+    const halt = daemon.haltSupervisor!.currentHalt!;
+    expect(halt.reason).toBe('ENVIRONMENT_LIMIT');
+    expect(halt.agentSummary).toContain('not approved to use Google Chrome');
+    expect(halt.agentQuestions).toBeUndefined();
+
+    const waived = await resolve(daemon, projectId, {
+      action: 'approve',
+      note: 'Waived the browser check: read the page by hand',
+    });
+    expect(waived.statusCode).toBe(200);
+    expect((await coordinator.waitForCompletion()).state).toBe('completed');
+    expect(events).toEqual(['A1:implement', 'A1:review', 'A1:finalize']);
+    expect(new DrainRunStore(daemon.db.getDatabase()).latest()!.resolutions.at(-1)).toMatchObject({
+      action: 'approve',
+      note: 'Waived the browser check: read the page by hand',
+      haltReason: 'ENVIRONMENT_LIMIT',
+    });
+    expect(await fs.readFile(taskFile, 'utf8')).toMatch(
+      /Status<\/b> <span class="badge[^"]*">Done</,
+    );
+  }, 20_000);
+
   it('only a review halt can be approved as is', async () => {
     const { root, dbPath } = await repository({ A1: report('A1', 'Open') });
     const { daemon, coordinator } = await daemonFor(dbPath, root, async () => FAILED, []);
@@ -1144,7 +1193,7 @@ describe('durable halt resolution and recovery', () => {
           kind: 'codex',
           name: 'test reviewer',
           async execute(prompt) {
-            const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+            const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
             const writeups = path.join(root, 'docs', 'pr-writeups');
             await fs.mkdir(writeups, { recursive: true });
             await fs.writeFile(

@@ -14,6 +14,7 @@ import { DrainRunStore } from '../src/db/drainRuns.js';
 import { getAgentsHomeDir, getDefaultBaymaxDir, getSkillBackupsDir } from '../src/db/paths.js';
 import { buildClarificationMessage } from '../src/orchestrator/clarification.js';
 import { OPERATOR_NOTE_LABEL } from '../src/orchestrator/phases/operatorNote.js';
+import { withUnattendedRun } from '../src/orchestrator/phases/unattendedRun.js';
 import {
   OUTCOME_INSTRUCTION,
   REVIEW_OUTCOME_INSTRUCTION,
@@ -1774,7 +1775,7 @@ describe('release gate: a disposable end-to-end drain', () => {
         ]);
         const reviewCall = (await calls(controlDir))[2]!;
         expect(reviewCall.at(-1)).toBe(
-          `/${SKILL} ${path.join(root, 'docs', 'tasks', REPORT)}\n\n${REVIEW_OUTCOME_INSTRUCTION}`,
+          `${withUnattendedRun(`/${SKILL} ${path.join(root, 'docs', 'tasks', REPORT)}`)}\n\n${REVIEW_OUTCOME_INSTRUCTION}`,
         );
 
         // The skill is saved again while the run goes on: the next execution records the new version.
@@ -2517,11 +2518,13 @@ describe('release gate: a disposable end-to-end drain', () => {
         const invoked = await calls(controlDir);
         const call = invoked[before]!;
         expect(call[0]).toBe(cli);
+        const prompt = `${command} ${reportFile(root)}\n\n${OPERATOR_NOTE_LABEL} ${NOTE}`;
         expect(call.at(-1)).toBe(
-          // A review is asked with its own instruction (M9.3·2).
-          `${command} ${reportFile(root)}\n\n${OPERATOR_NOTE_LABEL} ${NOTE}\n\n${
-            phase === 'review' ? REVIEW_OUTCOME_INSTRUCTION : OUTCOME_INSTRUCTION
-          }`,
+          // A review is told what an unattended run can do, and asked with its own instruction
+          // (M9.3·2).
+          phase === 'review'
+            ? `${withUnattendedRun(prompt)}\n\n${REVIEW_OUTCOME_INSTRUCTION}`
+            : `${prompt}\n\n${OUTCOME_INSTRUCTION}`,
         );
         // A new session: nothing is resumed.
         expect(await resumes(controlDir)).toEqual([]);

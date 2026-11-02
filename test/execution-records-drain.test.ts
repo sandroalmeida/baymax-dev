@@ -1119,7 +1119,8 @@ describe('Execution records written by a queue run (M8.1·1)', () => {
     for (const call of await calls()) {
       expect(call.args).not.toContain('--json-schema');
       expect(call.args).not.toContain('--output-schema');
-      expect(call.args.at(-1)).toMatch(/^\/[a-z-]+ \S+$/);
+      // The slash command alone, or a review's with what an unattended run can do after it.
+      expect(String(call.args.at(-1)).split('\n')[0]).toMatch(/^\/[a-z-]+ \S+$/);
     }
     expect(
       (await records()).map((record) => [record.phase, record.reported, record.report]),

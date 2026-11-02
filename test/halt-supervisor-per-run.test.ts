@@ -67,7 +67,7 @@ describe('a halt supervisor for each run (M10.3·2)', () => {
         name: 'test harness',
         async execute(prompt) {
           if (fails) return { exitCode: 1, stdout: '', stderr: 'harness failed', durationMs: 1 };
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           const next = NEXT[phase] ?? 'QA';
           await fs.writeFile(taskFile, report(id, next, next === 'QA' ? PASSING_REVIEW : ''));

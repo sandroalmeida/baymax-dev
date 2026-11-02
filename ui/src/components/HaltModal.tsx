@@ -19,6 +19,7 @@ const APPROVABLE_HALT_REASONS = [
   'MISSING_CONFIDENCE_SCORE',
   'INVALID_CONFIDENCE_SCORE',
   'REVIEWED_CHANGE_DIFFERS',
+  'ENVIRONMENT_LIMIT',
 ];
 
 export function isApprovableHalt(reason?: string): boolean {
@@ -113,6 +114,8 @@ export function formatHaltReasonLabel(reason?: string): string {
       return 'Usage Limit Reached';
     case 'BUDGET_LIMIT_REACHED':
       return 'Budget Limit Reached';
+    case 'ENVIRONMENT_LIMIT':
+      return 'Environment Limit';
     // Raised by a daemon from before the task's own changes joined its bundle; a retry clears it.
     case 'UNDECLARED_TASK_CHANGES':
       return 'Undeclared Task Changes';
@@ -173,6 +176,8 @@ export function HaltModal({
   // A budget halt asks one question, so it shows nothing else to act on.
   const budget = haltData?.budget ?? null;
   const canReply = reply?.available === true && !budget;
+  // No answer lifts an environment limit, so the reply here is the owner's waiver of the check.
+  const environmentLimit = haltData?.reason === 'ENVIRONMENT_LIMIT';
   const replyUnavailable = reply && !reply.available && !budget ? reply : null;
   const retryStartsNewSession = sessionLost || replyUnavailable !== null;
   const answersQuestions = canReply && agentQuestions.length > 0;
@@ -399,20 +404,56 @@ export function HaltModal({
             </p>
           )}
 
+          {/* A limit of where the review runs: it says so, and offers what does move it on. */}
+          {environmentLimit && (
+            <div className="halt-modal-section" data-testid="halt-modal-environment-limit">
+              <h4 className="halt-modal-section-title">Nothing to answer here</h4>
+              <p className="halt-modal-reply-notice">
+                A required check could not run where this review runs. That is a limit of the
+                environment, not a fault in the code, and no answer here can lift it: an unattended
+                run has no way to show an approval. The ways on:
+              </p>
+              <ul className="halt-modal-question-list" data-testid="halt-modal-environment-ways">
+                <li className="halt-modal-question-item">
+                  <strong>Waive the check and review the rest:</strong>{' '}
+                  {canReply
+                    ? 'name the check in a reply. The agent scores everything else and records that you waived it.'
+                    : 'name the check in the note and retry. A new review scores everything else and records that you waived it.'}
+                </li>
+                {canApprove && (
+                  <li className="halt-modal-question-item">
+                    <strong>Approve as is:</strong> your note is recorded in the report, and the
+                    work is committed without a passing review.
+                  </li>
+                )}
+                <li className="halt-modal-question-item">
+                  <strong>Let the check run:</strong> change where the review stage runs, then
+                  retry.
+                </li>
+              </ul>
+            </div>
+          )}
+
           {/* The owner's answer, sent as the next message of the agent's own session. */}
           {canReply && (
             <div className="halt-modal-section halt-modal-reply" data-testid="halt-modal-reply">
               <label htmlFor="halt-reply-input" className="halt-modal-section-title">
-                {answersQuestions ? 'Anything else for the agent' : 'Reply to the agent'}
+                {environmentLimit
+                  ? 'Waive a check'
+                  : answersQuestions
+                    ? 'Anything else for the agent'
+                    : 'Reply to the agent'}
               </label>
               <textarea
                 id="halt-reply-input"
                 className="baymax-input halt-modal-answer-input"
                 data-testid="halt-modal-reply-input"
                 placeholder={
-                  answersQuestions
-                    ? 'Optional. It is sent after your answers.'
-                    : "Your answer. It is sent as the next message of the agent's own session."
+                  environmentLimit
+                    ? 'e.g. I waive the browser check. Review the rest and record the waiver.'
+                    : answersQuestions
+                      ? 'Optional. It is sent after your answers.'
+                      : "Your answer. It is sent as the next message of the agent's own session."
                 }
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
@@ -540,10 +581,12 @@ export function HaltModal({
                 </p>
               )}
               <p className="halt-modal-approval-text">
-                The work is finished and only the review outcome is holding it back. If you have
-                checked it yourself, you can approve it as it is: Baymax records your approval in
-                the report, moves the task to QA, then commits and pushes it and continues with the
-                queue. A note giving your reason is required.
+                {environmentLimit
+                  ? 'The review stopped before scoring, so this work has no passing review. '
+                  : 'The work is finished and only the review outcome is holding it back. '}
+                If you have checked it yourself, you can approve it as it is: Baymax records your
+                approval in the report, moves the task to QA, then commits and pushes it and
+                continues with the queue. A note giving your reason is required.
               </p>
             </div>
           )}

@@ -1407,4 +1407,86 @@ describe('The retry note and the clarification answers (#M8.4·3)', () => {
       expect(formatHaltReasonLabel('BUDGET_LIMIT_REACHED')).toBe('Budget Limit Reached');
     });
   });
+
+  describe('a review the environment stopped', () => {
+    const SUMMARY = 'Computer Use was not approved to use Google Chrome. CI passed.';
+    const environmentHalt: HaltModalData = {
+      taskId: 'M15·02',
+      reason: 'ENVIRONMENT_LIMIT',
+      message: `A required check cannot run in this environment: ${SUMMARY}`,
+      agentSummary: SUMMARY,
+    };
+
+    it('says what the limit is, and asks nothing a chat answer would have to resolve', async () => {
+      const { render } = await import('@testing-library/react');
+      const view = render(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: environmentHalt,
+          reply: { available: true, executionId: 'e1' },
+        }),
+      );
+      expect(view.getByTestId('halt-modal-environment-limit').textContent).toContain(
+        'no answer here can lift it',
+      );
+      expect(view.queryByTestId('halt-modal-agent-questions')).toBeNull();
+      expect(view.queryByTestId('halt-modal-question-answer-0')).toBeNull();
+      expect(view.queryByTestId('halt-modal-answers-notice')).toBeNull();
+      view.unmount();
+    });
+
+    it('offers the ways on: a waiver in the agent’s session, and an approval with a note', async () => {
+      const { render, fireEvent } = await import('@testing-library/react');
+      const onResolve = vi.fn().mockResolvedValue(true);
+      const view = render(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          onResolve,
+          haltData: environmentHalt,
+          reply: { available: true, executionId: 'e1' },
+        }),
+      );
+      const ways = view.getByTestId('halt-modal-environment-ways').textContent;
+      expect(ways).toContain('name the check in a reply');
+      expect(ways).toContain('Approve as is');
+      expect(ways).toContain('change where the review stage runs');
+      expect(view.getByTestId('halt-modal-reply').textContent).toContain('Waive a check');
+
+      const waiver = 'I waive the browser check.';
+      fireEvent.change(view.getByTestId('halt-modal-reply-input'), { target: { value: waiver } });
+      fireEvent.click(view.getByTestId('halt-resolve-reply-btn'));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      expect(onResolve).toHaveBeenCalledWith('reply', undefined, undefined, waiver);
+
+      const approve = view.getByTestId('halt-resolve-approve-btn') as HTMLButtonElement;
+      expect(approve.disabled).toBe(true);
+      expect(view.getByTestId('halt-modal-approval').textContent).toContain(
+        'so this work has no passing review',
+      );
+      fireEvent.change(view.getByTestId('halt-modal-note-input'), {
+        target: { value: 'Checked the page by hand' },
+      });
+      fireEvent.click(view.getByTestId('halt-resolve-approve-btn'));
+      fireEvent.click(view.getByTestId('halt-approve-confirm-btn'));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(2));
+      expect(onResolve).toHaveBeenLastCalledWith('approve', 'Checked the page by hand', undefined);
+      view.unmount();
+    });
+
+    it('takes the waiver through a retry note where the agent’s session cannot be continued', () => {
+      const html = renderToString(
+        React.createElement(HaltModal, {
+          isOpen: true,
+          haltData: environmentHalt,
+          reply: { available: false, why: 'the halted run stored no session ID' },
+        }),
+      );
+      expect(html).toContain('name the check in the note and retry');
+      expect(html).not.toContain('halt-modal-reply-input');
+    });
+
+    it('names the reason', () => {
+      expect(formatHaltReasonLabel('ENVIRONMENT_LIMIT')).toBe('Environment Limit');
+    });
+  });
 });

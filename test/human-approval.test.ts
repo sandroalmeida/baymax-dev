@@ -29,6 +29,8 @@ describe('human approval of a review halt', () => {
       'INVALID_CONFIDENCE_SCORE',
       // A change after review: the tree as it stands may be approved (M9.2·2).
       'REVIEWED_CHANGE_DIFFERS',
+      // A check the environment stopped: the approval is the operator's waiver of it.
+      'ENVIRONMENT_LIMIT',
     ]) {
       expect(isHumanApprovableHalt(reason)).toBe(true);
     }

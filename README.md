@@ -180,7 +180,7 @@ phase prompt, and the start preflight refuses a start (`409`) when the installed
 The report never promotes a task: the Status badge still decides, so `completed` with the badge unchanged
 halts as `STATUS_UNCHANGED`. An agent that reports `needs_owner_decision` halts the run as
 `NEEDS_OWNER_DECISION`, and one that reports `halted` halts it as `AGENT_HALTED`, even on exit code 0
-and whatever the badge says; both are resolved with `retry`, `skip` or `abort`, or answered with `reply` when the execution has an eligible resumable session. Antigravity continuation is unsupported. The halts that existed
+and whatever the badge says; both are resolved with `retry`, `skip` or `abort`, or answered with `reply` when the execution has an eligible resumable session. Antigravity continuation is unsupported. A review that stops at `could-not-run` halts as `ENVIRONMENT_LIMIT` instead, with no questions: the access it lacks is a limit of the run (`codex exec` cannot show a Computer Use approval, and every browser aborts at launch under `workspace-write`), so no chat answer grants it. The review prompt says so, and the owner waives the check by name in a `reply` or a `retry` note, so that the agent scores the rest, or passes the whole review with `approve` and a note. The halts that existed
 before keep their reasons (a failed or timed-out run, `NEEDS_CLARIFICATION`, a commit made by the
 agent, the review halts). Every halt that follows a harness run carries what the agent said, as
 `agentSummary` and `agentQuestions` on the halt (`GET /api/projects/:id/run/halt` and the `task:halt`

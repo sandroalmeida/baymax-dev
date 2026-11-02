@@ -260,7 +260,7 @@ describe('a queue run starts only on stages that can write', () => {
         kind: 'codex',
         name: 'test harness',
         async execute(prompt) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           events.push(phase);
           if (phase === fails && !failed) {
             failed = true;

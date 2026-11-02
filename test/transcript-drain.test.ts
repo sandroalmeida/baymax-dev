@@ -162,7 +162,7 @@ describe('Transcripts written by a queue run (M8.1·3)', () => {
           kind: 'opencode',
           name: 'raw harness',
           async execute(prompt, cwd, executeOptions) {
-            const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+            const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
             executeOptions?.onInvocation?.({
               command: 'opencode',
               args: ['run', prompt],

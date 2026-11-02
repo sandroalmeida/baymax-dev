@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { runReviewPhase, buildReviewPrompt } from '../src/orchestrator/index.js';
+import { withUnattendedRun } from '../src/orchestrator/phases/unattendedRun.js';
 import type { HarnessAdapter } from '../src/supervisor/types.js';
 
 describe('Review Phase Runner', () => {
@@ -110,7 +111,7 @@ describe('Review Phase Runner', () => {
     expect(result.verdict).toBe('Promoted to QA');
     expect(result.exitCode).toBe(0);
     expect(mockAdapter.execute).toHaveBeenCalledWith(
-      `/review-report ${taskPath}`,
+      withUnattendedRun(`/review-report ${taskPath}`),
       tempDir,
       expect.anything(),
     );
@@ -586,7 +587,7 @@ describe('Review Phase Runner', () => {
     });
 
     expect(mockAdapter.execute).toHaveBeenCalledWith(
-      `/review-report ${taskPath}`,
+      withUnattendedRun(`/review-report ${taskPath}`),
       tempDir,
       expect.objectContaining({
         model: 'o3-mini',

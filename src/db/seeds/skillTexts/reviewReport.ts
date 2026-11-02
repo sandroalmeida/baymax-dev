@@ -133,7 +133,7 @@ export const REVIEW_REPORT_BODY = [
   '1. **Do not score the review**, and write no verdict: no review callout, no confidence, and no `review-note` that holds the code to blame for the missing access.',
   "2. **Leave the report's Status badge unchanged** (`In Review`). Do not send the report to rework, and do not promote it.",
   '3. **Report what access is missing**: the check, the exact command, the error it gave, and what would let it run.',
-  '4. When the run asks for an outcome report, the outcome is `needs_owner_decision`, with the missing access as its question. A review that could not check is not `completed`.',
+  '4. When the run asks for an outcome report, the outcome is `needs_owner_decision`, the verification level is `could-not-run`, and the missing access goes in its summary with `questions` empty: an unattended run cannot show an approval, so no chat answer can grant it. A review that could not check is not `completed`.',
   '',
   "Do not get around it by leaving the check out and scoring the rest: a score without a required check is a gate that cannot fail. A weaker check in its place does not count; the same check by the README's documented command does.",
   '',

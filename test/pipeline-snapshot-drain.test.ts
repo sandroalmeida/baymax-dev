@@ -128,7 +128,7 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
         kind: 'codex',
         name: 'test harness',
         async execute(prompt) {
-          const taskFile = prompt.slice(prompt.indexOf(' ') + 1);
+          const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           events.push(`${id}:${phase}:${stage.model}`);
           const result = await harness({ phase, id, taskFile });

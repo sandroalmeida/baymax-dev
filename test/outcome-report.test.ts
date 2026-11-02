@@ -20,11 +20,14 @@ import {
   agentHaltFields,
   applyOutcomeReport,
   ensureOutcomeSchemaFile,
+  isEnvironmentLimit,
+  isReportHalt,
   outcomeQuestions,
   parseOutcomeReport,
   requestOutcomeReport,
   type OutcomeReport,
 } from '../src/orchestrator/outcomeReport.js';
+import { withUnattendedRun } from '../src/orchestrator/phases/unattendedRun.js';
 import { ClaudeCodeAdapter } from '../src/supervisor/adapters/claude.js';
 import { CodexAdapter } from '../src/supervisor/adapters/codex.js';
 import { OpenCodeAdapter } from '../src/supervisor/adapters/opencode.js';
@@ -46,6 +49,14 @@ const HALTED: OutcomeReport = {
   questions: [],
 };
 const COMPLETED: OutcomeReport = { outcome: 'completed', summary: 'Done.', questions: [] };
+/** What the M15·02 review reported, twice, after the owner had answered "yes". */
+const COULD_NOT_RUN: OutcomeReport = {
+  outcome: 'needs_owner_decision',
+  summary:
+    'Browser access is blocked: Computer Use was not approved to use Google Chrome. CI passed.',
+  questions: ['Can you enable browser access in the session’s actual tool permissions?'],
+  verification: 'could-not-run',
+};
 
 describe('outcome report (M8.3·1)', () => {
   let tempDir: string;
@@ -379,6 +390,42 @@ describe('outcome report (M8.3·1)', () => {
     });
   });
 
+  describe('a review the environment stopped', () => {
+    const stopped = { success: false, shouldHalt: true, haltReason: 'STATUS_UNCHANGED' as const };
+
+    it('halts as an environment limit, whatever outcome the agent chose to report it with', () => {
+      for (const report of [COULD_NOT_RUN, { ...COULD_NOT_RUN, outcome: 'halted' as const }]) {
+        expect(isEnvironmentLimit(report)).toBe(true);
+        expect(applyOutcomeReport(stopped, report)).toMatchObject({
+          shouldHalt: true,
+          haltReason: 'ENVIRONMENT_LIMIT',
+          error: `A required check cannot run in this environment: ${COULD_NOT_RUN.summary}`,
+        });
+      }
+      expect(isReportHalt('ENVIRONMENT_LIMIT')).toBe(true);
+    });
+
+    it('offers no question, listed or read from the summary: no answer can lift it', () => {
+      expect(outcomeQuestions(COULD_NOT_RUN)).toEqual([]);
+      expect(outcomeQuestions({ ...COULD_NOT_RUN, questions: [] })).toEqual([]);
+      expect(agentHaltFields(COULD_NOT_RUN)).toEqual({ agentSummary: COULD_NOT_RUN.summary });
+    });
+
+    it('keeps a question the owner can answer as a decision', () => {
+      const asks = { ...ASKS, verification: 'live' as const };
+      expect(isEnvironmentLimit(asks)).toBe(false);
+      expect(applyOutcomeReport(stopped, asks).haltReason).toBe('NEEDS_OWNER_DECISION');
+      expect(outcomeQuestions(asks)).toEqual(ASKS.questions);
+    });
+
+    it('judges a review that went on without the waived check by its badge, as any other', () => {
+      const waived = { ...COMPLETED, verification: 'could-not-run' as const };
+      const passed = { success: true, shouldHalt: false };
+      expect(isEnvironmentLimit(waived)).toBe(false);
+      expect(applyOutcomeReport(passed, waived)).toMatchObject({ success: true });
+    });
+  });
+
   describe('in the phase runners', () => {
     const BAD = `<div class="callout callout--bad"><b>Review 2026-09-22 — confidence 70</b></div>`;
     const GOOD = `<div class="callout callout--good"><b>Review 2026-09-23 — confidence 95 — promoted to QA</b></div>`;
@@ -413,6 +460,8 @@ ${extra}</main></body></html>`,
       before: [status: string, extra?: string];
       after: [status: string, extra?: string];
       command: string;
+      /** What goes after the slash command; a review also says what an unattended run can do. */
+      rules?: (prompt: string) => string;
       /** What the phase is asked to end with: a review has a schema and instruction of its own. */
       instruction: string;
       schema: unknown;
@@ -442,6 +491,7 @@ ${extra}</main></body></html>`,
         before: ['In Review'],
         after: ['QA', GOOD],
         command: '/review-report',
+        rules: withUnattendedRun,
         instruction: REVIEW_OUTCOME_INSTRUCTION,
         schema: REVIEW_OUTCOME_REPORT_SCHEMA,
       },
@@ -517,7 +567,10 @@ ${extra}</main></body></html>`,
       it('asks for the report: the instruction after the slash command, and the schema', async () => {
         const { result, calls, taskFilePath } = await runPhase(phase, { raw: COMPLETED });
         expect(calls).toHaveLength(1);
-        expect(calls[0]!.prompt).toBe(`${phase.command} ${taskFilePath}\n\n${phase.instruction}`);
+        const command = `${phase.command} ${taskFilePath}`;
+        expect(calls[0]!.prompt).toBe(
+          `${phase.rules?.(command) ?? command}\n\n${phase.instruction}`,
+        );
         expect(calls[0]!.options!.outputSchema).toEqual(phase.schema);
         expect(result).toMatchObject({
           success: true,
@@ -696,7 +749,8 @@ ${extra}</main></body></html>`,
           raw: ASKS,
           takesSchema: false,
         });
-        expect(calls[0]!.prompt).toBe(`${phase.command} ${taskFilePath}`);
+        const command = `${phase.command} ${taskFilePath}`;
+        expect(calls[0]!.prompt).toBe(phase.rules?.(command) ?? command);
         expect(calls[0]!.options!.outputSchema).toBeUndefined();
         expect(calls[0]!.options!.outputSchemaPath).toBeUndefined();
         expect(result).toMatchObject({ success: true, shouldHalt: false });

@@ -8,6 +8,7 @@ import { AGY_REPLY_REASON } from '../../src/types/agy.js';
 export const REPLY_HALT_REASONS: readonly string[] = [
   'NEEDS_OWNER_DECISION',
   'AGENT_HALTED',
+  'ENVIRONMENT_LIMIT',
   'INVALID_OUTCOME_REPORT',
   'STATUS_UNCHANGED',
   'HARNESS_EXECUTION_FAILED',

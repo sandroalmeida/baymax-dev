@@ -29,6 +29,8 @@ export type HaltReason =
   | 'REVIEW_GATE_FAILED'
   | 'NEEDS_OWNER_DECISION'
   | 'AGENT_HALTED'
+  // A review stopped because its environment kept a required check from running.
+  | 'ENVIRONMENT_LIMIT'
   | 'INVALID_OUTCOME_REPORT'
   | 'SESSION_LOST'
   // A harness failed because its account reached a usage limit; only that run halts.

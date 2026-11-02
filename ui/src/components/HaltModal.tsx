@@ -185,8 +185,10 @@ export function HaltModal({
     setQuestionAnswers([]);
     setConfirmingApproval(false);
   }, [haltData]);
-  const answersComplete =
-    questions.length > 0 && questions.every((_q, idx) => (answers[idx] ?? '').trim().length > 0);
+  const answeredCount = questions.filter(
+    (_q, idx) => (answers[idx] ?? '').trim().length > 0,
+  ).length;
+  const answersComplete = questions.length > 0 && answeredCount === questions.length;
 
   const effectiveResolving = isResolving || internalResolving;
 
@@ -474,7 +476,12 @@ export function HaltModal({
               <ul className="halt-modal-question-list">
                 {questions.map((q, idx) => (
                   <li key={idx} className="halt-modal-question-item">
-                    <label htmlFor={`halt-clarification-answer-${idx}`}>{q}</label>
+                    <label
+                      htmlFor={`halt-clarification-answer-${idx}`}
+                      className="halt-modal-question-label"
+                    >
+                      {q}
+                    </label>
                     <textarea
                       id={`halt-clarification-answer-${idx}`}
                       className="baymax-input halt-modal-answer-input"
@@ -552,6 +559,13 @@ export function HaltModal({
           </div>
         </div>
 
+        {questions.length > 0 && !answersComplete && (
+          <p className="halt-modal-answers-progress" data-testid="halt-modal-answers-progress">
+            Answered {answeredCount} of {questions.length}. Submit Answers needs an answer to every
+            question.
+          </p>
+        )}
+
         {resolveError && (
           <p
             className="halt-modal-resolve-error"
@@ -627,7 +641,11 @@ export function HaltModal({
                 data-testid="halt-resolve-clarify-btn"
                 onClick={() => handleAction('clarify')}
                 disabled={effectiveResolving || !answersComplete}
-                title="Write the answers into the report and resume"
+                title={
+                  answersComplete
+                    ? 'Write the answers into the report and resume'
+                    : 'Answer every question first'
+                }
               >
                 Submit Answers
               </button>

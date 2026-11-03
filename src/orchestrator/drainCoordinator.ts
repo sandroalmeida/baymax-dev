@@ -64,7 +64,7 @@ import { isReplyableHalt, runReplyPhase } from './phases/reply.js';
 import { isBudgetLimitHalt } from './usageLimit.js';
 import { runFinalizeVerification } from './phases/finalize.js';
 import { resolveCompanionWriteupPath } from './phases/finalize.js';
-import { executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
+import { PUSH_TIMEOUT_ADVICE, executeAtomicCommitAndPush, pushBranch } from './gitCommit.js';
 import { mutatePostPushDone } from './doneMutator.js';
 import { isCatalogPage } from './catalogTallies.js';
 import {
@@ -2854,7 +2854,9 @@ export class DrainCoordinator {
    * reached origin/main by any route (a manual push, a push the server applied after the client
    * gave up) counts as published. One that is on neither main nor origin/main was removed by hand:
    * the record is cleared and this call halts once, naming it, so the next start follows the
-   * normal ahead rules instead of staying wedged.
+   * normal ahead rules instead of staying wedged. A published task commit with no Done commit
+   * recorded and a report already Done at HEAD means the Done step was made by another route: the
+   * task is finished and the record is cleared. A recorded Done commit is never skipped this way.
    */
   private async reconcileFinalizeProgress(repositoryPath: string): Promise<void> {
     const progress = this.finalizeProgress.get(repositoryPath);
@@ -2890,11 +2892,37 @@ export class DrainCoordinator {
       return;
     }
     if (
-      progress.taskCommitSha &&
-      !progress.taskPushed &&
-      (await contains('refs/remotes/origin/main', progress.taskCommitSha))
+      !progress.taskCommitSha ||
+      !(await contains('refs/remotes/origin/main', progress.taskCommitSha))
     ) {
+      return;
+    }
+    if (
+      !progress.doneCommitSha &&
+      (await this.reportDoneAtHead(repositoryPath, progress.taskFilePath))
+    ) {
+      this.setFinalizeProgress(repositoryPath, null);
+      return;
+    }
+    if (!progress.taskPushed) {
       this.setFinalizeProgress(repositoryPath, { ...progress, taskPushed: true });
+    }
+  }
+
+  /**
+   * True when the report's committed copy has the Done badge. The working tree does not count: a
+   * stop during the Done step leaves an uncommitted Done that the next run must still commit. A
+   * report HEAD does not hold counts as not Done.
+   */
+  private async reportDoneAtHead(repositoryPath: string, taskFilePath: string): Promise<boolean> {
+    const report = path.relative(repositoryPath, taskFilePath).replaceAll(path.sep, '/');
+    try {
+      const { stdout } = await execGit(['cat-file', 'blob', `HEAD:${report}`], {
+        cwd: repositoryPath,
+      });
+      return readStatusBadge(stdout) === 'Done';
+    } catch {
+      return false;
     }
   }
 
@@ -2954,8 +2982,16 @@ export class DrainCoordinator {
     // Push the verified SHA, not the branch name, so a commit landing after the check stays local.
     const pushed = await pushBranch(repositoryPath, {
       source: commits[commits.length - 1],
+      timeoutMs: this.gitTimeouts().pushTimeoutMs,
       signal: this.interruptController.signal,
     });
+    if (pushed.timedOut) {
+      throw new FinalizeStepError(
+        `${pushed.error}; unpushed commit(s) ${commits.map(short).join(', ')} stay local and the` +
+          ` next queue run pushes them without a new commit. ${PUSH_TIMEOUT_ADVICE}`,
+        'GIT_PUSH_FAILED',
+      );
+    }
     if (!pushed.success) {
       throw new FinalizeStepError(
         `Git push failed after ${pushed.attempts} attempt(s); unpushed commit(s) ${commits.map(short).join(', ')}` +
@@ -2963,6 +2999,18 @@ export class DrainCoordinator {
         'GIT_PUSH_FAILED',
       );
     }
+  }
+
+  /** The project's own Git limits, read at each use so a change reaches a retry of a halted run. */
+  private gitTimeouts(): { commitTimeoutMs?: number; pushTimeoutMs?: number } {
+    const projectId = this.status.projectId;
+    const project = projectId
+      ? new ProjectStore(this.options.db.getDatabase()).getProject(projectId)
+      : null;
+    return {
+      commitTimeoutMs: project?.commitTimeoutMs ?? undefined,
+      pushTimeoutMs: project?.pushTimeoutMs ?? undefined,
+    };
   }
 
   /** Resumes a push that failed on an earlier run, before any task is dispatched. */
@@ -3022,6 +3070,7 @@ export class DrainCoordinator {
         workingDirectory: repositoryPath,
         files,
         skipPush: true,
+        commitTimeoutMs: this.gitTimeouts().commitTimeoutMs,
       });
       if (!committed.success || !committed.commitSha) {
         throw new FinalizeStepError(committed.message, committed.haltReason ?? 'GIT_COMMIT_FAILED');
@@ -3050,6 +3099,7 @@ export class DrainCoordinator {
       workingDirectory: repositoryPath,
       multiplexer: this.runBroadcaster(),
       skipPush: true,
+      commitTimeoutMs: this.gitTimeouts().commitTimeoutMs,
     });
     if (!done.success) {
       // The Done edits never reached a commit: restore them so the report stays QA and the next

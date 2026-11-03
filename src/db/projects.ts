@@ -173,10 +173,32 @@ function mapRowToProject(row: ProjectRow): ProjectRecord {
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
     referenceRepositories: parseReferenceRepositories(row.reference_repositories_json),
+    commitTimeoutMs: row.commit_timeout_ms,
+    pushTimeoutMs: row.push_timeout_ms,
   };
 }
 
-const PROJECT_COLUMNS = 'id, name, path, is_active, created_at, reference_repositories_json';
+const PROJECT_COLUMNS =
+  'id, name, path, is_active, created_at, reference_repositories_json, commit_timeout_ms, push_timeout_ms';
+
+/** Bounds of a project's Git limit; a setTimeout delay must also stay under 2^31 ms. */
+export const MIN_GIT_TIMEOUT_MS = 1_000;
+export const MAX_GIT_TIMEOUT_MS = 24 * 60 * 60_000;
+
+function validateGitTimeout(name: string, value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < MIN_GIT_TIMEOUT_MS ||
+    value > MAX_GIT_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `${name} must be a whole number of milliseconds from ${MIN_GIT_TIMEOUT_MS} to ${MAX_GIT_TIMEOUT_MS}, or null for the default`,
+    );
+  }
+  return value;
+}
 
 export class ProjectStore {
   private db: SqliteDatabase;
@@ -326,6 +348,22 @@ export class ProjectStore {
     this.db
       .prepare('UPDATE projects SET reference_repositories_json = ? WHERE id = ?')
       .run(JSON.stringify(resolved), id);
+    return this.getProject(id)!;
+  }
+
+  /** Replaces the project's finalize Git limits; a missing or null limit keeps the default. */
+  setGitTimeouts(
+    id: string,
+    timeouts: { commitTimeoutMs?: unknown; pushTimeoutMs?: unknown },
+  ): ProjectRecord {
+    if (!this.getProject(id)) {
+      throw new Error(`Project with id "${id}" not found`);
+    }
+    const commitTimeoutMs = validateGitTimeout('commitTimeoutMs', timeouts.commitTimeoutMs);
+    const pushTimeoutMs = validateGitTimeout('pushTimeoutMs', timeouts.pushTimeoutMs);
+    this.db
+      .prepare('UPDATE projects SET commit_timeout_ms = ?, push_timeout_ms = ? WHERE id = ?')
+      .run(commitTimeoutMs, pushTimeoutMs, id);
     return this.getProject(id)!;
   }
 

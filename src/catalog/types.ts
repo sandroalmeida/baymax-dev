@@ -198,6 +198,23 @@ export class GitNotRepositoryError extends GitError {
   }
 }
 
+/** Git was stopped at its time limit; output it had printed so far is not an error message. */
+export class GitTimeoutError extends GitError {
+  readonly timeoutMs: number;
+
+  constructor(subcommand: string, timeoutMs: number) {
+    const minutes = Math.round((timeoutMs / 60_000) * 10) / 10;
+    const seconds = Math.round(timeoutMs / 100) / 10;
+    const limit =
+      minutes >= 1
+        ? `${minutes} minute${minutes === 1 ? '' : 's'}`
+        : `${seconds} second${seconds === 1 ? '' : 's'}`;
+    super(`git ${subcommand} timed out after ${limit}`, 'GIT_TIMEOUT');
+    this.name = 'GitTimeoutError';
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 export class GitSafetyError extends GitError {
   constructor(message: string) {
     super(message, 'GIT_SAFETY_VIOLATION');

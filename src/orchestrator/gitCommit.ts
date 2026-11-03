@@ -8,6 +8,7 @@ import {
   inspectGitEnvironment,
 } from '../catalog/git.js';
 import { parseTaskDocument } from '../catalog/parser.js';
+import { GitTimeoutError } from '../catalog/types.js';
 import { requireRepositoryDirectory } from './repository.js';
 import type { AtomicCommitAndPushOptions, AtomicCommitAndPushResult } from './types.js';
 
@@ -95,13 +96,19 @@ export interface PushBranchOptions {
   signal?: AbortSignal;
 }
 
+/** What the operator can do about a timed-out push, for the halt message. */
+export const PUSH_TIMEOUT_ADVICE =
+  "It was not retried. If a pre-push hook needs longer, raise the project's push timeout" +
+  ' (Settings, Managed repositories).';
+
 /**
  * Pushes `branch` to `remote` with bounded retries. Never forces: a rejected push stays rejected.
+ * A timeout ends the loop: another attempt would run the same hooks and time out the same way.
  */
 export async function pushBranch(
   repoRoot: string,
   options: PushBranchOptions = {},
-): Promise<{ success: boolean; attempts: number; error?: string }> {
+): Promise<{ success: boolean; attempts: number; error?: string; timedOut?: boolean }> {
   const remote = options.remote ?? 'origin';
   const branch = options.branch ?? 'main';
   const maxRetries = Math.max(1, options.retries ?? 3);
@@ -116,10 +123,14 @@ export async function pushBranch(
         cwd: repoRoot,
         timeoutMs,
         signal: options.signal,
+        ownProcessGroup: true,
       });
       return { success: true, attempts: attempt };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
+      if (err instanceof GitTimeoutError) {
+        return { success: false, attempts: attempt, error: lastError, timedOut: true };
+      }
       if (attempt < maxRetries) {
         const delay = retryDelayMs * Math.pow(2, attempt - 1);
         await new Promise((resolve) => setTimeout(resolve, delay));
@@ -351,6 +362,7 @@ export async function executeAtomicCommitAndPush(
     await execGit(commitArgs, {
       cwd: repoRoot,
       timeoutMs: options.commitTimeoutMs ?? DEFAULT_GIT_COMMIT_TIMEOUT_MS,
+      ownProcessGroup: true,
     });
   } catch (err) {
     const durationMs = Date.now() - startTime;
@@ -358,7 +370,11 @@ export async function executeAtomicCommitAndPush(
       success: false,
       shouldHalt: true,
       haltReason: 'GIT_COMMIT_FAILED',
-      message: `Git commit failed: ${err instanceof Error ? err.message : String(err)}`,
+      message:
+        err instanceof GitTimeoutError
+          ? `${err.message}. If a commit hook needs longer, raise the project's commit timeout` +
+            ' (Settings, Managed repositories).'
+          : `Git commit failed: ${err instanceof Error ? err.message : String(err)}`,
       stagedFiles,
       retriesAttempted: 0,
       durationMs,
@@ -422,7 +438,9 @@ export async function executeAtomicCommitAndPush(
       success: false,
       shouldHalt: true,
       haltReason: 'GIT_PUSH_FAILED',
-      message: `Git push failed to ${targetRemote}/${targetBranch} after ${retriesAttempted} attempts: ${lastPushError}`,
+      message: pushed.timedOut
+        ? `${lastPushError} pushing to ${targetRemote}/${targetBranch}. ${PUSH_TIMEOUT_ADVICE}`
+        : `Git push failed to ${targetRemote}/${targetBranch} after ${retriesAttempted} attempts: ${lastPushError}`,
       stagedFiles,
       commitSha,
       shortSha,

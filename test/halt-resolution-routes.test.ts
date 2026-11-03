@@ -112,7 +112,7 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
       const body = JSON.parse(res.payload);
       expect(body.error.code).toBe('BAD_REQUEST');
       expect(body.error.message).toContain(
-        "Must be 'retry', 'skip', 'abort', 'clarify', 'approve', 'reply', or 'add_budget'",
+        "Must be 'retry', 'skip', 'abort', 'clarify', 'approve', 'reply', 'add_budget', or 'extra_round'",
       );
     });
 
@@ -169,7 +169,7 @@ describe('Halt Resolution REST Endpoints & Controls', () => {
         payload: { action: 'answer' },
       });
       expect(unknown.statusCode).toBe(400);
-      expect(unknown.json().error.message).toContain("or 'add_budget'");
+      expect(unknown.json().error.message).toContain("or 'extra_round'");
     });
 
     it('returns 400 Bad Request if note is not a string', async () => {

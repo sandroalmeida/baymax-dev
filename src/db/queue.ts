@@ -183,6 +183,26 @@ export class QueueStore {
     return JSON.parse(row.pipeline_snapshot) as PipelineRecord;
   }
 
+  /** Review rounds the owner granted the task past its pipeline's limit; 0 when none. */
+  extraReviewRounds(queueId: string): number {
+    const row = this.db
+      .prepare('SELECT extra_review_rounds FROM queue_items WHERE id = ?')
+      .get(queueId) as { extra_review_rounds: number } | undefined;
+    return row?.extra_review_rounds ?? 0;
+  }
+
+  /** Adds to the task's granted rounds and returns the new total. The pipeline is not touched. */
+  grantExtraReviewRounds(queueId: string, rounds: number): number {
+    if (!Number.isInteger(rounds) || rounds < 1) {
+      throw new Error('Granted review rounds must be a whole number of at least 1');
+    }
+    const updated = this.db
+      .prepare('UPDATE queue_items SET extra_review_rounds = extra_review_rounds + ? WHERE id = ?')
+      .run(rounds, queueId);
+    if (updated.changes === 0) throw new Error(`Unknown queue item ID: ${queueId}`);
+    return this.extraReviewRounds(queueId);
+  }
+
   /** Only an existing, non-archived pipeline can be assigned to a queued task. */
   private assertActivePipeline(pipelineId: string): void {
     const row = this.db

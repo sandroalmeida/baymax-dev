@@ -8,7 +8,11 @@ import {
   CatalogDrawerIssue,
   CatalogDrawerMilestone,
 } from './components/CatalogStagingDrawer.js';
-import { ProjectRegistryView, RegisteredProject } from './components/ProjectRegistryView.js';
+import {
+  GitTimeouts,
+  ProjectRegistryView,
+  RegisteredProject,
+} from './components/ProjectRegistryView.js';
 import { QueueTable, QueuedTaskItem, PipelineOption } from './components/QueueTable.js';
 import {
   QueueControls,
@@ -801,6 +805,30 @@ export function App({
     }
   };
 
+  // Allowed during a queue run: finalize reads the limits at each commit and push.
+  const setGitTimeouts = async (projectId: string, timeouts: GitTimeouts): Promise<boolean> => {
+    setProjectBusy(true);
+    setProjectError(null);
+    try {
+      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/git-timeouts`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(timeouts),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      const body = (await response.json()) as { data: RegisteredProject };
+      setRegisteredProjects((current) =>
+        current.map((project) => (project.id === projectId ? body.data : project)),
+      );
+      return true;
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : String(error));
+      return false;
+    } finally {
+      setProjectBusy(false);
+    }
+  };
+
   const addProject = async (repositoryPath: string, name?: string): Promise<boolean> => {
     if (queueState === 'running' || queueState === 'paused') {
       setProjectError('Stop the current queue before adding and selecting a repository.');
@@ -1484,6 +1512,7 @@ export function App({
             onAdd={addProject}
             onActivate={activateProject}
             onSetReferenceRepositories={setReferenceRepositories}
+            onSetGitTimeouts={setGitTimeouts}
           />
 
           <HarnessRegistryView

@@ -7,6 +7,13 @@ export interface RegisteredProject {
   isActive: boolean;
   /** Other local repositories this project's phases may read but never write. */
   referenceRepositories?: string[];
+  commitTimeoutMs?: number | null;
+  pushTimeoutMs?: number | null;
+}
+
+export interface GitTimeouts {
+  commitTimeoutMs: number | null;
+  pushTimeoutMs: number | null;
 }
 
 export interface ProjectRegistryViewProps {
@@ -18,6 +25,7 @@ export interface ProjectRegistryViewProps {
   onActivate: (id: string) => Promise<void>;
   /** Saves the project's whole reference list; resolves false when the server refused it. */
   onSetReferenceRepositories?: (id: string, paths: string[]) => Promise<boolean>;
+  onSetGitTimeouts?: (id: string, timeouts: GitTimeouts) => Promise<boolean>;
 }
 
 /**
@@ -99,6 +107,70 @@ function ReferenceRepositories({
   );
 }
 
+const toMinutes = (timeoutMs?: number | null) => (timeoutMs ? String(timeoutMs / 60_000) : '');
+const toTimeoutMs = (minutes: string) =>
+  minutes.trim() === '' ? null : Math.round(Number(minutes) * 60_000);
+
+/**
+ * Finalize's limits for this project's `git commit` and `git push`, hooks included. Blank keeps
+ * the daemon's default of five minutes.
+ */
+function GitTimeoutSettings({
+  project,
+  busy,
+  onSave,
+}: {
+  project: RegisteredProject;
+  busy: boolean;
+  onSave?: (id: string, timeouts: GitTimeouts) => Promise<boolean>;
+}): React.JSX.Element {
+  const [commitMinutes, setCommitMinutes] = useState(toMinutes(project.commitTimeoutMs));
+  const [pushMinutes, setPushMinutes] = useState(toMinutes(project.pushTimeoutMs));
+
+  const handleSave = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await onSave?.(project.id, {
+      commitTimeoutMs: toTimeoutMs(commitMinutes),
+      pushTimeoutMs: toTimeoutMs(pushMinutes),
+    });
+  };
+
+  return (
+    <div className="project-references" aria-label={`Git time limits of ${project.name}`}>
+      <span className="project-references-title">
+        Finalize time limits in minutes, hooks included (blank: 5)
+      </span>
+      <form onSubmit={(event) => void handleSave(event)}>
+        <input
+          aria-label={`Commit time limit in minutes for ${project.name}`}
+          type="number"
+          min="0.1"
+          step="any"
+          placeholder="Commit"
+          value={commitMinutes}
+          onChange={(event) => setCommitMinutes(event.currentTarget.value)}
+          disabled={busy || !onSave}
+        />
+        <input
+          aria-label={`Push time limit in minutes for ${project.name}`}
+          type="number"
+          min="0.1"
+          step="any"
+          placeholder="Push"
+          value={pushMinutes}
+          onChange={(event) => setPushMinutes(event.currentTarget.value)}
+          disabled={busy || !onSave}
+        />
+        {onSave && (
+          <button className="baymax-btn baymax-btn--sm" type="submit" disabled={busy}>
+            Save limits
+          </button>
+        )}
+      </form>
+    </div>
+  );
+}
+
 export function ProjectRegistryView({
   projects,
   activeProjectId,
@@ -107,6 +179,7 @@ export function ProjectRegistryView({
   onAdd,
   onActivate,
   onSetReferenceRepositories,
+  onSetGitTimeouts,
 }: ProjectRegistryViewProps): React.JSX.Element {
   const [repositoryPath, setRepositoryPath] = useState('');
   const [name, setName] = useState('');
@@ -188,6 +261,7 @@ export function ProjectRegistryView({
                 busy={busy}
                 onSave={onSetReferenceRepositories}
               />
+              <GitTimeoutSettings project={project} busy={busy} onSave={onSetGitTimeouts} />
             </li>
           ))}
         </ul>

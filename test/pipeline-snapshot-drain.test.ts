@@ -46,6 +46,7 @@ type Harness = (context: {
   phase: string;
   id: string;
   taskFile: string;
+  prompt: string;
 }) => Promise<HarnessExecutionResult | void>;
 
 /** Writes the phase's expected next badge, as a real harness would. */
@@ -131,7 +132,7 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
           const taskFile = prompt.split('\n')[0]!.slice(prompt.indexOf(' ') + 1);
           const id = path.basename(taskFile, '.html');
           events.push(`${id}:${phase}:${stage.model}`);
-          const result = await harness({ phase, id, taskFile });
+          const result = await harness({ phase, id, taskFile, prompt });
           if (result) return result;
           await advance(phase, id, taskFile, root);
           return OK;
@@ -506,6 +507,132 @@ describe('pipeline snapshot per task (M7.1·2)', () => {
     expect(halt.message).toContain('(5/5 failed review rounds)');
     expect(halt).toMatchObject({ failedRounds: 5, maxReworkRounds: 5 });
   }, 30_000);
+
+  describe('one more round at the review round limit', () => {
+    const resolve = (daemon: Daemon, projectId: string, payload: object) =>
+      daemon.app.inject({
+        method: 'POST',
+        url: `/api/projects/${projectId}/run/resolve`,
+        payload,
+      });
+
+    it('reworks and reviews once more per grant, as often as granted, without touching the pipeline', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Ready') });
+      const events: string[] = [];
+      const reworkPrompts: string[] = [];
+      let passNextReview = false;
+      const { daemon, coordinator } = await daemonFor(
+        dbPath,
+        root,
+        async (context) => {
+          if (context.phase === 'rework') reworkPrompts.push(context.prompt);
+          if (context.phase === 'review' && passNextReview) return;
+          return failingReviews(context);
+        },
+        events,
+      );
+      const pipeline = defaultPipeline(daemon);
+      expect((await setRounds(daemon, pipeline.id, 1)).statusCode).toBe(200);
+      const projectId = await registerAndStage(daemon, root, ['A1']);
+      expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+      expect((await coordinator.waitForCompletion()).state).toBe('halted');
+      expect(daemon.haltSupervisor!.currentHalt).toMatchObject({
+        reason: 'REWORK_CAP_EXCEEDED',
+        failedRounds: 1,
+        maxReworkRounds: 1,
+      });
+
+      // The first grant: one rework with the note, one review, which fails and halts at 2/2.
+      const granted = await resolve(daemon, projectId, {
+        action: 'extra_round',
+        taskId: 'A1',
+        note: 'Fix the stale responses first',
+      });
+      expect(granted.statusCode, granted.body).toBe(200);
+      expect((await coordinator.waitForCompletion()).state).toBe('halted');
+      expect(phases(events)).toEqual(['A1:implement', 'A1:review', 'A1:rework', 'A1:review']);
+      expect(reworkPrompts).toHaveLength(1);
+      expect(reworkPrompts[0]).toContain('Fix the stale responses first');
+      expect(daemon.haltSupervisor!.currentHalt).toMatchObject({
+        reason: 'REWORK_CAP_EXCEEDED',
+        failedRounds: 2,
+        maxReworkRounds: 2,
+      });
+
+      // Granted again, and this time the review passes: the task finishes.
+      passNextReview = true;
+      expect((await resolve(daemon, projectId, { action: 'extra_round' })).statusCode).toBe(200);
+      expect((await coordinator.waitForCompletion()).state).toBe('completed');
+      expect(phases(events).slice(4)).toEqual(['A1:rework', 'A1:review']);
+      // A note is for the round it was given with only.
+      expect(reworkPrompts[1]).not.toContain('Fix the stale responses first');
+
+      const queue = new QueueStore(daemon.db.getDatabase());
+      const [item] = queue.list(projectId);
+      expect(queue.extraReviewRounds(item!.queueId)).toBe(2);
+      expect(item!.pipelineSnapshot?.maxReviewRounds).toBe(1);
+      expect(defaultPipeline(daemon).maxReviewRounds).toBe(1);
+    }, 30_000);
+
+    it('keeps a grant across a daemon restart and grants enough when the report shows more rounds', async () => {
+      // Three failed rounds in the report against a limit of 3, then a restart before the grant.
+      const threeFailed = Array.from(
+        { length: 3 },
+        () => '<div class="callout callout--bad"><b>Review 2026-09-30 — confidence 70</b></div>',
+      ).join('');
+      const { root, dbPath } = await repository({
+        A1: report('A1', 'In progress', threeFailed),
+      });
+      const events: string[] = [];
+      const first = await daemonFor(dbPath, root, failingReviews, events);
+      const projectId = await registerAndStage(first.daemon, root, ['A1']);
+      expect((await startQueue(first.daemon, projectId)).statusCode).toBe(202);
+      expect((await first.coordinator.waitForCompletion()).state).toBe('halted');
+      expect(first.daemon.haltSupervisor!.currentHalt).toMatchObject({
+        reason: 'REWORK_CAP_EXCEEDED',
+        failedRounds: 3,
+        maxReworkRounds: 3,
+      });
+      expect(events).toEqual([]);
+      await first.daemon.stop();
+      daemons.splice(0);
+
+      const second = await daemonFor(dbPath, root, failingReviews, events);
+      expect((await resolve(second.daemon, projectId, { action: 'extra_round' })).statusCode).toBe(
+        200,
+      );
+      expect((await second.coordinator.waitForCompletion()).state).toBe('halted');
+      expect(phases(events)).toEqual(['A1:rework', 'A1:review']);
+      expect(second.daemon.haltSupervisor!.currentHalt).toMatchObject({
+        reason: 'REWORK_CAP_EXCEEDED',
+        failedRounds: 4,
+        maxReworkRounds: 4,
+      });
+    }, 30_000);
+
+    it('is refused for any other halt, and the halt stays', async () => {
+      const { root, dbPath } = await repository({ A1: report('A1', 'Ready') });
+      const events: string[] = [];
+      const { daemon, coordinator } = await daemonFor(
+        dbPath,
+        root,
+        async ({ phase }) => (phase === 'review' ? FAILED : undefined),
+        events,
+      );
+      const projectId = await registerAndStage(daemon, root, ['A1']);
+      expect((await startQueue(daemon, projectId)).statusCode).toBe(202);
+      expect((await coordinator.waitForCompletion()).state).toBe('halted');
+      const halt = daemon.haltSupervisor!.currentHalt!;
+      expect(halt.reason).not.toBe('REWORK_CAP_EXCEEDED');
+
+      const refused = await resolve(daemon, projectId, { action: 'extra_round' });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error.message).toContain('REWORK_CAP_EXCEEDED');
+      expect(daemon.haltSupervisor!.currentHalt).toMatchObject({ reason: halt.reason });
+      const [item] = new QueueStore(daemon.db.getDatabase()).list(projectId);
+      expect(new QueueStore(daemon.db.getDatabase()).extraReviewRounds(item!.queueId)).toBe(0);
+    }, 20_000);
+  });
 
   it('archiving a pipeline mid-run removes its waiting task and the drain carries on (M7.3·2)', async () => {
     const { root, dbPath } = await repository({

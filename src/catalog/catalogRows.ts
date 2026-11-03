@@ -10,6 +10,7 @@ export const CATALOG_ROOT = path.join('docs', 'tasks');
 const MAX_CATALOG_PAGES = 500;
 
 const TASK_ANCHOR = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+const TABLE_ROW = /<tr\b[^>]*>[\s\S]*?<\/tr>/gi;
 const COMMENT = /<!--[\s\S]*?-->/g;
 const ROW_STATUS =
   /(<span\s+(?:[^>]*?\s+)?class=["'])([^"']*\btstatus\b[^"']*)(["'][^>]*>)([^<]*)(<\/span>)/i;
@@ -63,10 +64,20 @@ export interface CatalogRowUpdate {
   changed: boolean;
 }
 
+/** Whether `index` falls inside an HTML comment of `content`. */
+function commentChecker(content: string): (index: number) => boolean {
+  const comments: Array<[number, number]> = [];
+  for (const match of content.matchAll(COMMENT)) {
+    comments.push([match.index, match.index + match[0].length]);
+  }
+  return (index) => comments.some(([start, end]) => index >= start && index < end);
+}
+
 /**
  * Sets the status badge of the `<a class="task">` row whose `href` names `reportPath`. The row is
  * matched by its link, not by its task ID, which a page may spell with an entity (`&middot;`).
- * A row inside an HTML comment (a template) is never matched.
+ * The badge is the `tstatus` span inside the link or, in a table whose link has none, the one in
+ * the link's `<tr>`. A row inside an HTML comment (a template) is never matched.
  */
 export function updateCatalogRowForReport(
   content: string,
@@ -74,26 +85,33 @@ export function updateCatalogRowForReport(
   reportPath: string,
   nextStatus: TaskStatus,
 ): CatalogRowUpdate {
-  const comments: Array<[number, number]> = [];
-  for (const match of content.matchAll(COMMENT)) {
-    comments.push([match.index, match.index + match[0].length]);
-  }
-  const commented = (index: number) =>
-    comments.some(([start, end]) => index >= start && index < end);
   const target = path.resolve(reportPath);
+  const linksReport = (attributes: string) => {
+    if (!/\bclass=["'][^"']*\btask\b[^"']*["']/i.test(attributes)) return false;
+    const href = /\bhref=["']([^"']+)["']/i.exec(attributes)?.[1];
+    return !!href && rowTarget(pageDirectory, href) === target;
+  };
+  const badge = `$1${getBadgeClassForStatus(nextStatus, true)}$3${nextStatus}$5`;
   let found = false;
-  const updated = content.replace(
+  const anchorComment = commentChecker(content);
+  const anchored = content.replace(
     TASK_ANCHOR,
     (anchor, attributes: string, inner: string, offset: number) => {
-      if (commented(offset)) return anchor;
-      if (!/\bclass=["'][^"']*\btask\b[^"']*["']/i.test(attributes)) return anchor;
-      const href = /\bhref=["']([^"']+)["']/i.exec(attributes)?.[1];
-      if (!href || rowTarget(pageDirectory, href) !== target) return anchor;
+      if (anchorComment(offset) || !linksReport(attributes)) return anchor;
       found = true;
-      const badge = getBadgeClassForStatus(nextStatus, true);
-      return `<a${attributes}>${inner.replace(ROW_STATUS, `$1${badge}$3${nextStatus}$5`)}</a>`;
+      return `<a${attributes}>${inner.replace(ROW_STATUS, badge)}</a>`;
     },
   );
+  // A table row keeps its badge in a cell beside the link, outside the anchor.
+  const rowComment = commentChecker(anchored);
+  const updated = anchored.replace(TABLE_ROW, (row: string, offset: number) => {
+    if (rowComment(offset)) return row;
+    for (const [, attributes, inner] of row.matchAll(TASK_ANCHOR)) {
+      if (!linksReport(attributes!) || ROW_STATUS.test(inner!)) continue;
+      return row.replace(ROW_STATUS, badge);
+    }
+    return row;
+  });
   return { content: updated, found, changed: updated !== content };
 }
 

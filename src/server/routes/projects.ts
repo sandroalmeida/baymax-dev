@@ -12,6 +12,11 @@ interface ReferenceRepositoriesBody {
   paths?: unknown;
 }
 
+interface GitTimeoutsBody {
+  commitTimeoutMs?: unknown;
+  pushTimeoutMs?: unknown;
+}
+
 function sendError(reply: FastifyReply, statusCode: number, code: string, message: string) {
   return reply.status(statusCode).send({ error: { code, message, statusCode } });
 }
@@ -125,6 +130,36 @@ export const projectsRoutes: FastifyPluginAsync = async (app) => {
           reply,
           400,
           'INVALID_REFERENCE_REPOSITORY',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    },
+  );
+
+  // Read at each finalize commit and push, so a change reaches a retry of a halted run.
+  app.put(
+    '/api/projects/:id/git-timeouts',
+    async (request: FastifyRequest<{ Params: { id: string }; Body: GitTimeoutsBody }>, reply) => {
+      const projects = store();
+      if (!projects)
+        return sendError(reply, 503, 'DATABASE_UNAVAILABLE', 'Database is unavailable');
+      if (!projects.getProject(request.params.id))
+        return sendError(reply, 404, 'NOT_FOUND', `Project "${request.params.id}" not found`);
+      if (!request.body || typeof request.body !== 'object') {
+        return sendError(
+          reply,
+          400,
+          'BAD_REQUEST',
+          'Body must be { "commitTimeoutMs": ..., "pushTimeoutMs": ... }',
+        );
+      }
+      try {
+        return reply.send({ data: projects.setGitTimeouts(request.params.id, request.body) });
+      } catch (error) {
+        return sendError(
+          reply,
+          400,
+          'INVALID_GIT_TIMEOUT',
           error instanceof Error ? error.message : String(error),
         );
       }

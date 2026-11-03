@@ -1047,7 +1047,9 @@ export function App({
           ? 'Reply sent'
           : action === 'add_budget'
             ? 'Budget limit raised'
-            : 'Retry requested';
+            : action === 'extra_round'
+              ? 'One more round granted'
+              : 'Retry requested';
     const frameText =
       action === 'abort'
         ? '[RESOLVE] Queue execution aborted by operator.'

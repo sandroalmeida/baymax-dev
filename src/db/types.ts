@@ -6,6 +6,10 @@ export interface ProjectRecord {
   createdAt: string;
   /** Other local repositories this project's phases may read but never write. */
   referenceRepositories: string[];
+  /** Limit for finalize's `git commit`, commit hooks included; null keeps the default. */
+  commitTimeoutMs: number | null;
+  /** Limit for finalize's `git push`, pre-push hooks included; null keeps the default. */
+  pushTimeoutMs: number | null;
 }
 
 export interface CreateProjectInput {
@@ -21,6 +25,8 @@ export interface ProjectRow {
   is_active: number;
   created_at: string;
   reference_repositories_json: string;
+  commit_timeout_ms: number | null;
+  push_timeout_ms: number | null;
 }
 
 export interface PipelineStageConfig {

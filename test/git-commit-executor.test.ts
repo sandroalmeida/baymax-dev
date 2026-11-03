@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -9,6 +10,7 @@ import {
   formatTaskCommitMessage,
   runAtomicCommitAndPush,
 } from '../src/orchestrator/index.js';
+import { pushBranch } from '../src/orchestrator/gitCommit.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -480,6 +482,199 @@ describe('Atomic Commit and Push Executor (M3.4·2)', () => {
       expect(result.success).toBe(false);
       expect(result.haltReason).toBe('GIT_PUSH_FAILED');
       expect(result.commitSha).toMatch(/^[0-9a-f]{40}$/);
+    }, 30_000);
+
+    it('stops at the first timed-out push and reports the timeout, not the hook output', async () => {
+      const runs = path.join(tempBaseDir, 'push-runs');
+      const hook = path.join(localRepoDir, '.git', 'hooks', 'pre-push');
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh\necho run >> "${runs}"\necho Ran 41 tests OK >&2\nsleep 3\n`,
+      );
+      await fs.chmod(hook, 0o755);
+      await fs.writeFile(path.join(localRepoDir, 'slow-hook.txt'), 'slow hook\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        files: ['slow-hook.txt'],
+        taskTitle: 'Slow pre-push hook',
+        pushRetryDelayMs: 1,
+        pushTimeoutMs: 1_000,
+      });
+
+      expect(result.haltReason).toBe('GIT_PUSH_FAILED');
+      expect(result.retriesAttempted).toBe(1);
+      expect(result.message).toContain('git push timed out after 1 second');
+      expect(result.message).toContain("raise the project's push timeout");
+      expect(result.message).not.toContain('Ran 41 tests');
+      expect((await fs.readFile(runs, 'utf-8')).trim().split('\n')).toHaveLength(1);
+    }, 30_000);
+
+    it('still retries a push that fails for any other reason', async () => {
+      const runs = path.join(tempBaseDir, 'push-runs');
+      const hook = path.join(localRepoDir, '.git', 'hooks', 'pre-push');
+      await fs.writeFile(hook, `#!/bin/sh\necho run >> "${runs}"\nexit 1\n`);
+      await fs.chmod(hook, 0o755);
+
+      const pushed = await pushBranch(localRepoDir, { retries: 2, retryDelayMs: 1 });
+
+      expect(pushed).toMatchObject({ success: false, attempts: 2 });
+      expect(pushed.timedOut).toBeUndefined();
+      expect((await fs.readFile(runs, 'utf-8')).trim().split('\n')).toHaveLength(2);
+    }, 30_000);
+
+    it('reports a stopped push as aborted, not as a timeout', async () => {
+      const hook = path.join(localRepoDir, '.git', 'hooks', 'pre-push');
+      await fs.writeFile(hook, '#!/bin/sh\nsleep 3\n');
+      await fs.chmod(hook, 0o755);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 200);
+
+      const pushed = await pushBranch(localRepoDir, { retryDelayMs: 1, signal: controller.signal });
+
+      expect(pushed).toMatchObject({ success: false, error: 'aborted' });
+      expect(pushed.timedOut).toBeUndefined();
+    }, 30_000);
+
+    it('reports a timed-out commit hook as a timeout and leaves the index unlocked', async () => {
+      const hook = path.join(localRepoDir, '.git', 'hooks', 'pre-commit');
+      await fs.writeFile(hook, '#!/bin/sh\necho partial output >&2\nsleep 3\n');
+      await fs.chmod(hook, 0o755);
+      await fs.writeFile(path.join(localRepoDir, 'slow-commit.txt'), 'slow commit\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        files: ['slow-commit.txt'],
+        taskTitle: 'Slow commit hook',
+        skipPush: true,
+        commitTimeoutMs: 1_000,
+      });
+
+      expect(result.haltReason).toBe('GIT_COMMIT_FAILED');
+      expect(result.message).toContain('git commit timed out after 1 second');
+      expect(result.message).toContain("raise the project's commit timeout");
+      expect(result.message).not.toContain('partial output');
+      await expect(fs.access(path.join(localRepoDir, '.git', 'index.lock'))).rejects.toThrow();
+    }, 30_000);
+
+    describe('what a hook started', () => {
+      const pidFile = () => path.join(tempBaseDir, 'hook-child.pid');
+      const isRunning = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const childPid = async () => Number((await fs.readFile(pidFile(), 'utf-8')).trim());
+      const expectGone = async (pid: number) => {
+        await expect.poll(() => isRunning(pid), { timeout: 5_000 }).toBe(false);
+      };
+      const writeHook = async (name: string, child: string) => {
+        const hook = path.join(localRepoDir, '.git', 'hooks', name);
+        await fs.writeFile(hook, `#!/bin/sh\n${child} &\necho $! > "${pidFile()}"\nwait\n`);
+        await fs.chmod(hook, 0o755);
+      };
+      const hookStarted = async () => {
+        await expect
+          .poll(() => fs.readFile(pidFile(), 'utf-8').catch(() => ''), { timeout: 5_000 })
+          .toMatch(/\d+/);
+      };
+
+      afterEach(async () => {
+        const pid = await childPid().catch(() => NaN);
+        if (Number.isInteger(pid) && isRunning(pid)) process.kill(pid, 'SIGKILL');
+      });
+
+      it('ends with a timed-out push', async () => {
+        await writeHook('pre-push', 'sleep 30');
+        const pushed = await pushBranch(localRepoDir, { timeoutMs: 1_000 });
+        expect(pushed.timedOut).toBe(true);
+        await expectGone(await childPid());
+      }, 30_000);
+
+      it('is SIGKILLed when it ignores SIGTERM', async () => {
+        await writeHook('pre-push', "(trap '' TERM; exec sleep 30)");
+        const pushed = await pushBranch(localRepoDir, { timeoutMs: 1_000 });
+        expect(pushed.timedOut).toBe(true);
+        await expectGone(await childPid());
+      }, 30_000);
+
+      it('ends with a stopped push', async () => {
+        await writeHook('pre-push', 'sleep 30');
+        const controller = new AbortController();
+        const pushing = pushBranch(localRepoDir, {
+          retryDelayMs: 1,
+          signal: controller.signal,
+        });
+        await hookStarted();
+        controller.abort();
+        expect(await pushing).toMatchObject({ success: false, error: 'aborted' });
+        await expectGone(await childPid());
+      }, 30_000);
+
+      it('ends with a timed-out commit', async () => {
+        await writeHook('pre-commit', 'sleep 30');
+        await fs.writeFile(path.join(localRepoDir, 'group.txt'), 'group\n');
+        const result = await executeAtomicCommitAndPush({
+          workingDirectory: localRepoDir,
+          files: ['group.txt'],
+          taskTitle: 'Commit hook group',
+          skipPush: true,
+          commitTimeoutMs: 1_000,
+        });
+        expect(result.haltReason).toBe('GIT_COMMIT_FAILED');
+        await expectGone(await childPid());
+      }, 30_000);
+
+      it('is left alone when Git fails by itself', async () => {
+        const hook = path.join(localRepoDir, '.git', 'hooks', 'pre-push');
+        await fs.writeFile(
+          hook,
+          `#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > "${pidFile()}"\nexit 1\n`,
+        );
+        await fs.chmod(hook, 0o755);
+        const pushed = await pushBranch(localRepoDir, { retries: 1 });
+        expect(pushed.success).toBe(false);
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        expect(isRunning(await childPid())).toBe(true);
+      }, 30_000);
+
+      it('ends when the daemon exits mid-push, on the built daemon code', async () => {
+        await writeHook('pre-push', 'sleep 30');
+        const gitModule = pathToFileURL(
+          path.join(process.cwd(), 'dist', 'src', 'catalog', 'git.js'),
+        ).href;
+        const script = `
+          import(${JSON.stringify(gitModule)}).then(({ execGit }) => {
+            void execGit(['push', 'origin', 'main'], {
+              cwd: ${JSON.stringify(localRepoDir)},
+              timeoutMs: 60000,
+              ownProcessGroup: true,
+            });
+            setInterval(() => {
+              if (require('node:fs').existsSync(${JSON.stringify(pidFile())})) process.exit(0);
+            }, 50);
+          });`;
+        await execFileAsync(process.execPath, ['-e', script], { timeout: 20_000 });
+        await expectGone(await childPid());
+      }, 30_000);
+    });
+
+    it('survives a hook that prints more than the default exec buffer', async () => {
+      const hook = path.join(localRepoDir, '.git', 'hooks', 'pre-push');
+      await fs.writeFile(hook, '#!/bin/sh\nhead -c 2000000 /dev/zero | tr "\\0" x >&2\n');
+      await fs.chmod(hook, 0o755);
+      await fs.writeFile(path.join(localRepoDir, 'chatty.txt'), 'chatty hook\n');
+
+      const result = await executeAtomicCommitAndPush({
+        workingDirectory: localRepoDir,
+        files: ['chatty.txt'],
+        taskTitle: 'Chatty pre-push hook',
+      });
+
+      expect(result.success).toBe(true);
     }, 30_000);
 
     it('aliases runAtomicCommitAndPush identically to executeAtomicCommitAndPush', () => {

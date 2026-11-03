@@ -1,7 +1,12 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { type GitRepoInfo, GitNotRepositoryError, GitSafetyError } from './types.js';
+import {
+  type GitRepoInfo,
+  GitNotRepositoryError,
+  GitSafetyError,
+  GitTimeoutError,
+} from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -10,6 +15,11 @@ export interface ExecGitOptions {
   timeoutMs?: number;
   /** Aborting kills the Git child, so a stop is not held up by a slow network call. */
   signal?: AbortSignal;
+  /**
+   * For commands that run hooks: Git gets its own process group, so stopping it also stops what
+   * its hooks started. Git then has no controlling terminal, so it cannot prompt on one.
+   */
+  ownProcessGroup?: boolean;
 }
 
 /** Read-only inspection calls (status, rev-parse, diff) stay short. */
@@ -17,9 +27,107 @@ export const DEFAULT_GIT_TIMEOUT_MS = 5_000;
 /** Commits run hooks (lint, format, tests) and pushes cross the network; both get minutes. */
 export const DEFAULT_GIT_COMMIT_TIMEOUT_MS = 5 * 60_000;
 export const DEFAULT_GIT_PUSH_TIMEOUT_MS = 5 * 60_000;
+/** Hooks print to Git's stderr, and a long one prints a lot; only the end of it is kept. */
+const GIT_KEPT_OUTPUT_CHARS = 1024 * 1024;
+/** How long a stopped Git and what its hooks started get to end on SIGTERM before SIGKILL. */
+const GIT_GROUP_STOP_GRACE_MS = 1_000;
+
+/** Process groups of Git commands under way; outside the daemon's group, nothing else ends them. */
+const gitGroups = new Set<number>();
+let gitGroupExitHandlerInstalled = false;
+
+function signalGitGroup(group: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-group, signal);
+  } catch {
+    // The group is already gone.
+  }
+}
+
+function trackGitGroup(group: number): void {
+  if (!gitGroupExitHandlerInstalled) {
+    gitGroupExitHandlerInstalled = true;
+    // SIGTERM, not SIGKILL: Git removes its lock files on SIGTERM, and a stale index.lock would
+    // stop the next run.
+    process.once('exit', () => {
+      for (const running of gitGroups) signalGitGroup(running, 'SIGTERM');
+    });
+  }
+  gitGroups.add(group);
+}
+
+function gitEnvironment(): NodeJS.ProcessEnv {
+  return { ...process.env, LANG: 'C', LC_ALL: 'C' };
+}
+
+/** `execFile` cannot start a process group, so commands that run hooks are spawned directly. */
+function execGitInOwnGroup(
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, {
+      cwd,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: gitEnvironment(),
+    });
+    const group = child.pid;
+    if (group !== undefined) trackGitGroup(group);
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout = (stdout + chunk.toString()).slice(-GIT_KEPT_OUTPUT_CHARS);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-GIT_KEPT_OUTPUT_CHARS);
+    });
+
+    let stopped: Error | undefined;
+    const stop = (reason: Error) => {
+      if (stopped) return;
+      stopped = reason;
+      if (group !== undefined) signalGitGroup(group, 'SIGTERM');
+      // Not cleared on `close`: a process with its output redirected can outlive the pipes.
+      setTimeout(() => {
+        if (group !== undefined) {
+          signalGitGroup(group, 'SIGKILL');
+          gitGroups.delete(group);
+        }
+        // A process that left the group may still hold the pipes open; `close` must not wait.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, GIT_GROUP_STOP_GRACE_MS).unref();
+    };
+    const timer = setTimeout(() => stop(new GitTimeoutError(args[0], timeoutMs)), timeoutMs);
+    const onAbort = () => stop(new Error(`git ${args[0]} was stopped`));
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      // A Git that ended by itself keeps what its hooks left: only a stopped call cleans up.
+      if (group !== undefined && !stopped) gitGroups.delete(group);
+    };
+    child.once('error', (error) => {
+      finish();
+      reject(error);
+    });
+    child.once('close', (code) => {
+      finish();
+      if (stopped) reject(stopped);
+      else if (code === 0) resolve({ stdout, stderr });
+      else reject(new Error(`Command failed: git ${args.join(' ')}\n${stderr}`));
+    });
+  });
+}
 
 /**
- * Execute a git command via child_process.execFile with consistent environment settings.
+ * Execute a git command with consistent environment settings.
  * The working directory is always explicit: Git never runs against the daemon's own directory.
  */
 export async function execGit(
@@ -33,15 +141,14 @@ export async function execGit(
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
 
   try {
+    if (options.ownProcessGroup) {
+      return await execGitInOwnGroup(args, cwd, timeoutMs, options.signal);
+    }
     const { stdout, stderr } = await execFileAsync('git', args, {
       cwd,
       timeout: timeoutMs,
       signal: options.signal,
-      env: {
-        ...process.env,
-        LANG: 'C',
-        LC_ALL: 'C',
-      },
+      env: gitEnvironment(),
     });
 
     return {
@@ -49,6 +156,8 @@ export async function execGit(
       stderr: stderr.toString(),
     };
   } catch (err: unknown) {
+    // execFile sets `killed` only when it stopped Git itself; here that is always the time limit.
+    if ((err as { killed?: boolean }).killed) throw new GitTimeoutError(args[0], timeoutMs);
     const errorMsg = err instanceof Error ? err.message : String(err);
     if (errorMsg.includes('not a git repository') || errorMsg.includes('Not a git repository')) {
       throw new GitNotRepositoryError(cwd, errorMsg);

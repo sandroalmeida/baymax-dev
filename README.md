@@ -218,14 +218,25 @@ session ID (stored on the execution record as `sessionId`) and reported token co
 original events in transcripts, and renders assistant text and tool calls/results for the terminal.
 Phase decisions also apply native failure, requested-outcome and report/badge safety checks.
 OpenCode/home-lab do not request structured outcomes. Finalize commits (`commitTimeoutMs`,
-which also covers commit hooks) and pushes (`pushTimeoutMs`) each default to five minutes. It never
-force-pushes or rewrites history. A failed push leaves the commit local and halts
-(`GIT_PUSH_FAILED`). The commit is recorded in SQLite (`finalize_progress`), so the record survives
+which also covers commit hooks) and pushes (`pushTimeoutMs`, which also covers pre-push hooks) each
+default to five minutes; a project can set longer limits (see **Git time limits** below). It never
+force-pushes or rewrites history. A failed push is retried up to three times, then leaves the commit
+local and halts (`GIT_PUSH_FAILED`). A push that reaches its time limit is not retried, since it
+would run the same hooks again: it halts at once with a message that gives the limit, not the hook's
+partial output. A commit that times out halts the same way (`GIT_COMMIT_FAILED`). Commits and pushes
+run in their own process group, so a time limit, a stop, an `abort` or the daemon's exit also ends
+what their hooks started: SIGTERM, then SIGKILL a second later for what is left (a process that
+starts its own session escapes this). They therefore have no controlling terminal, so a credential
+prompt on the terminal fails instead of waiting. The commit is recorded in SQLite (`finalize_progress`), so the record survives
 a restart. Resolving the halt with `retry` pushes that same commit instead of creating another one.
 A failed Done commit restores the report to QA, so the Done step is retried rather than read as
 complete. Pushing the recorded commits by hand is also fine: the retry sees them on `origin/main`
 and finishes only the remaining Done step. Removing them by hand makes the retry refuse once,
-naming the commit, and clears the record.
+naming the commit, and clears the record. A record whose task commit is on `origin/main`, with no
+Done commit recorded and a report already Done at `HEAD`, is finished, so the next retry or start
+clears it and other tasks can finalize. While the report is not Done, the record stays and the next
+run retries the Done step; until then, another task that reaches finalize in that repository halts
+as `UNAUTHORIZED_COMMITS_DETECTED`.
 
 The default SQLite database is a file on disk, and daemon restarts reopen that file. For a future
 Docker installation, mount the entire data directory (for example, set `BAYMAX_HOME=/var/lib/baymax`
@@ -345,6 +356,8 @@ You can also interact with and script the daemon directly using `curl` or any HT
     -d '{"paths":["/absolute/path/to/backend"]}' | jq .
   ```
   A project can name up to 10 **reference repositories**: other local repositories its phases may read but never write, such as the backend whose contracts and fixtures a mobile app follows. The `PUT` replaces the whole list (`[]` clears it); each path must be an existing git working-tree root that is not the project, not inside it and does not contain it, and holds none of `* ? [ ] { } ( ) \`. Each is stored as its real path (`referenceRepositories` on the project), and the list is also edited under **Managed repositories** in Settings. Every phase reads the list and checks each path again when it starts, so an edit applies from the next phase, a retry or a reply on, and a reference that moved or vanished halts the phase (`HARNESS_EXECUTION_FAILED`) before its CLI starts. The phase prompt, and a reply, then list them after any operator note under `Owner-approved read-only reference repositories for this run (inputs only, never the target repository):`, which the phase skills' repository boundary guard (item 6) lets the agent read and never write. Access depends on the harness. Claude gets `--settings` permission rules, `Read(//<path>/**)` allowed and `Edit`, `Write` and `NotebookEdit` there denied, in both billing modes; they hold in every permission mode, `bypassPermissions` included, and also stop shell writes Claude recognizes (redirects, `touch`, `cp`, `mkdir`, `sed -i`, `tee`). Under `bypassPermissions` or `--dangerously-skip-permissions` a command that writes by other means (an interpreter, `git -C <path> add`) is not stopped. The paths are never `--add-dir` working directories. Codex gets nothing: `read-only` and `workspace-write` read the whole disk and write only to the project and temp folders, while `danger-full-access` has no sandbox. Antigravity and OpenCode get no extra access, only the prompt. `BAYMAX_REAL_CLAUDE_PERMISSIONS=1 npx vitest run test/reference-repositories-claude-cli.test.ts` checks the rules against the installed `claude` with a local stand-in for the API (no model call, nothing billed).
+
+  **Git time limits**: a repository whose hooks run longer than five minutes gets its own limits, under **Managed repositories** in Settings (in minutes) or with `PUT /api/projects/PROJECT_ID/git-timeouts` and `{ "commitTimeoutMs": 900000, "pushTimeoutMs": 1800000 }`. The `PUT` replaces both: a missing or `null` limit goes back to the default. Each is a whole number of milliseconds from 1,000 to 86,400,000, or the route returns `400`. Finalize reads the limits at each commit and push, so raising one on a halted run reaches its `retry`.
 - **Saved Planning Queue** (use a registered project ID from `/api/projects`):
   ```bash
   curl -s 'http://127.0.0.1:4000/api/queue?projectId=PROJECT_ID' | jq .

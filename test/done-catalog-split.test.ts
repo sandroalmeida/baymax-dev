@@ -27,6 +27,17 @@ const milestonePage = (status: string) =>
   `<ul class="tasks">${row(REPORT_HREF, 'M11.1&middot;1', status)}` +
   `${row('m11.1-timeline/feature-other.html', 'M11.1&middot;2', 'Ready')}</ul></body></html>`;
 
+// A table catalog keeps the badge in its own cell, beside the link.
+const tableRow = (href: string, tid: string, status: string) =>
+  `<tr><td><code>${tid}</code></td><td><a class="task" href="${href}">Define the contract</a></td>` +
+  `<td><span class="badge badge--good tstatus">${status}</span></td><td><code>spike</code></td></tr>`;
+
+const tablePage = (status: string) =>
+  `<html><body><div class="meta-row"><span><b>Last updated</b> — 2026-10-13</span></div>\n` +
+  `<!-- template: ${tableRow(REPORT_HREF, 'M11·NN', 'Open')} -->\n` +
+  `<table><tbody>${tableRow(REPORT_HREF, 'M11·01', status)}\n` +
+  `${tableRow('m11.1-timeline/feature-other.html', 'M11·02', 'Ready')}</tbody></table></body></html>`;
+
 const hub =
   `<html><body><div class="meta-row"><span><b>Progress</b> — 0 Done · 2 active</span>` +
   `<span><b>Last updated</b> — 2026-10-11</span></div>` +
@@ -66,6 +77,36 @@ describe('row and date helpers', () => {
     expect(
       updateCatalogRowForReport(encoded, directory, '/repo/docs/tasks/other.html', 'Done').found,
     ).toBe(false);
+  });
+
+  it('flips the badge in the cell beside the link of a table row, never a commented template', () => {
+    const directory = '/repo/docs/tasks/m11';
+    const result = updateCatalogRowForReport(
+      tablePage('Ready'),
+      directory,
+      path.join(directory, REPORT_HREF),
+      'Done',
+    );
+    expect(result).toMatchObject({ found: true, changed: true });
+    expect(result.content).toContain(
+      `M11·01</code></td><td><a class="task" href="${REPORT_HREF}">Define the contract</a></td>` +
+        `<td><span class="badge badge--good tstatus">Done</span></td>`,
+    );
+    expect(result.content).toContain('M11·NN');
+    expect(result.content).toContain(
+      'tstatus">Open</span></td><td><code>spike</code></td></tr> -->',
+    );
+    expect(result.content).toContain(
+      'feature-other.html">Define the contract</a></td><td><span class="badge badge--good tstatus">Ready',
+    );
+    expect(
+      updateCatalogRowForReport(
+        tablePage('Done'),
+        directory,
+        path.join(directory, REPORT_HREF),
+        'Done',
+      ),
+    ).toMatchObject({ found: true, changed: false });
   });
 
   it('refreshes every Last updated date and nothing else', () => {
@@ -167,6 +208,21 @@ describe('Done on a split catalog', () => {
       '<b>Last updated</b> — 2026-10-16',
     );
     expect(result.warnings?.join('\n')).toContain('the catalog tallies were not recounted');
+  });
+
+  it('flips and commits the row of a table milestone page', async () => {
+    await fs.writeFile(path.join(repo, 'docs', 'tasks', 'm11', 'index.html'), tablePage('Ready'));
+    await git('commit', '-q', '-am', 'table catalog');
+    const result = await done();
+    expect(result.success).toBe(true);
+    expect(result.updatedFiles).toContain('docs/tasks/m11/index.html');
+    const page = await fs.readFile(path.join(repo, 'docs', 'tasks', 'm11', 'index.html'), 'utf8');
+    expect(page).toContain(
+      `${REPORT_HREF}">Define the contract</a></td><td><span class="badge badge--good tstatus">Done`,
+    );
+    expect(page).toContain('<b>Last updated</b> — 2026-10-16');
+    const { stdout } = await git('show', '--name-only', '--format=', 'HEAD');
+    expect(stdout).toContain('docs/tasks/m11/index.html');
   });
 
   it('warns and changes no catalog page when no row links the report', async () => {

@@ -236,6 +236,30 @@ describe('Deterministic Drain State Machine', () => {
         expect(decision).toMatchObject({ action: 'dispatch', phase: 'rework', failedRounds: 4 });
       });
 
+      it('adds the rounds the owner granted to the limit, read at each decision', () => {
+        const content = createSampleDoc({ status: 'In progress', extraCallouts: failedRounds(3) });
+        let granted = 0;
+        const options = { pipeline: mockPipeline, extraReviewRounds: () => granted };
+        expect(evaluateTaskContent(content, undefined, options)).toMatchObject({
+          action: 'halt',
+          reason: 'REWORK_CAP_EXCEEDED',
+          maxReworkRounds: 3,
+        });
+        granted = 1;
+        expect(evaluateTaskContent(content, undefined, options)).toMatchObject({
+          action: 'dispatch',
+          phase: 'rework',
+          failedRounds: 3,
+        });
+        const fourth = createSampleDoc({ status: 'In progress', extraCallouts: failedRounds(4) });
+        expect(evaluateTaskContent(fourth, undefined, options)).toMatchObject({
+          action: 'halt',
+          reason: 'REWORK_CAP_EXCEEDED',
+          failedRounds: 4,
+          maxReworkRounds: 4,
+        });
+      });
+
       it('lets an explicit maxReworkRounds override the pipeline', () => {
         const content = createSampleDoc({ status: 'In progress', extraCallouts: failedRounds(2) });
         const decision = evaluateTaskContent(content, undefined, {

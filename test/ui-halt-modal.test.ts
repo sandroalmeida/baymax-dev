@@ -1295,8 +1295,12 @@ describe('The retry note and the clarification answers (#M8.4·3)', () => {
   });
 
   it('says the same on a halt that can be approved, where the note is required to approve', () => {
-    const label = labelOf({ taskId: 'A1', reason: 'REWORK_CAP_EXCEEDED', message: 'm' });
+    const label = labelOf({ taskId: 'A1', reason: 'REVIEW_GATE_FAILED', message: 'm' });
     expect(label).toBe('Note (required to approve as is). A retry sends it to the agent:');
+    // At the round limit, one more round sends it too.
+    expect(labelOf({ taskId: 'A1', reason: 'REWORK_CAP_EXCEEDED', message: 'm' })).toBe(
+      'Note (required to approve as is). One more round or a retry sends it to the agent:',
+    );
   });
 
   it('takes one answer for each question of a clarification halt, and sends them in order', async () => {
@@ -1336,6 +1340,64 @@ describe('The retry note and the clarification answers (#M8.4·3)', () => {
     await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
     expect(onResolve).toHaveBeenCalledWith('clarify', undefined, ['The executions table.', 'Yes.']);
     view.unmount();
+  });
+
+  describe('one more round at the review round limit', () => {
+    const capHalt: HaltModalData = {
+      taskId: 'M15·02',
+      reason: 'REWORK_CAP_EXCEEDED',
+      message: 'Halted: Rework attempt cap exceeded (3/3 failed review rounds).',
+      failedRounds: 3,
+      maxReworkRounds: 3,
+    };
+
+    it('offers one more round as the main action, sending the note with it', async () => {
+      const { render, fireEvent } = await import('@testing-library/react');
+      const onResolve = vi.fn().mockResolvedValue(true);
+      const view = render(
+        React.createElement(HaltModal, { isOpen: true, onResolve, haltData: capHalt }),
+      );
+      expect(view.getByTestId('halt-modal-extra-round').textContent).toContain(
+        'the pipeline stays as it is',
+      );
+      const more = view.getByTestId('halt-resolve-extra-round-btn');
+      expect(more.textContent).toBe('One more round');
+      expect(more.className).toContain('baymax-btn--primary');
+      expect(view.getByTestId('halt-resolve-retry-btn').className).toContain(
+        'baymax-btn--secondary',
+      );
+      // Approve as is is still there, and still needs a note.
+      expect((view.getByTestId('halt-resolve-approve-btn') as HTMLButtonElement).disabled).toBe(
+        true,
+      );
+
+      fireEvent.change(view.getByTestId('halt-modal-note-input'), {
+        target: { value: ' Fix the stale responses first ' },
+      });
+      fireEvent.click(more);
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      expect(onResolve).toHaveBeenCalledWith(
+        'extra_round',
+        'Fix the stale responses first',
+        undefined,
+      );
+      view.unmount();
+    });
+
+    it('is not offered for any other halt', async () => {
+      const { render } = await import('@testing-library/react');
+      for (const reason of ['REVIEW_GATE_FAILED', 'HARNESS_EXECUTION_FAILED']) {
+        const view = render(
+          React.createElement(HaltModal, {
+            isOpen: true,
+            haltData: { taskId: 'M15·02', reason, message: 'Halted.' },
+          }),
+        );
+        expect(view.queryByTestId('halt-resolve-extra-round-btn')).toBeNull();
+        expect(view.queryByTestId('halt-modal-extra-round')).toBeNull();
+        view.unmount();
+      }
+    });
   });
 
   describe('budget limit halt', () => {

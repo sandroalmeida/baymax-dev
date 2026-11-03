@@ -883,8 +883,22 @@ export class DrainCoordinator {
           );
         }
       }
+      // One more round is for a task stopped at its round limit, and only it: the grant raises
+      // that task's limit, never its pipeline's.
+      if (
+        input.action === 'extra_round' &&
+        (this.haltEvent?.reason !== 'REWORK_CAP_EXCEEDED' || !item)
+      ) {
+        throw new DrainResolveError(
+          'Only a task halted at its review round limit (REWORK_CAP_EXCEEDED) can be given one more round',
+          409,
+        );
+      }
       // A retry's note becomes part of a command argument, which cannot hold a NUL character.
-      if (input.action === 'retry' && input.note?.includes('\0')) {
+      if (
+        (input.action === 'retry' || input.action === 'extra_round') &&
+        input.note?.includes('\0')
+      ) {
         throw new DrainResolveError(
           'A retry note cannot hold a NUL character: it cannot be passed to the agent',
           400,
@@ -1032,6 +1046,16 @@ export class DrainCoordinator {
 
       // Synchronous from here to the launch, so a stop cannot land between the skip and the run.
       if (input.action === 'skip') this.status.skippedTaskIds.push(haltedTaskId!);
+      // Enough for exactly one more rework: past the count the halt saw, which can be over the
+      // limit when the report shows more failed rounds than were recorded.
+      if (input.action === 'extra_round') {
+        const failed = previousHalt?.failedRounds ?? 0;
+        const limit = previousHalt?.maxReworkRounds ?? failed;
+        new QueueStore(this.options.db.getDatabase()).grantExtraReviewRounds(
+          item!.queueId,
+          Math.max(1, failed - limit + 1),
+        );
+      }
 
       const resolution = supervisor.resolve({
         action: input.action,
@@ -1052,7 +1076,8 @@ export class DrainCoordinator {
       this.status.state = 'running';
       this.status.message = null;
       this.pendingReply = reply ?? clarification?.pending ?? null;
-      const note = input.action === 'retry' ? input.note?.trim() : undefined;
+      const note =
+        input.action === 'retry' || input.action === 'extra_round' ? input.note?.trim() : undefined;
       this.pendingNote = note && haltedTaskId ? { taskId: haltedTaskId, text: note } : null;
       this.persist();
       this.pending = this.run(repositoryPath)
@@ -1738,6 +1763,7 @@ export class DrainCoordinator {
         repoRoot: repositoryPath,
         pipeline,
         recordedFailedRounds: () => this.recordedFailedReviews(item.queueId),
+        extraReviewRounds: () => this.grantedReviewRounds(item.queueId),
       });
       this.status.taskId = item.id;
       // A new task has no phase yet; the previous task's must not carry over to it.
@@ -2690,6 +2716,20 @@ export class DrainCoordinator {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[baymax] failed review count could not be read (${queueId}): ${message}`);
+      return 0;
+    }
+  }
+
+  /**
+   * The review rounds the owner granted a queue item past its limit. A read that fails is logged
+   * and counts as none: the task halts at its pipeline's limit, as it would without a grant.
+   */
+  private grantedReviewRounds(queueId: string): number {
+    try {
+      return new QueueStore(this.options.db.getDatabase()).extraReviewRounds(queueId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[baymax] granted review rounds could not be read (${queueId}): ${message}`);
       return 0;
     }
   }

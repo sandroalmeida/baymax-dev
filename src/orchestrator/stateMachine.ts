@@ -109,8 +109,10 @@ export function evaluateTaskContent(
   options?: StateMachineOptions,
 ): DrainDispatchDecision {
   // An explicit limit wins; otherwise the task's pipeline decides; 3 only when neither is given.
+  // Rounds the owner granted the task at a cap halt come on top of it.
   const maxRework =
-    options?.maxReworkRounds ?? options?.pipeline?.maxReviewRounds ?? DEFAULT_MAX_REWORK_ROUNDS;
+    (options?.maxReworkRounds ?? options?.pipeline?.maxReviewRounds ?? DEFAULT_MAX_REWORK_ROUNDS) +
+    (options?.extraReviewRounds?.() ?? 0);
 
   // Extract Status badge from disk
   const statusRaw = readStatusBadge(content);

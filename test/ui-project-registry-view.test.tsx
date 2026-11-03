@@ -58,6 +58,36 @@ describe('project registry settings', () => {
     expect(readOnly).not.toContain('Remove reference');
   });
 
+  it('shows each project’s Git time limits in minutes, editable only with a save handler', () => {
+    const props = {
+      projects: [
+        {
+          id: 'slow',
+          name: 'Slow',
+          path: '/projects/slow',
+          isActive: true,
+          pushTimeoutMs: 1_800_000,
+        },
+      ],
+      activeProjectId: 'slow',
+      onAdd: vi.fn(async () => true),
+      onActivate: vi.fn(async () => undefined),
+    };
+    const editable = renderToString(
+      React.createElement(ProjectRegistryView, {
+        ...props,
+        onSetGitTimeouts: vi.fn(async () => true),
+      }),
+    );
+    expect(editable).toContain('Push time limit in minutes for Slow');
+    expect(editable).toContain('value="30"');
+    expect(editable).toContain('Save limits');
+
+    const readOnly = renderToString(React.createElement(ProjectRegistryView, props));
+    expect(readOnly).toContain('value="30"');
+    expect(readOnly).not.toContain('Save limits');
+  });
+
   it('shows an empty project selector and settings form without sample repositories', () => {
     const html = renderToString(React.createElement(App, { initialTab: 'settings' }));
     expect(html).toContain('No repositories configured');

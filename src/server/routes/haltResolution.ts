@@ -68,6 +68,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
         'approve',
         'reply',
         'add_budget',
+        'extra_round',
       ];
       if (
         !action ||
@@ -78,7 +79,7 @@ export const haltResolutionRoutes: FastifyPluginAsync = async (app) => {
           error: {
             code: 'BAD_REQUEST',
             message:
-              "Invalid resolution action. Must be 'retry', 'skip', 'abort', 'clarify', 'approve', 'reply', or 'add_budget'.",
+              "Invalid resolution action. Must be 'retry', 'skip', 'abort', 'clarify', 'approve', 'reply', 'add_budget', or 'extra_round'.",
             statusCode: 400,
           },
         });

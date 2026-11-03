@@ -31,6 +31,7 @@ import { migration030 } from './030_review_fingerprint.js';
 import { migration031 } from './031_review_fingerprint_paths.js';
 import { migration032 } from './032_review_verification.js';
 import { migration033 } from './033_review_criteria.js';
+import { migration034 } from './034_project_git_timeouts.js';
 import type { Migration } from '../migrator.js';
 
 export const DEFAULT_MIGRATIONS: Migration[] = [
@@ -67,6 +68,7 @@ export const DEFAULT_MIGRATIONS: Migration[] = [
   migration031,
   migration032,
   migration033,
+  migration034,
 ];
 
 export {

@@ -10,7 +10,7 @@ import {
 } from '../replyAvailability.js';
 
 export type HaltResolutionAction =
-  'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply' | 'add_budget';
+  'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply' | 'add_budget' | 'extra_round';
 
 /** Review halts the operator may approve past; mirrors the server's list. */
 const APPROVABLE_HALT_REASONS = [
@@ -164,6 +164,8 @@ export function HaltModal({
   );
 
   const canApprove = isApprovableHalt(haltData?.reason) && Boolean(haltData?.taskId);
+  // At the round limit a retry halts again at once; one more round raises this task's limit.
+  const canGrantRound = haltData?.reason === 'REWORK_CAP_EXCEEDED' && Boolean(haltData?.taskId);
   // Approving commits and pushes the work, so it takes a second, explicit click.
   const [confirmingApproval, setConfirmingApproval] = useState<boolean>(false);
   const hasNote = resolutionNote.trim().length > 0;
@@ -567,6 +569,19 @@ export function HaltModal({
             </div>
           )}
 
+          {/* Another rework and review for a task stopped at its round limit */}
+          {canGrantRound && (
+            <div className="halt-modal-section" data-testid="halt-modal-extra-round">
+              <h4 className="halt-modal-section-title">One more round</h4>
+              <p className="halt-modal-approval-text">
+                The agent reworks the task against the latest review, then a fresh review scores it.
+                Your note, if you write one, goes to the agent. Only this task's limit goes up: the
+                pipeline stays as it is. If that review fails too, the run halts here again and you
+                can give it another round.
+              </p>
+            </div>
+          )}
+
           {/* Human approval of a review halt */}
           {canApprove && (
             <div
@@ -612,9 +627,11 @@ export function HaltModal({
           {!budget && (
             <div className="halt-modal-section halt-modal-note-section">
               <label htmlFor="halt-resolution-note" className="halt-modal-note-label">
-                {canApprove
-                  ? 'Note (required to approve as is). A retry sends it to the agent:'
-                  : 'Note (Optional). A retry sends it to the agent; a skip or an abort only records it:'}
+                {canGrantRound
+                  ? 'Note (required to approve as is). One more round or a retry sends it to the agent:'
+                  : canApprove
+                    ? 'Note (required to approve as is). A retry sends it to the agent:'
+                    : 'Note (Optional). A retry sends it to the agent; a skip or an abort only records it:'}
               </label>
               <input
                 id="halt-resolution-note"
@@ -796,19 +813,34 @@ export function HaltModal({
               </button>
             )}
 
+            {canGrantRound && (
+              <button
+                type="button"
+                className="baymax-btn baymax-btn--primary"
+                data-testid="halt-resolve-extra-round-btn"
+                onClick={() => handleAction('extra_round')}
+                disabled={effectiveResolving}
+                title="Raise this task's limit by one round: rework, then a fresh review"
+              >
+                {effectiveResolving ? 'Resuming...' : 'One more round'}
+              </button>
+            )}
+
             {!budget && (
               <button
                 type="button"
-                className={`baymax-btn ${needsAnswers ? 'baymax-btn--secondary' : 'baymax-btn--primary'}`}
+                className={`baymax-btn ${needsAnswers || canGrantRound ? 'baymax-btn--secondary' : 'baymax-btn--primary'}`}
                 data-testid="halt-resolve-retry-btn"
                 onClick={() => handleAction('retry')}
                 disabled={effectiveResolving}
                 title={
                   needsAnswers
                     ? 'For a report you edited by hand; answers go through Submit Answers'
-                    : retryStartsNewSession
-                      ? 'Start the phase again in a new session, without this conversation'
-                      : 'Retry the halted task execution'
+                    : canGrantRound
+                      ? 'For a report you moved past rework by hand; at the limit it halts again'
+                      : retryStartsNewSession
+                        ? 'Start the phase again in a new session, without this conversation'
+                        : 'Retry the halted task execution'
                 }
               >
                 {retryStartsNewSession ? NEW_SESSION_RETRY_LABEL : 'Retry Task'}

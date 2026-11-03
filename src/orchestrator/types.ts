@@ -470,7 +470,7 @@ export interface AtomicCommitAndPushOptions {
   pushRetryDelayMs?: number;
   /** Timeout for `git commit`, which also runs commit hooks. Defaults to minutes, not seconds. */
   commitTimeoutMs?: number;
-  /** Timeout for each `git push` attempt. Defaults to minutes, not seconds. */
+  /** Timeout for `git push`, which also runs pre-push hooks; a timeout is not retried. */
   pushTimeoutMs?: number;
   dryRun?: boolean;
   skipPush?: boolean;

@@ -76,6 +76,8 @@ export interface StateMachineOptions {
    * larger of this and the failed headings in its report; unset, only the headings count.
    */
   recordedFailedRounds?: () => number;
+  /** Review rounds the owner granted the task past the limit, read at each decision; unset is 0. */
+  extraReviewRounds?: () => number;
 }
 
 export interface RefinementPhaseOptions {
@@ -375,7 +377,7 @@ export interface HaltSupervisorOptions {
 }
 
 export type HaltResolutionAction =
-  'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply' | 'add_budget';
+  'retry' | 'skip' | 'abort' | 'clarify' | 'approve' | 'reply' | 'add_budget' | 'extra_round';
 
 export interface HaltResolutionOptions {
   action: HaltResolutionAction;

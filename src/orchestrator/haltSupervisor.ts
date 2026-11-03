@@ -285,6 +285,10 @@ export class HaltSupervisor extends EventEmitter {
         message = `Budget limit raised${taskId ? ` for task ${taskId}` : ''}.`;
         frameType = 'task:resumed';
         break;
+      case 'extra_round':
+        message = `One more rework and review round granted${taskId ? ` for task ${taskId}` : ''}.${options.note ? ` Note: ${options.note}` : ''}`;
+        frameType = 'task:resumed';
+        break;
       case 'skip':
         message = `Halt resolved via skip${taskId ? ` for task ${taskId}` : ''}.${options.note ? ` Note: ${options.note}` : ''}`;
         frameType = 'task:skipped';
@@ -339,6 +343,7 @@ export class HaltSupervisor extends EventEmitter {
     this.emit(options.action, result);
     if (
       options.action === 'retry' ||
+      options.action === 'extra_round' ||
       options.action === 'clarify' ||
       options.action === 'approve' ||
       options.action === 'reply'

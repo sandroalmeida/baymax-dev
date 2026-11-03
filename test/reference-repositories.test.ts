@@ -178,6 +178,41 @@ describe('project reference repositories', () => {
         await daemon.app.close();
       }
     });
+
+    it('saves the Git time limits, refuses an invalid one and an unknown project', async () => {
+      const daemon = createDaemonServer({ db: manager, port: 0 });
+      try {
+        const put = (id: string, payload: unknown) =>
+          daemon.app.inject({
+            method: 'PUT',
+            url: `/api/projects/${id}/git-timeouts`,
+            payload: payload as Record<string, unknown>,
+          });
+        expect(store.getProject(projectId)).toMatchObject({
+          commitTimeoutMs: null,
+          pushTimeoutMs: null,
+        });
+        const saved = await put(projectId, { commitTimeoutMs: 600_000, pushTimeoutMs: 1_800_000 });
+        expect(saved.statusCode).toBe(200);
+        expect(saved.json().data).toMatchObject({
+          commitTimeoutMs: 600_000,
+          pushTimeoutMs: 1_800_000,
+        });
+
+        for (const pushTimeoutMs of [0, 999, 1.5, 86_400_001, '60000']) {
+          const refused = await put(projectId, { pushTimeoutMs });
+          expect(refused.statusCode).toBe(400);
+          expect(refused.json().error.code).toBe('INVALID_GIT_TIMEOUT');
+        }
+        expect(store.getProject(projectId)!.pushTimeoutMs).toBe(1_800_000);
+        expect((await put('missing', {})).statusCode).toBe(404);
+
+        const cleared = await put(projectId, { pushTimeoutMs: null });
+        expect(cleared.json().data).toMatchObject({ commitTimeoutMs: null, pushTimeoutMs: null });
+      } finally {
+        await daemon.app.close();
+      }
+    });
   });
 
   describe('the phase prompt', () => {
